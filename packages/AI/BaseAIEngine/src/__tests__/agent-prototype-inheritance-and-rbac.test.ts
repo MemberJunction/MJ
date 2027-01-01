@@ -90,6 +90,22 @@ function makeUser(id: string, roleIds: string[] = []): UserInfo {
     });
 }
 
+/** An `Everyone` grant on `agentId`: every signed-in user may view, run and instantiate it. */
+function everyoneGrant(id: string, agentId: string): MJAIAgentPermissionEntity {
+    return defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
+        ID: id,
+        AgentID: agentId,
+        Type: 'Everyone',
+        RoleID: null,
+        UserID: null,
+        CanView: true,
+        CanRun: true,
+        CanEdit: false,
+        CanDelete: false,
+        CanInstantiate: true,
+    });
+}
+
 interface InternalEngineState {
     _agents: MJAIAgentEntityExtended[];
     _agentPrompts: MJAIAgentPromptEntity[];
@@ -389,6 +405,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
         const salesRolePerm = defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
             ID: 'perm-1',
             AgentID: L1_SALES,
+            Type: 'Role',
             RoleID: ROLE_SALES,
             UserID: null,
             CanView: true,
@@ -398,16 +415,26 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             CanInstantiate: true,
         });
 
-        const engine = seedEngine({
-            _agents: [cos, salesCos, alicePepper, aliceCato],
-            _agentPermissions: [salesRolePerm],
-        });
+        const cosEveryonePerm = everyoneGrant('perm-cos-everyone', L0_COS);
 
         const aliceWithSales = makeUser(ALICE, [ROLE_SALES]);
         const aliceNoSales = makeUser(ALICE, []);
         const bobWithSales = makeUser(BOB, [ROLE_SALES]);
 
-        // Root catalog with 0 ACL rows -> Public (both Alice and Bob canView + canRun)
+        // Root catalog with 0 ACL rows -> owner only: Bob can neither view nor run it, and Alice
+        // cannot run Cato, which is built directly on it.
+        const allAgents = [cos, salesCos, alicePepper, aliceCato];
+        const closedRoot = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(cos, allAgents, [salesRolePerm], bobWithSales);
+        expect(closedRoot.canView).toBe(false);
+        expect(closedRoot.canRun).toBe(false);
+        expect(AIAgentPermissionHelper.ComputeEffectivePermissionsSync(aliceCato, allAgents, [salesRolePerm], aliceNoSales).canRun).toBe(false);
+
+        const engine = seedEngine({
+            _agents: allAgents,
+            _agentPermissions: [salesRolePerm, cosEveryonePerm],
+        });
+
+        // Root catalog with an Everyone grant -> every signed-in user can view + run it
         expect(engine.CanUserViewAgentSync(cos, bobWithSales)).toBe(true);
         expect(engine.CanUserRunAgentSync(cos, bobWithSales)).toBe(true);
 
@@ -436,7 +463,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
         expect(revoked.canEdit).toBe(true);
         expect(revoked.canRun).toBe(false);
 
-        // Alice's Cato derives directly from public CoS -> Alice can still run Cato without Sales role!
+        // Alice's Cato derives directly from the Everyone-granted CoS -> Alice can still run Cato without Sales role!
         expect(engine.CanUserRunAgentSync(aliceCato, aliceNoSales)).toBe(true);
     });
 
@@ -458,8 +485,12 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             IsPrimaryInstance: true,
         });
 
-        // Deliberately place aliceSage BEFORE rootSage in _agents to test root-first indexing
-        const engine = seedEngine({ _agents: [aliceSage, bobPepper, cos, rootSage] });
+        // Deliberately place aliceSage BEFORE rootSage in _agents to test root-first indexing.
+        // The shipped catalog roots carry Everyone grants; without them only their owners could use them.
+        const engine = seedEngine({
+            _agents: [aliceSage, bobPepper, cos, rootSage],
+            _agentPermissions: [everyoneGrant('perm-cos', L0_COS), everyoneGrant('perm-sage', ROOT_SAGE)],
+        });
         const alice = makeUser(ALICE);
         const bob = makeUser(BOB);
 
@@ -874,10 +905,14 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             const engine = seedEngine({
                 _agents: [l1, l2Opt, l2Req, l3Dept, l3Alice],
                 _agentPermissions: [
+                    // Every signed-in user may run the root; with no rows it would be owner-only and
+                    // no template under it would be runnable by anyone but the root's owner.
+                    everyoneGrant('perm-l1-everyone', L1_ROOT),
                     // Carol can run l2Opt and l2Req, NOT l3Dept (private to Bob)
                     defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
                         ID: 'perm-l2-opt',
                         AgentID: L2_ORG_OPT,
+                        Type: 'User',
                         UserID: carol.ID,
                         RoleID: null,
                         CanView: true,
@@ -889,6 +924,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
                     defineFields<MJAIAgentPermissionEntity>(MJAIAgentPermissionEntity.prototype, {
                         ID: 'perm-l2-req',
                         AgentID: L2_ORG_REQ,
+                        Type: 'User',
                         UserID: carol.ID,
                         RoleID: null,
                         CanView: true,
@@ -910,7 +946,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             expect(engine.ResolveNearestTemplateFallback(L1_ROOT, undefined)).toBeUndefined();
         });
 
-        it('Slice 2 Scenarios 1, 2, 3 & 7: CanInstantiate decouples L1 runtime execution from L2 org template instantiation and enforces ancestor CanRun + public-root lockdown', () => {
+        it('Slice 2 Scenarios 1, 2, 3 & 7: CanInstantiate decouples L1 runtime execution from L2 org template instantiation and enforces ancestor CanRun + root without a UI grant', () => {
             const L1_COS = 'aaaaaaaa-0000-4000-8000-000000000001';
             const L2_ACME = 'aaaaaaaa-0000-4000-8000-000000000002';
             const L3_PEPPER = 'aaaaaaaa-0000-4000-8000-000000000003';
@@ -971,7 +1007,7 @@ describe('AIEngineBase Prototype Inheritance (BaseAgentID)', () => {
             expect(engineRevoked.CanUserRunAgentSync(l3, alice)).toBe(false);
             expect(engineRevoked.GetInstantiableAgents(alice)).toEqual([]);
 
-            // Scenario 7a: Locking down public root with ONLY Admin(All) and NO UI baseline locks out Alice on L1, L2, and L3
+            // Scenario 7a: an L1 with ONLY Admin(All) and no UI grant locks out Alice on L1, L2, and L3
             const engineNoBaseline = seedEngine({
                 _agents: [l1, l2, l3],
                 _agentPermissions: [adminOnL1All, uiOnL2Instantiate],

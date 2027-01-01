@@ -1,121 +1,210 @@
-<div class="mj-ds-root">
-  <!-- Studio Header Bar -->
-  <header class="mj-ds-header">
-    <div class="mj-ds-title-group">
-      <i class="fa-solid fa-diagram-project mj-ds-brand-icon"></i>
-      <h2 class="mj-ds-title">{{ Document?.Title || 'Diagram Studio' }}</h2>
-      @if (IsErdMode) {
-        <span class="mj-ds-origin-chip">
-          <i class="fa-regular fa-copy"></i>
-          {{ SourceOriginLabel }}
-        </span>
-      }
-      @if (IsLiveDataMode) {
-        <span class="mj-ds-live-pill" [class.mj-ds-live-pill--frozen]="FrozenMode">
-          <span class="mj-ds-live-dot" [class.mj-ds-live-dot--frozen]="FrozenMode"></span>
-          {{ FrozenMode ? (FrozenSnapshotVerified ? 'Signed Snapshot · RLS Active' : 'Frozen Scene Preview') : 'Live Data · RLS Active' }}
-        </span>
-        @if (FlsGuardActive) {
-          <span class="mj-ds-fls-pill" title="Field-Level Security masks restricted columns for this viewer">
-            <i class="fa-solid fa-shield-halved"></i>
-            FLS Guard Active
-          </span>
-        }
-      }
-    </div>
-
-    <div class="mj-ds-header-actions">
-      @if (IsErdMode && DriftChangeCount > 0) {
-        <button
-          mjButton
-          variant="warning"
-          size="sm"
-          type="button"
-          class="mj-ds-drift-btn"
-          (click)="DriftPreviewOpen = !DriftPreviewOpen"
-        >
-          <i class="fa-solid fa-triangle-exclamation"></i>
-          {{ DriftSummaryLabel }}
+<div class="mj-ds" data-testid="diagram-studio-root" [attr.data-breakpoint]="Breakpoint" [attr.data-appearance]="ResolvedTheme.Appearance" [style]="ThemeCssVars" role="region" [attr.aria-label]="Document?.Title || 'MJ Diagram Studio'">
+  <header class="mj-ds__toolbar" data-testid="diagram-studio-toolbar">
+    <div class="mj-ds__toolbar-group">
+      @if (IsDrawerOrCompact && !IsMutationBlocked) {
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-palette-toggle" [attr.aria-expanded]="ActiveOverlay === 'palette'" (click)="ToggleOverlay('palette')">
+          <i class="fa-solid fa-shapes"></i><span>Shapes</span>
         </button>
       }
-
-      @if (IsLiveDataMode) {
-        <div class="mj-ds-mode-segment" role="group" aria-label="Data mode">
-          <button
-            type="button"
-            class="mj-ds-seg-btn"
-            [class.mj-ds-seg-btn--active]="!FrozenMode"
-            (click)="FrozenModeChangeRequested.emit(false)"
-          >
-            Live (RunView)
-          </button>
-          <button
-            type="button"
-            class="mj-ds-seg-btn"
-            [class.mj-ds-seg-btn--active]="FrozenMode"
-            (click)="FrozenModeChangeRequested.emit(true)"
-          >
-            Frozen Snapshot
-          </button>
-        </div>
-
-        <button
-          mjButton
-          variant="primary"
-          size="sm"
-          type="button"
-          [disabled]="FrozenMode"
-          (click)="RefreshLiveRequested.emit()"
-        >
-          <i class="fa-solid fa-arrows-rotate"></i>
-          Refresh Now
+      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || (!CanUndo && !CanHostUndo)" (click)="Undo()">
+        <i class="fa-solid fa-rotate-left"></i>
+      </button>
+      @if (!IsDrawerOrCompact) {
+        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || (!CanRedo && !CanHostRedo)" (click)="Redo()">
+          <i class="fa-solid fa-rotate-right"></i>
         </button>
-      }
-
-      @if (!ReadOnly && !FrozenMode) {
-        <button mjButton variant="outline" size="sm" type="button" (click)="OpenLiveBindingPicker()">
-          <i class="fa-solid fa-bolt"></i>
-          + Add Live Data
+        <button type="button" mjButton variant="icon" size="sm" title="Duplicate selection (Ctrl+D)" aria-label="Duplicate selection" data-testid="studio-duplicate-btn" [disabled]="IsMutationBlocked || !HasSelection" (click)="OnDuplicateSelected()">
+          <i class="fa-solid fa-clone"></i>
         </button>
-      }
-
-      <div class="mj-ds-export-wrap">
-        <button
-          mjButton
-          [variant]="IsErdMode ? 'primary' : 'outline'"
-          size="sm"
-          type="button"
-          (click)="ExportMenuOpen = !ExportMenuOpen"
-        >
-          <i class="fa-solid fa-download"></i>
-          Export
-          <i class="fa-solid fa-chevron-down"></i>
-        </button>
-        @if (ExportMenuOpen) {
-          <div class="mj-ds-export-menu" role="menu">
-            <button type="button" role="menuitem" (click)="RequestExport('vsdx')">
-              <i class="fa-regular fa-file"></i> Export VSDX (.vsdx)
-            </button>
-            <button type="button" role="menuitem" (click)="RequestExport('drawio')">
-              <i class="fa-solid fa-diagram-project"></i> Export Draw.io (.drawio)
-            </button>
-            <button type="button" role="menuitem" (click)="RequestExport('mermaid')">
-              <i class="fa-solid fa-code"></i> Export Mermaid ({{ IsErdMode ? 'erDiagram' : 'flowchart' }})
-            </button>
-            <button type="button" role="menuitem" (click)="RequestExport('svg')">
-              <i class="fa-solid fa-vector-square"></i> Export SVG (.svg)
-            </button>
-            <button type="button" role="menuitem" (click)="RequestExport('png')">
-              <i class="fa-regular fa-image"></i> Export PNG (@2x)
-            </button>
-            <button type="button" role="menuitem" (click)="RequestExport('json')">
-              <i class="fa-solid fa-brackets-curly"></i> Export Native JSON (v2)
-            </button>
+        @if (SelectedNodeCount >= 2 && !IsMutationBlocked) {
+          <div class="mj-ds__arrange-group" role="group" aria-label="Align and distribute shapes" data-testid="studio-arrange-toolbar">
+            <button type="button" mjButton variant="icon" size="sm" title="Align left" aria-label="Align left" data-testid="studio-align-left-btn" (click)="OnAlignSelected('left')"><i class="fa-solid fa-align-left"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Align top" aria-label="Align top" data-testid="studio-align-top-btn" (click)="OnAlignSelected('top')"><i class="fa-solid fa-arrow-up-short-wide"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Distribute horizontally" aria-label="Distribute horizontally" data-testid="studio-distribute-h-btn" [disabled]="SelectedNodeCount < 3" (click)="OnDistributeSelected('horizontal')"><i class="fa-solid fa-arrows-left-right"></i></button>
+            <button type="button" mjButton variant="icon" size="sm" title="Distribute vertically" aria-label="Distribute vertically" data-testid="studio-distribute-v-btn" [disabled]="SelectedNodeCount < 3" (click)="OnDistributeSelected('vertical')"><i class="fa-solid fa-arrows-up-down"></i></button>
           </div>
         }
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
+          <i class="fa-solid fa-diagram-project"></i><span>{{ IsLayoutRunning ? 'Laying out…' : 'Auto-Layout' }}</span>
+        </button>
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="ReadOnly || IsMutationBlocked" (click)="OnImportClick()">
+          <i class="fa-solid fa-file-import"></i><span>Import</span>
+        </button>
+        @if (!ReadOnly && !FrozenMode && !IsMutationBlocked) {
+          <button type="button" mjButton variant="outline" size="sm" data-testid="studio-add-live-data-btn" (click)="OpenLiveBindingPicker()">
+            <i class="fa-solid fa-bolt"></i><span>+ Add Live Data</span>
+          </button>
+        }
+      }
+    </div>
+
+    <div class="mj-ds__toolbar-group">
+      @if (!IsDrawerOrCompact) {
+        <div class="mj-ds__mode-switch" role="group" aria-label="View mode">
+          <button type="button" mjButton [variant]="ViewMode === 'edit' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-edit" (click)="OnSetViewMode('edit')">Edit</button>
+          <button type="button" mjButton [variant]="ViewMode === 'suggest' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-suggest" (click)="OnSetViewMode('suggest')">Suggest</button>
+          <button type="button" mjButton [variant]="ViewMode === 'clean-preview' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-clean" (click)="OnSetViewMode('clean-preview')">Clean Preview</button>
+        </div>
+      }
+      <div class="mj-ds__zoom" role="group" aria-label="Zoom controls">
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Zoom out" data-testid="studio-zoom-out" (click)="OnZoomOut()"><i class="fa-solid fa-minus"></i></button>
+        <button type="button" mjButton variant="flat" size="sm" data-testid="studio-zoom-fit" (click)="OnFitToView()">{{ ZoomPercent }}%</button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Zoom in" data-testid="studio-zoom-in" (click)="OnZoomIn()"><i class="fa-solid fa-plus"></i></button>
       </div>
+      @if (!IsDrawerOrCompact) {
+        <button
+          type="button"
+          class="mj-ds__grid-toggle"
+          [class.mj-ds__grid-toggle--active]="ShowGrid"
+          [attr.aria-pressed]="ShowGrid"
+          aria-label="Grid"
+          [title]="ShowGrid ? 'Hide grid' : 'Show grid'"
+          data-testid="studio-grid-toggle"
+          (click)="ToggleGrid()"
+        >
+          <svg class="mj-ds__grid-toggle-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <circle cx="3.5" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="3.5" r="1.15" fill="currentColor" />
+            <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
+            <circle cx="3.5" cy="12.5" r="1.15" fill="currentColor" />
+            <circle cx="8" cy="12.5" r="1.15" fill="currentColor" />
+            <circle cx="12.5" cy="12.5" r="1.15" fill="currentColor" />
+          </svg>
+          <span>Grid</span>
+        </button>
+      }
+      <button type="button" mjButton variant="outline" size="sm" data-testid="studio-export-btn" (click)="OnExport('png')">
+        <i class="fa-solid fa-download"></i><span>Export</span>
+      </button>
+      @if (ShowShareAction) {
+        <button type="button" mjButton variant="primary" size="sm" data-testid="studio-share-btn" (click)="ShareRequested.emit()">
+          <i class="fa-solid fa-share-nodes"></i><span>Share</span>
+        </button>
+      }
+      <ng-content select="[studioToolbarExtra]"></ng-content>
+      @if (!IsDrawerOrCompact) {
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Add anchored comment" title="Comment on selection" data-testid="studio-comment-btn" (click)="OnCommentClick()"><i class="fa-solid fa-comment-dots"></i></button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Toggle minimap" title="Toggle minimap" data-testid="studio-minimap-toggle" (click)="ToggleMinimap()"><i class="fa-solid fa-map"></i></button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Toggle inspector rail" title="Toggle inspector" data-testid="studio-rail-toggle" (click)="ToggleRightRail()"><i class="fa-solid fa-table-columns"></i></button>
+      } @else {
+        <button type="button" mjButton variant="icon" size="sm" aria-label="More commands" data-testid="studio-overflow-toggle" [attr.aria-expanded]="ActiveOverlay === 'overflow'" (click)="ToggleOverlay('overflow')"><i class="fa-solid fa-ellipsis-vertical"></i></button>
+      }
     </div>
   </header>
+
+  <!-- Editable Custom ERD & Live Data-Bound Diagram Context Bar (#8457) -->
+  @if (IsErdMode || IsLiveDataMode) {
+    <div class="mj-ds-header" data-testid="diagram-erd-live-header">
+      <div class="mj-ds-title-group">
+        @if (IsErdMode) {
+          <span class="mj-ds-origin-chip">
+            <i class="fa-regular fa-copy"></i>
+            {{ SourceOriginLabel }}
+          </span>
+        }
+        @if (IsLiveDataMode) {
+          <span class="mj-ds-live-pill" [class.mj-ds-live-pill--frozen]="FrozenMode">
+            <span class="mj-ds-live-dot" [class.mj-ds-live-dot--frozen]="FrozenMode"></span>
+            {{ FrozenMode ? (FrozenSnapshotVerified ? 'Signed Snapshot · RLS Active' : 'Frozen Scene Preview') : 'Live Data · RLS Active' }}
+          </span>
+          @if (FlsGuardActive) {
+            <span class="mj-ds-fls-pill" title="Field-Level Security masks restricted columns for this viewer">
+              <i class="fa-solid fa-shield-halved"></i>
+              FLS Guard Active
+            </span>
+          }
+        }
+      </div>
+
+      <div class="mj-ds-header-actions">
+        @if (IsErdMode && DriftChangeCount > 0) {
+          <button
+            mjButton
+            variant="warning"
+            size="sm"
+            type="button"
+            class="mj-ds-drift-btn"
+            (click)="DriftPreviewOpen = !DriftPreviewOpen"
+          >
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            {{ DriftSummaryLabel }}
+          </button>
+        }
+
+        @if (IsLiveDataMode) {
+          <div class="mj-ds-mode-segment" role="group" aria-label="Data mode">
+            <button
+              type="button"
+              class="mj-ds-seg-btn"
+              [class.mj-ds-seg-btn--active]="!FrozenMode"
+              (click)="FrozenModeChangeRequested.emit(false)"
+            >
+              Live (RunView)
+            </button>
+            <button
+              type="button"
+              class="mj-ds-seg-btn"
+              [class.mj-ds-seg-btn--active]="FrozenMode"
+              (click)="FrozenModeChangeRequested.emit(true)"
+            >
+              Frozen Snapshot
+            </button>
+          </div>
+
+          <button
+            mjButton
+            variant="primary"
+            size="sm"
+            type="button"
+            [disabled]="FrozenMode"
+            (click)="RefreshLiveRequested.emit()"
+          >
+            <i class="fa-solid fa-arrows-rotate"></i>
+            Refresh Now
+          </button>
+        }
+
+        <div class="mj-ds-export-wrap">
+          <button
+            mjButton
+            variant="outline"
+            size="sm"
+            type="button"
+            (click)="ExportMenuOpen = !ExportMenuOpen"
+          >
+            <i class="fa-solid fa-file-export"></i>
+            Formats
+            <i class="fa-solid fa-chevron-down"></i>
+          </button>
+          @if (ExportMenuOpen) {
+            <div class="mj-ds-export-menu" role="menu">
+              <button type="button" role="menuitem" (click)="RequestExport('vsdx')">
+                <i class="fa-regular fa-file"></i> Export VSDX (.vsdx)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('drawio')">
+                <i class="fa-solid fa-diagram-project"></i> Export Draw.io (.drawio)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('mermaid')">
+                <i class="fa-solid fa-code"></i> Export Mermaid ({{ IsErdMode ? 'erDiagram' : 'flowchart' }})
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('svg')">
+                <i class="fa-solid fa-vector-square"></i> Export SVG (.svg)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('png')">
+                <i class="fa-regular fa-image"></i> Export PNG (@2x)
+              </button>
+              <button type="button" role="menuitem" (click)="RequestExport('json')">
+                <i class="fa-solid fa-brackets-curly"></i> Export Native JSON (v2)
+              </button>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+  }
 
   @if (StatusError) {
     <div class="mj-ds-status-error" role="alert">
@@ -124,7 +213,6 @@
     </div>
   }
 
-  <!-- Non-blocking Schema Drift Preview Drawer -->
   @if (DriftPreviewOpen && SchemaDrift && DriftChangeCount > 0) {
     <div class="mj-ds-drift-panel" role="region" aria-label="Schema Drift Preview">
       <div class="mj-ds-drift-panel-head">
@@ -160,12 +248,22 @@
     </div>
   }
 
-  <!-- Main Workspace Body -->
-  <div class="mj-ds-body">
-    <!-- Left Context Sidebar -->
-    @if (IsErdMode || IsLiveDataMode) {
-      <aside class="mj-ds-sidebar">
-        @if (IsErdMode) {
+  @if (ActivePageCollaborators.length > 0) {
+    <div class="mj-ds__presence-bar" data-testid="studio-presence-bar" aria-live="polite">
+      @for (collab of ActivePageCollaborators; track collab.ClientID) {
+        <span class="mj-ds__presence-chip" [class.mj-ds__presence-chip--agent]="collab.IsAgent">
+          <i class="fa-solid" [class.fa-robot]="collab.IsAgent" [class.fa-user]="!collab.IsAgent"></i>
+          <span>{{ collab.Name }}</span>
+          @if (collab.ActionSummary) { <span class="mj-ds__presence-summary">· {{ collab.ActionSummary }}</span> }
+        </span>
+      }
+    </div>
+  }
+
+  <div class="mj-ds__workspace">
+    @if ((IsErdMode && Schemas.length > 0) || IsLiveDataMode) {
+      <aside class="mj-ds-sidebar" data-testid="diagram-erd-live-sidebar">
+        @if (IsErdMode && Schemas.length > 0) {
           <div class="mj-ds-drawer-head">
             <h3><i class="fa-solid fa-plus"></i> Add from Schema / Entities</h3>
             <p class="mj-ds-muted">Auto-wires FKs · Preserves manual layout</p>
@@ -292,23 +390,151 @@
           }
         }
       </aside>
+    } @else if (ShowDockedPalette || ActiveOverlay === 'palette') {
+      <aside class="mj-ds__palette" [class.mj-ds__palette--overlay]="IsDrawerOrCompact" data-testid="diagram-stencil-palette" aria-label="Diagram stencil palette">
+        <div class="mj-ds__panel-header">
+          <span>Stencils</span>
+          @if (IsDrawerOrCompact) {
+            <button type="button" mjButton variant="icon" size="sm" aria-label="Close stencils" (click)="CloseOverlay()"><i class="fa-solid fa-xmark"></i></button>
+          }
+        </div>
+        <div class="mj-ds__stencil-list">
+          @for (stencil of PaletteStencils; track stencil.ID ?? stencil.Kind) {
+            @let icon = GetStencilIcon(stencil.Kind);
+            <button type="button" class="mj-ds__stencil-item" [attr.data-stencil-kind]="stencil.Kind" [disabled]="IsMutationBlocked" (click)="OnStencilAdd(stencil)">
+              <svg class="mj-ds__stencil-icon" [attr.viewBox]="icon.ViewBox" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                @for (prim of icon.Primitives; track $index) {
+                  @switch (prim.Tag) {
+                    @case ('path') { <svg:path [attr.d]="prim.D" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('rect') { <svg:rect [attr.x]="prim.X" [attr.y]="prim.Y" [attr.width]="prim.Width" [attr.height]="prim.Height" [attr.rx]="prim.Rx ?? null" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('circle') { <svg:circle [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.r]="prim.R" /> }
+                    @case ('ellipse') { <svg:ellipse [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.rx]="prim.Rx" [attr.ry]="prim.Ry" /> }
+                    @case ('line') { <svg:line [attr.x1]="prim.X1" [attr.y1]="prim.Y1" [attr.x2]="prim.X2" [attr.y2]="prim.Y2" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                  }
+                }
+              </svg>
+              <span>{{ stencil.Label }}</span>
+            </button>
+          }
+        </div>
+        <div class="mj-ds__panel-header mj-ds__panel-header--sub"><span>Annotations</span></div>
+        <div class="mj-ds__stencil-list">
+          @for (ann of AnnotationPaletteItems; track ann.Kind) {
+            @let annIcon = GetStencilIcon(ann.Kind);
+            <button type="button" class="mj-ds__stencil-item" [attr.data-annotation-kind]="ann.Kind" [disabled]="IsMutationBlocked" (click)="OnAddAnnotation(ann.Kind)">
+              <svg class="mj-ds__stencil-icon" [attr.viewBox]="annIcon.ViewBox" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                @for (prim of annIcon.Primitives; track $index) {
+                  @switch (prim.Tag) {
+                    @case ('path') { <svg:path [attr.d]="prim.D" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('rect') { <svg:rect [attr.x]="prim.X" [attr.y]="prim.Y" [attr.width]="prim.Width" [attr.height]="prim.Height" [attr.rx]="prim.Rx ?? null" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                    @case ('circle') { <svg:circle [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.r]="prim.R" /> }
+                    @case ('ellipse') { <svg:ellipse [attr.cx]="prim.Cx" [attr.cy]="prim.Cy" [attr.rx]="prim.Rx" [attr.ry]="prim.Ry" /> }
+                    @case ('line') { <svg:line [attr.x1]="prim.X1" [attr.y1]="prim.Y1" [attr.x2]="prim.X2" [attr.y2]="prim.Y2" [attr.stroke-dasharray]="prim.Dasharray ?? null" /> }
+                  }
+                }
+              </svg>
+              <span>{{ ann.Label }}</span>
+            </button>
+          }
+        </div>
+      </aside>
     }
 
-    <!-- Center Interactive Canvas -->
-    <section class="mj-ds-stage-wrap">
-      <div class="mj-ds-floating-toolbar" role="toolbar" aria-label="Canvas controls">
-        <button type="button" title="Undo" (click)="Undo()"><i class="fa-solid fa-rotate-left"></i></button>
-        <button type="button" title="Redo" (click)="Redo()"><i class="fa-solid fa-rotate-right"></i></button>
-        <span class="mj-ds-sep"></span>
-        <button type="button" title="Zoom out" (click)="ZoomOut()"><i class="fa-solid fa-minus"></i></button>
-        <span class="mj-ds-zoom-pct">{{ ZoomPercent }}%</span>
-        <button type="button" title="Zoom in" (click)="ZoomIn()"><i class="fa-solid fa-plus"></i></button>
-        <button type="button" title="Fit to screen" (click)="FitToView()"><i class="fa-solid fa-expand"></i></button>
-      </div>
+    <main class="mj-ds__stage" data-testid="diagram-studio-stage">
+      <div #canvasHost class="mj-ds__canvas-host" data-testid="diagram-canvas-host"></div>
 
-      <div #canvasHost class="mj-ds-canvas-host"></div>
+      @if (LayoutError) {
+        <div class="mj-ds__layout-error" role="alert" data-testid="studio-layout-error">
+          <span>{{ LayoutError }}</span>
+          @if (PendingLargeSyncFallback) {
+            <button type="button" mjButton variant="outline" size="sm" data-testid="studio-confirm-sync-layout" (click)="OnConfirmLargeSyncLayout()">Run Synchronously</button>
+          }
+        </div>
+      }
 
-      <!-- Right Slide-in Live Record Preview Drawer -->
+      @if (RemoteSelectionBoxes.length > 0 || ProjectedCollaboratorCursors.length > 0) {
+        <div class="mj-ds__presence-stage" data-testid="studio-presence-stage" aria-hidden="true">
+          @for (box of RemoteSelectionBoxes; track box.Key) {
+            <div class="mj-ds__presence-selection" data-testid="studio-presence-selection" [attr.data-client-id]="box.ClientID" [style.left.px]="box.Left" [style.top.px]="box.Top" [style.width.px]="box.Width" [style.height.px]="box.Height" [style.border-color]="box.Color"></div>
+          }
+          @for (cur of ProjectedCollaboratorCursors; track cur.ClientID) {
+            <div class="mj-ds__presence-cursor" data-testid="studio-presence-cursor" [attr.data-client-id]="cur.ClientID" [style.left.px]="cur.X" [style.top.px]="cur.Y">
+              <span class="mj-ds__presence-pointer" [style.background]="cur.Color"></span>
+              <span class="mj-ds__presence-tag" [style.background]="cur.Color">{{ cur.BadgeLabel }}</span>
+            </div>
+          }
+        </div>
+      }
+
+      @if (VisibleSuggestions.length > 0) {
+        @let canvasOverlays = ProjectedSuggestionCanvasOverlays;
+        @if (canvasOverlays.Boxes.length > 0 || canvasOverlays.Edges.length > 0) {
+          <div class="mj-ds__suggestion-canvas-layer" data-testid="diagram-suggestion-canvas-layer" role="region" aria-label="Pending visual suggestion overlays on canvas">
+            @if (canvasOverlays.Edges.length > 0) {
+              <svg class="mj-ds__suggestion-canvas-svg" data-testid="suggestion-canvas-svg">
+                @for (edge of canvasOverlays.Edges; track edge.Key) {
+                  <path
+                    class="mj-ds__suggestion-edge"
+                    [class.mj-ds__suggestion-edge--old]="edge.Role === 'edge-old'"
+                    [class.mj-ds__suggestion-edge--new]="edge.Role === 'edge-new'"
+                    [class.mj-ds__suggestion-edge--move-arrow]="edge.Role === 'move-arrow'"
+                    [attr.data-testid]="edge.Role === 'move-arrow' ? 'suggestion-move-arrow' : edge.Role === 'edge-old' ? 'suggestion-edge-old' : 'suggestion-edge-new'"
+                    [attr.data-suggestion-id]="edge.SuggestionID"
+                    [attr.d]="edge.PathD"
+                    [attr.aria-label]="edge.AriaLabel"
+                  />
+                }
+              </svg>
+            }
+            @for (box of canvasOverlays.Boxes; track box.Key) {
+              <div
+                class="mj-ds__suggestion-box"
+                [class.mj-ds__suggestion-box--ghost]="box.Role === 'ghost'"
+                [class.mj-ds__suggestion-box--delete]="box.Role === 'delete'"
+                [class.mj-ds__suggestion-box--move-origin]="box.Role === 'move-origin'"
+                [class.mj-ds__suggestion-box--move-target]="box.Role === 'move-target'"
+                [class.mj-ds__suggestion-box--modify]="box.Role === 'modify'"
+                [attr.data-testid]="box.Role === 'ghost' ? 'suggestion-ghost-box' : box.Role === 'delete' ? 'suggestion-delete-outline' : box.Role === 'move-origin' ? 'suggestion-move-origin' : box.Role === 'move-target' ? 'suggestion-move-target' : 'suggestion-modify-outline'"
+                [attr.data-suggestion-id]="box.SuggestionID"
+                [attr.data-overlay-role]="box.Role"
+                [attr.aria-label]="box.AriaLabel"
+                [style.left.px]="box.Left"
+                [style.top.px]="box.Top"
+                [style.width.px]="box.Width"
+                [style.height.px]="box.Height"
+              >
+                <span class="mj-ds__suggestion-box-tag">{{ box.Badge }}</span>
+                @if (box.Role === 'ghost' || box.Role === 'move-target') {
+                  <span class="mj-ds__suggestion-box-label">{{ box.Label }}</span>
+                }
+              </div>
+            }
+          </div>
+        }
+        <div class="mj-ds__suggestion-overlay" data-testid="diagram-suggestion-overlays" aria-label="Pending visual suggestions">
+          @for (sug of VisibleSuggestions; track sug.SuggestionID) {
+            <div class="mj-ds__suggestion-card" [attr.data-suggestion-kind]="sug.Kind" [attr.data-suggestion-id]="sug.SuggestionID">
+              <div class="mj-ds__suggestion-head">
+                <span class="mj-ds__suggestion-badge">{{ sug.Kind }}</span>
+                <strong class="mj-ds__suggestion-title">{{ sug.Label }}</strong>
+                <span class="mj-ds__suggestion-author">{{ sug.AuthorName }}</span>
+              </div>
+              @if (sug.OriginalSummary || sug.ProposedSummary) {
+                <div class="mj-ds__suggestion-diff">
+                  @if (sug.OriginalSummary) { <span class="mj-ds__suggestion-old">Before: {{ sug.OriginalSummary }}</span> }
+                  @if (sug.ProposedSummary) { <span class="mj-ds__suggestion-new">After: {{ sug.ProposedSummary }}</span> }
+                </div>
+              }
+              @if (sug.IsStale) { <div class="mj-ds__suggestion-stale">Target changed since proposal — stale</div> }
+              <div class="mj-ds__suggestion-actions">
+                <button type="button" mjButton variant="primary" size="sm" data-testid="overlay-accept-suggestion" [disabled]="ReadOnly || sug.IsStale" (click)="OnReviewDecision(sug.SuggestionID, 'accept')">Accept</button>
+                <button type="button" mjButton variant="outline" size="sm" data-testid="overlay-reject-suggestion" [disabled]="ReadOnly" (click)="OnReviewDecision(sug.SuggestionID, 'reject')">Reject</button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+
       @if (InspectedRecord) {
         <aside class="mj-ds-preview-drawer" aria-label="Live record preview">
           <div class="mj-ds-preview-head">
@@ -365,26 +591,100 @@
           </div>
         </aside>
       }
-    </section>
+
+      @if (IsDrawerOrCompact && ActiveOverlay === 'overflow') {
+        <div class="mj-ds__overflow-menu" data-testid="studio-overflow-menu" role="menu">
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || ViewMode !== 'edit' || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || !HasSelection" (click)="OnDuplicateSelected()"><i class="fa-solid fa-clone"></i> Duplicate</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || SelectedNodeCount < 2" (click)="OnAlignSelected('left')"><i class="fa-solid fa-align-left"></i> Align Left</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || SelectedNodeCount < 3" (click)="OnDistributeSelected('horizontal')"><i class="fa-solid fa-arrows-left-right"></i> Distribute Horizontally</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout('vertical'); CloseOverlay()"><i class="fa-solid fa-diagram-project"></i> Auto-Layout</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="IsMutationBlocked" (click)="OnImportClick()"><i class="fa-solid fa-file-import"></i> Import</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('inspector')"><i class="fa-solid fa-sliders"></i> Inspector</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('layers')"><i class="fa-solid fa-layer-group"></i> Layers</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('outline')"><i class="fa-solid fa-list"></i> Accessible Outline</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('review')"><i class="fa-solid fa-comments"></i> Review &amp; Threads</button>
+          <button type="button" mjButton variant="flat" size="sm" data-testid="studio-overflow-grid-toggle" [Toggleable]="true" [Selected]="ShowGrid" aria-label="Grid" [title]="ShowGrid ? 'Hide grid' : 'Show grid'" (click)="ToggleGrid(); CloseOverlay()"><i class="fa-solid fa-border-all"></i> Grid</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="ToggleMinimap(); CloseOverlay()"><i class="fa-solid fa-map"></i> {{ ShowMinimap ? 'Hide Minimap' : 'Show Minimap' }}</button>
+        </div>
+      }
+    </main>
+
+    @if (ShowDockedRail || ActiveOverlay === 'rail') {
+      <aside class="mj-ds__rail" [class.mj-ds__rail--overlay]="IsDrawerOrCompact" data-testid="diagram-studio-rail" aria-label="Diagram inspector and review panel">
+        <div class="mj-ds__rail-tabs" role="tablist">
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'inspector'" [attr.aria-selected]="ActiveRailTab === 'inspector'" data-testid="rail-tab-inspector" (click)="SelectRailTab('inspector')">Inspector</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'layers'" [attr.aria-selected]="ActiveRailTab === 'layers'" data-testid="rail-tab-layers" (click)="SelectRailTab('layers')">Layers</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'outline'" [attr.aria-selected]="ActiveRailTab === 'outline'" data-testid="rail-tab-outline" (click)="SelectRailTab('outline')">Outline</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'review'" [attr.aria-selected]="ActiveRailTab === 'review'" data-testid="rail-tab-review" (click)="SelectRailTab('review')">Review</button>
+          @if (IsDrawerOrCompact) {
+            <button type="button" mjButton variant="icon" size="sm" aria-label="Close panel" (click)="CloseOverlay()"><i class="fa-solid fa-xmark"></i></button>
+          }
+        </div>
+        <div class="mj-ds__rail-body">
+          @if (ActiveRailTab === 'inspector') {
+            <mj-diagram-inspector
+              [Document]="Document"
+              [Selection]="Selection"
+              [ReadOnly]="IsMutationBlocked"
+              [Appearance]="Appearance"
+              [ShowGrid]="ShowGrid"
+              (OperationsRequested)="OnInspectorOperations($event)"
+              (AppearanceChanged)="OnAppearanceChange($event)"
+              (ShowGridChanged)="SetShowGrid($event)"
+              (DuplicateRequested)="OnDuplicateSelected()"
+              (AlignRequested)="OnAlignSelected($event)"
+              (DistributeRequested)="OnDistributeSelected($event)"
+            />
+          } @else if (ActiveRailTab === 'layers') {
+            <div class="mj-ds__layers" data-testid="diagram-layers-panel">
+              <div class="mj-ds__layers-head">
+                <span>Page Layers ({{ ActivePageLayers.length }})</span>
+                <button type="button" mjButton variant="outline" size="sm" data-testid="layer-add-btn" [disabled]="IsMutationBlocked" (click)="OnAddLayer()"><i class="fa-solid fa-plus"></i> Add</button>
+              </div>
+              @for (layer of ActivePageLayers; track layer.ID) {
+                <div class="mj-ds__layer-row" [attr.data-layer-id]="layer.ID">
+                  <span class="mj-ds__layer-name">{{ layer.Name }}</span>
+                  <div class="mj-ds__layer-actions">
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Visible ? 'Hide layer ' + layer.Name : 'Show layer ' + layer.Name" [disabled]="IsMutationBlocked" (click)="OnToggleLayerVisible(layer)"><i class="fa-solid" [class.fa-eye]="layer.Visible" [class.fa-eye-slash]="!layer.Visible"></i></button>
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Locked ? 'Unlock layer ' + layer.Name : 'Lock layer ' + layer.Name" [disabled]="IsMutationBlocked" (click)="OnToggleLayerLocked(layer)"><i class="fa-solid" [class.fa-lock]="layer.Locked" [class.fa-lock-open]="!layer.Locked"></i></button>
+                  </div>
+                </div>
+              }
+            </div>
+          } @else if (ActiveRailTab === 'outline') {
+            <div class="mj-ds__outline" data-testid="diagram-accessible-outline" role="region" aria-label="Accessible diagram outline">
+              <table class="mj-ds__outline-table">
+                <thead><tr><th scope="col">Element</th><th scope="col">Kind</th><th scope="col">State</th></tr></thead>
+                <tbody>
+                  @for (row of OutlineRows; track row.Kind + ':' + row.ID) {
+                    <tr class="mj-ds__outline-row">
+                      <td><button type="button" class="mj-ds__outline-btn" [attr.data-outline-id]="row.ID" (click)="OnSelectOutlineRow(row)">{{ row.Label }}</button></td>
+                      <td>{{ row.Detail }}</td>
+                      <td>{{ row.Locked ? 'Locked' : 'Editable' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <div class="mj-ds__review-slot" data-testid="diagram-review-rail-slot"><ng-content select="[studioReviewRail]"></ng-content></div>
+          }
+        </div>
+      </aside>
+    }
   </div>
 
-  <!-- Studio Footer Status Bar -->
-  <footer class="mj-ds-footer">
-    <span class="mj-ds-footer-state">
-      <i class="fa-solid fa-cloud-check"></i>
-      {{ IsErdMode ? 'Layout preserved' : (FrozenMode ? (FrozenSnapshotVerified ? 'Signed snapshot' : 'Frozen preview') : LastSyncedLabel) }}
-    </span>
-    <span class="mj-ds-sep"></span>
-    <span>{{ VisibleNodeCount }} {{ IsErdMode ? 'entities' : 'records' }}</span>
-    <span>{{ VisibleEdgeCount }} {{ IsErdMode ? 'FKs' : 'relationships' }}</span>
-    <span>{{ Document?.Groups?.length || 0 }} zones</span>
-    <span>{{ AnnotationCount }} annotations</span>
-    <span>{{ PinnedCount }} pinned</span>
-    <span class="mj-ds-spacer"></span>
-    <span class="mj-ds-footer-sec">
-      <i class="fa-solid fa-shield-halved"></i>
-      RLS + FLS enforced
-    </span>
+  <footer class="mj-ds__pages" data-testid="diagram-page-strip" role="tablist" aria-label="Diagram pages">
+    <div class="mj-ds__page-tabs">
+      @for (page of Pages; track page.ID) {
+        <button type="button" role="tab" class="mj-ds__page-tab" [class.mj-ds__page-tab--active]="page.ID === EffectiveActivePageID" [attr.aria-selected]="page.ID === EffectiveActivePageID" [attr.data-page-id]="page.ID" (click)="OnSelectPage(page.ID)">{{ page.Name }}</button>
+      }
+      @if (!IsMutationBlocked) {
+        <button type="button" mjButton variant="flat" size="sm" aria-label="Add page" data-testid="studio-add-page-btn" (click)="OnAddPage()"><i class="fa-solid fa-plus"></i></button>
+      }
+    </div>
+    <span class="mj-ds__status-summary">{{ Document?.Nodes?.length ?? 0 }} nodes · {{ Document?.Edges?.length ?? 0 }} edges</span>
   </footer>
 
   @if (LiveBindingPickerOpen) {

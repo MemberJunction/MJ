@@ -51,7 +51,7 @@ export function GetSlideDeckThemeAndBrandKitToolDefinitions(
                         description: 'Optional SHA-256 revision hash for optimistic concurrency protection.',
                     },
                 },
-            },
+            }, Mutates: true, Permission: 'edit',
         },
         {
             name: 'list_brand_kits',
@@ -73,7 +73,7 @@ export function GetSlideDeckThemeAndBrandKitToolDefinitions(
                         description: 'When true, includes inactive Brand Kits in addition to active ones.',
                     },
                 },
-            },
+            }, Mutates: false, Permission: 'read',
         },
         {
             name: 'apply_brand_kit',
@@ -131,7 +131,7 @@ export function GetSlideDeckThemeAndBrandKitToolDefinitions(
                         description: 'Optional SHA-256 revision hash for optimistic concurrency protection.',
                     },
                 },
-            },
+            }, Mutates: true, Permission: 'edit',
         },
         {
             name: 'apply_design_preset',
@@ -167,7 +167,7 @@ export function GetSlideDeckThemeAndBrandKitToolDefinitions(
                     },
                 },
                 required: ['themeId'],
-            },
+            }, Mutates: true, Permission: 'edit',
         },
     ];
 }

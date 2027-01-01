@@ -41,7 +41,11 @@ import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
 import { HeaderBar, type ConnectionStatus, type ShowcaseSurfaceTab, type ShowcaseTheme } from './HeaderBar.js';
 import { HtmlEditorSection } from './HtmlEditorSection.js';
+import { CalendarShowcaseTab } from './CalendarShowcaseTab.js';
 import { InboxShowcaseTab } from './InboxShowcaseTab.js';
+import { MediaStudioShowcaseTab } from './MediaStudioShowcaseTab.js';
+import { RecordDigestsShowcaseTab } from './RecordDigestsShowcaseTab.js';
+import { SchedulingShowcaseTab } from './SchedulingShowcaseTab.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
@@ -104,7 +108,13 @@ export function App(props: AppProps) {
     }
     return 'light';
   });
-  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>('displays');
+  const [activeSurfaceTab, setActiveSurfaceTab] = useState<ShowcaseSurfaceTab>(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'inbox' || tab === 'scheduling' || tab === 'media' || tab === 'record-digests' || tab === 'displays') return tab;
+    }
+    return 'displays';
+  });
   const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
@@ -536,9 +546,25 @@ export function App(props: AppProps) {
 
       {showBindingRequestDemo ? (
         <BindingRequestShowcasePanel />
+      ) : activeSurfaceTab === 'calendar' ? (
+        <div className="showcase-workspace">
+          <CalendarShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
       ) : activeSurfaceTab === 'inbox' ? (
         <div className="showcase-workspace">
           <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
+      ) : activeSurfaceTab === 'scheduling' ? (
+        <div className="showcase-workspace">
+          <SchedulingShowcaseTab OnRecordEvent={handleRecordEvent} />
+        </div>
+      ) : activeSurfaceTab === 'media' ? (
+        <div className="showcase-workspace">
+          <MediaStudioShowcaseTab Provider={provider} />
+        </div>
+      ) : activeSurfaceTab === 'record-digests' ? (
+        <div className="showcase-workspace">
+          <RecordDigestsShowcaseTab OnRecordEvent={handleRecordEvent} />
         </div>
       ) : (
         <>

@@ -1,0 +1,272 @@
+[
+  {
+    "fields": {
+      "Name": "Get or Build Record Digest",
+      "OperationKey": "RecordDigest.GetOrBuild",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Returns a recent authorized Record Digest or runs the 7-step generation pipeline with coalescing and SourceHash skipping.",
+      "InputTypeName": "RecordDigestGetOrBuildInput",
+      "InputTypeDefinition": "@file:types/record-digest-get-or-build.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestBuildOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get-or-build.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "LongRunning",
+      "RequiredScope": "record-digests:write",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BE7F7FA6-8958-4D78-9789-CA7E9B7B5CAD"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.664Z",
+      "checksum": "db3cff0ba1a64882e3cf5fec85b556438411923b60c4827d4a9174219e0d7de0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Refresh Record Digest",
+      "OperationKey": "RecordDigest.Refresh",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Forces source recollection for a record and publishes a new MJ Doc version if SourceHash changed.",
+      "InputTypeName": "RecordDigestRefreshInput",
+      "InputTypeDefinition": "@file:types/record-digest-refresh.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestBuildOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get-or-build.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "LongRunning",
+      "RequiredScope": "record-digests:write",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9F43AB62-6DF7-42E9-93FA-9DB3F565113D"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.680Z",
+      "checksum": "1902ec790905d53f5ea393baca41711746e6e8b5eafd9bf967935381e613fdde"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Record Digest",
+      "OperationKey": "RecordDigest.Get",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Retrieves an authorized Record Digest, its Markdown body, citations, and pending disambiguations with fail-closed epoch and FLS/RLS enforcement.",
+      "InputTypeName": "RecordDigestGetInput",
+      "InputTypeDefinition": "@file:types/record-digest-get.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestGetOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "6434FD33-6A9F-4956-B907-EBA2B4851FAE"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.698Z",
+      "checksum": "0128908d0e3a782fe8e7b004208446da0dee578721574e7753814de7290cf796"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Record Digest Status",
+      "OperationKey": "RecordDigest.GetStatus",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Returns authorized progress, counts, cost, and terminal status for a Record Digest build.",
+      "InputTypeName": "RecordDigestGetStatusInput",
+      "InputTypeDefinition": "@file:types/record-digest-get-status.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestGetStatusOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get-status.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "05C2F76C-DD35-43DC-978A-19832359D482"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.717Z",
+      "checksum": "76f9ee7e3152ea4f641fc5cf0c5adf1baf33d090661aa75f22a5e64ca2e98152"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Cancel Record Digest",
+      "OperationKey": "RecordDigest.Cancel",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Withdraws a caller request or cancels an active Record Digest build when authorized.",
+      "InputTypeName": "RecordDigestCancelInput",
+      "InputTypeDefinition": "@file:types/record-digest-cancel.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestCancelOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-cancel.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:write",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "64095AB5-2934-47D0-A35B-D0245F866DE0"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.736Z",
+      "checksum": "0b08f93369f34b643b900f7102600fb594a34853387aba4c2f277b2f0f61d8c0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Record Digest History",
+      "OperationKey": "RecordDigest.GetHistory",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Lists authorized Record Digest versions for a record and digest type.",
+      "InputTypeName": "RecordDigestGetHistoryInput",
+      "InputTypeDefinition": "@file:types/record-digest-get-history.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestGetHistoryOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get-history.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "56B8FA8C-58CB-4B09-9A5A-A3476A6BCEDB"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.753Z",
+      "checksum": "cda39291c0d27901ee37fe02dbddf4fadad06bc4e48d82ce7e14c4fb2e3b5472"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Compare Record Digests",
+      "OperationKey": "RecordDigest.Compare",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Computes a line-level comparison between two independently authorized Record Digest versions.",
+      "InputTypeName": "RecordDigestCompareInput",
+      "InputTypeDefinition": "@file:types/record-digest-compare.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestCompareOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-compare.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F3B43C0C-2583-40CA-85D1-A5D1D6D2D6E7"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.773Z",
+      "checksum": "3c3560588909a4dcedd43803f694517b1d85ed70ff64685978ed9b3a065f8be5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Record Digest Citation",
+      "OperationKey": "RecordDigest.GetCitation",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Retrieves authorized provenance details for a single Record Digest citation.",
+      "InputTypeName": "RecordDigestGetCitationInput",
+      "InputTypeDefinition": "@file:types/record-digest-get-citation.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestGetCitationOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-get-citation.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F455269E-63CD-403F-A031-CD86800A7CFE"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.791Z",
+      "checksum": "73f7b80593c730968907f80d438faa01fdbd44a31ac66e4993dfa13330adefc8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Resolve Record Digest Disambiguation",
+      "OperationKey": "RecordDigest.ResolveDisambiguation",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Records an authorized user decision confirming or rejecting an ambiguous namesake candidate.",
+      "InputTypeName": "RecordDigestResolveDisambiguationInput",
+      "InputTypeDefinition": "@file:types/record-digest-resolve-disambiguation.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestResolveDisambiguationOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-resolve-disambiguation.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:write",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "01EB65F1-BE06-475B-9A80-D54EC2C157E1"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.810Z",
+      "checksum": "ad468e9e2a976f7f927714a5e2053110c25158560a7036b9848e29db811ecff8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Advance Record Digest Epoch",
+      "OperationKey": "RecordDigest.AdvanceEpoch",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Digests",
+      "Description": "Advances a revocation epoch generation so previously built digests bound to older generations fail closed immediately.",
+      "InputTypeName": "RecordDigestAdvanceEpochInput",
+      "InputTypeDefinition": "@file:types/record-digest-advance-epoch.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "RecordDigestAdvanceEpochOutput",
+      "OutputTypeDefinition": "@file:types/record-digest-advance-epoch.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "record-digests:admin",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "670A164B-33BE-47F0-A438-9143F14C7D1B"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:56.827Z",
+      "checksum": "4ab4082c68db51a98de93829c0bc63c42d5a5069833a88f668875e4958575328"
+    }
+  }
+]

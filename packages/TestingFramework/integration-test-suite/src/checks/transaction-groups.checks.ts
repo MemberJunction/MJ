@@ -56,10 +56,11 @@ import {
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity
 } from '@memberjunction/core-entities';
-import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { GetAPIKeyEngine, UsageLogger } from '@memberjunction/api-keys';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
-import { NamedCheck, IntegrationCheckContext, TransactionGroupsFixture } from '@memberjunction/testing-integration';
+import { NamedCheck, IntegrationCheckContext, TransactionGroupsFixture, SEEDED_SCOPED_A_EMAIL } from '@memberjunction/testing-integration';
+import { RequireSeededUser } from './graphql-pen-it.helpers';
 
 /**
  * Resolve the REAL GraphQL wire provider (adversarial review F1): under `mj test` the
@@ -136,11 +137,38 @@ mutation ExecuteTransactionGroup($group: TransactionInputType!) {
 }`;
 
 /** Shape of the raw GraphQL wire response TG5 inspects. */
-interface WireGraphQLResponse {
+export interface WireGraphQLResponse {
+    // case-violation-ok-legacy-back-compat: the key names of a GraphQL wire response
     data?: {
         ExecuteTransactionGroup?: { Success: boolean; ErrorMessages: string[]; ResultsJSON: string[] } | null;
     } | null;
-    errors?: Array<{ message: string }>;
+    // case-violation-ok-legacy-back-compat: the key names of a GraphQL wire response
+    errors?: Array<{ message: string; extensions?: { code?: string } }>;
+}
+
+/** The API key usage log columns that show why the scope gate refused a request. */
+export type ScopeDecisionLog = Pick<MJAPIKeyUsageLogEntity, 'AuthorizationResult' | 'Operation' | 'ScopesEvaluated'>;
+
+/**
+ * TG5's verdict: the create was refused, and the scope gate refused it because the key does not
+ * hold `entity:create`. The client only sees FORBIDDEN / "Access denied." (the server keeps the
+ * scope name out of the answer), so the reason comes from the gate's usage log: a denial of that
+ * scope on the entity although the application allows it, which leaves the key as the refuser.
+ */
+export function AssertCreateRefusedByScope(response: WireGraphQLResponse, decisions: ScopeDecisionLog[]): void {
+    Assert(response.data?.ExecuteTransactionGroup?.Success !== true,
+        'SCOPE BYPASS (bug-register B1): a view:run-only API key executed a Create via ExecuteTransactionGroup — the mutation must route every item through CheckAPIKeyScopeAuthorization like the singular CRUD resolvers');
+    const errors = response.errors ?? [];
+    Assert(errors.some(e => e.extensions?.code === 'FORBIDDEN'),
+        `expected a FORBIDDEN refusal; got: ${errors.length > 0 ? JSON.stringify(errors).slice(0, 400) : '(no GraphQL errors at all)'}`);
+
+    const refusedByKey = decisions.some(d =>
+        d.AuthorizationResult === 'Denied' &&
+        d.Operation === `entity:create:${CATEGORY_ENTITY}` &&
+        UsageLogger.ParseEvaluatedRules(d.ScopesEvaluated).some(e =>
+            e.Level === 'application' && e.Rule.ScopePath === 'entity:create' && e.Result === 'Allowed'));
+    Assert(refusedByKey,
+        `the refusal is not proven to come from the key's scopes: its usage log has no 'entity:create' denial on '${CATEGORY_ENTITY}' that the application allowed; got: ${JSON.stringify(decisions).slice(0, 600)}`);
 }
 
 export const TransactionGroupsChecks: NamedCheck[] = [
@@ -287,7 +315,10 @@ export const TransactionGroupsChecks: NamedCheck[] = [
             const createScope = engine.Scopes.find(s => s.FullPath === 'entity:create');
             Assert(!!viewScope && !!createScope, `seeded scopes 'view:run' / 'entity:create' not found (got ${engine.Scopes.length} scopes)`);
 
-            const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: `mj-tg-scope-pin ${FIXTURE_TAG}` }, ctx.User, ctx.Provider);
+            // The key belongs to a seeded ordinary user: user API keys cannot belong to the system account.
+            // The resolver checks the key's scopes before anything else, so the owner's own permissions do not matter here.
+            const keyOwner = await RequireSeededUser(ctx, SEEDED_SCOPED_A_EMAIL, 'TG5');
+            const created = await engine.CreateAPIKey({ UserId: keyOwner.ID, Label: `mj-tg-scope-pin ${FIXTURE_TAG}` }, ctx.User, ctx.Provider);
             Assert(created.Success && !!created.RawKey && !!created.APIKeyId, `CreateAPIKey failed: ${created.Error}`);
             const scopeRules: MJAPIKeyScopeEntity[] = [];
 
@@ -337,18 +368,21 @@ export const TransactionGroupsChecks: NamedCheck[] = [
                     'the restricted key failed AUTHENTICATION (HTTP 401) — the scope gate was never reached, so this run is inconclusive (key validation environment issue, not a pass)');
                 const json = (await response.json()) as WireGraphQLResponse;
 
-                const tgResult = json.data?.ExecuteTransactionGroup;
-                Assert(!(tgResult && tgResult.Success === true),
-                    'SCOPE BYPASS (bug-register B1): a view:run-only API key executed a Create via ExecuteTransactionGroup — the mutation must route every item through CheckAPIKeyScopeAuthorization like the singular CRUD resolvers');
-                const messages = (json.errors ?? []).map(e => e.message);
-                Assert(messages.some(m => m.includes('entity:create')),
-                    `expected an 'entity:create' scope denial from the resolver's scope gate; got: ${messages.length > 0 ? messages.join(' | ').slice(0, 400) : '(no GraphQL errors at all)'}`);
-
-                // ---- and the database must be untouched by the denied attempt.
+                // ---- the database must be untouched, whatever the answer said.
                 const leaked = await categoryRows(ctx, `Name='${attemptName.replace(/'/g, "''")}'`);
-                AssertEqual(leaked.length, 0, 'the scope-denied transaction must not have persisted a row');
+                AssertEqual(leaked.length, 0, 'SCOPE BYPASS: the refused transaction must not have persisted a row');
 
-                console.log(`      → restricted key: control Create OK on system channel; ExecuteTransactionGroup DENIED with entity:create scope error; 0 rows leaked`);
+                const decisions = await new RunView().RunView<ScopeDecisionLog>({
+                    EntityName: 'MJ: API Key Usage Logs',
+                    ExtraFilter: `APIKeyID='${created.APIKeyId}'`,
+                    Fields: ['AuthorizationResult', 'Operation', 'ScopesEvaluated'],
+                    ResultType: 'simple',
+                    BypassCache: true
+                }, ctx.User);
+                Assert(decisions.Success, `reading the key's usage log failed: ${decisions.ErrorMessage}`);
+                AssertCreateRefusedByScope(json, decisions.Results);
+
+                console.log(`      → restricted key: control Create OK on system channel; ExecuteTransactionGroup FORBIDDEN, logged as an entity:create denial of this key; 0 rows leaked`);
             } finally {
                 // FK-safe self-clean, AK3-style: usage logs (denials are logged) → scope rules → key.
                 const logs = await new RunView().RunView<MJAPIKeyUsageLogEntity>(

@@ -341,6 +341,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Guard against a stale row (SetActiveTab doesn't validate existence —
     // stamping a closed tab's id would leave no resolvable active tab)
     if (this.workspaceManager.GetTab(tabId)) {
+      if (this.workspaceManager.GetActiveTabId?.() !== tabId) {
+        this.navigationService?.CancelPendingNavigation?.();
+      }
       this.workspaceManager.SetActiveTab(tabId);
     }
   }
@@ -1166,6 +1169,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       }),
       this.layoutManager.ActiveTab.subscribe(tabId => {
         if (tabId) {
+          if (this.workspaceManager.GetActiveTabId?.() !== tabId) {
+            this.navigationService?.CancelPendingNavigation?.();
+          }
           this.workspaceManager.SetActiveTab(tabId);
           this.SyncTabChangeDetection(tabId);
         }
@@ -1351,6 +1357,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       this.recordsLayoutManager.ActiveTab.subscribe(tabId => {
         this.recordsRegionActiveTabId = tabId;
         if (tabId && this.ShowRecordsRegion && !this.recordsCreatingTabs && !this.recordsRebuilding) {
+          if (this.workspaceManager.GetActiveTabId?.() !== tabId) {
+            this.navigationService?.CancelPendingNavigation?.();
+          }
           this.workspaceManager.SetActiveTab(tabId);
           this.SyncTabChangeDetection(tabId);
         }
@@ -2967,6 +2976,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const displayName = await resourceComponent.GetResourceDisplayName(resourceData);
 
       if (!displayName) {
+        return;
+      }
+
+      // A record replaced in its tab can still finish loading afterwards; its name is not this tab's.
+      const live = this.componentRefs.get(tabId);
+      if (live && live.instance !== resourceComponent) {
         return;
       }
 

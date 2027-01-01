@@ -276,6 +276,7 @@ function resolveMatchingScope(user: UserInfo): CanonLearningCycleWorkflowScopeFr
  */
 @RegisterClass(BaseAction, AGENT_LEARNING_CYCLE_ACTION_NAMES.SyncAgentMemory)
 export class AgentLearningSyncMemoryAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         const user = params.ContextUser;
         const scope = user ? resolveMatchingScope(user) : null;

@@ -991,6 +991,30 @@ export class AfterGraphNodeSelectEventArgs extends MJEventArgs {
   }
 }
 
+export class BeforeGraphEdgeSelectEventArgs extends MJCancellableEventArgs {
+  public readonly EdgeId: string;
+  public readonly SourceId: string;
+  public readonly TargetId: string;
+  constructor(source: unknown, edgeId: string, sourceId: string, targetId: string) {
+    super(source);
+    this.EdgeId = edgeId;
+    this.SourceId = sourceId;
+    this.TargetId = targetId;
+  }
+}
+
+export class AfterGraphEdgeSelectEventArgs extends MJEventArgs {
+  public readonly EdgeId: string;
+  public readonly SourceId: string;
+  public readonly TargetId: string;
+  constructor(source: unknown, edgeId: string, sourceId: string, targetId: string) {
+    super(source);
+    this.EdgeId = edgeId;
+    this.SourceId = sourceId;
+    this.TargetId = targetId;
+  }
+}
+
 export class BeforeGraphFocusChangeEventArgs extends MJCancellableEventArgs {
   public readonly PreviousFocusNodeId: string | null;
   public readonly NextFocusNodeId: string | null;

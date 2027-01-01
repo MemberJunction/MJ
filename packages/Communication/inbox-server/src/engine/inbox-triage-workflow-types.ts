@@ -22,7 +22,7 @@ import type {
   InboxAIService,
 } from '../ai/inbox-ai-service.js';
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
-import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import type { InboxCachePolicy, ProviderActionDescriptor } from '../registries/base-channel-provider.js';
 import type {
   InboxRuleEvaluationResult,
   InboxRuleRecord,
@@ -80,6 +80,12 @@ export interface InboxLoadedTriageContext {
   ImportedSourceTags: string[];
   IsVIP: boolean;
   /**
+   * Effective channel cache policy resolved fail-closed from the channel driver and
+   * `MJ: Inbox Channel Types.CapabilitiesJSON`. When `'NoCache'`, AI triage tiers and
+   * persisted prose summaries/provenance are strictly suppressed.
+   */
+  CachePolicy?: InboxCachePolicy;
+  /**
    * True on an Ingestion retry when `MJ: Inbox Messages.MetadataJSON.triageCoreAppliedAt` is
    * already present — even on legacy messages written before `triageCommittedState` existed
    * (Astra R13-M12). Suppresses paid AI re-classification independently of snapshot presence.
@@ -92,6 +98,26 @@ export interface InboxLoadedTriageContext {
    * automations while preserving the original VIP flag and `PromptRunID` provenance.
    */
   CommittedTriageState?: InboxCommittedTriageState | null;
+  /**
+   * Non-overridable safety denial for Agent-owned accounts (quarantined/held message, paused/inactive
+   * agent or owner, malformed policy config, or exhausted spend cap). Enforced BEFORE `ManualReTriage`.
+   */
+  AgentSafetyDenialReason?: string | null;
+  /**
+   * Durable spend-reservation metadata attached for Agent-owned accounts with configured daily caps
+   * so Steps 3 & 4 reserve slots before LLM execution and reconcile actual spend afterward.
+   */
+  AgentTriageSpendGuard?: {
+    readonly AgentID: string;
+    readonly OwnerUserID: string;
+    readonly ChannelKey: string;
+    readonly ThreadKey: string;
+    readonly MessageID: string | null;
+    readonly SenderKey: string;
+    readonly PerSenderDailySpendCapUSD?: number | null;
+    readonly AgentDailySpendCapUSD?: number | null;
+    readonly OrgDailySpendCapUSD?: number | null;
+  } | null;
 }
 
 /**
@@ -229,6 +255,7 @@ export type InboxTriageEscalationReason = 'Urgent' | 'VIP';
  * when transient failures prevent full ingestion triage/automation/escalation completion (Astra R7-M15, R10-M7 / Opus R10-M4).
  */
 export type InboxTriagePendingReason =
+  | 'INGESTION_PENDING'
   | 'RULE_LOAD_FAILED'
   | 'WORKFLOW_RESOLUTION_FAILED'
   | 'SUPERSESSION_CHECK_FAILED'

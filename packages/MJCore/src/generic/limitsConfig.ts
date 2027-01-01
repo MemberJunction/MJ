@@ -236,10 +236,20 @@ export interface MJLimitsStuckDetectorConfig {
     ReadOnlyPostDirectiveGraceSteps: number;
 }
 
+/** Deployment ceilings shared by read providers and vector processing. */
+export interface ReadLimitPolicy {
+    readonly MaxViewRows: number;
+    readonly MaxQueryRows: number;
+    readonly MaxResultBytes: number;
+    readonly MaxBatchItems: number;
+    readonly MaxBatchBytes: number;
+    readonly MaxVectorBatchSize: number;
+}
+
 /**
  * Bounded resource, retry, depth, and concurrency guard ceilings resolved at current defaults.
  */
-export interface MJLimitsResourceGuardsConfig {
+export interface MJLimitsResourceGuardsConfig extends ReadLimitPolicy {
     /** Maximum validation retries before forcing failure. */
     MaxValidationRetries: number;
     /** Maximum consecutive failed (non-terminating) steps before forcing termination. */
@@ -519,6 +529,19 @@ export const CODE_FALLBACK_LIMITS: Readonly<MJLimitsConfig> = {
         FastJudgeFailureFallback: 'ContinueWithWarning',
     },
     ResourceGuards: {
+        // Allow substantial interactive pages and 100k UI exports while bounding entity materialization.
+        MaxViewRows: 100_000,
+        // Cap ad-hoc SQL queries at 10,000 rows; saved queries use MaxViewRows.
+        MaxQueryRows: 10_000,
+        // Bound wide rows to a 16 MiB serialized response.
+        MaxResultBytes: 16 * 1024 * 1024,
+        // BaseAIEngine loads 52 metadata entities in one RunViews batch. Allow core engines
+        // room to grow while bounding request amplification.
+        MaxBatchItems: 100,
+        // Allow two full-size responses per batch to bound aggregate memory.
+        MaxBatchBytes: 32 * 1024 * 1024,
+        // Limit vector processing bursts to ten ordinary batches.
+        MaxVectorBatchSize: 500,
         MaxValidationRetries: 10,
         MaxConsecutiveFailedSteps: 10,
         MaxConsecutiveUnproductiveRetries: 10,
@@ -676,7 +699,21 @@ export type LimitsKeyPath =
     | LivenessKeyPath
     | StuckDetectorKeyPath;
 
+const NON_NEGATIVE_READ_LIMIT_KEYS: ReadonlySet<string> = new Set([
+    'MaxViewRows',
+    'MaxQueryRows',
+    'MaxResultBytes',
+    'MaxBatchItems',
+    'MaxBatchBytes',
+]);
+
 const RESOURCE_GUARD_KEYS: readonly ResourceGuardKey[] = [
+    'MaxViewRows',
+    'MaxQueryRows',
+    'MaxResultBytes',
+    'MaxBatchItems',
+    'MaxBatchBytes',
+    'MaxVectorBatchSize',
     'MaxValidationRetries',
     'MaxConsecutiveFailedSteps',
     'MaxConsecutiveUnproductiveRetries',
@@ -1095,6 +1132,13 @@ function readPositiveInteger(raw: LimitsInputValue): number | undefined {
     return Math.trunc(raw);
 }
 
+function readNonNegativeInteger(raw: LimitsInputValue): number | undefined {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+        return undefined;
+    }
+    return Math.trunc(raw);
+}
+
 function readNullableNonNegativeNumber(raw: LimitsInputValue): number | null | undefined {
     if (raw === null) {
         return null;
@@ -1328,6 +1372,7 @@ function normalizeProgressDetectorOverride(raw: LimitsInputValue): MJLimitsProgr
 function normalizePositiveIntSection<K extends string>(
     raw: LimitsInputValue,
     keys: readonly K[],
+    nonNegativeKeys?: ReadonlySet<string>,
 ): Partial<Record<K, number>> | undefined {
     if (!isLimitsInputObject(raw)) {
         return undefined;
@@ -1335,7 +1380,10 @@ function normalizePositiveIntSection<K extends string>(
     const out: Partial<Record<K, number>> = {};
     for (const key of keys) {
         const camel = key.charAt(0).toLowerCase() + key.slice(1);
-        const val = readPositiveInteger(readObjectProperty(raw, [key, camel]));
+        const prop = readObjectProperty(raw, [key, camel]);
+        const val = nonNegativeKeys?.has(key)
+            ? readNonNegativeInteger(prop)
+            : readPositiveInteger(prop);
         if (val !== undefined) {
             out[key] = val;
         }
@@ -1380,7 +1428,11 @@ export function NormalizeLimitsInput(raw: LimitsInputValue): MJLimitsOverride {
     if (budgets) out.Budgets = budgets;
     const progressDetector = normalizeProgressDetectorOverride(readObjectProperty(raw, ['ProgressDetector', 'progressDetector']));
     if (progressDetector) out.ProgressDetector = progressDetector;
-    const resourceGuards = normalizePositiveIntSection(readObjectProperty(raw, ['ResourceGuards', 'resourceGuards']), RESOURCE_GUARD_KEYS);
+    const resourceGuards = normalizePositiveIntSection(
+        readObjectProperty(raw, ['ResourceGuards', 'resourceGuards']),
+        RESOURCE_GUARD_KEYS,
+        NON_NEGATIVE_READ_LIMIT_KEYS,
+    );
     if (resourceGuards) out.ResourceGuards = resourceGuards;
     const tuning = normalizePositiveIntSection(readObjectProperty(raw, ['Tuning', 'tuning']), TUNING_KEYS);
     if (tuning) out.Tuning = tuning;
@@ -1481,7 +1533,7 @@ function extractTierValue(layer: MJLimitsOverride, key: LimitsKeyPath): LimitsSc
 function assignResolvedValue(target: MJLimitsConfig, key: LimitsKeyPath, value: LimitsScalarValue): void {
     if (key.startsWith('ResourceGuards.')) {
         const subKey = key.slice('ResourceGuards.'.length) as ResourceGuardKey;
-        target.ResourceGuards[subKey] = value as number;
+        Object.assign(target.ResourceGuards, { [subKey]: value as number });
         return;
     }
     if (key.startsWith('Tuning.')) {
@@ -1703,7 +1755,9 @@ export function ValidateLimitsConfig(config: MJLimitsConfig): LimitsValidationRe
         ['ProgressDetector.FastJudgeTimeoutMs', config.ProgressDetector.FastJudgeTimeoutMs],
         ['ProgressDetector.FastJudgeMinIntervalIterations', config.ProgressDetector.FastJudgeMinIntervalIterations],
         ['ProgressDetector.FastJudgeMaxInputChars', config.ProgressDetector.FastJudgeMaxInputChars],
-        ...RESOURCE_GUARD_KEYS.map((k): [LimitsKeyPath, number] => [`ResourceGuards.${k}`, config.ResourceGuards[k]]),
+        ...RESOURCE_GUARD_KEYS
+            .filter((k) => !NON_NEGATIVE_READ_LIMIT_KEYS.has(k))
+            .map((k): [LimitsKeyPath, number] => [`ResourceGuards.${k}`, config.ResourceGuards[k]]),
         ...TUNING_KEYS.map((k): [LimitsKeyPath, number] => [`Tuning.${k}`, config.Tuning[k]]),
         ...ISOLATION_NUMERIC_KEYS.map((k): [LimitsKeyPath, number] => [`Isolation.${k}`, config.Isolation[k]]),
         ...TASK_GRAPH_QUEUE_NUMERIC_KEYS.map((k): [LimitsKeyPath, number] => [`TaskGraphQueue.${k}`, config.TaskGraphQueue[k]]),
@@ -1720,6 +1774,11 @@ export function ValidateLimitsConfig(config: MJLimitsConfig): LimitsValidationRe
         ['Liveness.StreamChunkTouchThrottleMs', config.Liveness.StreamChunkTouchThrottleMs],
         ['Liveness.HttpHeadersTimeoutMs', config.Liveness.HttpHeadersTimeoutMs],
         ['Liveness.HttpBodyTimeoutMs', config.Liveness.HttpBodyTimeoutMs],
+        ['ResourceGuards.MaxViewRows', config.ResourceGuards.MaxViewRows],
+        ['ResourceGuards.MaxQueryRows', config.ResourceGuards.MaxQueryRows],
+        ['ResourceGuards.MaxResultBytes', config.ResourceGuards.MaxResultBytes],
+        ['ResourceGuards.MaxBatchItems', config.ResourceGuards.MaxBatchItems],
+        ['ResourceGuards.MaxBatchBytes', config.ResourceGuards.MaxBatchBytes],
     ];
     for (const [key, val] of nonNegativeLivenessChecks) {
         if (!Number.isFinite(val) || val < 0) {
@@ -1783,6 +1842,7 @@ export function ValidateLimitsConfig(config: MJLimitsConfig): LimitsValidationRe
  * dependencies to `@memberjunction/core`.
  */
 export class LimitsConfigResolver extends BaseSingleton<LimitsConfigResolver> {
+    private readPolicy?: ReadLimitPolicy;
     private registeredMjConfigLimits: MJLimitsOverride | null = null;
 
     public constructor() {
@@ -1809,6 +1869,7 @@ export class LimitsConfigResolver extends BaseSingleton<LimitsConfigResolver> {
      * Pass `null` to clear any registered config.
      */
     public RegisterMjConfigLimits(limits: MJLimitsOverride | LimitsInputObject | null): void {
+        this.readPolicy = undefined;
         if (limits === null) {
             this.registeredMjConfigLimits = null;
             return;
@@ -1823,7 +1884,12 @@ export class LimitsConfigResolver extends BaseSingleton<LimitsConfigResolver> {
 
     /** Clears any registered Tier 2 (`MjConfig`) override (primarily for unit test isolation). */
     public ClearMjConfigLimits(): void {
-        this.registeredMjConfigLimits = null;
+        this.RegisterMjConfigLimits(null);
+    }
+
+    /** Read the deployment policy without rebuilding all tiers and their provenance for every page. */
+    public get ReadPolicy(): ReadLimitPolicy {
+        return this.readPolicy ??= Object.freeze(this.Resolve().Limits.ResourceGuards);
     }
 
     /**

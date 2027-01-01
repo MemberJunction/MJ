@@ -9,7 +9,163 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-code-merge"
+      "IconClass": "fa-solid fa-code-merge",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "51912355-52fd-4cd2-a9b9-df8cd19f2c33": {
+              "Position": {
+                "X": 256,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 292,
+                "Height": 96
+              },
+              "GroupID": "match-partitioning",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "3d89bb10-6352-463a-93a5-d1b2596956b4": {
+              "Position": {
+                "X": 416,
+                "Y": 400
+              },
+              "Size": {
+                "Width": 384,
+                "Height": 144
+              },
+              "GroupID": "merge-and-review",
+              "Shape": "decision",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "1306bdbe-7489-4fa9-bcbe-131f6337bc6e": {
+              "Position": {
+                "X": 466,
+                "Y": 672
+              },
+              "Size": {
+                "Width": 284,
+                "Height": 96
+              },
+              "GroupID": "merge-and-review",
+              "Shape": "manual-operation",
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "9dcb4441-78f4-4df2-98e1-ef4bf3fc2f6e": {
+              "Position": {
+                "X": 260,
+                "Y": 976
+              },
+              "Size": {
+                "Width": 284,
+                "Height": 92
+              },
+              "GroupID": "finalize-governance",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "ddb85832-d25a-429b-9813-5e8a9c9bda00": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Auto-Merge Enabled"
+            },
+            "c3bff3cf-3459-4dca-a3a7-0b6765ba83ce": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "end",
+              "Label": "Steward Review"
+            },
+            "dce79de3-a293-4780-b555-1071e3c0173f": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "No Candidates"
+            },
+            "15fe2898-4814-4ff8-92a3-f3203e676f8d": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Ambiguous Remain"
+            },
+            "6e73d6ee-049e-4548-ae85-c49d24725e1d": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "end",
+              "Label": "All Merged"
+            },
+            "3017dea8-9214-4508-8065-592fbbb62d50": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Review Routed"
+            }
+          },
+          "GroupsByID": {
+            "match-partitioning": {
+              "ID": "match-partitioning",
+              "Kind": "group",
+              "Label": "1. Match Partitioning",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 744,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "merge-and-review": {
+              "ID": "merge-and-review",
+              "Kind": "group",
+              "Label": "2. Governed Merge & Review",
+              "Position": {
+                "X": 96,
+                "Y": 344
+              },
+              "Size": {
+                "Width": 744,
+                "Height": 460
+              },
+              "AccentToken": "var(--mj-status-warning)"
+            },
+            "finalize-governance": {
+              "ID": "finalize-governance",
+              "Kind": "group",
+              "Label": "3. Governance Finalization",
+              "Position": {
+                "X": 96,
+                "Y": 920
+              },
+              "Size": {
+                "Width": 744,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "governed-merge-note": {
+              "ID": "governed-merge-note",
+              "Kind": "callout",
+              "Text": "Transactional FK-rewiring MergeRecords runs only when AllowAutoMerge=true for verified high-confidence pairs.",
+              "Position": {
+                "X": 904,
+                "Y": 400
+              },
+              "Size": {
+                "Width": 320,
+                "Height": 124
+              },
+              "Anchor": {
+                "Kind": "step",
+                "ElementID": "3d89bb10-6352-463a-93a5-d1b2596956b4"
+              },
+              "Tone": "warning"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -37,10 +193,10 @@
               "IgnoredCount": "IgnoredCount"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 104,
+            "Width": 292,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "51912355-52FD-4CD2-A9B9-DF8CD19F2C33"
@@ -98,8 +254,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:14.435Z",
-            "checksum": "57ded10cfba11e2521e35b6c6acb9cb6d57123a265c0971248591703663439eb"
+            "lastModified": "2027-01-01T03:22:49.814Z",
+            "checksum": "b32a090a7f1549e98ed884db234cc95665a792e497eeab1ce3cb9fe1636914db"
           }
         },
         {
@@ -127,10 +283,10 @@
               "StewardReviewCount": "StewardReviewCount"
             },
             "Status": "Active",
-            "PositionX": 370,
-            "PositionY": 40,
-            "Width": 250,
-            "Height": 80
+            "PositionX": 416,
+            "PositionY": 400,
+            "Width": 384,
+            "Height": 144
           },
           "primaryKey": {
             "ID": "3D89BB10-6352-463A-93A5-D1B2596956B4"
@@ -172,8 +328,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:14.452Z",
-            "checksum": "b77162720b2bf212c7719ee5ff25fdd85cac053e6aa053b7c09634cc1bba7b4a"
+            "lastModified": "2027-01-01T03:22:49.820Z",
+            "checksum": "6be2b26a0dacbf2f562e1172d75c1043fb6e9685f3823b700f2c0d48f5bb45cc"
           }
         },
         {
@@ -196,10 +352,10 @@
               "StewardQueuedCount": "StewardQueuedCount"
             },
             "Status": "Active",
-            "PositionX": 680,
-            "PositionY": 140,
-            "Width": 250,
-            "Height": 80
+            "PositionX": 466,
+            "PositionY": 672,
+            "Width": 284,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "1306BDBE-7489-4FA9-BCBE-131F6337BC6E"
@@ -225,8 +381,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:14.468Z",
-            "checksum": "5027065510b9cf73a7b4fd45c49e65c004afb9e04f0c3d0cf0d079e1cb376980"
+            "lastModified": "2027-01-01T03:22:49.825Z",
+            "checksum": "e761e20c6dd1bc9018aad6dc4dbf94fce893d6773318cb110ecc502b91a7a1b1"
           }
         },
         {
@@ -250,17 +406,34 @@
               "OverallSuccess": "OverallSuccess"
             },
             "Status": "Active",
-            "PositionX": 990,
-            "PositionY": 140,
-            "Width": 240,
-            "Height": 80
+            "PositionX": 260,
+            "PositionY": 976,
+            "Width": 284,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "9DCB4441-78F4-4DF2-98E1-EF4BF3FC2F6E"
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:14.485Z",
-            "checksum": "5bb53b54a4c999c7bd6735ae8ec73c47b50b0907e7b081cf3a2117b8981de784"
+            "lastModified": "2027-01-01T03:22:49.830Z",
+            "checksum": "1874b9ae5b5f671c7a69e58a9c662fc01c3969b1bf595d97eb046f0c7df231f9"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "4FEE6257-54F3-4C54-B414-73B961D0941A"
           }
         }
       ]
@@ -269,8 +442,8 @@
       "ID": "63B46B48-46B4-4C77-A9A8-90858281DCFC"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:14.415Z",
-      "checksum": "033c0ed9a21434de1f61ec764a918ddf9ef85ed187dacf3615bb2e6b0b28460a"
+      "lastModified": "2027-01-01T03:22:49.806Z",
+      "checksum": "f7b57ce34e1165e32a05b3cdcbcf8abe3ebdba75ae2ff44b612f6c6e87ace19a"
     }
   }
 ]

@@ -222,10 +222,10 @@ function isPlainObject(value: object): value is Record<string, unknown> {
 function buildRestrictedEntityShapes(entities: EntityInfo[], user: UserInfo): RestrictedEntityShape[] {
     const shapes: RestrictedEntityShape[] = [];
     for (const entity of entities) {
-        if (!entity?.FieldLevelSecurityApplies) {
+        if (!entity?.EffectiveReadFieldSecurityApplies) {
             continue;
         }
-        const denied = entity.GetDeniedReadFields(user);
+        const denied = entity.GetEffectiveDeniedReadFields(user);
         const shape = denied.size > 0 ? buildShape(entity, denied) : null;
         if (shape) {
             shapes.push(shape);

@@ -1047,6 +1047,48 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the workflow enrollment cannot exist without its subject entity."
+    },
+    {
+      "table": "ProcessRunItem",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "block",
+      "reason": "Durable work-queue execution ledger referencing an Entity; operators must archive or clear queue items before removing the Entity."
+    },
+    {
+      "table": "RecordDigestType",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "block",
+      "reason": "Active Record Digest Type policy owned by an Entity; operators must archive/remove digest type configurations before deleting the Entity."
+    },
+    {
+      "table": "RecordDigestTypeSource",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "block",
+      "reason": "Explicit Record Digest source allowlist referencing a source Entity; operators must update digest source allowlists before removing the Entity."
+    },
+    {
+      "table": "RecordDigestDocument",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "block",
+      "reason": "Canonical Record Digest Document identity scoped to an Entity; operators must clear digest documents before removing the Entity."
+    },
+    {
+      "table": "RecordDigest",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "block",
+      "reason": "Durable Record Digest generation & cost audit history for an Entity; operators must archive/clear digests before removing the Entity."
+    },
+    {
+      "table": "RecordDigestCitation",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "block",
+      "reason": "Verbatim Record Digest citation provenance pointing to a source Entity; operators must archive/clear citations before removing the Entity."
     }
   ],
   "dependents": [
@@ -1881,6 +1923,30 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserViewRun row this proc deletes; deleted first."
+    },
+    {
+      "table": "ProcessScheduleState",
+      "column": "RecordProcessID",
+      "references": "RecordProcess",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to a RecordProcess row this proc deletes; deleted first."
+    },
+    {
+      "table": "RecordDigestDocument",
+      "column": "RecordArtifactID",
+      "references": "RecordArtifact",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a RecordArtifact row this proc deletes; cleared."
+    },
+    {
+      "table": "SchedulingEventType",
+      "column": "PublicEndpointID",
+      "references": "PublicEndpoint",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a PublicEndpoint row this proc deletes; cleared so the scheduling event type survives."
     }
   ]
 }

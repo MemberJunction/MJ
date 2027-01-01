@@ -1311,6 +1311,109 @@ function validateSpeakersMap(
         Message: 'Speaker SpeakingRate must be a finite positive number when provided.',
       });
     }
+    validateOptionalUnitIntervalNumber(raw.Stability, `${base}.Stability`, 'Speaker Stability', errors);
+    validateOptionalUnitIntervalNumber(raw.SimilarityBoost, `${base}.SimilarityBoost`, 'Speaker SimilarityBoost', errors);
+    validateOptionalUnitIntervalNumber(raw.Style, `${base}.Style`, 'Speaker Style', errors);
+    if (raw.UseSpeakerBoost !== undefined && typeof raw.UseSpeakerBoost !== 'boolean') {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: `${base}.UseSpeakerBoost`,
+        Message: 'Speaker UseSpeakerBoost must be a boolean when provided.',
+      });
+    }
+    for (const optStr of ['VoiceName', 'TTSModelID', 'TTSModelName', 'TTSVendorID', 'TTSVendorName', 'Instructions'] as const) {
+      if (raw[optStr] !== undefined && typeof raw[optStr] !== 'string') {
+        errors.push({
+          Code: 'INVALID_FIELD',
+          Path: `${base}.${optStr}`,
+          Message: `Speaker ${optStr} must be a string when provided.`,
+        });
+      }
+    }
+  }
+}
+
+function validateOptionalUnitIntervalNumber(
+  value: unknown,
+  path: string,
+  label: string,
+  errors: MediaValidationIssue[],
+): void {
+  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: path,
+      Message: `${label} must be a finite number between 0 and 1 when provided.`,
+    });
+  }
+}
+
+function validateNarrationSettings(
+  prefix: 'Audio' | 'Video',
+  settings: unknown,
+  errors: MediaValidationIssue[],
+): void {
+  if (settings === undefined) {
+    return;
+  }
+  const base = `${prefix}.NarrationSettings`;
+  if (!isPlainObject(settings)) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: base,
+      Message: 'NarrationSettings must be an object when provided.',
+    });
+    return;
+  }
+  if (settings.InheritFromBrandKit !== undefined && typeof settings.InheritFromBrandKit !== 'boolean') {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${base}.InheritFromBrandKit`,
+      Message: 'InheritFromBrandKit must be a boolean when provided.',
+    });
+  }
+  if (settings.UseSpeakerBoost !== undefined && typeof settings.UseSpeakerBoost !== 'boolean') {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${base}.UseSpeakerBoost`,
+      Message: 'UseSpeakerBoost must be a boolean when provided.',
+    });
+  }
+  if (
+    settings.Speed !== undefined &&
+    (typeof settings.Speed !== 'number' || !Number.isFinite(settings.Speed) || settings.Speed < 0.25 || settings.Speed > 4.0)
+  ) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${base}.Speed`,
+      Message: 'NarrationSettings Speed must be a finite number between 0.25 and 4.0 when provided.',
+    });
+  }
+  validateOptionalUnitIntervalNumber(settings.Stability, `${base}.Stability`, 'NarrationSettings Stability', errors);
+  validateOptionalUnitIntervalNumber(
+    settings.SimilarityBoost,
+    `${base}.SimilarityBoost`,
+    'NarrationSettings SimilarityBoost',
+    errors,
+  );
+  validateOptionalUnitIntervalNumber(settings.Style, `${base}.Style`, 'NarrationSettings Style', errors);
+  for (const strKey of [
+    'TTSModelID',
+    'TTSModelName',
+    'TTSVendorID',
+    'TTSVendorName',
+    'VoiceID',
+    'VoiceName',
+    'Instructions',
+    'Language',
+  ] as const) {
+    if (settings[strKey] !== undefined && typeof settings[strKey] !== 'string') {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: `${base}.${strKey}`,
+        Message: `NarrationSettings ${strKey} must be a string when provided.`,
+      });
+    }
   }
 }
 
@@ -1471,6 +1574,7 @@ function validateAudioSpec(spec: MediaProjectSpec, errors: MediaValidationIssue[
   if (!isPlainObject(typed.Brief)) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Audio.Brief', Message: 'Audio.Brief must be an object.' });
   }
+  validateNarrationSettings('Audio', typed.NarrationSettings, errors);
   if (typeof typed.TargetLoudnessLufs !== 'number' || !Number.isFinite(typed.TargetLoudnessLufs)) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Audio.TargetLoudnessLufs', Message: 'TargetLoudnessLufs must be a finite number.' });
   } else if (typed.TargetLoudnessLufs < -70 || typed.TargetLoudnessLufs > -5) {
@@ -1740,6 +1844,7 @@ function validateVideoSpec(video: unknown, errors: MediaValidationIssue[]): void
       Message: 'TargetDurationTicks must be a non-negative integer.',
     });
   }
+  validateNarrationSettings('Video', typed.NarrationSettings, errors);
   validateTimelineCollections(
     'Video',
     typed.BeatsById,

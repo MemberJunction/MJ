@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
-import { BaseRemotableOperation } from '@memberjunction/core';
+import { BaseRemotableOperation, UserInfo } from '@memberjunction/core';
 import type { ProcessRunResult, ProgressInfo } from '@memberjunction/record-set-processor-base';
 import type { RunRecordProcessOptions } from '@memberjunction/record-set-processor';
 
@@ -8,7 +8,7 @@ import {
   PredictiveStudioRunFeaturePipelineServerOperation,
   type IFeaturePipelineRunner,
 } from '../run-feature-pipeline.operation';
-import { CapturingContext } from './helpers';
+import { CapturingContext, stubProvider } from './helpers';
 
 /**
  * Unit tests for the Run Feature Pipeline Remote Operation. NO live DB — the Record
@@ -41,6 +41,17 @@ class TestableRunFeatureOp extends PredictiveStudioRunFeaturePipelineServerOpera
   protected override runner(): IFeaturePipelineRunner {
     return this.mock;
   }
+}
+
+/**
+ * Running a feature pipeline is limited to Owners, the System user and holders of the
+ * `Run Record Processes` authorization, so the delegation tests run as an Owner.
+ */
+function ownerContext(): CapturingContext {
+  return new CapturingContext(
+    stubProvider(),
+    new UserInfo(null, { ID: 'owner-user', Email: 'owner@example.com', Name: 'Owner User', Type: 'Owner', IsActive: true }),
+  );
 }
 
 function fakeRunResult(over: Partial<ProcessRunResult> = {}): ProcessRunResult {
@@ -77,7 +88,7 @@ describe('PredictiveStudioRunFeaturePipelineServerOperation — happy path', () 
   it('delegates id + options to the substrate and maps the run summary', async () => {
     const facade = new MockFacade(fakeRunResult());
     const op = new TestableRunFeatureOp(facade);
-    const ctx = new CapturingContext();
+    const ctx = ownerContext();
 
     const result = await op.ExecuteServer(
       { featurePipelineID: 'fp-1', dryRun: true, scope: { Kind: 'view', ViewID: 'v9' } },
@@ -113,9 +124,9 @@ describe('PredictiveStudioRunFeaturePipelineServerOperation — human values', (
   it('keeps human values by default, and overwrites them only when the input asks', async () => {
     const facade = new MockFacade(fakeRunResult());
     const op = new TestableRunFeatureOp(facade);
-    await op.ExecuteServer({ featurePipelineID: 'fp-1' }, new CapturingContext());
+    await op.ExecuteServer({ featurePipelineID: 'fp-1' }, ownerContext());
     expect(facade.LastOptions?.OverwriteHumanValues).toBe(false);
-    await op.ExecuteServer({ featurePipelineID: 'fp-1', overwriteHumanValues: true }, new CapturingContext());
+    await op.ExecuteServer({ featurePipelineID: 'fp-1', overwriteHumanValues: true }, ownerContext());
     expect(facade.LastOptions?.OverwriteHumanValues).toBe(true);
   });
 });
@@ -125,10 +136,18 @@ describe('PredictiveStudioRunFeaturePipelineServerOperation — validation/error
     const facade = new MockFacade(fakeRunResult());
     const result = await new TestableRunFeatureOp(facade).ExecuteServer(
       { featurePipelineID: '' },
-      new CapturingContext(),
+      ownerContext(),
     );
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('EXECUTION_ERROR');
+    expect(result.ResultCode).toBe('FORBIDDEN');
+    expect(facade.CallCount).toBe(0);
+  });
+
+  it('refuses a user who is not an Owner and does not hold the Run Record Processes authorization', async () => {
+    const facade = new MockFacade(fakeRunResult());
+    const result = await new TestableRunFeatureOp(facade).ExecuteServer({ featurePipelineID: 'fp-1' }, new CapturingContext());
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('FORBIDDEN');
     expect(facade.CallCount).toBe(0);
   });
 
@@ -136,7 +155,7 @@ describe('PredictiveStudioRunFeaturePipelineServerOperation — validation/error
     const facade = new MockFacade(fakeRunResult({ Status: 'Failed', ErrorMessage: 'boom' }));
     const result = await new TestableRunFeatureOp(facade).ExecuteServer(
       { featurePipelineID: 'fp-1' },
-      new CapturingContext(),
+      ownerContext(),
     );
     expect(result.Success).toBe(true);
     const out = result.Output as { status: string; errorMessage?: string };
@@ -147,10 +166,10 @@ describe('PredictiveStudioRunFeaturePipelineServerOperation — validation/error
   it('returns why a real run would be refused for a dry run whose version is not activated, and nothing otherwise', async () => {
     const refusal = 'Feature Pipeline version v6 is not activated';
     const facade = new MockFacade(fakeRunResult({ WouldRefuse: refusal }));
-    const result = await new TestableRunFeatureOp(facade).ExecuteServer({ featurePipelineID: 'fp-1', dryRun: true }, new CapturingContext());
+    const result = await new TestableRunFeatureOp(facade).ExecuteServer({ featurePipelineID: 'fp-1', dryRun: true }, ownerContext());
     expect(result.Output?.wouldRefuse).toBe(refusal);
 
-    const plain = await new TestableRunFeatureOp(new MockFacade(fakeRunResult())).ExecuteServer({ featurePipelineID: 'fp-1' }, new CapturingContext());
+    const plain = await new TestableRunFeatureOp(new MockFacade(fakeRunResult())).ExecuteServer({ featurePipelineID: 'fp-1' }, ownerContext());
     expect(plain.Output).not.toHaveProperty('wouldRefuse');
   });
 });

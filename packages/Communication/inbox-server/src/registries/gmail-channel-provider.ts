@@ -1,11 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
+import {
+  BuildSnoozeMirrorCacheKey,
+  GetSnoozeMirrorProviderScope,
+  IsSnoozeMirrorFolderName,
+  MirrorGmailMessagesToSnoozeLabel,
+  ParseMessageSnoozeMirror,
+  RestoreGmailMirroredSnoozedMessages,
+  SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+  type GmailMessageLabelsProbe,
+  type GmailSnoozeLabelDescriptor,
+  type InboxSnoozeMirrorOutcome,
+  type InboxSnoozeMirrorTarget,
+} from './snooze-mirror-helpers.js';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   HasInboxRichFormattingOrLineBreaks,
+  InferAttachmentMimeType,
+  SniffSafeRasterImageMime,
   NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
@@ -16,6 +31,7 @@ import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-pars
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
+import { SanitizeInboxSyncErrorMessage } from '../engine/inbox-background-sync-policy.js';
 import {
   ParseEmailReferencesHeader,
   PreserveEmailBranchThreadIdOnReceipt,
@@ -25,9 +41,12 @@ import {
   AudienceAwareChannelProviderBase,
   BaseInboxChannelProvider,
   ClassifyProviderFailureKind,
+  IsSafeAttachmentThumbnailMime,
+  MAX_ATTACHMENT_THUMBNAIL_BYTES,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
   InboxChannelError,
+  ParseRetryAfterSeconds,
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
   ReconcileExistingMessagesReadState,
@@ -293,11 +312,18 @@ interface GmailLabelCatalog {
 interface ParsedGmailCursor {
   HistoryId: string | null;
   RetryFullSync: boolean;
+  PendingStartHistoryId: string | null;
+  PendingHistoryPageToken: string | null;
+  PendingFullListLabelIndex: number | null;
+  PendingFullListPageToken: string | null;
+  PendingFullListAnchorHistoryId: string | null;
 }
 
 interface GmailHttpError extends Error {
   StatusCode: number;
   BodySnippet: string;
+  HealthStatus: MJInboxAccountEntity['HealthStatus'];
+  RetryAfterSeconds?: number;
 }
 
 /**
@@ -817,25 +843,70 @@ function isGmailSystemLabel(label: GmailLabelResource | undefined, labelId: stri
 }
 
 function parseGmailCursor(syncCursorJson: string | null | undefined, forceFullSync: boolean): ParsedGmailCursor {
+  const empty: ParsedGmailCursor = {
+    HistoryId: null,
+    RetryFullSync: false,
+    PendingStartHistoryId: null,
+    PendingHistoryPageToken: null,
+    PendingFullListLabelIndex: null,
+    PendingFullListPageToken: null,
+    PendingFullListAnchorHistoryId: null,
+  };
   if (forceFullSync || !syncCursorJson || !syncCursorJson.trim()) {
-    return { HistoryId: null, RetryFullSync: false };
+    return empty;
   }
   try {
     const parsed: unknown = JSON.parse(syncCursorJson);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { HistoryId: null, RetryFullSync: false };
+      return empty;
     }
-    const obj = parsed as { historyId?: unknown; retryFullSync?: unknown };
+    const obj = parsed as {
+      historyId?: unknown;
+      retryFullSync?: unknown;
+      pendingStartHistoryId?: unknown;
+      pendingHistoryPageToken?: unknown;
+      pendingFullListLabelIndex?: unknown;
+      pendingFullListPageToken?: unknown;
+      pendingFullListAnchorHistoryId?: unknown;
+    };
     const historyId =
       typeof obj.historyId === 'string' && /^\d+$/.test(obj.historyId.trim())
         ? obj.historyId.trim()
         : null;
+    const pendingStartHistoryId =
+      typeof obj.pendingStartHistoryId === 'string' && /^\d+$/.test(obj.pendingStartHistoryId.trim())
+        ? obj.pendingStartHistoryId.trim()
+        : null;
+    const pendingHistoryPageToken =
+      typeof obj.pendingHistoryPageToken === 'string' && obj.pendingHistoryPageToken.trim().length > 0
+        ? obj.pendingHistoryPageToken.trim()
+        : null;
+    const pendingFullListLabelIndex =
+      typeof obj.pendingFullListLabelIndex === 'number' &&
+      Number.isInteger(obj.pendingFullListLabelIndex) &&
+      obj.pendingFullListLabelIndex >= 0
+        ? obj.pendingFullListLabelIndex
+        : null;
+    const pendingFullListPageToken =
+      typeof obj.pendingFullListPageToken === 'string' && obj.pendingFullListPageToken.trim().length > 0
+        ? obj.pendingFullListPageToken.trim()
+        : null;
+    const pendingFullListAnchorHistoryId =
+      typeof obj.pendingFullListAnchorHistoryId === 'string' &&
+      /^\d+$/.test(obj.pendingFullListAnchorHistoryId.trim())
+        ? obj.pendingFullListAnchorHistoryId.trim()
+        : null;
     return {
       HistoryId: historyId,
       RetryFullSync: obj.retryFullSync === true,
+      PendingStartHistoryId: pendingStartHistoryId,
+      PendingHistoryPageToken: pendingHistoryPageToken,
+      PendingFullListLabelIndex: pendingFullListLabelIndex,
+      PendingFullListPageToken: pendingFullListPageToken,
+      PendingFullListAnchorHistoryId: pendingFullListAnchorHistoryId,
     };
   } catch {
-    return { HistoryId: null, RetryFullSync: false };
+    return empty;
   }
 }
 
@@ -853,6 +924,8 @@ function maxNumericHistoryId(current: string | null, candidate: string | null | 
 function mergeHistoryIdIntoCursorJson(
   baseCursorJson: string | null | undefined,
   historyId: string | null,
+  pendingResume?: { StartHistoryId: string; PageToken: string } | null,
+  pendingFullListResume?: { LabelIndex: number; PageToken: string; AnchorHistoryId: string | null } | null,
 ): string | null {
   let obj: Record<string, unknown> = {};
   if (baseCursorJson && baseCursorJson.trim()) {
@@ -867,13 +940,52 @@ function mergeHistoryIdIntoCursorJson(
   }
   if (historyId) {
     obj['historyId'] = historyId;
+  } else {
+    delete obj['historyId'];
+  }
+  if (pendingResume && pendingResume.StartHistoryId && pendingResume.PageToken) {
+    obj['pendingStartHistoryId'] = pendingResume.StartHistoryId;
+    obj['pendingHistoryPageToken'] = pendingResume.PageToken;
+  } else {
+    delete obj['pendingStartHistoryId'];
+    delete obj['pendingHistoryPageToken'];
+  }
+  if (pendingFullListResume && pendingFullListResume.PageToken) {
+    obj['pendingFullListLabelIndex'] = pendingFullListResume.LabelIndex;
+    obj['pendingFullListPageToken'] = pendingFullListResume.PageToken;
+    if (pendingFullListResume.AnchorHistoryId) {
+      obj['pendingFullListAnchorHistoryId'] = pendingFullListResume.AnchorHistoryId;
+    } else {
+      delete obj['pendingFullListAnchorHistoryId'];
+    }
+  } else {
+    delete obj['pendingFullListLabelIndex'];
+    delete obj['pendingFullListPageToken'];
+    delete obj['pendingFullListAnchorHistoryId'];
   }
   return Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
 }
 
-function mapHttpStatusToHealth(status: number): MJInboxAccountEntity['HealthStatus'] {
-  if (status === 401 || status === 403) return 'Reauth Required';
+function mapHttpStatusToHealth(status: number, fullDetail?: string): MJInboxAccountEntity['HealthStatus'] {
   if (status === 429) return 'Throttled';
+  if (status === 401) return 'Reauth Required';
+  if (status === 403) {
+    // R2-M08: Inspect FULL untruncated response detail before classifying HTTP 403.
+    if (
+      fullDetail &&
+      /rateLimitExceeded|userRateLimitExceeded|quotaExceeded|dailyLimitExceeded|too\s+many\s+requests/i.test(fullDetail)
+    ) {
+      return 'Throttled';
+    }
+    if (
+      fullDetail &&
+      /insufficientPermissions|insufficient_scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient\s+authentication\s+scopes|authError|invalid_grant|unauthorized_client/i.test(fullDetail)
+    ) {
+      return 'Reauth Required';
+    }
+    // Unrecognized 403 (e.g. policy/transient forbidden) must NOT pause the account for reauth.
+    return 'Disconnected';
+  }
   return 'Disconnected';
 }
 
@@ -884,11 +996,16 @@ function mapHttpStatusToFailureKind(status: number): 'Definite' | 'Unknown' {
   return 'Unknown';
 }
 
-function createGmailHttpError(operation: string, status: number, bodySnippet: string, statusText: string): GmailHttpError {
-  const detail = bodySnippet.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim() || statusText || `HTTP ${status}`;
-  const err = new Error(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`) as GmailHttpError;
+function createGmailHttpError(operation: string, status: number, rawBody: string, statusText: string, retryAfterSeconds?: number): GmailHttpError {
+  // Classify from full untruncated response BEFORE redacting/truncating for logs (R2-M08/M02).
+  const healthStatus = mapHttpStatusToHealth(status, rawBody);
+  const sanitizedSnippet = SanitizeInboxSyncErrorMessage(rawBody.slice(0, GMAIL_ERROR_SNIPPET_LENGTH).trim());
+  const detail = (sanitizedSnippet && sanitizedSnippet !== 'Sync failed.' ? sanitizedSnippet : '') || statusText || `HTTP ${status}`;
+  const err = new Error(SanitizeInboxSyncErrorMessage(`Gmail API ${operation} failed (HTTP ${status}): ${detail}`)) as GmailHttpError;
   err.StatusCode = status;
   err.BodySnippet = detail;
+  err.HealthStatus = healthStatus;
+  if (retryAfterSeconds !== undefined) err.RetryAfterSeconds = retryAfterSeconds;
   return err;
 }
 
@@ -896,7 +1013,7 @@ async function gmailFetchJson<T>(
   accessToken: string,
   pathAndQuery: string,
   operation: string,
-  init?: { method?: 'GET' | 'POST'; body?: unknown },
+  init?: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number },
 ): Promise<T> {
   const url = `${GMAIL_API_BASE_URL}${pathAndQuery}`;
   const method = init?.method ?? 'GET';
@@ -909,10 +1026,19 @@ async function gmailFetchJson<T>(
     headers['Content-Type'] = 'application/json';
     fetchInit.body = JSON.stringify(init.body);
   }
+  if (
+    typeof init?.timeoutMs === 'number' &&
+    init.timeoutMs > 0 &&
+    typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.timeout === 'function'
+  ) {
+    fetchInit.signal = AbortSignal.timeout(init.timeoutMs);
+  }
   const res = await fetch(url, fetchInit);
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
-    throw createGmailHttpError(operation, res.status, errBody, res.statusText);
+    const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
+    throw createGmailHttpError(operation, res.status, errBody, res.statusText, retryAfterSeconds);
   }
   return (await res.json()) as T;
 }
@@ -927,13 +1053,18 @@ function toInboxChannelError(err: unknown, fallbackMessage: string): InboxChanne
   }
   if (isGmailHttpError(err)) {
     return new InboxChannelError(
-      err.message,
-      mapHttpStatusToHealth(err.StatusCode),
+      SanitizeInboxSyncErrorMessage(err.message),
+      err.HealthStatus ?? mapHttpStatusToHealth(err.StatusCode, err.BodySnippet),
       mapHttpStatusToFailureKind(err.StatusCode),
+      err.RetryAfterSeconds,
     );
   }
   const message = err instanceof Error ? err.message : fallbackMessage;
-  return new InboxChannelError(message, 'Disconnected', ClassifyProviderFailureKind(message));
+  return new InboxChannelError(
+    SanitizeInboxSyncErrorMessage(message),
+    'Disconnected',
+    ClassifyProviderFailureKind(message),
+  );
 }
 
 function extractLabelsParam(params: InboxExecuteProviderActionInput['Params']): string[] {
@@ -1020,6 +1151,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
+    SupportsSnoozeFolderMirror: true,
   };
 
   /**
@@ -1082,8 +1214,13 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     return { AccessToken: accessToken, Mailbox: verifiedMailbox };
   }
 
-  private async fetchLabelCatalog(accessToken: string): Promise<GmailLabelCatalog> {
-    const resp = await gmailFetchJson<GmailLabelListResponse>(accessToken, '/labels', 'labels.list');
+  private async fetchLabelCatalog(accessToken: string, timeoutMs?: number): Promise<GmailLabelCatalog> {
+    const resp = await gmailFetchJson<GmailLabelListResponse>(
+      accessToken,
+      '/labels',
+      'labels.list',
+      timeoutMs ? { timeoutMs } : undefined,
+    );
     const labels = Array.isArray(resp.labels) ? resp.labels : [];
     const byId = new Map<string, GmailLabelResource>();
     const userByLowerName = new Map<string, GmailLabelResource>();
@@ -1177,16 +1314,38 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     accessToken: string,
     includedLabelIds: ReadonlyArray<string>,
     receivedAfter?: Date,
-  ): Promise<string[]> {
+    initialResume?: { LabelIndex: number; PageToken: string } | null,
+    abortSignal?: AbortSignal,
+  ): Promise<{
+    MessageIds: string[];
+    Truncated: boolean;
+    RemainingResume: { LabelIndex: number; PageToken: string } | null;
+  }> {
     const collected: string[] = [];
     const seen = new Set<string>();
     const afterUnixSec =
       receivedAfter && Number.isFinite(receivedAfter.getTime()) && receivedAfter.getTime() > 0
         ? Math.floor(receivedAfter.getTime() / 1000)
         : null;
-    for (const labelId of includedLabelIds) {
-      let pageToken: string | undefined;
+    const startLabelIdx =
+      initialResume && initialResume.LabelIndex >= 0 && initialResume.LabelIndex < includedLabelIds.length
+        ? initialResume.LabelIndex
+        : 0;
+    let remainingResume: { LabelIndex: number; PageToken: string } | null = null;
+    let truncated = false;
+
+    for (let labelIdx = startLabelIdx; labelIdx < includedLabelIds.length; labelIdx++) {
+      const labelId = includedLabelIds[labelIdx];
+      let pageToken: string | undefined =
+        initialResume && labelIdx === startLabelIdx ? initialResume.PageToken : undefined;
       for (let page = 0; page < GMAIL_MAX_SYNC_PAGES; page++) {
+        if (abortSignal?.aborted) {
+          truncated = true;
+          if (pageToken) {
+            remainingResume = { LabelIndex: labelIdx, PageToken: pageToken };
+          }
+          return { MessageIds: collected, Truncated: true, RemainingResume: remainingResume };
+        }
         const query = new URLSearchParams({
           labelIds: labelId,
           maxResults: String(GMAIL_SYNC_PAGE_SIZE),
@@ -1209,19 +1368,30 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           }
         }
         if (!listResp.nextPageToken) {
+          pageToken = undefined;
           break;
         }
         pageToken = listResp.nextPageToken;
+        if (page === GMAIL_MAX_SYNC_PAGES - 1) {
+          // R4-H09: Bounded full-list cap reached with more pages — persist continuation and hold historyId.
+          truncated = true;
+          remainingResume = { LabelIndex: labelIdx, PageToken: listResp.nextPageToken };
+          return { MessageIds: collected, Truncated: true, RemainingResume: remainingResume };
+        }
       }
     }
-    return collected;
+    return { MessageIds: collected, Truncated: truncated, RemainingResume: remainingResume };
   }
 
   private async listMessageIdsIncremental(
     accessToken: string,
     startHistoryId: string,
+    initialPageToken?: string | null,
+    abortSignal?: AbortSignal,
   ): Promise<{
     Expired: boolean;
+    Truncated: boolean;
+    RemainingPageToken: string | null;
     MessageIds: string[];
     ReadStateChangedMessageIds: string[];
     LatestHistoryId: string | null;
@@ -1231,9 +1401,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const readChanged: string[] = [];
     const seenReadChanged = new Set<string>();
     let latestHistoryId: string | null = startHistoryId;
-    let pageToken: string | undefined;
+    let pageToken: string | undefined = initialPageToken?.trim() || undefined;
+    let remainingPageToken: string | null = null;
+    let truncated = false;
 
     for (let page = 0; page < GMAIL_MAX_HISTORY_PAGES; page++) {
+      if (abortSignal?.aborted) {
+        truncated = true;
+        remainingPageToken = pageToken ?? null;
+        break;
+      }
       const query = new URLSearchParams({ startHistoryId });
       query.append('historyTypes', 'messageAdded');
       query.append('historyTypes', 'labelAdded');
@@ -1250,7 +1427,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         );
       } catch (err) {
         if (isGmailHttpError(err) && err.StatusCode === 404) {
-          return { Expired: true, MessageIds: [], ReadStateChangedMessageIds: [], LatestHistoryId: null };
+          return {
+            Expired: true,
+            Truncated: false,
+            RemainingPageToken: null,
+            MessageIds: [],
+            ReadStateChangedMessageIds: [],
+            LatestHistoryId: null,
+          };
         }
         throw err;
       }
@@ -1276,16 +1460,25 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         }
       }
       if (!resp.nextPageToken) {
+        remainingPageToken = null;
+        truncated = false;
         break;
       }
       pageToken = resp.nextPageToken;
+      if (page === GMAIL_MAX_HISTORY_PAGES - 1) {
+        // R3-H10: Reached page cap with continuation outstanding — never advance committed historyId past unprocessed pages!
+        truncated = true;
+        remainingPageToken = resp.nextPageToken;
+      }
     }
 
     return {
       Expired: false,
+      Truncated: truncated,
+      RemainingPageToken: remainingPageToken,
       MessageIds: collected,
       ReadStateChangedMessageIds: readChanged.filter((id) => !seen.has(id)),
-      LatestHistoryId: latestHistoryId,
+      LatestHistoryId: truncated ? startHistoryId : latestHistoryId,
     };
   }
 
@@ -1328,6 +1521,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     internalDomains: ReadonlyArray<string>,
     extracted: ReturnType<typeof ExtractGmailMimeContent>,
     meetingInvite: InboxMeetingInviteModel | null,
+    knownMirroredProviderIds?: ReadonlySet<string>,
   ): NormalizedSyncItem {
     const headers = msg.payload?.headers ?? [];
     const labelIds = msg.labelIds ?? [];
@@ -1374,7 +1568,10 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       hasSentLabel ||
       (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
     const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
+    const isKnownMirrored = Boolean(knownMirroredProviderIds?.has(msg.id));
+    const hasSnoozeMirrorLabel =
+      isKnownMirrored && labelIds.some((id) => IsSnoozeMirrorFolderName(catalog.ById.get(id)?.name));
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel && !hasSnoozeMirrorLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1384,6 +1581,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         continue;
       }
       const displayName = (label?.name ?? labelId).trim();
+      if (IsSnoozeMirrorFolderName(displayName)) {
+        continue;
+      }
       if (displayName && !seenTags.has(displayName.toLowerCase())) {
         seenTags.add(displayName.toLowerCase());
         sourceTags.push(displayName);
@@ -1444,25 +1644,83 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     let readStateChangedIds: string[] = [];
     let latestHistoryId: string | null = parsedCursor.HistoryId;
     let usedIncremental = false;
+    let historyTruncated = false;
+    let fullListTruncated = false;
+    let pendingResume: { StartHistoryId: string; PageToken: string } | null = null;
+    let pendingFullListResume: { LabelIndex: number; PageToken: string; AnchorHistoryId: string | null } | null = null;
+    let fullListAnchorHistoryId: string | null = null;
+    const hasPendingFullList =
+      parsedCursor.PendingFullListLabelIndex !== null && Boolean(parsedCursor.PendingFullListPageToken);
 
     try {
-      if (parsedCursor.HistoryId && !parsedCursor.RetryFullSync) {
-        const inc = await this.listMessageIdsIncremental(AccessToken, parsedCursor.HistoryId);
+      const effectiveStartHistoryId = parsedCursor.PendingStartHistoryId ?? parsedCursor.HistoryId;
+      if (effectiveStartHistoryId && !parsedCursor.RetryFullSync && !hasPendingFullList) {
+        const inc = await this.listMessageIdsIncremental(
+          AccessToken,
+          effectiveStartHistoryId,
+          parsedCursor.PendingHistoryPageToken,
+          ctx.AbortSignal,
+        );
         if (!inc.Expired) {
           usedIncremental = true;
           messageIds = inc.MessageIds;
           readStateChangedIds = inc.ReadStateChangedMessageIds;
-          latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
+          historyTruncated = inc.Truncated;
+          if (inc.Truncated) {
+            // R3-H10: Keep committed historyId anchored and persist resumable pageToken for next sweep
+            latestHistoryId = parsedCursor.HistoryId ?? effectiveStartHistoryId;
+            if (inc.RemainingPageToken) {
+              pendingResume = {
+                StartHistoryId: effectiveStartHistoryId,
+                PageToken: inc.RemainingPageToken,
+              };
+            }
+          } else {
+            latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
+            pendingResume = null;
+          }
         }
       }
       if (!usedIncremental) {
-        messageIds = await this.listMessageIdsFull(AccessToken, includedLabelIds, lookbackCutoff);
+        // R5-H02: Capture users.getProfile().historyId BEFORE page 1 of a full-list sync and carry it
+        // across continuation sweeps so draining the oldest messages commits the exact pre-traversal
+        // historyId (never an expired oldest-message historyId and never skipping mid-traversal arrivals).
+        fullListAnchorHistoryId = hasPendingFullList ? parsedCursor.PendingFullListAnchorHistoryId : null;
+        if (!hasPendingFullList) {
+          const profileResp = await gmailFetchJson<{ historyId?: string }>(
+            AccessToken,
+            '/profile',
+            'users.getProfile',
+          );
+          if (typeof profileResp?.historyId === 'string' && /^\d+$/.test(profileResp.historyId.trim())) {
+            fullListAnchorHistoryId = profileResp.historyId.trim();
+          }
+        }
+        const full = await this.listMessageIdsFull(
+          AccessToken,
+          includedLabelIds,
+          lookbackCutoff,
+          hasPendingFullList
+            ? { LabelIndex: parsedCursor.PendingFullListLabelIndex!, PageToken: parsedCursor.PendingFullListPageToken! }
+            : null,
+          ctx.AbortSignal,
+        );
+        messageIds = full.MessageIds;
+        fullListTruncated = full.Truncated;
+        pendingFullListResume = full.RemainingResume
+          ? {
+              LabelIndex: full.RemainingResume.LabelIndex,
+              PageToken: full.RemainingResume.PageToken,
+              AnchorHistoryId: fullListAnchorHistoryId,
+            }
+          : null;
       }
     } catch (err) {
       throw toInboxChannelError(err, 'Failed to list Gmail messages.');
     }
 
     const internalDomains = ctx.InternalDomains ?? [];
+    const knownMirroredProviderIds = await this.loadKnownMirroredProviderIds(ctx);
     const items: NormalizedSyncItem[] = [];
 
     for (const msgId of messageIds) {
@@ -1480,7 +1738,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         throw toInboxChannelError(err, `Failed to fetch Gmail message '${msgId}'.`);
       }
 
-      latestHistoryId = maxNumericHistoryId(latestHistoryId, fullMsg.historyId);
+      // R4-H09 / R5-H02: NEVER advance historyId from messages.get detail reads during incremental
+      // history.list scans OR whenever a pre-traversal profile anchor / multi-sweep full-list sync is active!
+      if (!usedIncremental && !historyTruncated && !fullListTruncated && !fullListAnchorHistoryId && !hasPendingFullList) {
+        latestHistoryId = maxNumericHistoryId(latestHistoryId, fullMsg.historyId);
+      }
       const msgLabels = fullMsg.labelIds ?? [];
       if (msgLabels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
         continue;
@@ -1497,17 +1759,34 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
       const extracted = ExtractGmailMimeContent(fullMsg.payload);
       const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted);
-      items.push(this.mapGmailMessageToSyncItem(fullMsg, Mailbox, catalog, internalDomains, extracted, meetingInvite));
+      items.push(
+        this.mapGmailMessageToSyncItem(
+          fullMsg,
+          Mailbox,
+          catalog,
+          internalDomains,
+          extracted,
+          meetingInvite,
+          knownMirroredProviderIds,
+        ),
+      );
     }
 
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
 
-    const persisted = await PersistNormalizedSyncItems(ctx, items, 'GmailOAuthInboxProvider.SyncAccount');
+    const persisted = await PersistNormalizedSyncItems({ ...ctx, ChannelDriver: this }, items, 'GmailOAuthInboxProvider.SyncAccount');
 
     let readStateReconcileFailed = false;
-    if (readStateChangedIds.length > 0) {
+    let reconcileErrorMessage: string | undefined;
+    let reconcileErrorHealth: MJInboxAccountEntity['HealthStatus'] | undefined;
+    let reconcileRetryAfterSeconds: number | undefined;
+    if (readStateChangedIds.length > 0 && !ctx.AbortSignal?.aborted) {
       const readUpdates: InboxMessageReadStateUpdate[] = [];
+      let stopReconcileBatches = false;
       for (let i = 0; i < readStateChangedIds.length; i += GMAIL_READ_RECONCILE_CONCURRENCY) {
+        if (ctx.AbortSignal?.aborted || stopReconcileBatches) {
+          break;
+        }
         const batch = readStateChangedIds.slice(i, i + GMAIL_READ_RECONCILE_CONCURRENCY);
         const batchResults = await Promise.all(
           batch.map(async (msgId) => {
@@ -1522,20 +1801,40 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
               if (isGmailHttpError(err) && err.StatusCode === 404) {
                 return { Ok: true as const, MsgId: msgId, Minimal: null };
               }
+              const channelErr = toInboxChannelError(err, 'Gmail read-state reconcile failed');
               LogError(
-                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${err instanceof Error ? err.message : String(err)}`,
+                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${channelErr.message}`,
               );
-              return { Ok: false as const, MsgId: msgId, Minimal: null };
+              return { Ok: false as const, MsgId: msgId, Minimal: null, ChannelErr: channelErr };
             }
           }),
         );
         for (const item of batchResults) {
           if (!item.Ok) {
             readStateReconcileFailed = true;
+            const channelErr = item.ChannelErr;
+            if (!reconcileErrorMessage) {
+              reconcileErrorMessage = channelErr.message;
+            }
+            if (channelErr.RetryAfterSeconds !== undefined) {
+              reconcileRetryAfterSeconds =
+                reconcileRetryAfterSeconds === undefined
+                  ? channelErr.RetryAfterSeconds
+                  : Math.max(reconcileRetryAfterSeconds, channelErr.RetryAfterSeconds);
+            }
+            // R2-M07: Preserve Reauth Required / Throttled status and stop further batches immediately.
+            if (channelErr.HealthStatus === 'Reauth Required' || channelErr.HealthStatus === 'Throttled') {
+              if (reconcileErrorHealth !== 'Reauth Required') {
+                reconcileErrorHealth = channelErr.HealthStatus;
+              }
+              stopReconcileBatches = true;
+            } else if (!reconcileErrorHealth) {
+              reconcileErrorHealth = channelErr.HealthStatus;
+            }
             continue;
           }
           if (!item.Minimal) continue;
-          latestHistoryId = maxNumericHistoryId(latestHistoryId, item.Minimal.historyId);
+          // R4-H09: Minimal read-state lookups belong strictly to incremental history scans — never advance historyId from detail reads.
           const labels = item.Minimal.labelIds ?? [];
           if (labels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
             continue;
@@ -1544,16 +1843,65 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           readUpdates.push({ ProviderMessageID: item.MsgId, IsRead: isRead });
         }
       }
-      if (readUpdates.length > 0) {
-        await ReconcileExistingMessagesReadState(ctx, readUpdates);
+      if (readUpdates.length > 0 && !ctx.AbortSignal?.aborted) {
+        const readPersistOutcome = await ReconcileExistingMessagesReadState(ctx, readUpdates);
+        if (readPersistOutcome.FailedCount > 0) {
+          // R4-H09: Hold historyId cursor whenever required read-state persistence fails!
+          readStateReconcileFailed = true;
+          if (!reconcileErrorMessage) {
+            reconcileErrorMessage =
+              readPersistOutcome.ErrorMessage ??
+              `Failed to persist ${readPersistOutcome.FailedCount} Gmail read-state update(s).`;
+          }
+        }
       }
     }
 
+    const combinedRetryAfter =
+      persisted.RetryAfterSeconds !== undefined && reconcileRetryAfterSeconds !== undefined
+        ? Math.max(persisted.RetryAfterSeconds, reconcileRetryAfterSeconds)
+        : (persisted.RetryAfterSeconds ?? reconcileRetryAfterSeconds);
+    const combinedErrorHealth =
+      persisted.ErrorHealthStatus === 'Reauth Required' || reconcileErrorHealth === 'Reauth Required'
+        ? 'Reauth Required'
+        : persisted.ErrorHealthStatus === 'Throttled' || reconcileErrorHealth === 'Throttled'
+          ? 'Throttled'
+          : (persisted.ErrorHealthStatus ?? reconcileErrorHealth);
+    const combinedErrorMessage =
+      persisted.ErrorMessage && reconcileErrorMessage
+        ? `${persisted.ErrorMessage} | ${reconcileErrorMessage}`
+        : (persisted.ErrorMessage ?? reconcileErrorMessage);
+    const hasFailure = Boolean(combinedErrorMessage || readStateReconcileFailed || ctx.AbortSignal?.aborted);
+    const completedHistoryId = !usedIncremental
+      ? fullListAnchorHistoryId ?? (hasPendingFullList ? parsedCursor.HistoryId : latestHistoryId)
+      : latestHistoryId;
     const historyToPersist =
-      persisted.ErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
+      hasFailure || historyTruncated || fullListTruncated ? parsedCursor.HistoryId : completedHistoryId;
+    const resumeToPersist = hasFailure
+      ? parsedCursor.PendingStartHistoryId && parsedCursor.PendingHistoryPageToken
+        ? { StartHistoryId: parsedCursor.PendingStartHistoryId, PageToken: parsedCursor.PendingHistoryPageToken }
+        : null
+      : pendingResume;
+    const fullListResumeToPersist = hasFailure
+      ? parsedCursor.PendingFullListLabelIndex !== null && parsedCursor.PendingFullListPageToken
+        ? {
+            LabelIndex: parsedCursor.PendingFullListLabelIndex,
+            PageToken: parsedCursor.PendingFullListPageToken,
+            AnchorHistoryId: parsedCursor.PendingFullListAnchorHistoryId ?? fullListAnchorHistoryId,
+          }
+        : null
+      : pendingFullListResume;
     return {
       ...persisted,
-      NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist),
+      ...(combinedErrorMessage ? { ErrorMessage: combinedErrorMessage } : {}),
+      ...(combinedErrorHealth ? { ErrorHealthStatus: combinedErrorHealth } : {}),
+      ...(combinedRetryAfter !== undefined ? { RetryAfterSeconds: combinedRetryAfter } : {}),
+      NextCursorJSON: mergeHistoryIdIntoCursorJson(
+        persisted.NextCursorJSON,
+        historyToPersist,
+        resumeToPersist,
+        fullListResumeToPersist,
+      ),
     };
   }
 
@@ -1794,6 +2142,45 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     }
   }
 
+  public override async GetAttachmentThumbnail(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ProviderMessageID: string;
+      AttachmentID: string;
+      Attachment?: { FileName?: string; ContentType?: string; SizeBytes?: number };
+      MetadataJSON?: string | null;
+    },
+  ): Promise<InboxAttachmentContentResult> {
+    const att = input.Attachment;
+    const fallbackName = att?.FileName || 'attachment';
+    const resolvedMime = InferAttachmentMimeType(fallbackName, att?.ContentType);
+    if (!IsSafeAttachmentThumbnailMime(resolvedMime)) {
+      return { Success: false, ErrorMessage: 'Thumbnail preview is not available for this Gmail attachment type.' };
+    }
+    if (typeof att?.SizeBytes === 'number' && att.SizeBytes > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Gmail image attachment exceeds thumbnail size limit.' };
+    }
+    const content = await this.GetAttachmentContent(ctx, input);
+    if (!content.Success || !content.Base64Content) {
+      return { Success: false, ErrorMessage: content.ErrorMessage || 'Failed to load Gmail image thumbnail.' };
+    }
+    const decodedBuf = Buffer.from(content.Base64Content, 'base64');
+    if (decodedBuf.byteLength === 0 || decodedBuf.byteLength > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+      return { Success: false, ErrorMessage: 'Gmail image attachment exceeds thumbnail size limit.' };
+    }
+    const sniffedMime = SniffSafeRasterImageMime(decodedBuf);
+    if (!sniffedMime || !IsSafeAttachmentThumbnailMime(sniffedMime)) {
+      return { Success: false, ErrorMessage: 'Gmail attachment bytes are not a valid safe raster image.' };
+    }
+    return {
+      Success: true,
+      Name: content.Name || fallbackName,
+      ContentType: sniffedMime,
+      Base64Content: content.Base64Content,
+      SizeBytes: decodedBuf.byteLength,
+    };
+  }
+
   public override async ResolveInlineAttachmentByContentID(
     ctx: InboxChannelProviderContext,
     input: { ProviderMessageID: string; ContentID: string },
@@ -1940,7 +2327,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           continue;
         }
         const name = (label?.name ?? labelId).trim();
-        if (!name || seen.has(name.toLowerCase())) {
+        if (!name || IsSnoozeMirrorFolderName(name) || seen.has(name.toLowerCase())) {
           continue;
         }
         seen.add(name.toLowerCase());
@@ -2004,14 +2391,20 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           if (isGmailSystemLabel(label, labelId)) {
             continue;
           }
+          const labelName = (label?.name ?? labelId).trim();
+          // Preserve MJ's reserved snooze-mirror label across ordinary tag mutations (M2).
+          if (IsSnoozeMirrorFolderName(labelName)) {
+            continue;
+          }
           currentUserLabels.push({
             Id: labelId,
-            Name: (label?.name ?? labelId).trim(),
+            Name: labelName,
           });
         }
 
+        const sanitizedInputTags = input.Tags.filter((tag) => !IsSnoozeMirrorFolderName(tag));
         const existingTagNames = currentUserLabels.map((l) => l.Name);
-        const targetTagNames = ComputeMergedSourceTags(existingTagNames, input.Tags, input.Mode);
+        const targetTagNames = ComputeMergedSourceTags(existingTagNames, sanitizedInputTags, input.Mode);
         const targetLabelIds = new Set<string>();
         for (const tagName of targetTagNames) {
           const ensured = await this.ensureUserLabelId(auth.AccessToken, catalog, tagName);
@@ -2058,7 +2451,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const realIds = input.ProviderMessageIDs.map((id) => id.trim()).filter(
       (id) => id.length > 0 && !IsPlaceholderProviderMessageId(id),
     );
-    if (realIds.length === 0 || input.Action === 'Snooze') {
+    const mirrorTargets = (input.SnoozeMirrorTargets ?? []).filter(
+      (t) => t.ProviderMessageID.trim().length > 0 && !IsPlaceholderProviderMessageId(t.ProviderMessageID),
+    );
+    if (input.Action === 'Snooze') {
+      if (!input.MirrorSnoozeFolder || mirrorTargets.length === 0) {
+        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+      }
+      return this.applyGmailSnoozeMirror(ctx, mirrorTargets);
+    }
+    if (realIds.length === 0 && mirrorTargets.length === 0) {
       return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
 
@@ -2074,6 +2476,68 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       };
     }
 
+    const activeMirrorTargets =
+      (input.Action === 'Reopen' || input.Action === 'Archive') && input.MirrorSnoozeFolder !== false
+        ? mirrorTargets.filter((t) => Boolean(t.ExistingMirror))
+        : [];
+    const mirroredMsgIdSet = new Set<string>();
+    const snoozeMirrorOutcomes: InboxSnoozeMirrorOutcome[] = [];
+    let updatedCount = 0;
+    const errors: string[] = [];
+
+    if (activeMirrorTargets.length > 0) {
+      const restoreRes = await RestoreGmailMirroredSnoozedMessages({
+        Targets: activeMirrorTargets,
+        ArchiveInsteadOfInbox: input.Action === 'Archive',
+        GetMessageLabels: (providerMsgId) => this.probeGmailMessageLabels(auth.AccessToken, providerMsgId),
+        FindSnoozeLabelId: async () => {
+          const catalog = await this.fetchLabelCatalog(auth.AccessToken, SNOOZE_MIRROR_HTTP_TIMEOUT_MS);
+          return catalog.Labels.find((l) => IsSnoozeMirrorFolderName(l.name))?.id ?? null;
+        },
+        ModifyMessage: async (providerMsgId, body) => {
+          await gmailFetchJson<GmailMessageResource>(
+            auth.AccessToken,
+            `/messages/${encodeURIComponent(providerMsgId)}/modify`,
+            `messages.modify(${input.Action}:snoozeMirror)`,
+            { method: 'POST', body, timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+          );
+        },
+      });
+      updatedCount += restoreRes.UpdatedCount;
+      snoozeMirrorOutcomes.push(...restoreRes.Outcomes);
+      if (restoreRes.ErrorMessage) {
+        errors.push(restoreRes.ErrorMessage);
+      }
+      for (const t of activeMirrorTargets) {
+        mirroredMsgIdSet.add(t.ProviderMessageID.trim());
+        if (t.ExistingMirror?.MirroredMessageID) {
+          mirroredMsgIdSet.add(t.ExistingMirror.MirroredMessageID.trim());
+        }
+      }
+    }
+
+    // On unsnooze/wake (IsUnsnoozeOnly), operate EXCLUSIVELY on recorded mirror targets so unmirrored
+    // or outbound SENT messages never gain INBOX (H1).
+    if (input.Action === 'Reopen' && input.IsUnsnoozeOnly) {
+      return {
+        Success: errors.length === 0,
+        PropagatedToSource: updatedCount > 0,
+        UpdatedCount: updatedCount,
+        ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+        ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+      };
+    }
+
+    const outboundProviderIds = new Set<string>(
+      mirrorTargets.filter((t) => t.Direction === 'Outbound').map((t) => t.ProviderMessageID.trim()),
+    );
+    const remainingIds = realIds.filter((id) => {
+      if (mirroredMsgIdSet.has(id)) return false;
+      if ((input.Action === 'Archive' || input.Action === 'Reopen') && outboundProviderIds.has(id)) {
+        return false;
+      }
+      return true;
+    });
     let modifyBody: { addLabelIds?: string[]; removeLabelIds?: string[] } | null = null;
     switch (input.Action) {
       case 'MarkRead':
@@ -2095,12 +2559,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         modifyBody = { removeLabelIds: ['STARRED'] };
         break;
       default:
-        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+        return {
+          Success: errors.length === 0,
+          PropagatedToSource: updatedCount > 0,
+          UpdatedCount: updatedCount,
+          ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+          ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+        };
     }
 
-    let updatedCount = 0;
-    const errors: string[] = [];
-    for (const msgId of realIds) {
+    for (const msgId of remainingIds) {
       try {
         await gmailFetchJson<GmailMessageResource>(
           auth.AccessToken,
@@ -2120,8 +2588,120 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       Success: errors.length === 0,
       PropagatedToSource: updatedCount > 0,
       UpdatedCount: updatedCount,
+      ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
       ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
     };
+  }
+
+  private async applyGmailSnoozeMirror(
+    ctx: InboxChannelProviderContext,
+    targets: ReadonlyArray<InboxSnoozeMirrorTarget>,
+  ): Promise<InboxChannelActionResult> {
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        UpdatedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const cacheKey = BuildSnoozeMirrorCacheKey(
+      'GmailOAuth',
+      ctx.Account.ID,
+      auth.Mailbox,
+      GetSnoozeMirrorProviderScope(ctx.Provider),
+    );
+    const res = await MirrorGmailMessagesToSnoozeLabel({
+      CacheKey: cacheKey,
+      Targets: targets,
+      ListLabels: async (): Promise<ReadonlyArray<GmailSnoozeLabelDescriptor>> => {
+        const catalog = await this.fetchLabelCatalog(auth.AccessToken, SNOOZE_MIRROR_HTTP_TIMEOUT_MS);
+        return catalog.Labels.map((l) => ({ ID: l.id, Name: l.name }));
+      },
+      CreateLabel: async (name: string): Promise<GmailSnoozeLabelDescriptor> => {
+        const created = await gmailFetchJson<GmailLabelResource>(auth.AccessToken, '/labels', 'labels.create', {
+          method: 'POST',
+          timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS,
+          body: {
+            name,
+            labelListVisibility: 'labelShow',
+            messageListVisibility: 'show',
+          },
+        });
+        return { ID: created.id, Name: created.name || name };
+      },
+      GetMessageLabels: (providerMsgId) => this.probeGmailMessageLabels(auth.AccessToken, providerMsgId),
+      ModifyMessage: async (providerMsgId, body) => {
+        await gmailFetchJson<GmailMessageResource>(
+          auth.AccessToken,
+          `/messages/${encodeURIComponent(providerMsgId)}/modify`,
+          'messages.modify(SnoozeMirror)',
+          { method: 'POST', body, timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+        );
+      },
+    });
+    return {
+      Success: res.Success,
+      PropagatedToSource: res.PropagatedToSource,
+      UpdatedCount: res.UpdatedCount,
+      SnoozeMirrorOutcomes: res.Outcomes,
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+
+  private async probeGmailMessageLabels(
+    accessToken: string,
+    providerMsgId: string,
+  ): Promise<GmailMessageLabelsProbe> {
+    try {
+      const msg = await gmailFetchJson<GmailMessageResource>(
+        accessToken,
+        `/messages/${encodeURIComponent(providerMsgId)}?format=minimal`,
+        'messages.get(minimal:snoozeMirror)',
+        { timeoutMs: SNOOZE_MIRROR_HTTP_TIMEOUT_MS },
+      );
+      return { Exists: true, LabelIds: [...(msg.labelIds ?? [])] };
+    } catch (err) {
+      if (isGmailHttpError(err) && err.StatusCode === 404) {
+        return { Exists: false, LabelIds: [] };
+      }
+      throw err;
+    }
+  }
+
+  private async loadKnownMirroredProviderIds(ctx: InboxChannelProviderContext): Promise<ReadonlySet<string>> {
+    const out = new Set<string>();
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const res = await rv.RunView<{ ProviderMessageID?: string | null; MetadataJSON?: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ProviderMessageID', 'MetadataJSON'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND MetadataJSON LIKE '%snoozeMirror%'`,
+          IgnoreMaxRows: true,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!res.Success) {
+        return out;
+      }
+      for (const row of res.Results) {
+        const providerId = row.ProviderMessageID?.trim();
+        if (!providerId) continue;
+        if (ParseMessageSnoozeMirror(row.MetadataJSON)) {
+          out.add(providerId);
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to empty set so sync still succeeds cleanly.
+    }
+    return out;
   }
 
   public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {

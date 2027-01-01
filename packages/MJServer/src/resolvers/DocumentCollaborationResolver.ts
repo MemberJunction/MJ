@@ -4,11 +4,26 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
 import {
     AgentRunner,
+    DocumentToolLibrary,
     GetArtifactLiveContentReaderHook,
     GetArtifactLiveMutationHook,
     GovernedArtifactService,
-    ResolvePresenceDomain
+    ResolvePresenceDomain,
+    type ParsedMarkdownLogicalBlock
 } from '@memberjunction/ai-agents';
+import {
+    AreWorkflowDraftContentsEqual,
+    ParseWorkflowDraftContent,
+    type ArtifactJsonValue,
+    type ExecuteAgentResult,
+    type MJAIAgentEntityExtended
+} from '@memberjunction/ai-core-plus';
+import {
+    DiagramIdsEqual,
+    ExportDiagramToJson,
+    ImportDiagramFromJson,
+    type DiagramDocument
+} from '@memberjunction/diagram-core';
 import {
     IsMediaArtifactTypeName,
     NormalizeMediaSuggestion,
@@ -19,7 +34,6 @@ import {
     type MediaSuggestionTargetKind,
     type NormalizedMediaSuggestion
 } from '@memberjunction/artifacts-core';
-import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -60,6 +74,33 @@ import {
     CollaborationSecretUnconfiguredError
 } from '../collaboration/ArtifactCollaborationServer.js';
 import {
+    BuildRoomCapabilities,
+    ResolveArtifactRoomKind,
+    type ArtifactRoomKind,
+    type CollaborationRoomCapabilities
+} from '../collaboration/artifact-room-kind.js';
+import {
+    ComputeSuggestionTargetHash,
+    DeriveStoredDiagramCandidate,
+    DeriveStoredWorkflowCandidate,
+} from '../collaboration/diagram-room-compaction.js';
+import {
+    AreDiagramDocumentsCanonicallyEqual,
+    ParseBrowserDocumentSegmentId,
+    ParseDocumentSegments,
+    ResolveRenderedMarkdownQuoteToRawSlice
+} from '@memberjunction/artifacts-core';
+import {
+    AuthorizeVisualReviewAction,
+    BuildSafeVisualMentionContext,
+    BuildVisualSuggestionRecord,
+    DecodeAndVerifyDiagramDocBlockAnchor,
+    MAX_FROZEN_SPEC_UTF8_BYTES,
+    VerifyProtectedFrozenBlockSpec,
+    type SelectorAwareDocumentBlockSpec,
+    type VisualReviewAnchor
+} from './diagram-review.js';
+import {
     ACTION_SCHEDULED_JOB_TYPE_ID,
     BuildLivingReportJobConfiguration,
     LIVING_REPORT_ACTION_DRIVER_CLASS,
@@ -77,55 +118,61 @@ import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
 @ObjectType()
 export class CollaborationTicketResult {
-    @Field()
+    @Field(() => Boolean)
     Success: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     Ticket?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     WsPath?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     WsUrl?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ExpiresAt?: string;
 
-    @Field()
+    @Field(() => Boolean)
     CanRead: boolean;
 
-    @Field()
+    @Field(() => Boolean)
     CanEdit: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
+    RoomKind?: string;
+
+    @Field(() => String, { nullable: true })
+    CapabilitiesJson?: string;
+
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorCode?: string;
 }
 
 @ObjectType()
 export class VerifyFrozenBlockSnapshotOutput {
-    @Field()
+    @Field(() => Boolean)
     Valid: boolean;
 
-    @Field()
+    @Field(() => Boolean)
     SnapshotVerified: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 }
 
 @ObjectType()
 export class DocumentLiveBlockResultOutput {
-    @Field()
+    @Field(() => Boolean)
     Success: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => Boolean, { nullable: true })
     AccessDenied?: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
     @Field(() => String)
@@ -134,10 +181,10 @@ export class DocumentLiveBlockResultOutput {
 
 @ObjectType()
 export class FreezeDocumentBlockResultOutput {
-    @Field()
+    @Field(() => Boolean)
     Success: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
     @Field(() => String, { nullable: true })
@@ -146,13 +193,19 @@ export class FreezeDocumentBlockResultOutput {
 
 @ObjectType()
 export class CommitArtifactInlineEditResultOutput {
-    @Field()
+    @Field(() => Boolean)
     Success: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
-    @Field({ nullable: true })
+    @Field(() => Boolean, { nullable: true })
+    VersionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    VersionSaveError?: string;
+
+    @Field(() => String, { nullable: true })
     VersionID?: string;
 
     @Field(() => Int, { nullable: true })
@@ -161,40 +214,91 @@ export class CommitArtifactInlineEditResultOutput {
 
 @ObjectType()
 export class CreateInlineDelegatedArtifactResultOutput {
-    @Field()
+    @Field(() => Boolean)
     Success: boolean;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     ArtifactID?: string;
 
-    @Field({ nullable: true })
+    @Field(() => String, { nullable: true })
     VersionID?: string;
 }
 
 @ObjectType()
+export class ProposeArtifactSuggestionOutput {
+    @Field(() => Boolean)
+    Success: boolean;
+
+    @Field(() => String, { nullable: true })
+    SuggestionID?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorCode?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+
+    @Field(() => String, { nullable: true })
+    VersionID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
+}
+
+@ObjectType()
+export class ReviewArtifactSuggestionOutput {
+    @Field(() => Boolean)
+    Success: boolean;
+
+    @Field(() => String, { nullable: true })
+    Status?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorCode?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    VersionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    VersionSaveError?: string;
+
+    @Field(() => String, { nullable: true })
+    VersionID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
+
+    @Field(() => String, { nullable: true })
+    ReviewedAt?: string;
+}
+
+@ObjectType()
 export class ArtifactPermissionsOutput {
-    @Field()
+    @Field(() => String)
     ArtifactID: string;
 
-    @Field()
+    @Field(() => Boolean)
     CanRead: boolean;
 
-    @Field()
+    @Field(() => Boolean)
     CanEdit: boolean;
 
-    @Field()
+    @Field(() => Boolean)
     CanDelete: boolean;
 
-    @Field()
+    @Field(() => Boolean)
     CanShare: boolean;
 
-    @Field()
+    @Field(() => String)
     Source: string;
 
-    @Field()
+    @Field(() => String)
     Reason: string;
 }
 
@@ -214,8 +318,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
     @RefuseScopeLimitedPrincipals()
     @Mutation(() => CollaborationTicketResult)
     async MintArtifactCollaborationTicket(
-        @Arg('artifactId') artifactId: string,
-        @Ctx() context: AppContext
+        @Arg('artifactId', () => String) artifactId: string,
+        @Ctx() context: AppContext,
+        @Arg('clientProtocolVersion', () => Int, { nullable: true }) clientProtocolVersion?: number
     ): Promise<CollaborationTicketResult> {
         const user = this.GetUserFromPayload(context.userPayload);
         if (!user || user.IsMagicLinkAnonymous || user.MagicLinkScope) {
@@ -268,14 +373,80 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
         }
 
-        let issued: { Ticket: string; ExpiresAt: string };
+        let resolvedRoomKind: ArtifactRoomKind | undefined;
+        let resolvedCapabilities: CollaborationRoomCapabilities | undefined;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const lookupUser = UserCache.Instance.GetSystemUser() ?? user;
+            const artMetaRes = await rv.RunView<{ ID: string; Type?: string | null; TypeID?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${EscapeSQLString(normalizedArtifactId)}'`,
+                    Fields: ['ID', 'Type', 'TypeID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple'
+                },
+                lookupUser
+            );
+            const artRow = artMetaRes?.Success ? artMetaRes.Results?.[0] : undefined;
+            if (artRow && (artRow.TypeID || artRow.Type)) {
+                const kindRes = await ResolveArtifactRoomKind({
+                    TypeID: artRow.TypeID,
+                    TypeName: artRow.Type,
+                    Provider: provider,
+                    ContextUser: lookupUser,
+                    ReloadOnMiss: true
+                });
+                if (!kindRes.Ok || !kindRes.RoomKind) {
+                    return {
+                        Success: false,
+                        CanRead: true,
+                        CanEdit: false,
+                        ErrorMessage: kindRes.Reason ?? 'Artifact type metadata could not be resolved for collaboration.'
+                    };
+                }
+                resolvedRoomKind = kindRes.RoomKind;
+                const hasWorkflowVisuals =
+                    kindRes.RoomKind === 'workflow'
+                        ? await ArtifactCollaborationServer.Instance.HasWorkflowVisualRootsForArtifact(
+                              normalizedArtifactId,
+                              user,
+                              provider
+                          )
+                        : false;
+                resolvedCapabilities = BuildRoomCapabilities(kindRes.RoomKind, {
+                    ClientProtocolVersion: clientProtocolVersion ?? null,
+                    HasWorkflowVisuals: hasWorkflowVisuals
+                });
+                if (resolvedRoomKind === 'workflow' && resolvedCapabilities.WorkflowVisualsWritable === false) {
+                    effectiveCanEdit = false;
+                }
+            }
+        } catch {
+            // Non-metadata provider mocks proceed without explicit room-kind binding
+        }
+
+        const effectiveClientProtocolVersion =
+            typeof clientProtocolVersion === 'number' && Number.isFinite(clientProtocolVersion)
+                ? clientProtocolVersion
+                : 1;
+        let issued: {
+            Ticket: string;
+            ExpiresAt: string;
+            RoomKind?: ArtifactRoomKind;
+            Capabilities?: CollaborationRoomCapabilities;
+        };
         try {
             issued = ArtifactCollaborationServer.Instance.IssueTicket({
                 ArtifactID: normalizedArtifactId,
                 User: user,
                 ApiKeyHash: context.userPayload.apiKeyHash,
                 TokenExpiresAtMs: context.userPayload.tokenExpiresAtMs,
-                Provider: provider
+                Provider: provider,
+                RoomKind: resolvedRoomKind,
+                Capabilities: resolvedCapabilities,
+                ClientProtocolVersion: effectiveClientProtocolVersion
             });
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Live collaboration is unavailable on this server.';
@@ -311,13 +482,15 @@ export class DocumentCollaborationResolver extends ResolverBase {
             WsUrl: wsUrl,
             ExpiresAt: issued.ExpiresAt,
             CanRead: true,
-            CanEdit: effectiveCanEdit
+            CanEdit: effectiveCanEdit,
+            ...(issued.RoomKind ? { RoomKind: issued.RoomKind } : {}),
+            ...(issued.Capabilities ? { CapabilitiesJson: JSON.stringify(issued.Capabilities) } : {})
         };
     }
 
     @Query(() => ArtifactPermissionsOutput)
     async ResolveArtifactPermissions(
-        @Arg('artifactId') artifactId: string,
+        @Arg('artifactId', () => String) artifactId: string,
         @Ctx() context: AppContext
     ): Promise<ArtifactPermissionsOutput> {
         return await this.ResolveArtifactUserPermissions(artifactId, context);
@@ -325,7 +498,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     @Query(() => ArtifactPermissionsOutput)
     async ResolveArtifactUserPermissions(
-        @Arg('artifactId') artifactId: string,
+        @Arg('artifactId', () => String) artifactId: string,
         @Ctx() context: AppContext
     ): Promise<ArtifactPermissionsOutput> {
         const user = this.GetUserFromPayload(context.userPayload);
@@ -349,8 +522,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     @Query(() => VerifyFrozenBlockSnapshotOutput)
     async VerifyFrozenBlockSnapshot(
-        @Arg('specJson') specJson: string,
-        @Arg('hostArtifactId') hostArtifactId: string,
+        @Arg('specJson', () => String) specJson: string,
+        @Arg('hostArtifactId', () => String) hostArtifactId: string,
         @Ctx() context?: AppContext
     ): Promise<VerifyFrozenBlockSnapshotOutput> {
         const user = this.GetUserFromPayload(context?.userPayload);
@@ -370,7 +543,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 ErrorMessage: 'A valid hostArtifactId UUID is required to verify a frozen snapshot.'
             };
         }
-        if (typeof specJson !== 'string' || specJson.length > MAX_FROZEN_SPEC_JSON_CHARS) {
+        if (
+            typeof specJson !== 'string' ||
+            specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+            Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+        ) {
             return {
                 Valid: false,
                 SnapshotVerified: false,
@@ -393,20 +570,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     };
                 }
             }
-            const spec = JSON.parse(specJson) as DocumentBlockSpec;
-            if (!spec || spec.Mode !== 'Frozen' || !spec.FrozenSnapshot) {
-                return {
-                    Valid: false,
-                    SnapshotVerified: false,
-                    ErrorMessage: 'Block is not a frozen snapshot.'
-                };
-            }
-            const expectedBinding = BuildBlockIdentityBinding(spec, normalizedHostId);
-            const validation = ValidateFrozenBlockSnapshot(
-                spec.FrozenSnapshot,
-                undefined,
-                expectedBinding
-            );
+            const spec = JSON.parse(specJson) as SelectorAwareDocumentBlockSpec;
+            const validation = VerifyProtectedFrozenBlockSpec({
+                Spec: spec,
+                RawSpecJson: specJson,
+                HostArtifactID: normalizedHostId
+            });
             return {
                 Valid: validation.Valid,
                 SnapshotVerified: validation.SnapshotVerified,
@@ -424,7 +593,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
     @RefuseScopeLimitedPrincipals()
     @Query(() => DocumentLiveBlockResultOutput)
     async ExecuteDocumentLiveBlock(
-        @Arg('specJson') specJson: string,
+        @Arg('specJson', () => String) specJson: string,
         @Ctx() context: AppContext,
         @Arg('hostArtifactId', () => String, { nullable: true }) hostArtifactId?: string
     ): Promise<DocumentLiveBlockResultOutput> {
@@ -466,8 +635,35 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
 
-            const spec = JSON.parse(specJson) as DocumentBlockSpec;
-            const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, user, provider);
+            if (
+                typeof specJson !== 'string' ||
+                specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+            ) {
+                return {
+                    Success: false,
+                    AccessDenied: false,
+                    ErrorMessage: 'Block specification exceeds maximum allowed size.',
+                    ResultJSON: '{}'
+                };
+            }
+            const spec = JSON.parse(specJson) as SelectorAwareDocumentBlockSpec;
+            if (spec?.Mode === 'Frozen') {
+                const verifyRes = VerifyProtectedFrozenBlockSpec({
+                    Spec: spec,
+                    RawSpecJson: specJson,
+                    HostArtifactID: normalizedHostId
+                });
+                if (!verifyRes.Valid || !verifyRes.SnapshotVerified) {
+                    return {
+                        Success: false,
+                        AccessDenied: true,
+                        ErrorMessage: verifyRes.ErrorMessage || 'Frozen block snapshot verification failed.',
+                        ResultJSON: '{}'
+                    };
+                }
+            }
+            const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, user, provider, undefined, normalizedHostId);
             return {
                 Success: execResult.Success,
                 AccessDenied: execResult.AccessDenied,
@@ -486,8 +682,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
     @RefuseScopeLimitedPrincipals()
     @Mutation(() => FreezeDocumentBlockResultOutput)
     async FreezeDocumentLiveBlock(
-        @Arg('specJson') specJson: string,
-        @Arg('acknowledgeSecurityWarning') acknowledgeSecurityWarning: boolean,
+        @Arg('specJson', () => String) specJson: string,
+        @Arg('acknowledgeSecurityWarning', () => Boolean) acknowledgeSecurityWarning: boolean,
         @Ctx() context: AppContext,
         @Arg('hostArtifactId', () => String, { nullable: true }) hostArtifactId?: string
     ): Promise<FreezeDocumentBlockResultOutput> {
@@ -524,6 +720,16 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
 
+            if (
+                typeof specJson !== 'string' ||
+                specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+            ) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Block specification exceeds maximum allowed size.'
+                };
+            }
             const spec = JSON.parse(specJson) as DocumentBlockSpec;
             const res = await DocumentLiveBlockEngine.Instance.FreezeBlock(
                 spec,
@@ -533,6 +739,32 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 undefined,
                 normalizedHostId
             );
+            const serializedUpdated = res.UpdatedSpec ? JSON.stringify(res.UpdatedSpec) : undefined;
+            if (
+                serializedUpdated &&
+                (serializedUpdated.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                    Buffer.byteLength(serializedUpdated, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES)
+            ) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Frozen block snapshot exceeds maximum allowed size (512 KiB).'
+                };
+            }
+            if (res.Success && res.UpdatedSpec?.FrozenSnapshot) {
+                const postFreezeVerify = VerifyProtectedFrozenBlockSpec({
+                    Spec: res.UpdatedSpec as SelectorAwareDocumentBlockSpec,
+                    RawSpecJson: serializedUpdated,
+                    HostArtifactID: normalizedHostId
+                });
+                if (postFreezeVerify.IsProtectedScene && (!postFreezeVerify.Valid || !postFreezeVerify.SnapshotVerified)) {
+                    return {
+                        Success: false,
+                        ErrorMessage:
+                            postFreezeVerify.ErrorMessage ||
+                            'Protected Diagram/Workflow frozen snapshot failed scene projection verification.'
+                    };
+                }
+            }
             if (res.Success) {
                 void WriteArtifactComplianceAudit(provider, user, {
                     AuditLogTypeName: 'Artifact Block Frozen',
@@ -548,7 +780,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             return {
                 Success: res.Success,
                 ErrorMessage: res.ErrorMessage,
-                UpdatedSpecJSON: res.UpdatedSpec ? JSON.stringify(res.UpdatedSpec) : undefined
+                UpdatedSpecJSON: serializedUpdated
             };
         } catch (err) {
             return {
@@ -561,11 +793,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
     @RefuseScopeLimitedPrincipals()
     @Mutation(() => CommitArtifactInlineEditResultOutput)
     async CommitArtifactInlineEdit(
-        @Arg('artifactId') artifactId: string,
-        @Arg('content') content: string,
-        @Arg('saveVersion', { nullable: true }) saveVersion: boolean = true,
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('content', () => String) content: string,
+        @Arg('saveVersion', () => Boolean, { nullable: true }) saveVersion: boolean = true,
         @Ctx() context: AppContext,
-        @Arg('thumbnailDataUrl', { nullable: true }) thumbnailDataUrl?: string
+        @Arg('thumbnailDataUrl', () => String, { nullable: true }) thumbnailDataUrl?: string
     ): Promise<CommitArtifactInlineEditResultOutput> {
         const user = this.GetUserFromPayload(context.userPayload);
         if (!user || user.IsMagicLinkAnonymous || user.MagicLinkScope) {
@@ -606,10 +838,10 @@ export class DocumentCollaborationResolver extends ResolverBase {
     @RefuseScopeLimitedPrincipals()
     @Mutation(() => CreateInlineDelegatedArtifactResultOutput)
     async CreateInlineDelegatedArtifact(
-        @Arg('hostArtifactId') hostArtifactId: string,
-        @Arg('name') name: string,
-        @Arg('artifactTypeName') artifactTypeName: string,
-        @Arg('initialContent') initialContent: string,
+        @Arg('hostArtifactId', () => String) hostArtifactId: string,
+        @Arg('name', () => String) name: string,
+        @Arg('artifactTypeName', () => String) artifactTypeName: string,
+        @Arg('initialContent', () => String) initialContent: string,
         @Ctx() context: AppContext
     ): Promise<CreateInlineDelegatedArtifactResultOutput> {
         const user = this.GetUserFromPayload(context.userPayload);
@@ -848,25 +1080,6 @@ export class DocumentCollaborationResolver extends ResolverBase {
             provider
         );
 
-        if (normalizedMode === 'edit') {
-            if (!trimmedQuote) {
-                return {
-                    Success: false,
-                    AgentHandle: normalizedHandle,
-                    AgentMode: normalizedMode,
-                    ErrorMessage: 'Edit mode requires a non-empty anchored quote to replace.'
-                };
-            }
-            if (!currentContent.includes(trimmedQuote)) {
-                return {
-                    Success: false,
-                    AgentHandle: normalizedHandle,
-                    AgentMode: normalizedMode,
-                    ErrorMessage: 'Anchored quote was not found in the current document content.'
-                };
-            }
-        }
-
         const artifactsEntityInfo =
             typeof provider.EntityByName === 'function' ? provider.EntityByName('MJ: Artifacts') : undefined;
         const linkedEntityFilter = artifactsEntityInfo
@@ -875,17 +1088,19 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
         let matchedAnchorMetadataRaw: string | null | undefined;
         let matchedAnchorType: string | null | undefined;
+        let matchedAnchorKeyRaw: string | null | undefined;
         if (normalizedConversationId.length > 0) {
             const rv = RunView.FromMetadataProvider(provider);
             const threadCheck = await rv.RunView<{
                 ID: string;
                 AnchorType?: string | null;
                 AnchorMetadata?: string | null;
+                AnchorKey?: string | null;
             }>(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `ID='${EscapeSQLString(normalizedConversationId)}' AND LinkedRecordID='${EscapeSQLString(normalizedArtifactId)}'${linkedEntityFilter} AND AnchorType IS NOT NULL`,
-                    Fields: ['ID', 'AnchorType', 'AnchorMetadata'],
+                    Fields: ['ID', 'AnchorType', 'AnchorMetadata', 'AnchorKey'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
@@ -905,6 +1120,59 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
             matchedAnchorMetadataRaw = matchedThread.AnchorMetadata;
             matchedAnchorType = matchedThread.AnchorType;
+            matchedAnchorKeyRaw = matchedThread.AnchorKey;
+        }
+
+        const resolvedMentionDomain = await this.resolveSuggestionDomain(
+            provider,
+            user,
+            normalizedArtifactId,
+            matchedAnchorMetadataRaw
+        );
+        const parsedVisualAnchor =
+            resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow'
+                ? this.parseVisualReviewAnchor(
+                      resolvedMentionDomain,
+                      matchedAnchorMetadataRaw,
+                      trimmedQuote,
+                      matchedAnchorKeyRaw
+                  )
+                : null;
+
+        if (normalizedMode === 'edit') {
+            if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+                const visualPreconditionErr = this.validateVisualEditPrecondition(
+                    resolvedMentionDomain,
+                    currentContent,
+                    parsedVisualAnchor,
+                    trimmedQuote
+                );
+                if (visualPreconditionErr) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: visualPreconditionErr
+                    };
+                }
+            } else {
+                if (!trimmedQuote) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: 'Edit mode requires a non-empty anchored quote to replace.'
+                    };
+                }
+                if (!currentContent.includes(trimmedQuote)) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: 'Anchored quote was not found in the current document content.'
+                    };
+                }
+            }
         }
 
         const resolvedAgent = await this.resolveAgentByHandle(normalizedHandle, user, provider);
@@ -923,21 +1191,45 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
         type MentionExecutionPayload =
             | {
-                  replacement?: string;
+                  replacement?: ArtifactJsonValue;
                   updatedContent?: string;
                   updatedQuote?: string;
                   reply?: string;
                   message?: string;
               }
             | string;
+        let mentionContentForAgent = currentContent;
+        if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+            const safeContext = BuildSafeVisualMentionContext({
+                RoomKind: resolvedMentionDomain,
+                CurrentContent: currentContent,
+                Anchor: parsedVisualAnchor,
+                AnchorQuote: trimmedQuote
+            });
+            if (safeContext) {
+                mentionContentForAgent = safeContext;
+            }
+        }
+
+        let promptQuote = trimmedQuote;
+        if (resolvedMentionDomain === 'document' && trimmedQuote) {
+            const parsedDocAnchor = this.parseSuggestionAnchorFields(matchedAnchorMetadataRaw, matchedAnchorKeyRaw);
+            const rawDocBlockId = parsedDocAnchor.BlockID ?? parsedDocAnchor.SegmentID;
+            const resolvedDoc = this.resolveCanonicalDocumentBlockAndSlice(currentContent, rawDocBlockId, trimmedQuote);
+            if (resolvedDoc.OriginalSlice) {
+                promptQuote = resolvedDoc.OriginalSlice;
+            }
+        }
+
         let agentResult: ExecuteAgentResult<MentionExecutionPayload>;
         try {
             const agentRunner = new AgentRunner(provider);
             const conversationMessages = this.buildAnchoredMentionMessages(
                 normalizedMode,
-                currentContent,
-                trimmedQuote,
-                trimmedInstruction || (commentBody ?? '').trim()
+                mentionContentForAgent,
+                promptQuote,
+                trimmedInstruction || (commentBody ?? '').trim(),
+                resolvedMentionDomain
             );
             agentResult = await agentRunner.RunAgent<MentionExecutionPayload>({
                 agent,
@@ -975,7 +1267,74 @@ export class DocumentCollaborationResolver extends ResolverBase {
             let nextContent: string | null = null;
             let editTargetToken: string | undefined;
 
-            if (typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0 && !proposedReplacement) {
+            if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+                // F-4: Never splice text into serialized Diagram/Workflow JSON. Route both
+                // `replacement` and `updatedContent` through the exact structured derivation
+                // functions used by suggestion acceptance (enforcing anchor ElementID, JSON
+                // escaping, and Workflow visual-only + overlay schema rules).
+                const visualEdit = this.deriveVisualAgentEditContent(
+                    resolvedMentionDomain,
+                    currentContent,
+                    parsedVisualAnchor,
+                    trimmedQuote,
+                    proposedReplacement,
+                    proposedFullContent
+                );
+                if (visualEdit.NoChange) {
+                    const noopReply = extracted.Reply || 'No changes were needed for the document.';
+                    await this.persistAnchoredAgentReplyIfThreadExists(
+                        provider,
+                        user,
+                        normalizedArtifactId,
+                        trimmedQuote,
+                        agent.ID,
+                        noopReply,
+                        normalizedConversationId || undefined
+                    );
+                    return {
+                        Success: true,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ReplyBody: noopReply,
+                        UpdatedContent: currentContent
+                    };
+                }
+                if (visualEdit.MissingCandidate) {
+                    const plainTextReply = (extracted.Reply ?? '').trim();
+                    if (plainTextReply.length > 0) {
+                        await this.persistAnchoredAgentReplyIfThreadExists(
+                            provider,
+                            user,
+                            normalizedArtifactId,
+                            trimmedQuote,
+                            agent.ID,
+                            plainTextReply,
+                            normalizedConversationId || undefined
+                        );
+                        return {
+                            Success: true,
+                            AgentHandle: normalizedHandle,
+                            AgentMode: normalizedMode,
+                            ReplyBody: plainTextReply
+                        };
+                    }
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: `AI agent '@${agent.Name}' did not produce a valid edit for the anchored element.`
+                    };
+                }
+                if (visualEdit.Error || !visualEdit.NextContent) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: visualEdit.Error || `AI agent '@${agent.Name}' produced an invalid ${resolvedMentionDomain} edit.`
+                    };
+                }
+                nextContent = visualEdit.NextContent;
+            } else if (typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0 && !proposedReplacement) {
                 if (proposedFullContent === currentContent) {
                     const noopReply = extracted.Reply || 'No changes were needed for the document.';
                     await this.persistAnchoredAgentReplyIfThreadExists(
@@ -1081,7 +1440,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     Success: false,
                     AgentHandle: normalizedHandle,
                     AgentMode: normalizedMode,
-                    ErrorMessage: 'Failed to apply agent edit to collaboration room.'
+                    ErrorMessage: mutated.ErrorMessage || 'Failed to apply agent edit to collaboration room.'
                 };
             }
             const resolvedMergedContent = mutated.MergedContent ?? nextContent;
@@ -1163,8 +1522,20 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             const finalReply = replyBody || `Suggested revision for "${trimmedQuote || 'anchored block'}".`;
-            if (proposedReplacement && trimmedQuote && perms.CanEdit) {
-                const persistResult = await this.persistStructuredSuggestion(provider, user, {
+            const allowServerProposal =
+                perms.CanEdit ||
+                resolvedMentionDomain === 'diagram' ||
+                resolvedMentionDomain === 'workflow';
+            const canPersistSuggestion =
+                Boolean(proposedReplacement) &&
+                allowServerProposal &&
+                (Boolean(trimmedQuote) ||
+                    resolvedMentionDomain === 'diagram' ||
+                    resolvedMentionDomain === 'workflow');
+            let suggestionSaved: boolean | undefined;
+            let suggestionError: string | undefined;
+            if (canPersistSuggestion && proposedReplacement) {
+                const proposalRes = await this.persistStructuredSuggestion(provider, user, {
                     artifactId: normalizedArtifactId,
                     currentContent,
                     anchorQuote: trimmedQuote,
@@ -1172,25 +1543,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     rationale: finalReply,
                     agentName: agent.Name ?? normalizedHandle,
                     rawAnchorMetadata: matchedAnchorMetadataRaw,
+                    rawAnchorKey: matchedAnchorKeyRaw,
                     anchorType: matchedAnchorType
                 });
-                if (!persistResult.Persisted && persistResult.RejectedReason) {
-                    await this.persistAnchoredAgentReplyIfThreadExists(
-                        provider,
-                        user,
-                        normalizedArtifactId,
-                        trimmedQuote,
-                        agent.ID,
-                        finalReply,
-                        normalizedConversationId || undefined
-                    );
-                    return {
-                        Success: false,
-                        AgentHandle: normalizedHandle,
-                        AgentMode: normalizedMode,
-                        ReplyBody: finalReply,
-                        ErrorMessage: `Media suggestion rejected: ${persistResult.RejectedReason}`
-                    };
+                suggestionSaved = proposalRes.Success;
+                if (!proposalRes.Success) {
+                    suggestionError = proposalRes.RejectedReason
+                        ? `Media suggestion rejected: ${proposalRes.RejectedReason}`
+                        : proposalRes.ErrorMessage || 'Failed to persist proposed suggestion.';
                 }
             }
             await this.persistAnchoredAgentReplyIfThreadExists(
@@ -1202,12 +1562,24 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 finalReply,
                 normalizedConversationId || undefined
             );
+            if (suggestionSaved === false) {
+                return {
+                    Success: false,
+                    AgentHandle: normalizedHandle,
+                    AgentMode: normalizedMode,
+                    ReplyBody: finalReply,
+                    SuggestionSaved: false,
+                    SuggestionError: suggestionError,
+                    ErrorMessage: suggestionError
+                };
+            }
             return {
                 Success: true,
                 AgentHandle: normalizedHandle,
                 AgentMode: normalizedMode,
                 UpdatedContent: proposedReplacement || undefined,
-                ReplyBody: finalReply
+                ReplyBody: finalReply,
+                ...(suggestionSaved !== undefined ? { SuggestionSaved: suggestionSaved } : {})
             };
         }
 
@@ -1317,14 +1689,30 @@ export class DocumentCollaborationResolver extends ResolverBase {
         mode: 'comment' | 'suggest' | 'edit',
         documentContent: string,
         anchoredQuote: string,
-        instruction: string
+        instruction: string,
+        domain?: ArtifactSuggestionDomain
     ): ChatMessage[] {
-        const modeGuidance =
-            mode === 'edit'
-                ? 'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<exact replacement markdown for the anchored quote>"}. Only include the replacement text for the anchored quote itself in "replacement".'
-                : mode === 'suggest'
-                  ? 'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<suggested replacement markdown for the anchored quote>"}.'
-                  : 'Respond directly and concisely to the user instruction regarding the anchored passage.';
+        let modeGuidance: string;
+        if (domain === 'workflow' && mode === 'suggest') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<rationale for visual suggestion>", "replacement": "<JSON string containing ONLY a Workflow visual overlay patch using top-level keys from VisualNodesByID, VisualEdgesByID, VisualGroupsByID, VisualAnnotationsByID, or VisualSettings — for example {\\"VisualNodesByID\\":{\\"<stepId>\\":{\\"Position\\":{\\"X\\":260,\\"Y\\":120},\\"Size\\":{\\"Width\\":220,\\"Height\\":72}}}} — or a complete visual-only Workflow draft JSON. Never return plain text, markdown, a bare {Position,Size} object, or executable step/path changes in replacement>"}.';
+        } else if (domain === 'workflow' && mode === 'edit') {
+            modeGuidance =
+                'Workflow artifacts permit visual overlay changes only through this channel. Respond with a JSON object {"reply": "<short explanation>", "replacement": "<JSON string containing ONLY a Workflow visual overlay patch using top-level keys from VisualNodesByID, VisualEdgesByID, VisualGroupsByID, VisualAnnotationsByID, or VisualSettings, or a complete visual-only Workflow draft JSON>"}.';
+        } else if (domain === 'diagram' && mode === 'suggest') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<replacement label text for the anchored element, a JSON patch object for mutable element fields, a typed DiagramCrdtOperation or array of operations, or a canonical DiagramDocument JSON string>"}.';
+        } else if (domain === 'diagram' && mode === 'edit') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<replacement label text for the anchored element, a JSON patch object for mutable element fields, a typed DiagramCrdtOperation or array of operations, or a canonical DiagramDocument JSON string>"}.';
+        } else {
+            modeGuidance =
+                mode === 'edit'
+                    ? 'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<exact replacement markdown for the anchored quote>"}. Only include the replacement text for the anchored quote itself in "replacement".'
+                    : mode === 'suggest'
+                      ? 'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<suggested replacement markdown for the anchored quote>"}.'
+                      : 'Respond directly and concisely to the user instruction regarding the anchored passage.';
+        }
 
         const userPromptParts: string[] = [
             `Mode: ${mode}`,
@@ -1425,7 +1813,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     private extractMentionAgentOutput(
         agentResult: ExecuteAgentResult<{
-            replacement?: string;
+            replacement?: ArtifactJsonValue;
             updatedContent?: string;
             updatedQuote?: string;
             reply?: string;
@@ -1434,7 +1822,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
         _mode: 'comment' | 'suggest' | 'edit'
     ): { Reply?: string; Replacement?: string; UpdatedDocumentContent?: string } {
         type StructuredMentionPayload = {
-            replacement?: string;
+            replacement?: ArtifactJsonValue;
             updatedContent?: string;
             updatedQuote?: string;
             reply?: string;
@@ -1450,9 +1838,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 const rep =
                     typeof raw.replacement === 'string'
                         ? raw.replacement
-                        : typeof raw.updatedQuote === 'string'
-                          ? raw.updatedQuote
-                          : undefined;
+                        : raw.replacement !== undefined && raw.replacement !== null && typeof raw.replacement === 'object'
+                          ? JSON.stringify(raw.replacement)
+                          : typeof raw.updatedQuote === 'string'
+                            ? raw.updatedQuote
+                            : undefined;
                 const fullDoc = typeof raw.updatedContent === 'string' ? raw.updatedContent : undefined;
                 const reply =
                     typeof raw.reply === 'string'
@@ -1619,6 +2009,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                         detail.LatestResult?.CompleteMessage ?? 'Save() returned false'
                     }`
                 );
+            } else {
+                ArtifactCollaborationServer.Instance.PublishCommentInvalidationSignal(
+                    artifactId,
+                    targetConversationId,
+                    Date.now(),
+                    provider,
+                    user
+                );
             }
         } catch (err) {
             LogError(
@@ -1627,6 +2025,103 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 }`
             );
         }
+    }
+
+    private validateVisualEditPrecondition(
+        domain: 'diagram' | 'workflow',
+        currentContent: string,
+        anchor: VisualReviewAnchor | null,
+        trimmedQuote: string
+    ): string | null {
+        if (!anchor && !trimmedQuote) {
+            return 'Edit mode requires a visual anchor or non-empty anchored quote.';
+        }
+        if (domain === 'diagram') {
+            let doc: DiagramDocument;
+            try {
+                doc = ImportDiagramFromJson(currentContent);
+            } catch {
+                return 'Current Diagram content is invalid.';
+            }
+            if (anchor?.ElementID && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
+                const list: ReadonlyArray<{ ID: string }> =
+                    anchor.Kind === 'node'
+                        ? doc.Nodes
+                        : anchor.Kind === 'edge'
+                          ? doc.Edges
+                          : anchor.Kind === 'group'
+                            ? doc.Groups
+                            : (doc.Annotations ?? []);
+                if (!list.some((item) => DiagramIdsEqual(item.ID, anchor.ElementID))) {
+                    return `Anchored ${anchor.Kind} '${anchor.ElementID}' was not found in the current diagram.`;
+                }
+            }
+            return null;
+        }
+        const draft = ParseWorkflowDraftContent(currentContent);
+        if (!draft) {
+            return 'Current Workflow draft content is invalid.';
+        }
+        if (anchor?.ElementID && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
+            if (anchor.Kind === 'node') {
+                const steps = Object.keys(draft.StepsByID ?? {});
+                if (!steps.some((k) => DiagramIdsEqual(k, anchor.ElementID))) {
+                    return `Anchored step '${anchor.ElementID}' was not found in the current workflow draft.`;
+                }
+            } else if (anchor.Kind === 'edge') {
+                const paths = Object.keys(draft.PathsByID ?? {});
+                if (!paths.some((k) => DiagramIdsEqual(k, anchor.ElementID))) {
+                    return `Anchored path '${anchor.ElementID}' was not found in the current workflow draft.`;
+                }
+            }
+        }
+        return null;
+    }
+
+    private deriveVisualAgentEditContent(
+        domain: 'diagram' | 'workflow',
+        currentContent: string,
+        anchor: VisualReviewAnchor | null,
+        trimmedQuote: string,
+        proposedReplacement?: string,
+        proposedFullContent?: string
+    ): { NextContent?: string; NoChange?: boolean; MissingCandidate?: boolean; Error?: string } {
+        const rawCandidate =
+            typeof proposedReplacement === 'string' && proposedReplacement.trim().length > 0
+                ? proposedReplacement
+                : typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0
+                  ? proposedFullContent
+                  : '';
+        if (!rawCandidate) {
+            return { MissingCandidate: true };
+        }
+        if (domain === 'diagram') {
+            const derived = DeriveStoredDiagramCandidate(
+                null,
+                currentContent,
+                { OriginalSlice: trimmedQuote, ProposedReplacement: rawCandidate },
+                anchor
+            );
+            if (!derived.Doc) {
+                return { Error: derived.Error || 'Invalid Diagram edit produced by AI agent.' };
+            }
+            const nextJson = ExportDiagramToJson(derived.Doc, false);
+            if (AreDiagramDocumentsCanonicallyEqual(currentContent, nextJson)) {
+                return { NoChange: true };
+            }
+            return { NextContent: nextJson };
+        }
+        const wfDerived = DeriveStoredWorkflowCandidate(currentContent, {
+            OriginalSlice: trimmedQuote,
+            ProposedReplacement: rawCandidate
+        });
+        if (!wfDerived.DraftJson) {
+            return { Error: wfDerived.Error || 'Invalid Workflow visual edit produced by AI agent.' };
+        }
+        if (AreWorkflowDraftContentsEqual(currentContent, wfDerived.DraftJson)) {
+            return { NoChange: true };
+        }
+        return { NextContent: wfDerived.DraftJson };
     }
 
     private validateMediaSuggestionsBeforePersist(
@@ -1666,6 +2161,109 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return { Allowed: true, AcceptedSuggestions: accepted };
     }
 
+    private async loadExistingSuggestions(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string
+    ): Promise<Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }>> {
+        const liveReader = GetArtifactLiveContentReaderHook();
+        if (liveReader) {
+            const snapshot = await liveReader(artifactId, user);
+            if (snapshot && Array.isArray(snapshot.Suggestions) && snapshot.Suggestions.length > 0) {
+                return snapshot.Suggestions.filter(
+                    (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                        Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+                );
+            }
+            if (snapshot?.Configuration) {
+                return this.parseSuggestionArrayFromConfig(snapshot.Configuration);
+            }
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<{ Configuration?: string | null }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                Fields: ['ID', 'Configuration'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            },
+            user
+        );
+        return this.parseSuggestionArrayFromConfig(verRes.Results?.[0]?.Configuration);
+    }
+
+    private parseSuggestionArrayFromConfig(
+        configRaw: string | null | undefined
+    ): Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }> {
+        if (!configRaw || typeof configRaw !== 'string' || !configRaw.trim()) {
+            return [];
+        }
+        try {
+            const parsed = JSON.parse(configRaw) as { suggestions?: ArtifactJsonValue };
+            if (!Array.isArray(parsed?.suggestions)) {
+                return [];
+            }
+            return parsed.suggestions.filter(
+                (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+            );
+        } catch {
+            return [];
+        }
+    }
+
+    private async saveSuggestionsToLatestVersion(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        suggestions: Array<Record<string, ArtifactJsonValue>>
+    ): Promise<{ ID: string; VersionNumber: number } | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<MJArtifactVersionEntity>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                MaxRows: 1,
+                ResultType: 'entity_object'
+            },
+            user
+        );
+        const latestVersion = verRes.Success ? verRes.Results?.[0] : undefined;
+        if (!latestVersion) {
+            return null;
+        }
+        let baseConfig: Record<string, ArtifactJsonValue> = {};
+        if (latestVersion.Configuration && latestVersion.Configuration.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(latestVersion.Configuration) as Record<string, ArtifactJsonValue>;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    baseConfig = { ...parsed };
+                }
+            } catch {
+                baseConfig = {};
+            }
+        }
+        baseConfig['suggestions'] = suggestions;
+        latestVersion.Configuration = JSON.stringify(baseConfig);
+        const saved = await latestVersion.Save();
+        if (!saved) {
+            LogError(
+                `DocumentCollaborationResolver.saveSuggestionsToLatestVersion failed for artifact '${artifactId}': ${
+                    latestVersion.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                }`
+            );
+            return null;
+        }
+        return {
+            ID: latestVersion.ID,
+            VersionNumber: latestVersion.VersionNumber
+        };
+    }
+
     private async persistStructuredSuggestion(
         provider: IMetadataProvider,
         user: UserInfo,
@@ -1677,42 +2275,51 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            rawAnchorKey?: string | null;
             anchorType?: string | null;
         }
-    ): Promise<{ Persisted: boolean; RejectedReason?: string }> {
+    ): Promise<{ Success: boolean; Persisted?: boolean; SuggestionID?: string; ErrorMessage?: string; RejectedReason?: string }> {
         try {
             const artifactTypeName = await this.lookupArtifactTypeName(provider, user, params.artifactId);
             const parsedMediaSpec = ParseMediaProjectContent(params.currentContent);
             const isMediaArtifact =
                 IsMediaArtifactTypeName(artifactTypeName) || parsedMediaSpec !== null;
-            const domain = this.resolveSuggestionDomainFromMetadata(
-                artifactTypeName,
-                params.rawAnchorMetadata,
-                isMediaArtifact,
-                params.anchorType
-            );
-            const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
-            const record = this.buildStructuredSuggestionRecord(domain, user, {
-                ...params,
-                artifactTypeName,
-                parsedMediaSpec
-            });
-            if (domain === 'media') {
-                const targetCheck = this.validateMediaSuggestionTarget(record, parsedAnchor, parsedMediaSpec);
-                if (!targetCheck.Valid) {
-                    LogError(
-                        `DocumentCollaborationResolver.persistStructuredSuggestion rejected unresolvable Media suggestion for artifact '${params.artifactId}': ${targetCheck.Reason}`
-                    );
-                    return { Persisted: false, RejectedReason: targetCheck.Reason };
-                }
-            }
-            const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
-            let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
-                ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
-                record
-            ];
 
-            if (isMediaArtifact) {
+            const domain = await this.resolveSuggestionDomain(
+                provider,
+                user,
+                params.artifactId,
+                params.rawAnchorMetadata,
+                params.anchorType,
+                isMediaArtifact,
+                artifactTypeName
+            );
+
+            if (domain === 'media' || isMediaArtifact) {
+                const parsedAnchor = this.parseSuggestionAnchorFields(
+                    params.rawAnchorMetadata,
+                    params.anchorType,
+                    params.rawAnchorKey
+                );
+                const record = this.buildStructuredSuggestionRecord(domain, user, {
+                    ...params,
+                    artifactTypeName,
+                    parsedMediaSpec
+                });
+                if (domain === 'media') {
+                    const targetCheck = this.validateMediaSuggestionTarget(record, parsedAnchor, parsedMediaSpec);
+                    if (!targetCheck.Valid) {
+                        LogError(
+                            `DocumentCollaborationResolver.persistStructuredSuggestion rejected unresolvable Media suggestion for artifact '${params.artifactId}': ${targetCheck.Reason}`
+                        );
+                        return { Success: false, Persisted: false, RejectedReason: targetCheck.Reason };
+                    }
+                }
+                const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
+                let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
+                    ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
+                    record
+                ];
                 const recordId = typeof record.SuggestionID === 'string' ? record.SuggestionID : '';
                 const check = this.validateMediaSuggestionsBeforePersist(
                     provider,
@@ -1723,36 +2330,78 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     nextSuggestions
                 );
                 if (!check.Allowed) {
-                    return { Persisted: false, RejectedReason: check.RejectedReason };
+                    return { Success: false, Persisted: false, RejectedReason: check.RejectedReason };
                 }
                 nextSuggestions = check.AcceptedSuggestions;
+
+                const savedVersion = await this.saveSuggestionsToLatestVersion(provider, user, params.artifactId, nextSuggestions);
+
+                const liveMutationHook = GetArtifactLiveMutationHook();
+                if (liveMutationHook) {
+                    await liveMutationHook({
+                        artifactId: params.artifactId,
+                        alphaId: params.artifactId,
+                        versionId: savedVersion?.ID,
+                        versionNumber: savedVersion?.VersionNumber,
+                        previousContent: params.currentContent,
+                        updatedContent: params.currentContent,
+                        configurationPatch: { suggestions: nextSuggestions },
+                        tool: 'propose_suggestion',
+                        contextUser: user,
+                        agentName: params.agentName
+                    });
+                }
+                return {
+                    Success: savedVersion !== null,
+                    Persisted: savedVersion !== null,
+                    SuggestionID: recordId || undefined
+                };
             }
 
-            const savedVersion = await this.saveSuggestionsToLatestVersion(provider, user, params.artifactId, nextSuggestions);
-
-            const liveMutationHook = GetArtifactLiveMutationHook();
-            if (liveMutationHook) {
-                await liveMutationHook({
-                    artifactId: params.artifactId,
-                    alphaId: params.artifactId,
-                    versionId: savedVersion?.ID,
-                    versionNumber: savedVersion?.VersionNumber,
-                    previousContent: params.currentContent,
-                    updatedContent: params.currentContent,
-                    configurationPatch: { suggestions: nextSuggestions },
-                    tool: 'propose_suggestion',
-                    contextUser: user,
-                    agentName: params.agentName
-                });
+            const proposeAuth = await AuthorizeVisualReviewAction({
+                Provider: provider,
+                User: user,
+                ArtifactID: params.artifactId,
+                Action: 'propose'
+            });
+            if (!proposeAuth.Allowed) {
+                return {
+                    Success: false,
+                    Persisted: false,
+                    ErrorMessage: proposeAuth.Reason || 'Permission denied: cannot propose suggestions on this artifact.'
+                };
             }
-            return { Persisted: savedVersion !== null };
+            const record = this.buildStructuredSuggestionRecord(domain, user, {
+                ...params,
+                artifactTypeName,
+                parsedMediaSpec
+            });
+            const res = await ArtifactCollaborationServer.Instance.ApplyServerSuggestionProposal({
+                ArtifactID: params.artifactId,
+                SuggestionRecord: record,
+                User: user,
+                Provider: provider,
+                AgentName: params.agentName
+            });
+            if (!res.Success) {
+                LogError(
+                    `DocumentCollaborationResolver.persistStructuredSuggestion failed for artifact '${params.artifactId}': ${
+                        res.ErrorMessage || 'unknown error'
+                    }`
+                );
+            }
+            return {
+                Success: res.Success,
+                Persisted: res.Success,
+                SuggestionID: res.SuggestionID,
+                ErrorMessage: res.ErrorMessage
+            };
         } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
             LogError(
-                `DocumentCollaborationResolver.persistStructuredSuggestion error for artifact '${params.artifactId}': ${
-                    err instanceof Error ? err.message : String(err)
-                }`
+                `DocumentCollaborationResolver.persistStructuredSuggestion error for artifact '${params.artifactId}': ${message}`
             );
-            return { Persisted: false };
+            return { Success: false, Persisted: false, ErrorMessage: message };
         }
     }
 
@@ -1800,11 +2449,13 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     private parseSuggestionAnchorFields(
         rawAnchorMetadata?: string | null,
-        anchorType?: string | null
+        anchorType?: string | null,
+        rawAnchorKey?: string | null
     ): {
         Domain?: string;
         AnchorType?: string;
         BlockID?: string;
+        SegmentID?: string;
         SheetID?: string;
         Range?: string;
         SlideID?: string;
@@ -1823,6 +2474,15 @@ export class DocumentCollaborationResolver extends ResolverBase {
         RegionWidth?: number;
         RegionHeight?: number;
     } {
+        const cleanedAnchorKey =
+            typeof rawAnchorKey === 'string' &&
+            rawAnchorKey.trim().length > 0 &&
+            rawAnchorKey.trim() !== 'doc-root' &&
+            !rawAnchorKey.trim().startsWith('diagram:') &&
+            !rawAnchorKey.trim().startsWith('workflow:')
+                ? rawAnchorKey.trim()
+                : undefined;
+
         const structured =
             rawAnchorMetadata && rawAnchorMetadata.trim()
                 ? DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata)
@@ -1843,6 +2503,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             Domain: this.pickAnchorString(rawJson['Domain'], rawJson['domain']),
             AnchorType: this.pickAnchorString(rawJson['AnchorType'], rawJson['anchorType'], anchorType ?? undefined),
             BlockID: this.pickAnchorString(structured?.BlockID, rawJson['BlockID'], rawJson['blockId']),
+            SegmentID: this.pickAnchorString(structured?.SegmentID, rawJson['SegmentID'], rawJson['segmentId'], cleanedAnchorKey),
             SheetID: this.pickAnchorString(structured?.SheetID, rawJson['SheetID'], rawJson['sheetId']),
             Range: this.pickAnchorString(structured?.Range, rawJson['Range'], rawJson['range']),
             SlideID: this.pickAnchorString(structured?.SlideID, rawJson['SlideID'], rawJson['slideId']),
@@ -1890,6 +2551,63 @@ export class DocumentCollaborationResolver extends ResolverBase {
         );
     }
 
+    private parseVisualReviewAnchor(
+        domain: 'diagram' | 'workflow',
+        rawAnchorMetadata?: string | null,
+        quote?: string,
+        rawAnchorKey?: string | null
+    ): VisualReviewAnchor | null {
+        if (rawAnchorKey && rawAnchorKey.trim()) {
+            const verifiedFromKey = DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorKey, rawAnchorMetadata);
+            if (verifiedFromKey) {
+                return quote && !verifiedFromKey.Quote ? { ...verifiedFromKey, Quote: quote } : verifiedFromKey;
+            }
+        }
+        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(rawAnchorMetadata) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const anchorKey = typeof parsed['AnchorKey'] === 'string' ? parsed['AnchorKey'] : null;
+                if (anchorKey) {
+                    const verified = DecodeAndVerifyDiagramDocBlockAnchor(anchorKey, rawAnchorMetadata);
+                    if (verified) return verified;
+                }
+                const pageId =
+                    typeof parsed['PageID'] === 'string'
+                        ? parsed['PageID']
+                        : typeof parsed['pageId'] === 'string'
+                          ? parsed['pageId']
+                          : domain === 'workflow'
+                            ? 'flow'
+                            : 'page';
+                const rawKind = typeof parsed['Kind'] === 'string' ? parsed['Kind'] : typeof parsed['kind'] === 'string' ? parsed['kind'] : 'node';
+                const kind =
+                    rawKind === 'edge' || rawKind === 'group' || rawKind === 'annotation' || rawKind === 'canvas'
+                        ? rawKind
+                        : 'node';
+                const elementId =
+                    typeof parsed['ElementID'] === 'string'
+                        ? parsed['ElementID']
+                        : typeof parsed['elementId'] === 'string'
+                          ? parsed['elementId']
+                          : undefined;
+                if (kind === 'canvas') {
+                    const pt = (parsed['Point'] ?? parsed['point']) as { X?: number; Y?: number } | undefined;
+                    if (pt && typeof pt.X === 'number' && typeof pt.Y === 'number') {
+                        return { Domain: domain, PageID: pageId, Kind: 'canvas', Point: { X: pt.X, Y: pt.Y }, ...(quote ? { Quote: quote } : {}) };
+                    }
+                } else if (elementId) {
+                    return { Domain: domain, PageID: pageId, Kind: kind, ElementID: elementId, ...(quote ? { Quote: quote } : {}) };
+                }
+            }
+        } catch {
+            // Fall through to tuple check
+        }
+        return DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorMetadata, null);
+    }
+
     private async lookupArtifactTypeName(
         provider: IMetadataProvider,
         user: UserInfo,
@@ -1897,11 +2615,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
     ): Promise<string | undefined> {
         try {
             const rv = RunView.FromMetadataProvider(provider);
-            const artRes = await rv.RunView<{ Type?: string | null }>(
+            const artRes = await rv.RunView<{ Type?: string | null; TypeID?: string | null }>(
                 {
                     EntityName: 'MJ: Artifacts',
                     ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
-                    Fields: ['ID', 'Type'],
+                    Fields: ['ID', 'Type', 'TypeID'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
@@ -1913,6 +2631,78 @@ export class DocumentCollaborationResolver extends ResolverBase {
         } catch {
             return undefined;
         }
+    }
+
+    private async resolveSuggestionDomain(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        rawAnchorMetadata?: string | null,
+        anchorType?: string | null,
+        isMediaArtifact?: boolean,
+        knownArtifactTypeName?: string
+    ): Promise<ArtifactSuggestionDomain> {
+        if (rawAnchorMetadata) {
+            const decodedVisual = DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorMetadata, null);
+            if (decodedVisual) {
+                return decodedVisual.Domain;
+            }
+            const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata, anchorType);
+            if (this.hasMediaAnchorFields(parsedAnchor)) {
+                return 'media';
+            }
+            if (parsedAnchor.SheetID || parsedAnchor.Range) {
+                return 'spreadsheet';
+            }
+            if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
+                return 'slides';
+            }
+        } else if (anchorType === 'TimelineRange' || anchorType === 'ImageRegion') {
+            return 'media';
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const artRes = await rv.RunView<{ Type?: string | null; TypeID?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                    Fields: ['ID', 'Type', 'TypeID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple'
+                },
+                user
+            );
+            const artRow = artRes.Results?.[0];
+            const effectiveTypeName = artRow?.Type ?? knownArtifactTypeName;
+            if (artRow?.TypeID || effectiveTypeName) {
+                const kindRes = await ResolveArtifactRoomKind({
+                    TypeID: artRow?.TypeID,
+                    TypeName: effectiveTypeName,
+                    Provider: provider,
+                    ContextUser: user,
+                    ReloadOnMiss: false
+                });
+                if (kindRes.Ok && (kindRes.RoomKind === 'diagram' || kindRes.RoomKind === 'workflow')) {
+                    return kindRes.RoomKind;
+                }
+            }
+            if (isMediaArtifact || IsMediaArtifactTypeName(effectiveTypeName)) {
+                return 'media';
+            }
+            const resolved = ResolvePresenceDomain(effectiveTypeName ?? undefined);
+            if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document' || resolved === 'media') {
+                return resolved;
+            }
+        } catch {
+            // Fall through to metadata / default domain
+        }
+        return this.resolveSuggestionDomainFromMetadata(
+            knownArtifactTypeName,
+            rawAnchorMetadata,
+            isMediaArtifact,
+            anchorType
+        );
     }
 
     private resolveSuggestionDomainFromMetadata(
@@ -1938,10 +2728,128 @@ export class DocumentCollaborationResolver extends ResolverBase {
             return 'document';
         }
         const resolved = ResolvePresenceDomain(artifactTypeName);
-        if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
+        if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document' || resolved === 'diagram' || resolved === 'media') {
             return resolved;
         }
         return 'document';
+    }
+
+    private slugifyHeadingText(text: string | undefined): string {
+        return (text ?? '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'section';
+    }
+
+    private resolveCanonicalDocumentBlockAndSlice(
+        currentContent: string | undefined,
+        rawBlockOrSegmentId: string | undefined,
+        anchorQuote: string
+    ): { BlockID: string | undefined; OriginalSlice: string } {
+        if (!currentContent) {
+            return { BlockID: rawBlockOrSegmentId, OriginalSlice: anchorQuote };
+        }
+        const blocks = new DocumentToolLibrary().ParseLogicalBlocks(currentContent);
+        const matchBlock = (): ParsedMarkdownLogicalBlock | undefined => {
+            if (rawBlockOrSegmentId) {
+                const direct = blocks.find((b) => b.blockId === rawBlockOrSegmentId);
+                if (direct) {
+                    return direct;
+                }
+
+                // 1. Deterministically map browser SegmentIDs (`paragraph-3`, `heading-1-title`, etc.)
+                // via `ParseDocumentSegments` line ranges and block kinds (F-3).
+                const browserSegments = ParseDocumentSegments(currentContent);
+                const exactSeg = browserSegments.find((s) => s.SegmentID === rawBlockOrSegmentId);
+                if (exactSeg) {
+                    const exactLineKind = blocks.find(
+                        (b) => b.startLine === exactSeg.StartLine && b.kind === exactSeg.BlockKind
+                    );
+                    if (exactLineKind) {
+                        return exactLineKind;
+                    }
+                    const overlapping = blocks.filter(
+                        (b) => b.startLine <= exactSeg.EndLine && b.endLine >= exactSeg.StartLine
+                    );
+                    if (overlapping.length === 1) {
+                        return overlapping[0];
+                    }
+                    if (overlapping.length > 1) {
+                        if (anchorQuote) {
+                            const quoteOverlap = overlapping.filter(
+                                (b) => ResolveRenderedMarkdownQuoteToRawSlice(b.rawMarkdown, anchorQuote) !== null
+                            );
+                            if (quoteOverlap.length === 1) {
+                                return quoteOverlap[0];
+                            }
+                        }
+                        const sameKindOverlap = overlapping.filter((b) => b.kind === exactSeg.BlockKind);
+                        if (sameKindOverlap.length === 1) {
+                            return sameKindOverlap[0];
+                        }
+                        return overlapping.find((b) => b.startLine === exactSeg.StartLine) ?? overlapping[0];
+                    }
+                }
+
+                // 2. Fallback to parsed `<kind>-<startLine>[-<slug>]` browser segment identifiers.
+                const parsedSegId = ParseBrowserDocumentSegmentId(rawBlockOrSegmentId);
+                if (parsedSegId) {
+                    const byLineAndKind = blocks.find(
+                        (b) => b.kind === parsedSegId.Kind && b.startLine === parsedSegId.StartLine
+                    );
+                    if (byLineAndKind) {
+                        return byLineAndKind;
+                    }
+                    const coveringSameKind = blocks.filter(
+                        (b) =>
+                            b.kind === parsedSegId.Kind &&
+                            b.startLine <= parsedSegId.StartLine &&
+                            b.endLine >= parsedSegId.StartLine
+                    );
+                    if (coveringSameKind.length === 1) {
+                        return coveringSameKind[0];
+                    }
+                    if (parsedSegId.Kind === 'heading' && parsedSegId.Slug) {
+                        const slugMatches = blocks.filter(
+                            (b) => b.kind === 'heading' && this.slugifyHeadingText(b.headingText) === parsedSegId.Slug
+                        );
+                        if (slugMatches.length === 1) {
+                            return slugMatches[0];
+                        }
+                    }
+                }
+            }
+
+            // 3. When no direct server block ID matched (or no block ID was supplied), fall back to
+            // unique quote match across blocks using raw or rendered-Markdown matching.
+            const isExplicitServerBlkId = Boolean(rawBlockOrSegmentId && /^blk-\d+$/i.test(rawBlockOrSegmentId));
+            if (anchorQuote && !isExplicitServerBlkId) {
+                const rawMatches = blocks.filter((b) => b.rawMarkdown.includes(anchorQuote));
+                if (rawMatches.length === 1) {
+                    return rawMatches[0];
+                }
+                const renderedMatches = blocks.filter(
+                    (b) => ResolveRenderedMarkdownQuoteToRawSlice(b.rawMarkdown, anchorQuote) !== null
+                );
+                if (renderedMatches.length === 1) {
+                    return renderedMatches[0];
+                }
+            }
+            return undefined;
+        };
+
+        const resolved = matchBlock();
+        if (!resolved) {
+            return { BlockID: rawBlockOrSegmentId, OriginalSlice: anchorQuote };
+        }
+        const rawSlice = anchorQuote
+            ? (ResolveRenderedMarkdownQuoteToRawSlice(resolved.rawMarkdown, anchorQuote) ?? anchorQuote)
+            : '';
+        return {
+            BlockID: resolved.blockId,
+            OriginalSlice: rawSlice
+        };
     }
 
     private resolveMediaKindForSuggestion(
@@ -2316,18 +3224,63 @@ export class DocumentCollaborationResolver extends ResolverBase {
         user: UserInfo,
         params: {
             artifactId: string;
+            currentContent?: string;
             anchorQuote: string;
             proposedReplacement: string;
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            rawAnchorKey?: string | null;
             anchorType?: string | null;
             artifactTypeName?: string;
             parsedMediaSpec?: MediaProjectSpec | null;
         }
     ): Record<string, ArtifactJsonValue> {
-        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
-        const blockId = parsedAnchor.BlockID;
+        if (domain === 'diagram' || domain === 'workflow') {
+            const anchor: VisualReviewAnchor = this.parseVisualReviewAnchor(
+                domain,
+                params.rawAnchorMetadata,
+                params.anchorQuote,
+                params.rawAnchorKey
+            ) ?? {
+                Domain: domain,
+                PageID: domain === 'workflow' ? 'flow' : 'page',
+                Kind: 'node',
+                ElementID: 'root',
+                Quote: params.anchorQuote
+            };
+            return BuildVisualSuggestionRecord({
+                Domain: domain,
+                ArtifactID: params.artifactId,
+                Anchor: anchor,
+                OriginalSlice: params.anchorQuote,
+                ProposedReplacement: params.proposedReplacement,
+                Rationale: params.rationale,
+                AuthorName: params.agentName,
+                AuthorUserID: user.ID,
+                ...(params.currentContent
+                    ? {
+                          ExpectedRevisionHash: ComputeSuggestionTargetHash(domain, params.currentContent, {
+                              Anchor: anchor,
+                              ProposedReplacement: params.proposedReplacement,
+                              OriginalSlice: params.anchorQuote
+                          })
+                      }
+                    : {})
+            });
+        }
+        const parsedAnchor = this.parseSuggestionAnchorFields(
+            params.rawAnchorMetadata,
+            params.anchorType,
+            params.rawAnchorKey
+        );
+        const rawBlockId = parsedAnchor.BlockID ?? parsedAnchor.SegmentID;
+        const resolvedDocTarget =
+            domain === 'document'
+                ? this.resolveCanonicalDocumentBlockAndSlice(params.currentContent, rawBlockId, params.anchorQuote)
+                : { BlockID: rawBlockId, OriginalSlice: params.anchorQuote };
+        const canonicalBlockId = resolvedDocTarget.BlockID;
+        const effectiveOriginalSlice = resolvedDocTarget.OriginalSlice;
         const sheetId = parsedAnchor.SheetID;
         const range = parsedAnchor.Range;
         const slideId = parsedAnchor.SlideID;
@@ -2337,8 +3290,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
             domain,
             quote: params.anchorQuote
         };
-        if (blockId) {
-            anchor['blockId'] = blockId;
+        if (canonicalBlockId) {
+            anchor['blockId'] = canonicalBlockId;
         }
         if (sheetId) {
             anchor['sheetId'] = sheetId;
@@ -2358,7 +3311,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             Domain: domain,
             ArtifactID: params.artifactId,
             Anchor: anchor,
-            OriginalSlice: params.anchorQuote,
+            OriginalSlice: effectiveOriginalSlice,
             ProposedReplacement: params.proposedReplacement,
             Rationale: params.rationale,
             AuthorName: params.agentName,
@@ -2369,11 +3322,19 @@ export class DocumentCollaborationResolver extends ResolverBase {
         if (domain === 'media') {
             this.applyMediaFieldsToSuggestionRecord(record, anchor, parsedAnchor, user, params);
         } else if (domain === 'document') {
-            if (blockId) {
-                record['BlockID'] = blockId;
+            const displayBlockId = parsedAnchor.BlockID ?? canonicalBlockId;
+            if (displayBlockId) {
+                record['BlockID'] = displayBlockId;
             }
-            record['OriginalMarkdown'] = params.anchorQuote;
+            record['OriginalMarkdown'] = effectiveOriginalSlice;
             record['ProposedMarkdown'] = params.proposedReplacement;
+            if (params.currentContent) {
+                record['ExpectedRevisionHash'] = ComputeSuggestionTargetHash('text', params.currentContent, {
+                    Anchor: canonicalBlockId ? { Domain: 'document', BlockID: canonicalBlockId } : null,
+                    OriginalSlice: effectiveOriginalSlice,
+                    ProposedReplacement: params.proposedReplacement
+                });
+            }
         } else if (domain === 'spreadsheet') {
             if (sheetId) {
                 record['SheetID'] = sheetId;
@@ -2397,106 +3358,242 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return record;
     }
 
-    private async loadExistingSuggestions(
-        provider: IMetadataProvider,
-        user: UserInfo,
-        artifactId: string
-    ): Promise<Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }>> {
-        const liveReader = GetArtifactLiveContentReaderHook();
-        if (liveReader) {
-            const snapshot = await liveReader(artifactId, user);
-            if (snapshot && Array.isArray(snapshot.Suggestions) && snapshot.Suggestions.length > 0) {
-                return snapshot.Suggestions.filter(
-                    (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
-                        Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
-                );
-            }
-            if (snapshot?.Configuration) {
-                return this.parseSuggestionArrayFromConfig(snapshot.Configuration);
-            }
+    /**
+     * Proposes a pending artifact suggestion via `ArtifactCollaborationServer.ApplyServerSuggestionProposal`
+     * under the room's serialized lock (§2.6). Authorizes the `'propose'` action (`CanRead`, active non-guest)
+     * so both editors and read-only commenters can propose suggestions without mutating immutable saved versions.
+     */
+    @RefuseScopeLimitedPrincipals()
+    @Mutation(() => ProposeArtifactSuggestionOutput)
+    public async ProposeArtifactSuggestion(
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('proposedReplacement', () => String) proposedReplacement: string,
+        @Ctx() context: AppContext,
+        @Arg('suggestionId', () => String, { nullable: true }) suggestionId?: string,
+        @Arg('anchorJson', () => String, { nullable: true }) anchorJson?: string,
+        @Arg('originalSlice', () => String, { nullable: true }) originalSlice?: string,
+        @Arg('rationale', () => String, { nullable: true }) rationale?: string,
+        @Arg('expectedRevisionHash', () => String, { nullable: true }) expectedRevisionHash?: string,
+        @Arg('operationsJson', () => String, { nullable: true }) operationsJson?: string
+    ): Promise<ProposeArtifactSuggestionOutput> {
+        const user = this.GetUserFromPayload(context.userPayload) ?? context.userPayload?.userRecord;
+        const provider = this.resolveProvider(context);
+        const normalizedArtifactId = (artifactId ?? '').trim();
+        const trimmedReplacement = typeof proposedReplacement === 'string' ? proposedReplacement.trim() : '';
+        const trimmedOperationsJson = typeof operationsJson === 'string' ? operationsJson.trim() : '';
+
+        if (!normalizedArtifactId || (!trimmedReplacement && !trimmedOperationsJson)) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: 'artifactId and proposedReplacement (or operationsJson) are required.'
+            };
         }
-        const rv = RunView.FromMetadataProvider(provider);
-        const verRes = await rv.RunView<{ Configuration?: string | null }>(
-            {
-                EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
-                OrderBy: 'VersionNumber DESC',
-                Fields: ['ID', 'Configuration'],
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'simple'
-            },
-            user
-        );
-        return this.parseSuggestionArrayFromConfig(verRes.Results?.[0]?.Configuration);
+
+        await this.CheckAPIKeyScopeAuthorization('artifact:comment', normalizedArtifactId, context.userPayload);
+
+        const auth = await AuthorizeVisualReviewAction({
+            Provider: provider,
+            User: user,
+            ArtifactID: normalizedArtifactId,
+            Action: 'propose'
+        });
+        if (!auth.Allowed || !user) {
+            return {
+                Success: false,
+                ErrorCode: 'LOCK_VIOLATION',
+                ErrorMessage: auth.Reason || 'Permission denied: cannot propose suggestions on this artifact.'
+            };
+        }
+
+        const parsedAnchor = this.parseProposalJsonObject(anchorJson);
+        if (!parsedAnchor.Ok) {
+            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: parsedAnchor.Error };
+        }
+        const parsedOperations = this.parseProposalOperationsArray(trimmedOperationsJson);
+        if (!parsedOperations.Ok) {
+            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: parsedOperations.Error };
+        }
+
+        const domain = await this.resolveSuggestionDomain(provider, user, normalizedArtifactId, anchorJson);
+        const record = this.buildUserProposalSuggestionRecord({
+            domain,
+            artifactId: normalizedArtifactId,
+            user,
+            suggestionId,
+            anchor: parsedAnchor.Value,
+            originalSlice,
+            proposedReplacement: trimmedReplacement ? proposedReplacement : trimmedOperationsJson,
+            rationale,
+            expectedRevisionHash,
+            operations: parsedOperations.Value
+        });
+
+        const result = await ArtifactCollaborationServer.Instance.ApplyServerSuggestionProposal({
+            ArtifactID: normalizedArtifactId,
+            SuggestionRecord: record,
+            User: user,
+            Provider: provider
+        });
+        return {
+            Success: result.Success,
+            SuggestionID: result.SuggestionID,
+            ErrorCode: result.Success ? undefined : 'INVALID_CONTENT',
+            ErrorMessage: result.ErrorMessage,
+            VersionID: result.VersionID,
+            VersionNumber: result.VersionNumber
+        };
     }
 
-    private parseSuggestionArrayFromConfig(
-        configRaw: string | null | undefined
-    ): Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }> {
-        if (!configRaw || typeof configRaw !== 'string' || !configRaw.trim()) {
-            return [];
+    private parseProposalJsonObject(
+        rawJson?: string | null
+    ): { Ok: boolean; Value: Record<string, ArtifactJsonValue> | null; Error?: string } {
+        const trimmed = typeof rawJson === 'string' ? rawJson.trim() : '';
+        if (!trimmed) {
+            return { Ok: true, Value: null };
         }
         try {
-            const parsed = JSON.parse(configRaw) as { suggestions?: ArtifactJsonValue };
-            if (!Array.isArray(parsed?.suggestions)) {
-                return [];
+            const parsed = JSON.parse(trimmed) as ArtifactJsonValue;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { Ok: false, Value: null, Error: 'anchorJson must be a JSON object.' };
             }
-            return parsed.suggestions.filter(
-                (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
-                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
-            );
+            return { Ok: true, Value: parsed as Record<string, ArtifactJsonValue> };
         } catch {
-            return [];
+            return { Ok: false, Value: null, Error: 'anchorJson is not valid JSON.' };
         }
     }
 
-    private async saveSuggestionsToLatestVersion(
-        provider: IMetadataProvider,
-        user: UserInfo,
-        artifactId: string,
-        suggestions: Array<Record<string, ArtifactJsonValue>>
-    ): Promise<{ ID: string; VersionNumber: number } | null> {
-        const rv = RunView.FromMetadataProvider(provider);
-        const verRes = await rv.RunView<MJArtifactVersionEntity>(
-            {
-                EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
-                OrderBy: 'VersionNumber DESC',
-                MaxRows: 1,
-                ResultType: 'entity_object'
-            },
-            user
-        );
-        const latestVersion = verRes.Success ? verRes.Results?.[0] : undefined;
-        if (!latestVersion) {
-            return null;
+    private parseProposalOperationsArray(
+        rawJson: string
+    ): { Ok: boolean; Value: ArtifactJsonValue[] | null; Error?: string } {
+        if (!rawJson) {
+            return { Ok: true, Value: null };
         }
-        let baseConfig: Record<string, ArtifactJsonValue> = {};
-        if (latestVersion.Configuration && latestVersion.Configuration.trim().length > 0) {
-            try {
-                const parsed = JSON.parse(latestVersion.Configuration) as Record<string, ArtifactJsonValue>;
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                    baseConfig = { ...parsed };
-                }
-            } catch {
-                baseConfig = {};
+        try {
+            const parsed = JSON.parse(rawJson) as ArtifactJsonValue;
+            if (!Array.isArray(parsed) || parsed.length === 0) {
+                return { Ok: false, Value: null, Error: 'operationsJson must be a non-empty JSON array.' };
+            }
+            return { Ok: true, Value: parsed };
+        } catch {
+            return { Ok: false, Value: null, Error: 'operationsJson is not valid JSON.' };
+        }
+    }
+
+    private buildUserProposalSuggestionRecord(params: {
+        domain: ArtifactSuggestionDomain;
+        artifactId: string;
+        user: UserInfo;
+        suggestionId?: string;
+        anchor: Record<string, ArtifactJsonValue> | null;
+        originalSlice?: string;
+        proposedReplacement: string;
+        rationale?: string;
+        expectedRevisionHash?: string;
+        operations: ArtifactJsonValue[] | null;
+    }): Record<string, ArtifactJsonValue> {
+        const resolvedId = params.suggestionId?.trim() || randomUUID();
+        const anchorRecord: Record<string, ArtifactJsonValue> = params.anchor
+            ? { ...params.anchor, domain: params.domain }
+            : { domain: params.domain };
+        const record: Record<string, ArtifactJsonValue> = {
+            SuggestionID: resolvedId,
+            Domain: params.domain,
+            ArtifactID: params.artifactId,
+            Anchor: anchorRecord,
+            OriginalSlice: typeof params.originalSlice === 'string' ? params.originalSlice : '',
+            ProposedReplacement: params.proposedReplacement,
+            Rationale: typeof params.rationale === 'string' ? params.rationale : '',
+            AuthorName: params.user.Name || params.user.Email || 'Reviewer',
+            AuthorUserID: params.user.ID,
+            CreatedAt: new Date().toISOString(),
+            Status: 'Pending'
+        };
+        if (params.expectedRevisionHash?.trim()) {
+            record['ExpectedRevisionHash'] = params.expectedRevisionHash.trim();
+        }
+        if (params.operations) {
+            record['Operations'] = params.operations;
+        }
+        if (params.domain === 'document') {
+            record['OriginalMarkdown'] = record['OriginalSlice'];
+            record['ProposedMarkdown'] = params.proposedReplacement;
+            const blockId = anchorRecord['blockId'] ?? anchorRecord['BlockID'];
+            if (typeof blockId === 'string' && blockId.trim()) {
+                record['BlockID'] = blockId.trim();
             }
         }
-        baseConfig['suggestions'] = suggestions;
-        latestVersion.Configuration = JSON.stringify(baseConfig);
-        const saved = await latestVersion.Save();
-        if (!saved) {
-            LogError(
-                `DocumentCollaborationResolver.saveSuggestionsToLatestVersion failed for artifact '${artifactId}': ${
-                    latestVersion.LatestResult?.CompleteMessage ?? 'Save() returned false'
-                }`
-            );
-            return null;
+        return record;
+    }
+
+    /**
+     * Atomically accepts or rejects a pending artifact suggestion via `ArtifactCollaborationServer`
+     * inside the room's serialized mutation lock (§2.6). Rejects revoked users, Magic Link guests,
+     * stale revisions, replay attempts, and non-visual Workflow mutations.
+     */
+    @RefuseScopeLimitedPrincipals()
+    @Mutation(() => ReviewArtifactSuggestionOutput)
+    public async ReviewArtifactSuggestion(
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('suggestionId', () => String) suggestionId: string,
+        @Arg('decision', () => String) decision: 'accept' | 'reject',
+        @Ctx() context: AppContext,
+        @Arg('expectedRevisionHash', () => String, { nullable: true }) expectedRevisionHash?: string,
+        @Arg('proposedContent', () => String, { nullable: true }) proposedContent?: string,
+        @Arg('reviewComment', () => String, { nullable: true }) reviewComment?: string
+    ): Promise<ReviewArtifactSuggestionOutput> {
+        const user = this.GetUserFromPayload(context.userPayload) ?? context.userPayload?.userRecord;
+        const provider = this.resolveProvider(context);
+        const normalizedArtifactId = (artifactId ?? '').trim();
+        const normalizedSuggestionId = (suggestionId ?? '').trim();
+        const normalizedDecision = decision === 'accept' ? 'accept' : decision === 'reject' ? 'reject' : null;
+
+        if (!normalizedArtifactId || !normalizedSuggestionId || !normalizedDecision) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: 'artifactId, suggestionId, and decision ("accept" | "reject") are required.'
+            };
         }
+
+        await this.CheckAPIKeyScopeAuthorization('artifact:edit', normalizedArtifactId, context.userPayload);
+
+        const auth = await AuthorizeVisualReviewAction({
+            Provider: provider,
+            User: user,
+            ArtifactID: normalizedArtifactId,
+            Action: 'review-suggestion'
+        });
+        if (!auth.Allowed || !user) {
+            return {
+                Success: false,
+                ErrorCode: 'LOCK_VIOLATION',
+                ErrorMessage: auth.Reason || 'Permission denied.'
+            };
+        }
+
+        const result = await ArtifactCollaborationServer.Instance.ApplyServerReviewTransaction({
+            ArtifactID: normalizedArtifactId,
+            SuggestionID: normalizedSuggestionId,
+            Decision: normalizedDecision,
+            User: user,
+            ExpectedRevisionHash: expectedRevisionHash,
+            ProposedContent: proposedContent,
+            ReviewComment: reviewComment,
+            SaveVersion: true,
+            Provider: provider
+        });
+
         return {
-            ID: latestVersion.ID,
-            VersionNumber: latestVersion.VersionNumber
+            Success: result.Success,
+            Status: result.Status,
+            ErrorCode: result.ErrorCode,
+            ErrorMessage: result.ErrorMessage,
+            VersionSaved: result.VersionSaved,
+            VersionSaveError: result.VersionSaveError,
+            VersionID: result.VersionID,
+            VersionNumber: result.VersionNumber,
+            ReviewedAt: result.ReviewedAt
         };
     }
 
@@ -3095,9 +4192,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
      */
     @Mutation(() => RefreshLivingArtifactOutput)
     async RefreshLivingArtifact(
-        @Arg('artifactId') artifactId: string,
-        @Arg('versionComments', { nullable: true }) versionComments?: string,
-        @Arg('forceSaveIfUnchanged', { nullable: true }) forceSaveIfUnchanged?: boolean,
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('versionComments', () => String, { nullable: true }) versionComments?: string,
+        @Arg('forceSaveIfUnchanged', () => Boolean, { nullable: true }) forceSaveIfUnchanged?: boolean,
         @Ctx() context?: AppContext,
     ): Promise<RefreshLivingArtifactOutput> {
         const auth = await this.authorizeLivingReportArtifact(artifactId, 'edit', context);
@@ -3152,7 +4249,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
      */
     @Query(() => LivingReportScheduleResult)
     async GetArtifactLivingReportSchedule(
-        @Arg('artifactId') artifactId: string,
+        @Arg('artifactId', () => String) artifactId: string,
         @Ctx() context?: AppContext,
     ): Promise<LivingReportScheduleResult> {
         const auth = await this.authorizeLivingReportArtifact(artifactId, 'read', context);
@@ -3194,13 +4291,13 @@ export class DocumentCollaborationResolver extends ResolverBase {
      */
     @Mutation(() => LivingReportScheduleResult)
     async UpsertArtifactLivingReportSchedule(
-        @Arg('artifactId') artifactId: string,
-        @Arg('cronExpression') cronExpression: string,
-        @Arg('timezone', { nullable: true }) timezone?: string,
-        @Arg('name', { nullable: true }) name?: string,
-        @Arg('enabled', { nullable: true }) enabled?: boolean,
-        @Arg('forceSaveIfUnchanged', { nullable: true }) forceSaveIfUnchanged?: boolean,
-        @Arg('scheduleId', { nullable: true }) scheduleId?: string,
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('cronExpression', () => String) cronExpression: string,
+        @Arg('timezone', () => String, { nullable: true }) timezone?: string,
+        @Arg('name', () => String, { nullable: true }) name?: string,
+        @Arg('enabled', () => Boolean, { nullable: true }) enabled?: boolean,
+        @Arg('forceSaveIfUnchanged', () => Boolean, { nullable: true }) forceSaveIfUnchanged?: boolean,
+        @Arg('scheduleId', () => String, { nullable: true }) scheduleId?: string,
         @Ctx() context?: AppContext,
     ): Promise<LivingReportScheduleResult> {
         const auth = await this.authorizeLivingReportArtifact(artifactId, 'edit', context);
@@ -3309,8 +4406,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
      */
     @Mutation(() => DeleteLivingReportScheduleResult)
     async DeleteArtifactLivingReportSchedule(
-        @Arg('artifactId') artifactId: string,
-        @Arg('scheduleId') scheduleId: string,
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('scheduleId', () => String) scheduleId: string,
         @Ctx() context?: AppContext,
     ): Promise<DeleteLivingReportScheduleResult> {
         const auth = await this.authorizeLivingReportArtifact(artifactId, 'edit', context);
@@ -3426,7 +4523,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     /**
      * Viewer-scoped authorized ERD schema metadata snapshot for Feature A (`+ Add from Schema / Entities`
-     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetDeniedReadFields`.
+     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetEffectiveDeniedReadFields`.
      */
     @Query(() => ResolveDiagramErdMetadataOutput)
     async ResolveDiagramErdMetadata(
@@ -3613,6 +4710,12 @@ export class ExecuteAnchoredCommentAgentMentionPayload {
 
     @Field(() => Int, { nullable: true })
     public VersionNumber?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    public SuggestionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    public SuggestionError?: string;
 
     @Field(() => String, { nullable: true })
     public ErrorMessage?: string;

@@ -80,7 +80,7 @@ class RecordNameProvider extends DatabaseProviderBase {
 
     async ExecuteSQL<T>(sql: string): Promise<Array<T>> {
         this.SqlRun.push(sql);
-        return [{ FirstName: 'Ada', LastName: 'Lovelace' } as unknown as T];
+        return [{ ID: '11111111-1111-1111-1111-111111111111', FirstName: 'Ada', LastName: 'Lovelace' } as unknown as T];
     }
 
     protected get UUIDFunctionPattern(): RegExp { return /^newid\(\)$/i; }

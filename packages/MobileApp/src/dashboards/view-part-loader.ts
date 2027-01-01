@@ -279,9 +279,9 @@ export async function LoadDashboardViewPart(
         const gridState = parseViewGridState(viewEntity);
         const titleField = primaryFieldForEntity(entity);
         const deniedReadFields =
-            currentUser && typeof entity.GetDeniedReadFields === 'function'
+            currentUser && typeof entity.GetEffectiveDeniedReadFields === 'function'
                 ? new Set(
-                      Array.from(entity.GetDeniedReadFields(currentUser)).map((name) => name.trim().toLowerCase()),
+                      Array.from(entity.GetEffectiveDeniedReadFields(currentUser)).map((name) => name.trim().toLowerCase()),
                   )
                 : new Set<string>();
         const isTitleFieldReadable = Boolean(titleField && !deniedReadFields.has(titleField.Name.toLowerCase()));
@@ -311,7 +311,7 @@ export async function LoadDashboardViewPart(
                 ? `${titleField.Name} ASC`
                 : undefined);
 
-        const flsUser = typeof entity.GetDeniedReadFields === 'function' ? currentUser : undefined;
+        const flsUser = typeof entity.GetEffectiveDeniedReadFields === 'function' ? currentUser : undefined;
         const plan = ViewerQueryPlanner.Plan({
             EntityInfo: entity,
             User: flsUser,

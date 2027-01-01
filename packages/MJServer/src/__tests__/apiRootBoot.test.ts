@@ -69,7 +69,10 @@ vi.mock('../realtimeSessions/index.js', () => ({
     REALTIME_VERIFY_MOUNT_PATH: '/realtime/verify',
     RealtimeSessionVerificationService: { Instance: { IsEnabled: true } },
 }));
-vi.mock('@memberjunction/ai', () => ({ REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange' }));
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/ai')>()),
+    REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange',
+}));
 // Records the options coreRoutes composes for the beacon so the production wiring is asserted, not assumed.
 const beaconRouterOptions = vi.hoisted((): EngagementBeaconRouterOptions[] => []);
 vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
@@ -80,6 +83,19 @@ vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
     ENGAGEMENT_BEACON_MOUNT_PATH: '/engagement',
 }));
 vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
+vi.mock('@memberjunction/inbox-server', () => ({ RegisterLiveSchedulingAdapters: vi.fn() }));
+vi.mock('../externalOps/ExternalOpsAuthMiddleware.js', () => ({
+    CreateExternalOpsAuthMiddleware: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+vi.mock('../externalOps/ExternalOpsRESTRouter.js', () => ({
+    CreateExternalOpsRESTRouter: stubRouter,
+}));
+vi.mock('../booking/index.js', () => ({
+    CreateBookingPageRouter: stubRouter,
+    CreateBookingApiRouter: stubRouter,
+    BOOKING_PAGE_MOUNT_PATH: '/book',
+    BOOKING_API_MOUNT_PATH: '/booking',
+}));
 
 import {
     MountHealthcheckRoute,
@@ -89,6 +105,7 @@ import {
     MountAuthCatalogRoute,
     MountClientVersionPolicyRoute,
     MountAuthenticatedCoreRoutes,
+    MountExternalOpsRESTRoute,
 } from '../coreRoutes.js';
 import { ApiRoute } from '../apiRoot.js';
 import type { EngagementBeaconRouterOptions } from '../visitors/EngagementBeaconRouter.js';
@@ -138,6 +155,8 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/esignature',
     '/comms',
     '/pages', // MJ Pages SSR edge (Slice 7)
+    '/book', // Public & Team Booking Links SSR
+    '/booking', // Public Booking API & MJ Pages island
     '/media',
     '/realtime/sdp-exchange',
     '/livekit/webhook',
@@ -194,6 +213,17 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
         mockConfig.configInfo.engagementBeacon = { enabled: true, returnVisitorKeyInResponse: true };
         bootCoreRoutes();
         expect(beaconRouterOptions[1].ReturnVisitorKeyInResponse).toBe(true);
+    });
+
+    it('mounts the external ops REST surface under /api/ only when externalOpsSurface.enabled is true', () => {
+        const appOff = express();
+        mockConfig.configInfo.externalOpsSurface = { enabled: false };
+        expect(MountExternalOpsRESTRoute(appOff, [], log)).toBeUndefined();
+
+        const appOn = express();
+        mockConfig.configInfo.externalOpsSurface = { enabled: true, restPath: '/api/v1/ops' };
+        expect(MountExternalOpsRESTRoute(appOn, [], log)).toBe('/api/api/v1/ops');
+        mockConfig.configInfo.externalOpsSurface = { enabled: false };
     });
 
     it('mounts the MJ Pages edge at ApiRoute(PAGES_MOUNT_PATH)', () => {

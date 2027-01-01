@@ -20,8 +20,10 @@ import {
   SelectInboxConnectedRecords,
   ComputeInboxThreadSummaryFingerprint,
   ComputePreviewAudienceHash,
+  ApplyThreadMutationToViewCounts,
   ComputeViewCounts,
   CreateFailClosedGovernancePolicy,
+  ResolveRailViewBadge,
   CreateInitialStreamState,
   CreateNewComposeDraft,
   CreateTextQuoteAnchor,
@@ -130,6 +132,7 @@ describe('L0 Stream State Engine', () => {
     const counts = ComputeViewCounts(threads);
     expect(counts).toEqual({
       Inbox: 1,
+      InboxUnread: 1,
       NeedsReply: 1,
       Starred: 1,
       Snoozed: 1,
@@ -137,6 +140,42 @@ describe('L0 Stream State Engine', () => {
       Sent: 1,
       Attachments: 0,
     });
+
+    // Standard Outlook/Gmail/Superhuman left-rail badge semantics
+    expect(ResolveRailViewBadge('inbox', { ...counts, Inbox: 119, InboxUnread: 3 })).toEqual({
+      BadgeCount: 3,
+      Emphasize: true,
+      Title: '3 unread · 119 total',
+    });
+    expect(ResolveRailViewBadge('inbox', { ...counts, Inbox: 119, InboxUnread: 0 })).toEqual({
+      BadgeCount: null,
+      Emphasize: false,
+      Title: '0 unread · 119 total',
+    });
+    expect(ResolveRailViewBadge('needsReply', { ...counts, NeedsReply: 4 })).toEqual({
+      BadgeCount: 4,
+      Emphasize: false,
+      Title: null,
+    });
+    expect(ResolveRailViewBadge('needsReply', { ...counts, NeedsReply: 0 })).toEqual({
+      BadgeCount: null,
+      Emphasize: false,
+      Title: null,
+    });
+    expect(ResolveRailViewBadge('snoozed', { ...counts, Snoozed: 2 }).BadgeCount).toBe(2);
+    expect(ResolveRailViewBadge('snoozed', { ...counts, Snoozed: 0 }).BadgeCount).toBeNull();
+    expect(ResolveRailViewBadge('starred', { ...counts, Starred: 1 }).BadgeCount).toBe(1);
+    expect(ResolveRailViewBadge('starred', { ...counts, Starred: 0 }).BadgeCount).toBeNull();
+    expect(ResolveRailViewBadge('archive', { ...counts, Archive: 500 }).BadgeCount).toBeNull();
+    expect(ResolveRailViewBadge('sent', { ...counts, Sent: 250 }).BadgeCount).toBeNull();
+    expect(ResolveRailViewBadge('attachments', { ...counts, Attachments: 40 }).BadgeCount).toBeNull();
+
+    // MarkRead / MarkUnread / Archive updates InboxUnread accurately
+    const afterRead = ApplyThreadMutationToViewCounts(counts, threads[0], { ...threads[0]!, IsRead: true });
+    expect(afterRead.Inbox).toBe(1);
+    expect(afterRead.InboxUnread).toBe(0);
+    const afterUnread = ApplyThreadMutationToViewCounts(afterRead, { ...threads[0]!, IsRead: true }, threads[0]);
+    expect(afterUnread.InboxUnread).toBe(1);
 
     const inboxVisible = SelectVisibleThreads(threads, CreateInitialStreamState({ ActiveView: 'inbox' }));
     expect(inboxVisible.map((t) => t.ID)).toEqual(['t1']);
@@ -949,11 +988,17 @@ describe('Inbox layout preferences', () => {
     expect(old).toEqual({
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, PreviewPaneWidth: 480, ThreadViewMode: 'classic',
-      HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
+      HtmlEmailCanvasMode: 'match-theme',
+      UnreadOnly: false, HasAttachmentsOnly: false, ActiveView: 'inbox',
+      ActiveUserViewID: null, ChannelTypeID: null,
+      RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
       AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
+      MirrorSnoozeToFolder: false,
       AutoMarkReadMode: 'on-open', AutoMarkReadDelaySeconds: 2, TrustedImageSenders: [],
       DefaultEmailReplyMode: 'reply', AlwaysShowEmailComposer: false,
       ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
+      ShowMyDayRail: false, CalendarViewMode: 'week',
+      HiddenCalendarSourceIDs: [], SchedulingOpen: false, SchedulingSubView: 'team',
     });
     const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 }, old);
     expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 });
@@ -969,6 +1014,8 @@ describe('Inbox layout preferences', () => {
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);
     expect(NormalizeInboxLayoutPrefs({ NavCollapsed: false }, old).NavMode).toBe('full');
+    expect(NormalizeInboxLayoutPrefs({ MirrorSnoozeToFolder: true }, old).MirrorSnoozeToFolder).toBe(true);
+    expect(ParseInboxUserSettings(null, null, null, 'true').Sync.MirrorSnoozeToFolder).toBe(true);
   });
 });
 

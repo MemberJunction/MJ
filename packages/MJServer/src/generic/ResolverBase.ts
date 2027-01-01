@@ -1,3 +1,4 @@
+import { CurrentTenantWritePolicy, IsTenantWriteScoped } from '../multiTenancy/index.js';
 import {
   AggregateExpression,
   AssertClientInputWritableForUser,
@@ -18,11 +19,13 @@ import {
   HidesEncryptedFieldsFromAPI,
   IMetadataProvider,
   IRunViewProvider,
+  IsClientSafeRefusal,
   KeyValuePair,
   LogDebug,
   LogError,
   LogErrorEx,
   LogStatus,
+  MarkClientSafeRefusal,
   Metadata,
   NormalizeRunViewParameters,
   ProjectEntityValuesForUser,
@@ -71,6 +74,7 @@ import {
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
+import { EntityReadPermissionError } from './EntityReadPermissionError.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
@@ -140,11 +144,17 @@ const SharedFieldMapper = new FieldMapper();
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
  *
+ * `mj: entities` and `mj: entity fields`: their server entities restrict who may change
+ * `Configuration.AdditionalSchemaInfo` and `Configuration.DeclaredColumn` by comparing with the stored
+ * value, so the baseline must be the stored row.
+ *
  * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
+  'mj: entities',
+  'mj: entity fields',
   'mj: conversation details',
   'mj: data context items',
   'mj: conversations',
@@ -176,6 +186,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: resource permissions',
   'mj: user routines',
   'mj: files',
+  'mj: scheduled jobs',
+  'mj: magic link invites',
 ]);
 
 interface ActiveEntitySessionListener {
@@ -291,8 +303,8 @@ export class ResolverBase {
     if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
 
     const denied = deniedReadFields ?? (
-      entityInfo.FieldLevelSecurityApplies && contextUser
-        ? entityInfo.GetDeniedReadFields(contextUser)
+      entityInfo.EffectiveReadFieldSecurityApplies && contextUser
+        ? entityInfo.GetEffectiveDeniedReadFields(contextUser)
         : null
     );
 
@@ -1364,8 +1376,8 @@ export class ResolverBase {
     }
   }
 
-  private buildFailedRunViewResult(errorMessage: string): RunViewResult {
-    return {
+  private buildFailedRunViewResult(errorMessage: string, clientSafe = false): RunViewResult {
+    const result: RunViewResult = {
       Success: false,
       Results: [],
       UserViewRunID: '',
@@ -1374,6 +1386,7 @@ export class ResolverBase {
       ExecutionTime: 0,
       ErrorMessage: errorMessage,
     };
+    return clientSafe ? MarkClientSafeRefusal(result) : result;
   }
 
   async RunViewsGeneric(
@@ -1474,7 +1487,7 @@ export class ResolverBase {
         // Isolate per-view resolution/validation failures so one invalid item in a coalesced
         // RunViews batch does not fail unrelated callers sharing the same request.
         LogError(err);
-        results[i] = this.buildFailedRunViewResult(err instanceof Error ? err.message : 'Unknown error occurred');
+        results[i] = this.buildFailedRunViewResult(err instanceof Error ? err.message : 'Unknown error occurred', IsClientSafeRefusal(err));
       }
     }
 
@@ -1517,11 +1530,12 @@ export class ResolverBase {
   /**
    * Whether an event about this entity may carry its field values, which no projection narrows per
    * reader. Never for an entity under field-level security (its own flag or an IS-A ancestor's), one
-   * with an encrypted field the API may not decrypt (its own or inherited), or `MJ: Record Changes`,
-   * whose payload columns hold other entities' values.
+   * with a declared column some reader can be denied, one with an encrypted field the API may not
+   * decrypt (its own or inherited), or `MJ: Record Changes`, whose payload columns hold other
+   * entities' values.
    */
   protected EventMayCarryRowValues(entityInfo: EntityInfo | null | undefined): boolean {
-    return !entityInfo?.FieldLevelSecurityApplies
+    return !entityInfo?.EffectiveReadFieldSecurityApplies
       && !HidesEncryptedFieldsFromAPI(entityInfo)
       && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
   }
@@ -1617,7 +1631,7 @@ export class ResolverBase {
 
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
-        throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
+        throw new EntityReadPermissionError(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
       }
     }
     else {
@@ -1858,11 +1872,19 @@ export class ResolverBase {
     provider?: IMetadataProvider,
     user?: UserInfo,
   ): void {
-    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user);
-    for (const aggregate of clauses.aggregates ?? []) {
-      this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
+    try {
+      this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user);
+      this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user);
+      this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user);
+      for (const aggregate of clauses.aggregates ?? []) {
+        this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name !== FieldSecurityError.ErrorName &&
+          /^Invalid (ExtraFilter|OrderBy|OverrideExcludeFilter|Aggregate): /.test(err.message)) {
+        throw MarkClientSafeRefusal(err);
+      }
+      throw err;
     }
   }
 
@@ -1905,11 +1927,18 @@ export class ResolverBase {
    * using the shared {@link NormalizeRunViewParameters} validator from `@memberjunction/core`.
    */
   protected sanitizeRunViewParameters(raw: RunViewParameters | undefined): RunViewParameters | undefined {
-    const normalized = NormalizeRunViewParameters(raw);
-    if (normalized.size === 0) {
-      return undefined;
+    try {
+      const normalized = NormalizeRunViewParameters(raw);
+      if (normalized.size === 0) {
+        return undefined;
+      }
+      return Object.fromEntries(normalized);
+    } catch (err: unknown) {
+      if (err instanceof Error && /^(?:Invalid RunViewParams\.Parameters: |(?:Invalid|Duplicate) RunView parameter |RunView parameter '@[^']+' cannot be an empty array)/.test(err.message)) {
+        throw MarkClientSafeRefusal(err);
+      }
+      throw err;
     }
-    return Object.fromEntries(normalized);
   }
 
   /**
@@ -1923,17 +1952,17 @@ export class ResolverBase {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      throw new Error('Invalid RunView Filter: must be a valid JSON-encoded CompositeFilterDescriptor.');
+      throw MarkClientSafeRefusal(new Error('Invalid RunView Filter: must be a valid JSON-encoded CompositeFilterDescriptor.'));
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Invalid RunView Filter: must be a JSON object representing a CompositeFilterDescriptor.');
+      throw MarkClientSafeRefusal(new Error('Invalid RunView Filter: must be a JSON object representing a CompositeFilterDescriptor.'));
     }
     const candidate = parsed as { logic?: unknown; filters?: unknown };
     if (candidate.logic !== 'and' && candidate.logic !== 'or') {
-      throw new Error("Invalid RunView Filter: root 'logic' must be 'and' or 'or'.");
+      throw MarkClientSafeRefusal(new Error("Invalid RunView Filter: root 'logic' must be 'and' or 'or'."));
     }
     if (!Array.isArray(candidate.filters)) {
-      throw new Error("Invalid RunView Filter: root 'filters' must be an array.");
+      throw MarkClientSafeRefusal(new Error("Invalid RunView Filter: root 'filters' must be an array."));
     }
     return parsed as CompositeFilterDescriptor;
   }
@@ -2266,7 +2295,7 @@ export class ResolverBase {
             throw err;
           }
           LogError(err);
-          finalResults[i] = this.buildFailedRunViewResult(err instanceof Error ? err.message : 'Unknown error occurred');
+          finalResults[i] = this.buildFailedRunViewResult(err instanceof Error ? err.message : 'Unknown error occurred', IsClientSafeRefusal(err));
         }
       }
 
@@ -2796,9 +2825,9 @@ export class ResolverBase {
       else {
         // The message is the prose a toast shows; `validationErrors` is the same refusal with its
         // field names intact, so the client can paint the fields a server-side ValidateAsync named.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error creating record', {
           extensions: RefusalExtensions('CREATE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else return null;
     });
@@ -2927,9 +2956,9 @@ export class ResolverBase {
         // starts from `Message`, then appends `Error` and `Errors` — so nothing previously reported is
         // lost, and it still yields undefined when there is genuinely nothing to say, leaving the
         // fallback below to fire rather than showing the user a blank error.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('SAVE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else
       throw new GraphQLError('Save Canceled by BeforeSave() handler in ResolverBase', {
@@ -3027,6 +3056,9 @@ export class ResolverBase {
   ): boolean {
     return (
       entityInfo.TrackRecordChanges ||
+      IsTenantWriteScoped(entityInfo) ||
+      // A tenant-bearing operation outside the HTTP middleware must also use stored truth.
+      (!!user?.TenantContext && !CurrentTenantWritePolicy()) ||
       ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW.has(entityInfo.Name.trim().toLowerCase()) ||
       EntityLifecyclePolicyEngine.Instance.RequiresStoredTruthOnUpdate(entityInfo) ||
       !this.hasCompleteOldValues(entityInfo, input.OldValues___) ||
@@ -3064,10 +3096,10 @@ export class ResolverBase {
     input: { OldValues___?: Array<{ Key: string; Value: unknown }> } & Record<string, unknown>,
     clientNewValues: Record<string, unknown>
   ): boolean {
-    if (!entityInfo.FieldLevelSecurityApplies || !userInfo) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies || !userInfo) {
       return false;
     }
-    if (entityInfo.GetDeniedReadFields(userInfo).size === 0) {
+    if (entityInfo.GetEffectiveDeniedReadFields(userInfo).size === 0) {
       return false;
     }
     AssertClientInputWritableForUser(entityInfo, clientNewValues, userInfo);
@@ -3254,7 +3286,7 @@ export class ResolverBase {
       // Persist SAVE_INCONSISTENCY ErrorLog record on the entity's bound provider before rejecting
       await this.persistSaveInconsistencyErrorLog(entityObject, contextUser, msg);
 
-      throw new GraphQLError(
+      throw MarkClientSafeRefusal(new GraphQLError(
         `Concurrent modification conflict on ${entityObject.EntityInfo.Name} for field(s): ${conflictingFields.join(', ')}. Reload the record and retry your changes.`,
         {
           extensions: {
@@ -3263,7 +3295,7 @@ export class ResolverBase {
             conflictingFields,
           },
         }
-      );
+      ));
     }
 
     const fieldsToPreserveFromDB = checkResult.FieldsToPreserveFromDB;
@@ -3390,9 +3422,9 @@ export class ResolverBase {
         // forward: apps already refuse deletes by overriding Delete() and returning false with the
         // reason on LatestResult, and #3971 proposes a first-class delete-validation seam. Every one
         // of those reasons was being replaced by 'Unknown error' at the API boundary.
-        throw new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
+        throw MarkClientSafeRefusal(new GraphQLError(entityObject.LatestResult?.CompleteMessage ?? 'Unknown error', {
           extensions: RefusalExtensions('DELETE_ENTITY_ERROR', entityName, entityObject.LatestResult),
-        });
+        }));
       }
     } else {
       throw new GraphQLError('Delete operation canceled by BeforeDelete() handler in ResolverBase', {

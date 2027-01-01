@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "SkillID": "@lookup:MJ: AI Skills.Name=Agent Instance Setup",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9A4F1C32-7B12-4A90-8E22-510C93B71A04"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:50.769Z",
+      "checksum": "6b19b9f0e89dc3fe28bc63bc52868248a6605c178a660dfd2c022d9a0633ce78"
+    }
+  }
+]

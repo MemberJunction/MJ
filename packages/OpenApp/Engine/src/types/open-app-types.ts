@@ -282,8 +282,20 @@ export type PassthroughInstallOptions = Pick<
  * Options for the upgrade command.
  */
 export interface UpgradeOptions {
-    /** Name of the installed app to upgrade */
+    /** Name of the installed app to upgrade (or with `PackagesOnly`, a source locator) */
     AppName: string;
+    /**
+     * Source locator (GitHub repository URL or `file:` locator) for upgrading packages without a
+     * database connection (see {@link PackagesOnly}). Optional when running with a database
+     * (the source is read from the installed app record), or when `AppName` itself is a source
+     * locator.
+     */
+    Source?: string;
+    /**
+     * Path within the repository to the app's `mj-app.json` when upgrading with {@link PackagesOnly}.
+     * Defaults to any subpath embedded in `Source`, or the repo root.
+     */
+    Subpath?: string;
     /** Specific version to upgrade to (default: latest) */
     Version?: string;
     /**
@@ -313,6 +325,23 @@ export interface UpgradeOptions {
      * not installed (#6877).
      */
     DependenciesFromHead?: DependenciesFromHead;
+    /**
+     * Run only the package step for the app and any new dependencies: update workspace
+     * `package.json` files, run the package install, update and prune `mj.config.cjs`, and update
+     * `angular.json`. Opens no database connection and writes no Open App records, so it can run
+     * in a Docker build. Requires `Source` (or a source locator in `AppName`). Run the upgrade
+     * again with {@link DatabaseOnly} once a database is available. Cannot be combined with
+     * {@link DatabaseOnly}.
+     */
+    PackagesOnly?: boolean;
+    /**
+     * Run only the database step for the app and any new dependencies: run new migrations, update
+     * the Open App record and dependency records, run post-upgrade hooks, and record upgrade
+     * history. Changes no `package.json`, lockfile, `mj.config.cjs`, or `angular.json` and runs
+     * no package install. Expects the packages to be in place already (see {@link PackagesOnly}).
+     * Cannot be combined with {@link PackagesOnly}.
+     */
+    DatabaseOnly?: boolean;
 }
 
 /**
@@ -365,6 +394,11 @@ export interface AppOperationResult {
     Status?: AppStatus;
     /** True when package installation failed after package.json was updated, leaving the app Disabled. */
     PackageInstallFailed?: boolean;
+    /**
+     * Problems that did not fail the operation but need the operator's attention — for example a
+     * catalog permission backfill that was skipped or could not save a grant.
+     */
+    Warnings?: string[];
 }
 
 /**

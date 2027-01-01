@@ -1,0 +1,90 @@
+[
+  {
+    "fields": {
+      "Name": "Telnyx",
+      "Description": "Telnyx SMS/MMS provider (Messaging API v2) for bring-your-own-carrier messaging: outbound SMS/MMS, inline inbound webhooks verified with Ed25519 signatures, and messaging-profile webhook subscriptions.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": true,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=SMS",
+            "Name": "Standard SMS",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1516329B-A2C6-4793-8BB6-FCE735FBDAD5"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:57.240Z",
+            "checksum": "759efad6ff84e5db4fde6a8c51fe2170f1cdfdd25bdef07515b346e6e17f5103"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1A1076E1-FCA2-492C-A8C6-7A5BDE7A91C0"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:57.192Z",
+      "checksum": "bd24c154b602ee4145fd06c0b162865a4ad99f6257ef43d1d49a3a57ed3b5ba2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SignalWire",
+      "Description": "SignalWire SMS/MMS provider (Compatibility REST API) for bring-your-own-carrier messaging: outbound SMS/MMS, message listing, inline inbound webhooks verified with the space Signing Key (HMAC), and per-number SMS webhook subscriptions.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": true,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=SMS",
+            "Name": "Standard SMS",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5AF9C1EF-9B93-4818-987E-2A9ED8E9431F"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:57.247Z",
+            "checksum": "759efad6ff84e5db4fde6a8c51fe2170f1cdfdd25bdef07515b346e6e17f5103"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "0400BC6D-1702-45E2-B2C6-E0AB841C6E59"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:57.202Z",
+      "checksum": "e5a64d41ca1a8241c0ad1cee2969da399fa1a51ca0ae04ae846aab3d1097b98b"
+    }
+  }
+]

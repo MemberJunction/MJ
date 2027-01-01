@@ -160,7 +160,9 @@ describe('ConvertMarkdownToPrintableHtml', () => {
         const membersEntity = {
             Name: 'Members',
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
             GetDeniedReadFields: () => new Set(['SecretCode']),
+            GetEffectiveDeniedReadFields: () => new Set(['SecretCode']),
             Fields: [
                 { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
                 { Name: 'SecretCode', DisplayName: 'Secret Code', GetUserPermissions: () => ({ CanRead: false }) },
@@ -214,7 +216,9 @@ describe('ConvertMarkdownToPrintableHtml', () => {
         const membersEntity = {
             Name: 'Members',
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
             GetDeniedReadFields: () => new Set(['Salary']),
+            GetEffectiveDeniedReadFields: () => new Set(['Salary']),
             Fields: [
                 { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
                 { Name: 'Salary', DisplayName: 'Salary', GetUserPermissions: () => ({ CanRead: false }) },

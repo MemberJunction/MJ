@@ -13,7 +13,7 @@ import { RunView } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
-    ComputeDiagramContentChanges,
+    ComputeErdLiveDiagramContentChanges,
     FROZEN_DIAGRAM_RESTRICTED_CARD_LABEL,
     ProjectDiagramJsonForFreeze,
     ValidateFrozenDiagramScenePayload,
@@ -84,7 +84,7 @@ async function checkDiagramDiffAndFrozenSnapshots(): Promise<void> {
             },
         ],
     });
-    const changes = ComputeDiagramContentChanges(baseJson, editedJson);
+    const changes = ComputeErdLiveDiagramContentChanges(baseJson, editedJson);
     AssertEqual(changes.ChangedNodeIDs.length, 1, 'ComputeDiagramContentChanges must detect moved node');
 
     // Frozen DiagramScene projection strips live bindings, masks live cards, and validates outer selectors fail-closed
@@ -162,11 +162,13 @@ async function checkDiagramGraphQLResolvers(): Promise<void> {
         Name: 'Common: People',
         SchemaName: '__mj_BizAppsCommon',
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
         Fields: peopleFields,
         PrimaryKeys: [peopleFields[0]],
         FirstPrimaryKey: peopleFields[0],
         GetUserPermisions: () => ({ CanRead: true }),
         GetDeniedReadFields: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['phone']) : new Set<string>()),
+        GetEffectiveDeniedReadFields: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['phone']) : new Set<string>()),
     } as unknown as EntityInfo;
 
     const secretEntity = {
@@ -178,7 +180,9 @@ async function checkDiagramGraphQLResolvers(): Promise<void> {
         FirstPrimaryKey: { ID: 's-id', Name: 'ID', IsPrimaryKey: true },
         GetUserPermisions: (u: UserInfo) => ({ CanRead: UUIDsEqual(u.ID, ownerUser.ID) }),
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
         GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 
     const mockProvider = {

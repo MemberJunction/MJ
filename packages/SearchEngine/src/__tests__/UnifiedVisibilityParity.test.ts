@@ -119,7 +119,7 @@ function makeEntity(id: string, name: string, nameField = 'Name', pkNames: strin
             { Name: 'Description' },
         ],
         GetUserPermisions: () => ({ CanRead: true, CanUpdate: false, CanDelete: false }),
-        GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
         GetEffectiveRowFilterWhereClause: () => '',
         IsFieldReadableByUser: () => true,
     } as unknown as EntityInfo;
@@ -258,14 +258,17 @@ function buildSharedFixtureProvider(): IMetadataProvider & IRunViewProvider {
             { ID: AGENT_ALICE_ONLY, Name: 'Alice Private Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
         ],
         'MJ: AI Agent Permissions': [
-            { ID: 'ap-alice', AgentID: AGENT_ALICE_ONLY, UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            { ID: 'ap-alice', AgentID: AGENT_ALICE_ONLY, Type: 'User', UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            // Public through an explicit Everyone grant: an agent with no rows is visible to its owner only.
+            { ID: 'ap-everyone', AgentID: AGENT_PUBLIC, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
         ],
         'MJ: AI Skills': [
             { ID: SKILL_PUBLIC, Name: 'Public Summarizer', Status: 'Active', CreatedByUserID: null },
             { ID: SKILL_ALICE_ONLY, Name: 'Alice Payroll Skill', Status: 'Active', CreatedByUserID: null },
         ],
         'MJ: AI Skill Permissions': [
-            { ID: 'sp-alice', SkillID: SKILL_ALICE_ONLY, UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            { ID: 'sp-alice', SkillID: SKILL_ALICE_ONLY, Type: 'User', UserID: USER_ALICE.ID, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            { ID: 'sp-everyone', SkillID: SKILL_PUBLIC, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
         ],
         'MJ: Queries': [
             { ID: QUERY_PUBLIC, Name: 'Public Revenue Query' },

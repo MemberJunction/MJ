@@ -1,8 +1,9 @@
-import { RegisterClass, UUIDMap } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import {
   Metadata,
+  AgentExecutionContext,
   ProjectEntityValueRowsForUser,
   ProjectEntityValuesForUser,
   type IMetadataProvider,
@@ -193,6 +194,7 @@ function failAgentNotBound(params: RunActionParams, denial: InboxAgentBindingDen
 
 @RegisterClass(BaseAction, 'Search Inbox Messages')
 export class SearchInboxMessagesAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -243,6 +245,7 @@ export class SearchInboxMessagesAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Get Inbox Thread')
 export class GetInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -276,6 +279,7 @@ export class GetInboxThreadAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Draft Inbox Reply')
 export class DraftInboxReplyAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -304,6 +308,7 @@ export class DraftInboxReplyAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Send Inbox Message')
 export class SendInboxMessageAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -411,6 +416,7 @@ export class SendInboxMessageAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Categorize & Tag Inbox Thread')
 export class CategorizeAndTagInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -457,6 +463,7 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Attach Inbox Message to Record')
 export class AttachInboxMessageToRecordAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -524,6 +531,7 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Snooze or Archive Inbox Thread')
 export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -593,6 +601,7 @@ function parseActionProposedRules(
 
 @RegisterClass(BaseAction, 'Simulate Inbox Triage Plan')
 export class SimulateInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const parsedRules = parseActionProposedRules(getParamValue<unknown>(params, 'ProposedRulesJSON'));
@@ -629,6 +638,7 @@ export class SimulateInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Apply Inbox Triage Plan')
 export class ApplyInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const provider = getProvider(params);
@@ -670,6 +680,7 @@ export class ApplyInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Rollback Inbox Triage Plan')
 export class RollbackInboxTriagePlanAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const revisionId = getParamValue<string>(params, 'RevisionID');
@@ -697,6 +708,7 @@ export class RollbackInboxTriagePlanAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Explain Inbox Thread Triage')
 export class ExplainInboxThreadTriageAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -725,6 +737,7 @@ export class ExplainInboxThreadTriageAction extends BaseAction {
 
 @RegisterClass(BaseAction, 'Execute Inbox Provider Action')
 export class ExecuteInboxProviderActionAction extends BaseAction {
+  public static readonly AuthorizesCaller = true;
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
@@ -771,6 +784,271 @@ export class ExecuteInboxProviderActionAction extends BaseAction {
       Success: true,
       ResultCode: 'SUCCESS',
       Message: `Executed provider action '${res.ActionKey}'.`,
+    };
+  }
+}
+
+/** Default horizon (days) for deterministic Chief of Staff Inbox briefing summaries. */
+const DEFAULT_INBOX_BRIEFING_HORIZON_DAYS = 2; // covers overnight and recent 48h inbox activity cleanly
+/** Maximum horizon (days) allowed for Inbox briefing summaries. */
+const MAX_INBOX_BRIEFING_HORIZON_DAYS = 30; // matches Assemble My Briefing HorizonDays upper bound
+/** Default maximum thread highlights returned in a single Inbox briefing summary. */
+const DEFAULT_INBOX_BRIEFING_MAX_ITEMS = 15; // keeps executive briefing payloads compact and high-signal
+/** Maximum thread highlights returned in a single Inbox briefing summary. */
+const MAX_INBOX_BRIEFING_ITEMS = 50; // bounds payload size for Assemble My Briefing contributor caps
+
+function clampBriefingInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+/**
+ * Deterministic zero-LLM Briefing contributor bound to the `Inbox Management` skill
+ * (`AISkillAction.Role = 'Briefing'`). Runs strictly under `params.ContextUser` with full RLS,
+ * FLS (`ProjectEntityValueRowsForUser`), and Agent Connected Account Binding enforcement so
+ * Chief of Staff's morning `Assemble My Briefing` immediately reflects overnight background-synced
+ * messages across Outlook, Teams, Gmail, Slack, Shared Mailboxes, and MJ Collaboration.
+ */
+@RegisterClass(BaseAction, 'Get Inbox Briefing Summary')
+export class GetInboxBriefingSummaryAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const provider = getProvider(params);
+    const trusted = extractTrustedAgentContext(params);
+    const activeAmbientAgentId = AgentExecutionContext?.Instance?.ActiveAgentID?.trim() || null;
+    const effectiveTrustedAgentId = trusted.AgentID ?? activeAmbientAgentId;
+    // H03: Fail closed if an agent run context exists without a trusted agent identity
+    if (params.Context?.AgentRunID && !effectiveTrustedAgentId) {
+      return fail('UNTRUSTED_AGENT_CONTEXT', 'Agent-originated briefing call is missing trusted AgentID.');
+    }
+
+    const horizonDays = clampBriefingInt(
+      getParamValue<number | string>(params, 'HorizonDays'),
+      DEFAULT_INBOX_BRIEFING_HORIZON_DAYS,
+      1,
+      MAX_INBOX_BRIEFING_HORIZON_DAYS,
+    );
+    const maxItems = clampBriefingInt(
+      getParamValue<number | string>(params, 'MaxItems'),
+      DEFAULT_INBOX_BRIEFING_MAX_ITEMS,
+      1,
+      MAX_INBOX_BRIEFING_ITEMS,
+    );
+    const svc = getActionInboxService();
+    // R2-M09: Paginate across the full requested horizon (independent of MaxItems) with explicit truncation reporting.
+    const BRIEFING_PAGE_SIZE = 250; // page size for multi-page horizon aggregation
+    const MAX_BRIEFING_SCAN_THREADS = 10_000; // hard safety cap protecting memory on extreme mailboxes
+    const [firstPage, channelsRes] = await Promise.all([
+      svc.ListThreads(provider, params.ContextUser, {
+        Status: 'Open',
+        OrderBy: 'LastMessageAt DESC',
+        StartRow: 0,
+        Limit: BRIEFING_PAGE_SIZE,
+        IncludeViewCounts: true,
+        TrustedAgentID: effectiveTrustedAgentId,
+      }),
+      svc.ListChannels(provider, params.ContextUser, false, effectiveTrustedAgentId),
+    ]);
+    if (firstPage.ErrorCode === 'AGENT_NOT_BOUND' && firstPage.BindingDenial) {
+      return failAgentNotBound(params, firstPage.BindingDenial);
+    }
+    if (channelsRes.ErrorCode === 'AGENT_NOT_BOUND' && channelsRes.BindingDenial) {
+      return failAgentNotBound(params, channelsRes.BindingDenial);
+    }
+
+    const cutoffMs = Date.now() - horizonDays * 24 * 60 * 60 * 1000;
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    const channelCounts: Record<string, number> = {};
+    let totalInHorizon = 0;
+    let unreadInHorizon = 0;
+    let urgentCount = 0;
+    let highPriorityCount = 0;
+    let needsReplyInHorizon = 0;
+    const highlights: Array<Record<string, unknown>> = [];
+    const seenThreadIds = new UUIDSet();
+    let totalScanned = 0;
+    let reachedBeforeHorizon = false;
+    let hasIncompletePartitions = Boolean(firstPage.HasIncompletePartitions);
+    let hasMoreRawAfterLoop = false;
+    let currentPage = firstPage;
+    let startRow = 0;
+
+    while (true) {
+      // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+      const rawRows = currentPage.Threads.map((t) => t.GetAll());
+      const projectedRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows;
+      const summaryById = new UUIDMap<InboxThreadSummary>();
+      for (const s of currentPage.ThreadSummaries) {
+        if (s.ThreadID) summaryById.Set(s.ThreadID, s);
+      }
+
+      let pageOldestMs = Number.POSITIVE_INFINITY;
+      let pageHasValidMs = false;
+      for (const row of projectedRows) {
+        const id = typeof row['ID'] === 'string' ? row['ID'] : '';
+        if (id && seenThreadIds.Has(id)) continue;
+        if (id) seenThreadIds.Add(id);
+
+        const lastMsgRaw = row['LastMessageAt'];
+        const lastMsgMs =
+          lastMsgRaw instanceof Date
+            ? lastMsgRaw.getTime()
+            : typeof lastMsgRaw === 'string'
+              ? Date.parse(lastMsgRaw)
+              : Number.NaN;
+        if (Number.isFinite(lastMsgMs)) {
+          pageHasValidMs = true;
+          if (lastMsgMs < pageOldestMs) pageOldestMs = lastMsgMs;
+        }
+        // R2-M09: Exclude rows missing valid LastMessageAt or older than the requested horizon
+        if (!Number.isFinite(lastMsgMs) || lastMsgMs < cutoffMs) continue;
+
+        totalInHorizon++;
+        const summary = id ? summaryById.Get(id) : undefined;
+        const isUnread = row['IsRead'] === false;
+        const needsReply = Boolean(row['NeedsReply']);
+        const priority = typeof row['TriagePriority'] === 'string' ? row['TriagePriority'] : null;
+        const channelKind = summary?.SourceChannelKind ?? 'Email';
+        channelCounts[channelKind] = (channelCounts[channelKind] ?? 0) + 1;
+        if (isUnread) unreadInHorizon++;
+        if (needsReply) needsReplyInHorizon++;
+        if (priority === 'Urgent') urgentCount++;
+        if (priority === 'High') highPriorityCount++;
+
+        if (highlights.length < maxItems) {
+          highlights.push({
+            ThreadID: id,
+            Subject: row['Subject'] ?? null,
+            Snippet: row['Snippet'] ?? null,
+            IsUnread: isUnread,
+            NeedsReply: needsReply,
+            Priority: priority,
+            TriageSummary: row['TriageSummary'] ?? null,
+            LastMessageAt: lastMsgRaw instanceof Date ? lastMsgRaw.toISOString() : (lastMsgRaw ?? null),
+            SenderName: summary?.SenderName ?? null,
+            SenderAddress: summary?.SenderAddress ?? null,
+            SourceChannelKind: channelKind,
+            ChannelDisplayName: summary?.ChannelDisplayName ?? null,
+            Tags: summary?.Tags ?? [],
+          });
+        }
+      }
+
+      const pageRawCount =
+        typeof currentPage.UnderlyingPageCount === 'number'
+          ? currentPage.UnderlyingPageCount
+          : currentPage.Threads.length;
+      totalScanned += pageRawCount;
+      const pageHasMoreRaw =
+        typeof currentPage.HasMoreRawRows === 'boolean'
+          ? currentPage.HasMoreRawRows
+          : currentPage.Threads.length >= BRIEFING_PAGE_SIZE && startRow + BRIEFING_PAGE_SIZE < firstPage.TotalCount;
+      if (currentPage.HasIncompletePartitions) {
+        hasIncompletePartitions = true;
+      }
+      if (pageHasValidMs && pageOldestMs < cutoffMs) {
+        reachedBeforeHorizon = true;
+        break;
+      }
+      if (
+        !pageHasMoreRaw ||
+        totalScanned >= MAX_BRIEFING_SCAN_THREADS
+      ) {
+        hasMoreRawAfterLoop = pageHasMoreRaw;
+        break;
+      }
+      startRow += BRIEFING_PAGE_SIZE;
+      currentPage = await svc.ListThreads(provider, params.ContextUser, {
+        Status: 'Open',
+        OrderBy: 'LastMessageAt DESC',
+        StartRow: startRow,
+        Limit: BRIEFING_PAGE_SIZE,
+        IncludeViewCounts: false,
+        TrustedAgentID: effectiveTrustedAgentId,
+      });
+      if (currentPage.ErrorCode === 'AGENT_NOT_BOUND' && currentPage.BindingDenial) {
+        return failAgentNotBound(params, currentPage.BindingDenial);
+      }
+      // R4-M07: Accumulate incomplete-partition failure state BEFORE breaking on an empty final page!
+      if (currentPage.HasIncompletePartitions) {
+        hasIncompletePartitions = true;
+      }
+      const nextRawCount =
+        typeof currentPage.UnderlyingPageCount === 'number'
+          ? currentPage.UnderlyingPageCount
+          : currentPage.Threads.length;
+      if (nextRawCount === 0 && !currentPage.HasMoreRawRows) {
+        break;
+      }
+    }
+
+    const horizonCountsTruncated =
+      hasIncompletePartitions ||
+      (!reachedBeforeHorizon && (hasMoreRawAfterLoop || totalScanned < firstPage.TotalCount));
+
+    // H03: Explicitly project account rows through FLS for params.ContextUser (and exclude lease tokens)
+    const accountEntity = provider.EntityByName('MJ: Inbox Accounts');
+    const rawAccountRows: Record<string, unknown>[] = channelsRes.Accounts.map((a) => ({
+      ID: a.ID,
+      DisplayLabel: a.DisplayLabel,
+      AddressOrHandle: a.AddressOrHandle,
+      HealthStatus: a.HealthStatus,
+      LastSyncedAt: a.LastSyncedAt,
+      LastBackgroundSyncAt: a.LastBackgroundSyncAt,
+    }));
+    const projectedAccountRows =
+      ProjectEntityValueRowsForUser(provider, accountEntity, rawAccountRows, params.ContextUser) ?? rawAccountRows;
+
+    const accountsNeedingReauth = projectedAccountRows
+      .filter((a) => a['HealthStatus'] === 'Reauth Required')
+      .map((a) => ({
+        AccountID: typeof a['ID'] === 'string' ? a['ID'] : '',
+        DisplayLabel: typeof a['DisplayLabel'] === 'string' ? a['DisplayLabel'] : null,
+        AddressOrHandle: typeof a['AddressOrHandle'] === 'string' ? a['AddressOrHandle'] : null,
+        LastSyncedAt: a['LastSyncedAt'] instanceof Date ? a['LastSyncedAt'].toISOString() : (a['LastSyncedAt'] ?? null),
+      }));
+
+    // R2-M09: Separate verified successful sync freshness from attempted background sync timestamps.
+    const latestSuccessfulSyncMs = projectedAccountRows.reduce((maxMs, acct) => {
+      const candidate = acct['LastSyncedAt'];
+      const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
+      return Number.isFinite(ms) && ms > maxMs ? ms : maxMs;
+    }, 0);
+    const latestAttemptMs = projectedAccountRows.reduce((maxMs, acct) => {
+      let best = maxMs;
+      for (const candidate of [acct['LastBackgroundSyncAt'], acct['LastSyncedAt']]) {
+        const ms = candidate instanceof Date ? candidate.getTime() : candidate ? Date.parse(String(candidate)) : Number.NaN;
+        if (Number.isFinite(ms) && ms > best) best = ms;
+      }
+      return best;
+    }, 0);
+
+    const latestSuccessfulSyncIso = latestSuccessfulSyncMs > 0 ? new Date(latestSuccessfulSyncMs).toISOString() : null;
+    const latestAttemptIso = latestAttemptMs > 0 ? new Date(latestAttemptMs).toISOString() : null;
+
+    const payload = {
+      HorizonDays: horizonDays,
+      TotalOpenThreads: firstPage.TotalCount,
+      TotalOpenInHorizon: totalInHorizon,
+      HorizonCountsTruncated: horizonCountsTruncated,
+      UnreadInHorizon: unreadInHorizon,
+      UrgentCount: urgentCount,
+      HighPriorityCount: highPriorityCount,
+      NeedsReplyCount: needsReplyInHorizon,
+      CountsByChannel: channelCounts,
+      LatestAccountSyncAt: latestSuccessfulSyncIso,
+      LatestSuccessfulAccountSyncAt: latestSuccessfulSyncIso,
+      LatestAccountSyncAttemptAt: latestAttemptIso,
+      AccountsNeedingReauth: accountsNeedingReauth,
+      RecentHighlights: highlights,
+    };
+
+    setOutputParam(params, 'BriefingSummaryJSON', payload);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: JSON.stringify(payload),
     };
   }
 }

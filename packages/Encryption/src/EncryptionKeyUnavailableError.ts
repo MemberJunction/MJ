@@ -1,14 +1,5 @@
-/**
- * @fileoverview The error for an encryption key whose material this install doesn't have.
- *
- * A key record can exist on an install whose key source doesn't hold the key: an app ships
- * credentials encrypted with its own key, and only installs that were given that key set it up
- * (say, an environment variable). That is a configuration state, not a fault, so callers that
- * decrypt on every load report it once instead of logging an error per row.
- *
- * @module @memberjunction/encryption
- */
-import { LogWarning } from '@memberjunction/core';
+import { NormalizeUUID } from '@memberjunction/global';
+import { LogErrorEx, WithoutDiagnosticCapture } from '@memberjunction/core';
 
 /** Code carried by {@link EncryptionKeyUnavailableError}, for checks across package copies. */
 export const ENCRYPTION_KEY_UNAVAILABLE = 'ENCRYPTION_KEY_UNAVAILABLE';
@@ -30,13 +21,15 @@ export class EncryptionKeyUnavailableError extends Error {
         public readonly KeyID: string,
         public readonly KeyName: string,
         public readonly SourceName: string,
-        public readonly LookupValue: string
+        public readonly LookupValue: string,
+        public readonly KeyVersion: string | null = null,
+        public readonly Operation: EncryptionKeyDiagnostic['Operation'] = 'Read'
     ) {
-        super(
-            `Encryption key "${KeyName}" is not configured on this install: its source ` +
-                `"${SourceName}" has no key at "${LookupValue}".`
-        );
+        super(ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE);
         this.name = 'EncryptionKeyUnavailableError';
+        for (const key of ['KeyName', 'LookupValue', 'SourceName']) {
+            Object.defineProperty(this, key, { enumerable: false });
+        }
     }
 }
 
@@ -48,20 +41,66 @@ export function IsEncryptionKeyUnavailable(err: unknown): err is EncryptionKeyUn
     return err instanceof Error && (err as { Code?: unknown }).Code === ENCRYPTION_KEY_UNAVAILABLE;
 }
 
-/** Keys already reported by {@link ReportEncryptionKeyUnavailable} in this process. */
-const reportedKeys = new Set<string>();
+export const ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE = 'Encryption key unavailable — contact administrator';
 
-/**
- * Logs one warning per key per process for a key this install doesn't have, naming where it is
- * looked for. Values encrypted with it are left as they are, so nothing else needs to happen.
- */
-export function ReportEncryptionKeyUnavailable(err: EncryptionKeyUnavailableError): void {
-    const id = err.KeyID.toUpperCase();
+export interface EncryptionKeyDiagnostic {
+    readonly Code: typeof ENCRYPTION_KEY_UNAVAILABLE;
+    readonly KeyID: string;
+    readonly KeyName: string;
+    readonly SourceName: string;
+    readonly LookupName: string;
+    readonly KeyVersion: string | null;
+    readonly Operation: 'Read' | 'Write' | 'Startup';
+}
+
+// Suppress repeated reports during a typical configuration recovery window.
+const diagnosticIntervalMs = 15 * 60 * 1000;
+// Bound memory even with many historical versions.
+const maxDiagnostics = 4096;
+const reportedKeys = new Map<string, number>();
+type DiagnosticInput = EncryptionKeyDiagnostic | EncryptionKeyUnavailableError;
+
+function diagnosticFor(input: DiagnosticInput): EncryptionKeyDiagnostic {
+    return {
+        Code: ENCRYPTION_KEY_UNAVAILABLE, KeyID: NormalizeUUID(input.KeyID),
+        KeyName: input.KeyName, SourceName: input.SourceName,
+        LookupName: 'LookupName' in input ? input.LookupName : input.LookupValue,
+        KeyVersion: input.KeyVersion ?? null, Operation: input.Operation ?? 'Read'
+    };
+}
+
+function identity(d: EncryptionKeyDiagnostic): string {
+    return JSON.stringify([d.KeyID, d.KeyVersion, d.SourceName, d.LookupName, d.Operation, d.Code]);
+}
+
+export function ResetEncryptionKeyUnavailableDiagnostic(input: DiagnosticInput): void {
+    if (!reportedKeys.size) return;
+    const diagnostic = diagnosticFor(input);
+    for (const Operation of ['Read', 'Write', 'Startup'] as const) {
+        reportedKeys.delete(identity({ ...diagnostic, Operation }));
+    }
+}
+
+export interface EncryptionKeyDiagnosticExtra {
+    readonly Reason?: 'Missing' | 'InvalidLength' | 'SourceError';
+    readonly ErrorClass?: string;
+}
+
+export function ReportEncryptionKeyUnavailable(input: DiagnosticInput, extra?: EncryptionKeyDiagnosticExtra): void {
+    const metadata = diagnosticFor(input);
+    const id = identity(metadata);
+    const now = Date.now();
+    for (const [key, expiry] of reportedKeys) {
+        if (expiry <= now) reportedKeys.delete(key);
+    }
     if (reportedKeys.has(id)) return;
-    reportedKeys.add(id);
-    LogWarning(
-        `${err.message} Values encrypted with it stay encrypted on this install; to read them, ` +
-            `provide the key at "${err.LookupValue}" and restart.`,
-        'Encryption'
-    );
+    if (reportedKeys.size >= maxDiagnostics) {
+        const oldest = reportedKeys.keys().next();
+        if (!oldest.done) reportedKeys.delete(oldest.value);
+    }
+    reportedKeys.set(id, now + diagnosticIntervalMs);
+    WithoutDiagnosticCapture(() => LogErrorEx({
+        message: ENCRYPTION_KEY_UNAVAILABLE_PUBLIC_MESSAGE,
+        category: 'Encryption', severity: 'warning', metadata: { ...metadata, ...(extra ?? {}) }
+    }));
 }

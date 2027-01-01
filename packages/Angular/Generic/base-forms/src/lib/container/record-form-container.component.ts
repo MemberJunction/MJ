@@ -7,7 +7,7 @@ import {
   ViewChild, ViewEncapsulation, ElementRef, Injector
 } from '@angular/core';
 import { BaseEntity, BaseEntityEvent, CompositeKey, EntityField, EntityInfo, KeyValuePair, LogError, RunView, type EntityRelationshipInfo, type FormChromeRule, type FormInclusion } from '@memberjunction/core';
-import { EscapeSQLString, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
+import { EscapeSQLString, IsEncryptedSentinel, MJGlobal, UUIDsEqual, type ValidationErrorInfo } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
@@ -41,6 +41,7 @@ import { FormSlotCoordinator } from '../panel-slot/form-slot-coordinator.service
 import { BuildFormCompositionSnapshot, type FormAgentLinksSummary, type FormAgentRecordState } from '../chrome/form-composition-snapshot';
 import { FormCompositionRegistry } from '../chrome/form-composition-registry';
 import { FormPanelAdminService } from '../panel-manager/form-panel-admin.service';
+import { UserCanManageForm } from '../panel-manager/manage-form-authorization';
 import { MjRecordLinksComponent } from '../links/record-links.component';
 import { TOOLBAR_PINS_SETTING_KEY, DEFAULT_PINNED_TOOLBAR_ACTIONS } from '../toolbar/form-toolbar.component';
 import {
@@ -700,41 +701,10 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       ? this.Fc.RegisteredToolbarItems
       : this.RegisteredToolbarItems;
     const pluggable = this.pluggableToolbarItemConfigs(registered);
-    const manage = this.managePanelsToolbarItem();
     return [
       ...pluggable,
       ...registered,
-      ...(manage ? [manage] : []),
     ];
-  }
-
-  /** Memoised so the toolbar's identity check does not see a new object every pass. */
-  private managePanelsItem: FormToolbarItemConfig | null = null;
-
-  /**
-   * The way back out of applying a panel.
-   *
-   * Offered only when the form carries a contribution someone could switch or remove.
-   * Registering it as an overflow toolbar item rather than adding a button to the toolbar
-   * keeps the toolbar's own list of actions unchanged, and a form that declares its own
-   * items keeps them — this is appended, never substituted.
-   */
-  private managePanelsToolbarItem(): FormToolbarItemConfig | null {
-    if (!this.HasManageablePanels) return null;
-    if (!this.managePanelsItem) {
-      this.managePanelsItem = {
-        Key: 'manage-form-panels',
-        Text: 'Manage this form',
-        Description: 'Choose your form, hide panels you do not need, and manage the ones you added',
-        Icon: 'fa-solid fa-layer-group',
-        // Beside the section controls: this acts on the form's chrome, not on the record.
-        Placement: 'right',
-        Mode: 'both',
-        Order: 80,
-        OnClick: () => this.OnManagePanels(),
-      };
-    }
-    return this.managePanelsItem;
   }
 
   get EffectiveToolbarItemOverrides(): ReadonlyMap<string, Partial<FormToolbarItemConfig>> | null {
@@ -4610,6 +4580,17 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     );
     if (!targetField) return;
 
+    // Only the placeholder is unrestorable; a value in its stored encrypted form is written back as-is.
+    // The placeholder is refused whatever the field's current Encrypt setting is.
+    if (typeof req.HistoricalValue === 'string' && IsEncryptedSentinel(req.HistoricalValue)) {
+      this.notificationService.CreateSimpleNotification(
+        `Encrypted field '${targetField.EntityFieldInfo?.DisplayNameOrName || targetField.Name}' cannot be restored from change history; please re-enter the value.`,
+        'warning',
+        5000,
+      );
+      return;
+    }
+
     const savedSourceChange = this.activePreviewSourceChange;
     const savedIndex = this.ActiveVersionPreview?.CurrentIndex;
     const savedTotal = this.ActiveVersionPreview?.TotalRestoreableCount;
@@ -4974,7 +4955,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * user the feature is not for them.
    */
   get HasManageablePanels(): boolean {
-    return this.panelAdmin.HasRowsForEntity(this.EffectiveEntityInfo);
+    return this.panelAdmin.HasRowsForEntity(this.EffectiveEntityInfo) || this.buildPanelManagerCompiled().length > 0;
   }
 
   /**
@@ -5087,6 +5068,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   OnManagePanels(): void {
+    if (!UserCanManageForm(this.ProviderToUse)) {
+      return;
+    }
     this.refreshPanelManagerInputs();
     this.ShowPanelManager = true;
     this.cdr.markForCheck();

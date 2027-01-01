@@ -14,6 +14,7 @@ import { FormNavigationEvent } from '../types/navigation-events';
 import { DiscoverISADescendants, BuildDescendantTree, IsaRelatedItem } from '../isa-related-panel/isa-hierarchy-utils';
 import { FormWidthMode, FormModeSwitch, FormContext } from '../types/form-types';
 import { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
+import { UserCanManageForm } from '../panel-manager/manage-form-authorization';
 import {
   BeforeSaveEventArgs,
   BeforeDeleteEventArgs,
@@ -204,6 +205,13 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Input() HideableEmptyCount = 0;
 
   /**
+   * Whether the host form has manageable panels/variants to offer the "Advanced..."
+   * ("Manage this form") entry at the bottom of the View menu. Still gated on the
+   * `Forms: Manage Form` authorization via {@link CanManageForm}.
+   */
+  @Input() ShowManageForm = false;
+
+  /**
    * Form chrome layout. Expand/collapse-all only render for accordion.
    * Left-nav and right-nav show one section at a time.
    */
@@ -336,6 +344,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Output() WidthModeChange = new EventEmitter<FormWidthMode>();
   @Output() ResetSectionOrderRequested = new EventEmitter<void>();
   @Output() ManageSectionsRequested = new EventEmitter<void>();
+  @Output() ManageFormRequested = new EventEmitter<void>();
   @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
   @Output() ResetViewRequested = new EventEmitter<void>();
 
@@ -1542,9 +1551,23 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     );
   }
 
+  /**
+   * Whether the "Advanced..." ("Manage this form") option should render at the bottom
+   * of the View menu. Fails closed unless the host enables it AND the current user
+   * holds the `Forms: Manage Form` authorization.
+   */
+  public get CanManageForm(): boolean {
+    return this.ShowManageForm && UserCanManageForm(this.ProviderToUse);
+  }
+
+  /** Whether any section, layout, variant, or mobile-toolbar item renders above the Advanced... entry. */
+  public get HasViewMenuItemsBeforeAdvanced(): boolean {
+    return this.ShowResetViewAction || this.ShowVariantPickerButton || this.IsAutoHideViewport;
+  }
+
   /** Whether the View menu has anything to show. */
   public get ShowViewMenu(): boolean {
-    return this.ShowResetViewAction || this.ShowVariantPickerButton;
+    return this.ShowResetViewAction || this.ShowVariantPickerButton || this.CanManageForm;
   }
 
   /** Switch between the entity's custom view and its CodeGen standard form from the More menu. */
@@ -2038,6 +2061,15 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     this.syncDocumentListeners();
     this.focusTrigger('view');
     this.OnManageSections();
+  }
+
+  /** "Advanced..." in the View panel: close the menu properly (listeners, focus on View), then open the form manager. */
+  public OnManageFormFromView(): void {
+    this.ViewMenuOpen = false;
+    this.syncDocumentListeners();
+    this.focusTrigger('view');
+    this.cdr.markForCheck();
+    this.ManageFormRequested.emit();
   }
 
   OnManageSections(): void {

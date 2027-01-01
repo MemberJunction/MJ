@@ -5,7 +5,7 @@
     "packages/MJServer/src/generic"
   ],
   "resolverFileCount": 85,
-  "operationCount": 390,
+  "operationCount": 392,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
@@ -2525,6 +2525,19 @@
       "authNegativeCovered": false,
       "authNegativeTestIds": []
     },
+    "ProposeArtifactSuggestion": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT171"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT171"
+      ]
+    },
     "PublishMediaRendition": {
       "resolverFile": "ArtifactFileResolver.ts",
       "sourceDir": "resolvers",
@@ -2943,6 +2956,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "ReviewArtifactSuggestion": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT171"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT171"
+      ]
     },
     "RevokeAPIKey": {
       "resolverFile": "APIKeyResolver.ts",

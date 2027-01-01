@@ -126,6 +126,7 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
@@ -139,6 +140,7 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
@@ -154,11 +156,21 @@ function createResolverMockProvider(options: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
       Fields: [
         { Name: 'ID' },
         { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
         { Name: 'AccountCode', IncludeInUserSearchAPI: true },
       ],
+    },
+    {
+      ID: 'e0000000-0000-4000-8000-00000000c001',
+      Name: 'MJ: Conversations',
+      FirstPrimaryKey: { Name: 'ID' },
+      PrimaryKeys: [{ Name: 'ID' }],
+      FieldLevelSecurityApplies: false,
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      Fields: [{ Name: 'ID' }, { Name: 'UserID' }, { Name: 'ApplicationScope' }, { Name: 'ApplicationID' }],
     },
   ] as unknown as EntityInfo[];
 
@@ -383,6 +395,30 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
           Contacts: [
             { ID: scenario.expectedContactId, Name: scenario.senderName, Email: scenario.senderAddress },
           ],
+          'MJ: Inbox Channel Types': [
+            {
+              ID: scenario.channelId,
+              Name: scenario.driverClass,
+              DisplayName: scenario.driverClass,
+              DriverClass: scenario.driverClass,
+              Category: 'First Party',
+              IsActive: true,
+              CapabilitiesJSON: '{}',
+            },
+          ],
+          'MJ: Conversations':
+            scenario.driverClass === 'MJCollaboration'
+              ? [
+                  {
+                    ID: `c011ab00-0000-4000-8000-0000000000${scenario.channelId.slice(-2)}`,
+                    UserID: USER_ALICE_ID,
+                    ApplicationScope: 'Global',
+                    ApplicationID: null,
+                    Name: 'Collab Thread',
+                    IsArchived: false,
+                  },
+                ]
+              : [],
           'MJ: Inbox Accounts': [
             {
               ID: scenario.accountId,
@@ -399,7 +435,10 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
               ID: threadId,
               AccountID: scenario.accountId,
               OwnerUserID: USER_ALICE_ID,
-              ProviderThreadID: `pt-${scenario.driverClass}`,
+              ProviderThreadID:
+                scenario.driverClass === 'MJCollaboration'
+                  ? `c011ab00-0000-4000-8000-0000000000${scenario.channelId.slice(-2)}`
+                  : `pt-${scenario.driverClass}`,
               Subject: `Hello from ${scenario.driverClass}`,
               Status: 'Open',
               DeletionState: 'Active',
@@ -696,6 +735,8 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
 
       expect(ExtractEmailDomain('User@Sub.Acme.COM')).toBe('sub.acme.com');
       expect(NormalizeDomainValue('https://www.Acme.com/pricing?ref=1')).toBe('acme.com');
+      expect(NormalizeDomainValue('www.acme.com...')).toBe('acme.com');
+      expect(NormalizeDomainValue('acme....')).toBeNull();
       expect(IsFreeEmailDomain('gmail.com')).toBe(true);
       expect(IsFreeEmailDomain('acme.com')).toBe(false);
 

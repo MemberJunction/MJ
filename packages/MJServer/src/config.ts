@@ -3,12 +3,13 @@ import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclus
 export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
-import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
-import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
+import { IsAnonymousUserIdentity, IsSystemUserIdentity, LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
+import { mergeConfigs, parseBooleanEnv, StrictBoolean } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
 import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
 import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
+import { ExternalOpsSurfaceConfigSchema } from './externalOpsConfigUnits.js';
 import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
@@ -239,10 +240,17 @@ const componentRegistrySchema = z.object({
 /**
  * Unified notification delivery (#5983). Each names a configured Communication Provider; unset falls back to the
  * NOTIFICATION_EMAIL_PROVIDER / NOTIFICATION_SMS_PROVIDER environment variables, then SendGrid / Twilio.
+ *
+ * SMS is bring-your-own-carrier: `smsProviders` is an ordered fallback chain (e.g. `['Telnyx', 'Twilio']`) that takes
+ * precedence over the single `smsProvider` (env: NOTIFICATION_SMS_PROVIDERS, comma-separated). `smsMessageType` names
+ * the provider message type to send as (env: NOTIFICATION_SMS_MESSAGE_TYPE, default 'Standard SMS').
  */
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
+  emailSenderId: z.string().optional(),
   smsProvider: z.string().optional(),
+  smsProviders: z.array(z.string()).optional(),
+  smsMessageType: z.string().optional(),
   pushProvider: z.string().optional(),
 }).passthrough();
 
@@ -580,13 +588,15 @@ const optionalRouteRateLimitSchema = z.object({
 }).optional();
 
 const rateLimitSchema = z.object({
-  /** Master switch — when false (default), no rate limiting is applied. */
-  enabled: z.boolean().default(false),
+  /** Master switch — enabled by default in 6.3+. Set false to disable global/GraphQL/auth limiters. */
+  enabled: z.boolean().default(true),
+  /** Optional Express `trust proxy` setting for deployments behind a reverse proxy or load balancer. */
+  trustProxy: z.union([z.boolean(), z.number(), z.string()]).optional(),
   global: z.object({
     /** Sliding window duration in milliseconds. */
     windowMs: z.number().default(60_000),
     /** Maximum requests per window per IP. */
-    maxRequests: z.number().default(300),
+    maxRequests: z.number().default(1200),
     /** Response body sent when the limit is exceeded. */
     message: z.string().default('Too many requests, please try again later'),
   }).default({}),
@@ -599,8 +609,8 @@ const rateLimitSchema = z.object({
   graphql: z.object({
     /** Sliding window duration in milliseconds for GraphQL operations. */
     windowMs: z.number().default(60_000),
-    /** Maximum GraphQL operations per window per IP. */
-    maxRequests: z.number().default(100),
+    /** Maximum GraphQL operations per window per authenticated user/API key (or IP when unauthenticated). */
+    maxRequests: z.number().default(600),
   }).default({}),
   /**
    * Per-route limiters on MJAPI's unauthenticated / capability-token routes. Independent of the
@@ -1275,6 +1285,18 @@ const limitsProgressDetectorSchema = z.object({
 }).passthrough();
 
 const limitsResourceGuardsSchema = z.object({
+  maxViewRows: z.number().int().nonnegative().safe().optional(),
+  MaxViewRows: z.number().int().nonnegative().safe().optional(),
+  maxQueryRows: z.number().int().nonnegative().safe().optional(),
+  MaxQueryRows: z.number().int().nonnegative().safe().optional(),
+  maxResultBytes: z.number().int().nonnegative().safe().optional(),
+  MaxResultBytes: z.number().int().nonnegative().safe().optional(),
+  maxBatchItems: z.number().int().nonnegative().safe().optional(),
+  MaxBatchItems: z.number().int().nonnegative().safe().optional(),
+  maxBatchBytes: z.number().int().nonnegative().safe().optional(),
+  MaxBatchBytes: z.number().int().nonnegative().safe().optional(),
+  maxVectorBatchSize: z.number().int().positive().safe().optional(),
+  MaxVectorBatchSize: z.number().int().positive().safe().optional(),
   maxValidationRetries: z.number().int().positive().optional(),
   MaxValidationRetries: z.number().int().positive().optional(),
   maxConsecutiveFailedSteps: z.number().int().positive().optional(),
@@ -1401,6 +1423,18 @@ export const LimitsConfigSchema = z.object({
 }).passthrough();
 
 const configInfoSchema = z.object({
+  graphqlQueryLimits: z.object({
+    MaxDepth: z.number().int().positive().optional(),
+    MaxAliases: z.number().int().nonnegative().optional(),
+  }).optional(),
+  usage: z.object({
+    DailyRecipients: z.number().int().positive().default(100), // Allow individual correspondence while bounding bulk delivery.
+    DailyCostUsd: z.number().finite().positive().default(10), // Bound daily direct model spend when no lower budget applies.
+    EstimatedCostUsd: z.number().finite().positive().default(0.1), // Reserve a share for calls lacking a vendor estimate.
+    RequireRedis: z.boolean().default(false),
+    AllowedDomains: z.array(z.string().trim().min(1)).default([]),
+    AllowedRecipients: z.array(z.string().trim().min(1)).default([]),
+  }).optional().default({}),
   userHandling: userHandlingInfoSchema,
   userImpersonation: UserImpersonationConfigSchema.optional().default({}),
   bulkEdit: z.object({ previewTokenSecret: z.string().optional().default(process.env.MJ_BULK_EDIT_PREVIEW_SECRET || '') }).optional().default({}),
@@ -1411,6 +1445,7 @@ const configInfoSchema = z.object({
   realtime: realtimeSchema.optional().default({}),
   engagementBeacon: EngagementBeaconSchema.optional().default({}),
   clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
+  externalOpsSurface: ExternalOpsSurfaceConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),
@@ -1471,10 +1506,7 @@ const configInfoSchema = z.object({
   dbPassword: z.string(),
   dbReadOnlyUsername: z.string().optional(),
   dbReadOnlyPassword: z.string().optional(),
-  dbTrustServerCertificate: z.coerce
-    .boolean()
-    .default(false)
-    .transform((v) => (v ? 'Y' : 'N')),
+  dbTrustServerCertificate: StrictBoolean().transform((v) => (v === undefined ? undefined : v ? 'Y' : 'N')),
   dbInstanceName: z.string().optional(),
   graphqlPort: z.coerce.number().default(4000),
 
@@ -1488,7 +1520,7 @@ const configInfoSchema = z.object({
    * then set `MJAPI_BASE_PATH=/api`. Independent of `graphqlRootPath`, which is only Apollo's path. MJ #5674.
    */
   apiBasePath: z.string().optional().default('/'),
-  enableIntrospection: z.coerce.boolean().optional().default(false),
+  enableIntrospection: StrictBoolean(false),
   websiteRunFromPackage: z.coerce.number().optional(),
   userEmailMap: z
     .string()
@@ -1566,7 +1598,7 @@ export type ConfigInfo = z.infer<typeof configInfoSchema>;
  * This means minimal configs only need to override if they want something different
  * than both the environment variable AND the default value.
  */
-export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
+export const DEFAULT_SERVER_CONFIG: Partial<z.input<typeof configInfoSchema>> = {
   // Database connection settings (environment-driven with defaults)
   dbHost: process.env.DB_HOST ?? 'localhost',
   dbPort: process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : 1433,
@@ -1575,7 +1607,9 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   dbPassword: process.env.DB_PASSWORD,
   dbReadOnlyUsername: process.env.DB_READ_ONLY_USERNAME,
   dbReadOnlyPassword: process.env.DB_READ_ONLY_PASSWORD,
-  dbTrustServerCertificate: parseBooleanEnv(process.env.DB_TRUST_SERVER_CERTIFICATE) ? 'Y' : 'N',
+  dbTrustServerCertificate: process.env.DB_TRUST_SERVER_CERTIFICATE?.trim()
+    ? process.env.DB_TRUST_SERVER_CERTIFICATE
+    : undefined,
   dbInstanceName: process.env.DB_INSTANCE_NAME,
   mjCoreSchema: process.env.MJ_CORE_SCHEMA ?? '__mj',
 
@@ -1585,7 +1619,9 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   apiBasePath: process.env.MJAPI_BASE_PATH ?? '/',
   baseUrl: process.env.GRAPHQL_BASE_URL ?? 'http://localhost',
   publicUrl: process.env.MJAPI_PUBLIC_URL,
-  enableIntrospection: process.env.ENABLE_INTROSPECTION === 'true',
+  enableIntrospection: process.env.ENABLE_INTROSPECTION?.trim()
+    ? process.env.ENABLE_INTROSPECTION
+    : undefined,
   apiKey: process.env.MJ_API_KEY,
   websiteRunFromPackage: process.env.WEBSITE_RUN_FROM_PACKAGE ? parseInt(process.env.WEBSITE_RUN_FROM_PACKAGE, 10) : undefined,
   serverRole: ResolveServerRole(process.env.MJ_SERVER_ROLE),
@@ -1852,6 +1888,40 @@ export function LoadConfig() {
   // Enforce invite-only security invariants at config load so inherited defaults
   // (autoCreateNewUsers: true, newUserRoles: ['UI']) can never silently bypass invite-only mode.
   configParsing.data.userHandling = NormalizeInviteOnlyUserHandling(configParsing.data.userHandling);
+
+  // Refuse any userEmailMap entry that maps an external identity to a built-in System or Anonymous principal.
+  const scheduledSystemEmail = configParsing.data.scheduledJobs?.systemUserEmail;
+  if (configParsing.data.userEmailMap) {
+    for (const [sourceEmail, targetEmail] of Object.entries(configParsing.data.userEmailMap)) {
+      if (
+        IsSystemUserIdentity(targetEmail, scheduledSystemEmail ? [scheduledSystemEmail] : []) ||
+        IsAnonymousUserIdentity(targetEmail)
+      ) {
+        throw new Error(
+          `[SECURITY] userEmailMap entry '${sourceEmail}' -> '${targetEmail}' cannot target a built-in System or Anonymous principal.`
+        );
+      }
+    }
+  }
+
+  // Resolve unset dbTrustServerCertificate to 'Y' on SQL Server in 6.3 for compatibility, with a startup warning.
+  if (configParsing.data.dbTrustServerCertificate === undefined) {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    if (platform === 'sqlserver') {
+      configParsing.data.dbTrustServerCertificate = 'Y';
+      console.warn(
+        '[SECURITY] DB_TRUST_SERVER_CERTIFICATE / dbTrustServerCertificate is unset; defaulting to true (\'Y\') on SQL Server in 6.3 for backwards compatibility. Set DB_TRUST_SERVER_CERTIFICATE=false for verified TLS; the unset default will flip to false in MJ v7.'
+      );
+    } else {
+      configParsing.data.dbTrustServerCertificate = 'N';
+    }
+  }
+
+  if (!configParsing.data.userHandling?.requireVerifiedEmail && !configParsing.data.userHandling?.inviteOnly) {
+    console.warn(
+      '[SECURITY] userHandling.requireVerifiedEmail is false; external tokens omitting email_verified/xms_edov are currently accepted. Set userHandling.requireVerifiedEmail: true (new installs default to true; MJ v7 will default to true). See guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md.'
+    );
+  }
 
   // Register optional Tier 2 (`MjConfig`) execution limits with the process-wide resolver.
   // When `limits` is omitted in mj.config.cjs, passing `null` clears any prior override so

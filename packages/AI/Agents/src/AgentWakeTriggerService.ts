@@ -1,3 +1,4 @@
+import type { PoliteDeclineDispatchPayload, UnmatchedExternalReplyMode } from './helpers/AgentPoliteDeclineService';
 /**
  * @fileoverview Event-Driven Wake Trigger Service for Chief of Staff & Autonomous Agents.
  *
@@ -49,6 +50,7 @@ import {
     type InboundCommsMessageWakeInput,
     RouteInboundCommsMessageWakeImpl,
 } from './InboundCommsWakeRouter';
+import { ComputeWakeIsolationPartition } from './InboundCommsPolicyAndIsolationHelper';
 import {
     LookupActiveRhythmTemplateForWorkstream,
     ResolveRoutineSeededAgentConfigurationID,
@@ -116,9 +118,12 @@ export interface UtilityMailboxIdentityConfiguration {
  * Input for routing an inbound email sent to an agent utility mailbox (e.g. `cos@company.com`).
  */
 export interface InboundUtilityMailboxEmailInput {
+    inboundHeaders?: Readonly<Record<string, string | null | undefined>> | null;
+    loopSuppressed?: boolean;
+    unmatchedExternalReplyMode?: UnmatchedExternalReplyMode;
+    sendPoliteDecline?: (payload: PoliteDeclineDispatchPayload) => Promise<void>;
     /** Recipient mailbox address (e.g. `cos@company.com`). */
     toAddress: string;
-    /** Verified sender email address (must match an active internal MJ User's `Email`). */
     fromAddress: string;
     /** Email subject line. */
     subject: string;
@@ -140,6 +145,15 @@ export interface InboundUtilityMailboxEmailInput {
     identities?: MJAIBridgeAgentIdentityEntity[];
     /** Optional pre-loaded MJ users (for unit testing or `UserCache` injection). */
     users?: UserInfo[];
+    /**
+     * Whether provider SPF/DKIM/DMARC sender authentication passed for the From domain.
+     * Required (fail-closed) whenever `requireSenderAuth` is not explicitly `false`.
+     */
+    senderAuthVerified?: boolean;
+    /**
+     * Enforce provider sender authentication (defaults to `true` — fail-closed).
+     */
+    requireSenderAuth?: boolean;
     /** Optional clock override for deterministic tests. */
     now?: Date;
 }
@@ -559,9 +573,15 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             subject: input.subject,
             bodyPreview: input.bodyPreview,
             messageID: input.messageID,
+            inboundHeaders: input.inboundHeaders,
+            loopSuppressed: input.loopSuppressed,
+            unmatchedExternalReplyMode: input.unmatchedExternalReplyMode,
+            sendPoliteDecline: input.sendPoliteDecline,
             receivedAtISO: input.receivedAtISO,
             providerID: input.providerID,
             workstreamKey: input.workstreamKey,
+            requireSenderAuth: input.requireSenderAuth !== false,
+            senderAuthVerified: input.senderAuthVerified === true,
             systemContextUser: input.systemContextUser,
             metadataProvider: input.metadataProvider,
             identities: input.identities,
@@ -1403,7 +1423,8 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         const appBucket = params.applicationID?.trim()
             ? BuildAppWorkstreamKey(params.applicationID, params.workstreamKey)
             : params.workstreamKey;
-        const key = this.wakeWriteKey(params.targetUserID, params.targetAgentID, appBucket);
+        const isolationPartition = ComputeWakeIsolationPartition(params.resumeState as Record<string, unknown>);
+        const key = this.wakeWriteKey(params.targetUserID, params.targetAgentID, `${appBucket}::iso:${isolationPartition}`);
         return this.enqueueWakeWrite(key, () => this.upsertImmediateWakeRoutineUnlocked(params));
     }
 
@@ -1420,9 +1441,16 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
     private isRoutineInBucket(
         routine: MJUserRoutineEntity,
         workstreamKey: string,
-        normalizedAppKey: string | null
+        normalizedAppKey: string | null,
+        incomingIsolationPartition: string
     ): boolean {
         const cfg = this.parseWakeConfiguration(routine);
+        const existingPartition = ComputeWakeIsolationPartition(this.asResumeState(cfg.resumeState) as Record<string, unknown> | null);
+        // Security invariant: owner wakes and outside-sender wakes (or distinct CapabilityEnvelope signatures)
+        // MUST NEVER coalesce into the same routine even if workstreamKey or applicationID match.
+        if (existingPartition !== incomingIsolationPartition) {
+            return false;
+        }
         const routineWorkstream = (cfg.workstreamKey ?? 'default').toLowerCase();
         if (routineWorkstream === workstreamKey.toLowerCase()) {
             return true;
@@ -1504,9 +1532,10 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             return { ok: false, matches: [] };
         }
         const rows = existingResult.Results ?? [];
+        const incomingPartition = ComputeWakeIsolationPartition(params.resumeState as Record<string, unknown>);
         return {
             ok: true,
-            matches: rows.filter((r) => this.isRoutineInBucket(r, params.workstreamKey, normalizedAppKey)),
+            matches: rows.filter((r) => this.isRoutineInBucket(r, params.workstreamKey, normalizedAppKey, incomingPartition)),
         };
     }
 

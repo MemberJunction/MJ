@@ -5,17 +5,81 @@
       "Description": "Base for personal Flow workflows created in the Workflows app. Add steps to the derived workflow before enabling it.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",
+      "InvocationMode": "Sub-Agent",
       "InstantiationMode": "Required",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-diagram-project"
+      "IconClass": "fa-solid fa-diagram-project",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {},
+          "EdgesByPathID": {},
+          "GroupsByID": {
+            "starter-stage": {
+              "ID": "starter-stage",
+              "Kind": "group",
+              "Label": "1. Starter Stage",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 380,
+                "Height": 220
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            }
+          },
+          "AnnotationsByID": {
+            "template-starter-note": {
+              "ID": "template-starter-note",
+              "Kind": "sticky",
+              "Text": "Base template for new personal Flow workflows. Add a starting step, shaded phases, and short connector labels before enabling.",
+              "Position": {
+                "X": 540,
+                "Y": 64
+              },
+              "Size": {
+                "Width": 280,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "starter-stage"
+              },
+              "Tone": "info"
+            }
+          }
+        }
+      }
     },
     "primaryKey": {
       "ID": "94BC04D2-9A3D-4461-AD8D-7D4030520EFE"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:14.563Z",
-      "checksum": "465e3225508a4841dedb0ebbdd78f077b600bc283615a208502e6d1025e68676"
+      "lastModified": "2027-01-01T03:22:49.843Z",
+      "checksum": "f28faf59faaa60816ac64969dccc328ce800ed6db7937105f5e6cae0b76666b8"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "D16E8551-4CF2-4681-ACD3-826D23E769C7"
+          }
+        }
+      ]
     }
   }
 ]

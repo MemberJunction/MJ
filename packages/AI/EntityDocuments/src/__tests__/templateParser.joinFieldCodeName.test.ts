@@ -61,6 +61,7 @@ class CodeNameJoinParser extends EntityDocumentTemplateParser {
           Permissions: [HR_ROLE, STAFF_ROLE].map((RoleID) => ({ RoleID, CanRead: true, IsDeny: false })),
           Fields: [field('ID', 'ID', false), field('Employee Ref', 'EmployeeRef', true), field('Manager Notes', 'ManagerNotes', true)],
           GetDeniedReadFields: () => new Set<string>(),
+          GetRecordNameDerivedFieldNames: () => new Set<string>(),
         },
       ],
       GetEntityObject: async () => ({

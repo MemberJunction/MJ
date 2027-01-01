@@ -931,16 +931,24 @@ export function ExtractPromotedSplitTestID(resultData: PageJsonValue | undefined
 
 /**
  * Reads one output parameter's value (case-insensitive name) from the GraphQL client's parsed
- * `ResultData`: an array of `{ Name, Value }` params, or `{ Params: [...] }` when a chat receipt applies.
+ * `ResultData`: an array of `{ Name, Value }` params, `{ Params: [...] }` when a chat receipt
+ * applies, or a numeric-keyed map (`{"0": { Name, Value }, "1": ...}`) produced by `ActionResolver`
+ * when serializing output parameter arrays.
  */
 export function ExtractActionOutputValue(resultData: PageJsonValue | undefined, paramName: string): PageJsonValue | undefined {
-    if (IsPageJsonObject(resultData)) {
-        return ExtractActionOutputValue(resultData['Params'], paramName);
+    let entries: PageJsonValue[] | null = null;
+    if (IsPageJsonArray(resultData)) {
+        entries = resultData;
+    } else if (IsPageJsonObject(resultData)) {
+        if ('Params' in resultData) {
+            return ExtractActionOutputValue(resultData['Params'], paramName);
+        }
+        entries = Object.values(resultData);
     }
-    if (!IsPageJsonArray(resultData)) {
+    if (!entries) {
         return undefined;
     }
     const wanted = paramName.toLowerCase();
-    const param = resultData.find((p) => IsPageJsonObject(p) && typeof p['Name'] === 'string' && p['Name'].trim().toLowerCase() === wanted);
+    const param = entries.find((p) => IsPageJsonObject(p) && typeof p['Name'] === 'string' && p['Name'].trim().toLowerCase() === wanted);
     return IsPageJsonObject(param) ? param['Value'] : undefined;
 }

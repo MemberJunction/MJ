@@ -33,6 +33,8 @@ export interface PageBrandResolution {
     WebTokens: IBrandWebTokensInput | null;
     /** The immutable `MJ: Brand Kit Versions` ID the tokens came from, when known. */
     BrandKitVersionID: string | null;
+    /** Optional brand display name (from `MJ: Brands` or `MJ: Brand Kits`) for lock screens and chrome. */
+    BrandName?: string | null;
 }
 
 /** Resolves BrandKit tokens for a page (default: {@link DefaultPagesBrandResolver}). */
@@ -92,5 +94,6 @@ export function ToPageBrandResolution(resolved: ResolvedBrandKit): PageBrandReso
         Style: resolved.Style ? { Palette: resolved.Style.Palette ?? [], Typography: resolved.Style.Typography ?? [] } : null,
         WebTokens: resolved.WebTokens ?? null,
         BrandKitVersionID: resolved.BrandKitVersion?.ID ?? null,
+        BrandName: resolved.Brand?.Name ?? resolved.BrandKit?.Name ?? null,
     };
 }

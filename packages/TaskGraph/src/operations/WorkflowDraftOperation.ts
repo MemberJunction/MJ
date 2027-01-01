@@ -18,7 +18,7 @@
  * @module @memberjunction/task-graph
  */
 import { RegisterClass } from '@memberjunction/global';
-import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, BaseRemotableOperation, IMetadataProvider, IsAnonymousUserIdentity, IsOwnerOrSystemUser, LogError, RunView, UserInfo, type RemoteOpServerContext } from '@memberjunction/core';
 import {
     WorkflowDraftOperation,
     type WorkflowDraftInput,
@@ -53,6 +53,25 @@ export const MAX_AGENTS_OFFERED = CODE_FALLBACK_LIMITS.Tuning.MaxAgentsOfferedIn
 /** `Workflow.Draft` — draft a workflow's steps from a description. Persists nothing. */
 @RegisterClass(BaseRemotableOperation, 'Workflow.Draft')
 export class WorkflowDraftServerOperation extends WorkflowDraftOperation {
+    protected override async Authorize(
+        _input: WorkflowDraftInput,
+        user: UserInfo,
+        context?: RemoteOpServerContext,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false || user.IsMagicLinkAnonymous || IsAnonymousUserIdentity(user) || user.MagicLinkScope) {
+            return false;
+        }
+        if (IsOwnerOrSystemUser(user)) {
+            return true;
+        }
+        const agentEntity = context?.provider?.EntityByName?.('MJ: AI Agents');
+        if (!agentEntity) {
+            return false;
+        }
+        const perms = agentEntity.GetUserPermisions(user);
+        return Boolean(perms.CanCreate || perms.CanUpdate);
+    }
+
     protected async InternalExecute(
         input: WorkflowDraftInput,
         provider: IMetadataProvider,

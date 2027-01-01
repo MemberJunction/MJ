@@ -1,0 +1,1108 @@
+[
+  {
+    "fields": {
+      "Name": "Find Unified Availability",
+      "Description": "Returns privacy-stripped free/busy availability slots for the acting contextUser across all opted-in calendars, or for explicitly consented colleagues honoring AvailabilityScope (Both/PublicOnly/OwnerOnly). Never leaks event titles, attendees, or unconsented calendars.",
+      "Type": "Custom",
+      "DriverClass": "FindUnifiedAvailabilityAction",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 start timestamp for the availability search window.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "163D925F-97ED-4E54-AFC3-826415BFDFB9"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.805Z",
+            "checksum": "9054742c84976b7c7db9e7a6dafcef3ea6977e25861e5e91966d8f728b0c7b7c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EndDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 end timestamp for the availability search window.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "ABB00FB6-CE52-4E4E-BEDB-E023A4F1A129"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.816Z",
+            "checksum": "0d53bde5ec03e966db48451864d43113b049bb709db9c69e9defe65bd7ef5e36"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetUserIDs",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Optional JSON array of target MJ UserIDs (defaults to the acting contextUser). Unconsented users are refused.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7D6F1353-EBAC-4553-9490-80B41F0B4C4D"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.824Z",
+            "checksum": "60f9a495532e0d4727f733bbd60002434316340a2a5e8d125afc3db68108e3a5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DurationMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Desired slot duration in minutes (default 30).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2B34C08-191C-4E67-8806-90A6C6613A3A"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.830Z",
+            "checksum": "6c3f2f77a61bb83db72b23332e81a6cefa4b6df2cc0517e3d85194f2b656205d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TimeZone",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "IANA timezone for evaluating working hours (default America/Chicago).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1E1452A-3CC5-4530-946F-2C1A34DED8F9"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.835Z",
+            "checksum": "e1fcbe8edd01c990fe0ccc087d48cd25e9ad1119d8e28de220d66413e4506ba2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AvailableSlots",
+            "Type": "Output",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Privacy-stripped list of available StartIso/EndIso windows.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "ACC77DA0-CFB1-4596-AD9F-E71310EEC98B"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.841Z",
+            "checksum": "5d42cf2f6fb5258396cd24807c97b20269aef2440f7d22bb0b7f5d1c92867db0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BusyWindows",
+            "Type": "Output",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Privacy-stripped busy windows (zero titles or attendees for colleagues).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "17B7833B-9560-4D23-98AC-15E99FB2A631"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.846Z",
+            "checksum": "18b798a5de6d8a1b98bb659ec0543292441496b141db72fac154084bb9960a9c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasUnverifiedSource",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when an owner calendar source is expired/unverified (always false for colleagues).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "83DF159E-27A9-4158-8B41-B43352AF3402"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.851Z",
+            "checksum": "6dad1d48c8a6c71c06c157c0e71f368204b2eb1681fb97801cfd596292b8a902"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Unified availability computed cleanly."
+          },
+          "primaryKey": {
+            "ID": "00915A36-0AC1-4F70-A940-87F7D64B4B55"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.855Z",
+            "checksum": "7bec30f8ab27a68efa79d267babdb60360daed514b21ca6e3113bf03d8e340f4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Refused because contextUser is required."
+          },
+          "primaryKey": {
+            "ID": "04BA6AB1-1ED4-4E0B-BC06-404D0647DDEA"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.858Z",
+            "checksum": "a645efbf72871463d5c56cd1590474346dbf8655a6a87763269eadf445f1660b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONSENT_REQUIRED",
+            "IsSuccess": false,
+            "Description": "Refused because one or more target colleagues have not consented."
+          },
+          "primaryKey": {
+            "ID": "3198A9EF-2592-4F36-B876-B7228BA68C66"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.861Z",
+            "checksum": "7a2a24080cb5e8636dcb650c065bf6ad79bcd48c1d297fa04c713c5e99e9a95e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Invalid date range or duration."
+          },
+          "primaryKey": {
+            "ID": "F65B8E74-1DFB-42A9-94F5-DA356F984746"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.867Z",
+            "checksum": "b24e56968107194622437cc947c7eaf12ca1be716dbb7575ac975e705785a622"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error while computing unified availability."
+          },
+          "primaryKey": {
+            "ID": "CD8A23AF-D83B-4554-A6C7-1D690E1A7E5E"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.874Z",
+            "checksum": "0b34b2df9f0ca9f5aef4d91254446acc739a68ed835b4d69d1f4c68401c8892b"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "81E2CE7E-3BB0-4F04-803B-11DE2838AAFA"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:04:36.741Z",
+      "checksum": "88f653d66e0ed8986a3f269b998d2e8fc8b5c530b99c1083493074cf5093e738"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Find Mutual Meeting Times",
+      "Description": "Computes ranked mutual meeting windows across 1+ consented internal participants and optional external attendees, honoring working hours, conflict-only buffers, timezones, and preferred duration.",
+      "Type": "Custom",
+      "DriverClass": "FindMutualMeetingTimesAction",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParticipantUserIDs",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "JSON array of internal MJ UserIDs to schedule together.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "FF556EC8-C71F-481A-A951-72B6C0FEF908"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.884Z",
+            "checksum": "8d0de30d02ae4bf3dc66660e64127ec5ff77d0bf842a72d44966479a8ea4f92e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalEmails",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Optional JSON array of external attendee email addresses (marked unverified; never probed cross-tenant).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4BCB9D82-CA61-4BA7-A5B6-E395837F59B2"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.890Z",
+            "checksum": "c2b02b9185123e6ed77d57e461443a99b13c2c99c3065f34e6351d868533580d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 start of search window.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "BC56BB38-E388-4CBD-83DE-7D26FABA805C"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.896Z",
+            "checksum": "ac119f5cd074d831e5fe11b87f414fc2a641a43c1d415ee15753becdfa418ca8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EndDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 end of search window.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "0C57983B-F110-40F4-B9D8-C51986FDF232"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.901Z",
+            "checksum": "02b05f37f798edfff7d8b77406a0374a08b68d1cd6e3bb9edc97568076adcdea"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DurationMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting duration in minutes (default 30).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CB887353-C22D-4D12-979E-3115112ECFA3"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.906Z",
+            "checksum": "a458ba9c2692ad5004e62e8b43b7bceee319b40b8dbe963f8400972bac9c3338"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BufferMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Conflict-only buffer minutes before/after adjacent busy events (default 0).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9CC2F7C3-E53B-493C-B3BC-141CA232A698"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.911Z",
+            "checksum": "fc781d1927de8e40705bb6252dfa9109273c0342a0d58210d1c3ee1d27fe3827"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TimeZone",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "IANA timezone for ranking and display (default America/Chicago).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6FB8A970-12D1-4572-B94F-1A3416158191"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.916Z",
+            "checksum": "d36155287228418b0003c31ca679f5b37d6fea1d815ac49921a952ef9b31c05e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MutualSlots",
+            "Type": "Output",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Ranked mutual meeting slot candidates.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1D80C86F-801D-44C1-AB43-07878D9A89F1"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.925Z",
+            "checksum": "9616a2404714b2298078a6d9a1a0fba717e858d59844ad31a8308a1b7e2d27d0"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Mutual meeting times computed cleanly."
+          },
+          "primaryKey": {
+            "ID": "0B62F637-448B-4601-A90C-37494B9639DE"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.932Z",
+            "checksum": "5555d5acbffe7c68087b2e3107a0fb3ca6988196d3995968b91857b5f9e5a57d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Refused because contextUser is required."
+          },
+          "primaryKey": {
+            "ID": "E59BD4A6-EA14-4832-B148-11543F50A934"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.937Z",
+            "checksum": "a645efbf72871463d5c56cd1590474346dbf8655a6a87763269eadf445f1660b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONSENT_REQUIRED",
+            "IsSuccess": false,
+            "Description": "One or more internal participants lack active host consent."
+          },
+          "primaryKey": {
+            "ID": "3787A409-E2DD-4E02-B9C1-9FA3817D38E7"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.941Z",
+            "checksum": "67a5a69660c35c0965116b0a7f518191ebecece29936b7371a736e8749fe1ee3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Invalid participant list or date window."
+          },
+          "primaryKey": {
+            "ID": "14199B4C-7BF9-4439-881A-00C97E198D8E"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.944Z",
+            "checksum": "3b36c76125ba353741673b9dc0fd4febc459bd78dce9af3e8316343b69929442"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error computing mutual times."
+          },
+          "primaryKey": {
+            "ID": "89DA63FD-A421-4E83-B89B-7E7DDC7A74B3"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.949Z",
+            "checksum": "28a3e43288394d77ed05c1094a22cdfc12b125ed12f8d93dedc2b06002b25c23"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "181AE802-C4A8-4D9C-95BD-C6D18461436A"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:04:36.760Z",
+      "checksum": "4af3f79600b9b7a82cbfd85e8f148a8fc1d1aec87975016c730a13247a82444b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Schedule Calendar Invite",
+      "Description": "Atomically books and dispatches a calendar invite on the acting user's chosen/default write calendar using sorted transaction locks (sp_getapplock / pg_advisory_xact_lock), BypassCache overlap re-check, host-only event creation before DB commit, and optional auto-conferencing with async fallback.",
+      "Type": "Custom",
+      "DriverClass": "ScheduleCalendarInviteAction",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting title/subject.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "03C0E55D-2C8B-4587-8899-9E2F2B5D85C9"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.955Z",
+            "checksum": "77e697fa9cf82da038438cda4903a358e94171f196bdf411bd0e9072f0b4205a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 UTC start instant.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "3B6568DA-53D6-41D2-BE09-E1F151EC7901"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.960Z",
+            "checksum": "b3bf3ac83352e145fe5ca6b8ecdd8899e9325ef59ee41f8d29a0a6db9deb2514"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DurationMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting duration in minutes.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "4265ADE0-E41D-4885-AC28-854199CC8A36"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.967Z",
+            "checksum": "0f624622b19e0315a005693091a0558fcd70af33c68cbc645c0dc66c4297fa3a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "InviteeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary invitee display name.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "DD3CC6D7-A44A-4EEC-AC2B-17C757943E62"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.973Z",
+            "checksum": "393fb20aa8a31a46afc0224d06c561e715b2ff68bb5af56b3ca2601ad0bfcb8c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "InviteeEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary invitee email address.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E5E5A24D-4C0E-4193-86E9-22AD5A3B8A56"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.978Z",
+            "checksum": "95ca0647cf968657b001d370ac086877a03c519b400e62ff66a4e6b8ba5036c7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AdditionalHostUserIDs",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Optional JSON array of additional consented internal host UserIDs to lock.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4332A3F2-994F-41A2-B8BE-B6D4728DE6AA"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.982Z",
+            "checksum": "9a371f92c8cf5eb6e147d8ee3aeb57858f1cf038db4b93bcfb10f39ecc892e9b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TimeZone",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Authoritative IANA anchor timezone (default America/Chicago).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "61CF02B5-D51D-486C-A070-BCFDD366D2A9"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.988Z",
+            "checksum": "c4e60e0a76577c9fdb95741ca2f4f72fd7f007983ac074a743c55b973f8df711"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WriteAvailabilityAccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit CalendarAvailabilityAccount ID for write target.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "470909C4-3003-492A-87F3-F5C39C7E5263"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.993Z",
+            "checksum": "86d8faab9d1d6a584cc02db2776c8d004b4eb28c432889556e37c93587b6ece5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LocationMode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "AutoConference, Teams, GoogleMeet, MJMeet, InPerson, Phone, or Custom.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "589E704A-12ED-402A-BA44-83FF853C77B5"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:36.999Z",
+            "checksum": "077d60ec3b005c2aa54d71f05b7bcba12dd0939123226499d0d37f7007b66102"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OperationKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional deterministic idempotency key.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FAAFA217-CF05-4903-B068-CC9FC8DC5595"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.006Z",
+            "checksum": "70f8c3c536748f32919c60dbede45f2a1cc303b6cae2990fb70652398f24db42"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BookingID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Persisted MJ: Scheduling Bookings ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A4C6BBDD-D53C-4ADB-A5AB-459AB709B090"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.017Z",
+            "checksum": "1c1b7a7286201f9a9a2e933e8b551c7a72cc9d327bc5cb72be41e9475f3915a0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalEventID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Created provider calendar event ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0E07AC3F-93AC-4E59-9FFF-F3102387620E"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.023Z",
+            "checksum": "1a0534b5b1aea51f21126f7250b051bcfe770bc5de3570baa7f9991882a34149"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConferenceURL",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Provisioned video conference URL (when available).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "85CD93BB-6015-4418-A3B9-67E7623A632B"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.029Z",
+            "checksum": "b0d44d6dc3d2a4c8a50bda9396713210316a09599c35bcd54d55cca63fbef5b8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Final booking status.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "80E8B723-378F-42E8-B547-8BA073BF11B8"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.034Z",
+            "checksum": "f0344fc8257b2387d65b216c4e1eb13cb07dfe216dfada936651229b4517270d"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Calendar invite scheduled and committed atomically."
+          },
+          "primaryKey": {
+            "ID": "5155EE6E-5ABA-4C89-8A88-899B9DFCA748"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.037Z",
+            "checksum": "a1e8d7e3faa28e11588f4ee697094afae58b222c278cfcdcebd6ca77e3caf3c7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SLOT_CONFLICT",
+            "IsSuccess": false,
+            "Description": "Chosen slot conflicts with an existing booking or busy window."
+          },
+          "primaryKey": {
+            "ID": "28A1CABD-A80F-49D4-9602-72B28A74D38A"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.040Z",
+            "checksum": "fde1b92e1a344c53b78c0ab8bbe31493bef27a57eae6edaea3241276cd028258"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CONSENT_REQUIRED",
+            "IsSuccess": false,
+            "Description": "An internal host lacks active consent."
+          },
+          "primaryKey": {
+            "ID": "BB083707-F86F-4C70-A5C9-7D6CA46B0583"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.044Z",
+            "checksum": "af3c18e16f2f318b7db8eb915b1a73f41bd450acbf5515500733bf9113cd9778"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Refused because contextUser is required."
+          },
+          "primaryKey": {
+            "ID": "85F86447-0303-4564-B702-E3C4EC8CCA80"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.048Z",
+            "checksum": "a645efbf72871463d5c56cd1590474346dbf8655a6a87763269eadf445f1660b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Missing or invalid scheduling parameters."
+          },
+          "primaryKey": {
+            "ID": "68633F7E-C389-4B6C-B9D8-1D4AA2901C83"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.051Z",
+            "checksum": "3e2c2d027b862424d5b8aa526ddc4bae64c0ce45fffcacb095af60664bc1b7b1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error scheduling calendar invite."
+          },
+          "primaryKey": {
+            "ID": "9D3EA830-535F-4754-B82E-7521D58A0B23"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.057Z",
+            "checksum": "91cc28efb5631f39b91f5298b0ec99515e39556a1d2f1cb24293402ce2533b5b"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "8A450AA8-93D4-477B-AA74-6FD2D447B2D8"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:04:36.777Z",
+      "checksum": "d9aa4c3fcb25270e75fbffcac50bc8bd90e4bef750383bdad063e78ff8ed22e8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Reschedule or Cancel Booking",
+      "Description": "Safely reschedules or cancels an existing MJ: Scheduling Bookings record on behalf of the acting contextUser, excluding the booking's own event ID from self-conflict checks on reschedule and incrementing Revision to invalidate prior signed links.",
+      "Type": "Custom",
+      "DriverClass": "RescheduleOrCancelBookingAction",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "Status": "Active"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BookingID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Scheduling Bookings record to update.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "7F62D4CF-BE53-49FD-AF0F-9FE9ECB768F7"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.064Z",
+            "checksum": "0ed5b3f5b83cff9cefc1cfc26e2cb43e6365758a3c927a489465dcef3d9f35e0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Operation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Either 'Reschedule' or 'Cancel'.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F35EB106-2A33-407B-9F6A-15C4D0B0D849"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.069Z",
+            "checksum": "fdd0955937acdd52836260a45e9ebd847f7c4a599228c8ce52396c5668534cf8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NewStartAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Required for Reschedule: new ISO-8601 UTC start instant.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "02EF80E8-9285-4460-9378-FA8D63BB6182"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.074Z",
+            "checksum": "d8a2abede0eeb91924ee733a89b5a0e2a516c312ecc4b609b3a264d014e990a1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NewDurationMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional new duration in minutes for Reschedule.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E029F2AD-A826-4E70-A861-940649F7E3D5"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.079Z",
+            "checksum": "a27a5fe42236c0f45af2cfcda98ec3227c0a284d07fc6e0872b59a8b64dc48b4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Reason",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional cancellation or reschedule reason.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "24D478F7-9051-4944-8228-9F2CC26ECE4B"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.084Z",
+            "checksum": "c91ac886a706dffe1f05d9707846d27ad10e20c439687761dca9630c8212bc4d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UpdatedBookingID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated Booking ID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB9CD3E3-EEEA-4235-AAAD-307860BC0964"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.089Z",
+            "checksum": "bb3be3454a4cc62c5626e7eee77fe4bb6541e9388cdcf2b6097dae38eb2fee3c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Updated booking status.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "340FEBA6-A80F-424E-A99B-91BB200A5596"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.094Z",
+            "checksum": "1b451cae33fbd6552c6bd947e546792217e4af3baf27ee446b661ee7bd96f4b2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Revision",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "New monotonic booking revision.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "76B627D6-AAB6-48DC-BBDD-CD576EF66102"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.098Z",
+            "checksum": "5b58f6dee8abdf2cf1c142d5e394a61fcff7db5bb96c91d3277429bd8aa87193"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Booking rescheduled or cancelled cleanly."
+          },
+          "primaryKey": {
+            "ID": "0517B7DC-C358-4100-B94F-C5AA6701B19F"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.102Z",
+            "checksum": "d2504d32bfb795176d7381431ee7dd0a382c480ddf5e6fc94ad6c5f729b93c19"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Booking not found or caller is not authorized."
+          },
+          "primaryKey": {
+            "ID": "720DACC8-B646-4419-9D87-7088ED2BC63B"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.105Z",
+            "checksum": "54a2f4d34707c5495be8d10b413acdd217dd74edb37b5d1bfdd75723112ddf33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SLOT_CONFLICT",
+            "IsSuccess": false,
+            "Description": "Requested reschedule slot conflicts with another event."
+          },
+          "primaryKey": {
+            "ID": "D6EE10B0-FEB2-47DF-B8A9-B97B331A2133"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.109Z",
+            "checksum": "5f7f0c6bfa4f92f117dd96bc1f0c0c51de05426513abe34cb260e6df8c346891"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Refused because contextUser is required."
+          },
+          "primaryKey": {
+            "ID": "CCA02EDA-1837-4FB3-923E-3D34FB586262"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.112Z",
+            "checksum": "a645efbf72871463d5c56cd1590474346dbf8655a6a87763269eadf445f1660b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "Invalid operation or missing NewStartAt."
+          },
+          "primaryKey": {
+            "ID": "DAEA7377-BC4B-49D1-9049-B50CABC2F558"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.116Z",
+            "checksum": "36db47e73d3fdcbce3e121e36f600d41a638529776fea7ebc420ca7aeef13185"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error updating booking."
+          },
+          "primaryKey": {
+            "ID": "C72F6990-702E-4359-A102-4DA175921A71"
+          },
+          "sync": {
+            "lastModified": "2026-12-30T03:04:37.119Z",
+            "checksum": "ff2ccf8408439d8c18207bb9a9a189dc41f12df857fef0505fad17742367988a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "6BB1A143-471C-45E6-AC3E-485535B42D12"
+    },
+    "sync": {
+      "lastModified": "2026-12-30T03:04:36.794Z",
+      "checksum": "66cf6e4549bd35acac1e58b152f835af776dd77de08ada55eab21e7475b1d6d9"
+    }
+  }
+]

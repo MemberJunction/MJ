@@ -77,15 +77,7 @@ export type DiagramShapeKind =
     | 'custom';
 
 /** Visual status tone rendered on a diagram node. */
-export type DiagramNodeStatus =
-    | 'default'
-    | 'success'
-    | 'error'
-    | 'warning'
-    | 'running'
-    | 'disabled'
-    | 'pending'
-    | 'skipped';
+export type DiagramNodeStatus = 'default' | 'success' | 'error' | 'warning' | 'running' | 'disabled' | 'pending' | 'skipped';
 
 /** Semantic badge tone aligned with MJ design tokens. */
 export type DiagramBadgeTone = 'neutral' | 'brand' | 'success' | 'warning' | 'error' | 'info';
@@ -118,6 +110,7 @@ export interface DiagramPage {
     Name: string;
     Order: number;
     Size?: DiagramSize;
+    /** CSS custom property (e.g. '--mj-bg-canvas') or semantic role token name. */
     BackgroundToken?: string;
 }
 
@@ -187,14 +180,53 @@ export interface DiagramThemeBinding {
     Tokens?: DiagramThemeTokens;
 }
 
-/** ER crow-foot endpoint cardinality marker. */
-export type DiagramCardinality = 'zero-or-one' | 'one' | 'zero-or-many' | 'one-or-many';
-
 /** Document preset domain hint including `'erd'` for editable custom ERDs. */
 export type DiagramDocumentPreset = 'workflow' | 'lifecycle' | 'sequence' | 'dataflow' | 'erd';
 
+/** ER crow-foot endpoint cardinality marker. */
+export type DiagramCardinality = 'zero-or-one' | 'one' | 'zero-or-many' | 'one-or-many';
+
+export type DiagramSequenceEvent =
+    | { Kind: 'call' | 'return'; EdgeID: string }
+    | { Kind: 'note'; AnnotationID: string }
+    | { Kind: 'phase' | 'loop' | 'alt' | 'else' | 'opt' | 'par' | 'end'; Label?: string };
+
+export interface DiagramClassMember {
+    Name: string;
+    Type?: string;
+    Method?: boolean;
+    Visibility?: '+' | '-' | '#' | '~';
+}
+
+/** Map keys are canonical native element IDs. Event and member order is authored. */
+export type DiagramSemanticModel =
+    | { Kind: 'flowchart'; Directions: Record<string, 'TB' | 'TD' | 'LR'> }
+    | { Kind: 'sequence'; Participants: string[]; Events: DiagramSequenceEvent[] }
+    | { Kind: 'er'; Entities: Record<string, { Name: string; Type: string; PK?: boolean; FK?: boolean }[]> }
+    | {
+          Kind: 'class';
+          Classes: Record<string, DiagramClassMember[]>;
+          Relationships: Record<string, 'association' | 'inheritance' | 'composition'>;
+      }
+    | {
+          Kind: 'state';
+          States: Record<string, { Kind: 'state' | 'start' | 'end' | 'choice' | 'composite'; ParentID?: string }>;
+          Transitions: string[];
+      };
+
+export interface DiagramDocumentExtensions {
+    Description?: string;
+    Pages?: DiagramPage[];
+    Layers?: DiagramLayer[];
+    Annotations?: DiagramAnnotation[];
+    Theme?: DiagramThemeBinding;
+    Preset?: DiagramDocumentPreset;
+    InitialViewport?: InitialViewport;
+    SemanticModel?: DiagramSemanticModel;
+}
+
 /** Node element inside a `DiagramDocument`. */
-export interface DiagramNode {
+export interface DiagramNode extends Partial<DiagramPlacement> {
     ID: string;
     Kind: DiagramShapeKind;
     /** Optional domain-specific type identifier (e.g., `'Action'`, `'Entity'`, `'Service'`). */
@@ -217,6 +249,7 @@ export interface DiagramNode {
     LayerID?: string;
     Locked?: boolean;
     Collapsed?: boolean;
+    TargetPageID?: string;
     ZIndex?: number;
     LayoutPin?: LayoutPin;
     ErdBinding?: ErdEntityBinding;
@@ -239,16 +272,17 @@ export type DiagramMarkerKind =
     | 'open-arrow'
     | 'diamond'
     | 'circle'
-    | 'one'
-    | 'zero-or-one'
-    | 'one-or-many'
-    | 'zero-or-many';
+    | 'open-diamond'
+    | 'triangle'
+    | 'open-triangle'
+    | 'crow-foot'
+    | DiagramCardinality;
 
 /** Edge authorship origin: schema-generated FK edge vs manually authored edge. */
 export type DiagramEdgeOrigin = 'schema' | 'user';
 
 /** Directed or undirected connector edge between two diagram nodes. */
-export interface DiagramEdge {
+export interface DiagramEdge extends Partial<DiagramPlacement> {
     ID: string;
     SourceNodeID: string;
     SourcePortID?: string;
@@ -265,6 +299,7 @@ export interface DiagramEdge {
     Animated?: boolean;
     StartMarker?: DiagramMarkerKind;
     EndMarker?: DiagramMarkerKind;
+    /** SVG uses each endpoint's cardinality in place of an omitted, 'none' or 'arrow' marker. */
     SourceCardinality?: DiagramCardinality;
     TargetCardinality?: DiagramCardinality;
     Waypoints?: DiagramPoint[];
@@ -280,7 +315,7 @@ export interface DiagramEdge {
 export type DiagramGroupKind = 'group' | 'swimlane';
 
 /** Swimlane, schema zone, or dynamic live-bound group container framing member nodes. */
-export interface DiagramGroup {
+export interface DiagramGroup extends Partial<DiagramPlacement> {
     ID: string;
     Kind: DiagramGroupKind;
     Label: string;
@@ -315,6 +350,7 @@ export interface DiagramSelection {
     NodeIDs: string[];
     EdgeIDs: string[];
     GroupIDs: string[];
+    AnnotationIDs?: string[];
 }
 
 /** Primary flow direction for hierarchical auto-layout. */
@@ -335,20 +371,15 @@ export interface DiagramSnapGuide {
 }
 
 /** Complete serializable v2 diagram document model. */
-export interface DiagramDocument {
+export interface DiagramDocument extends DiagramDocumentExtensions {
     SchemaVersion?: number;
     ID: string;
     Title?: string;
-    Description?: string;
     Direction?: DiagramLayoutDirection;
     DefaultRouting?: DiagramEdgeRouting;
     GridSize?: number;
-    Preset?: DiagramDocumentPreset;
-    Pages?: DiagramPage[];
-    Layers?: DiagramLayer[];
-    Annotations?: DiagramAnnotation[];
-    Theme?: DiagramThemeBinding;
-    InitialViewport?: InitialViewport;
+    /** Per-document canvas background grid visibility (defaults to true when omitted). */
+    ShowGrid?: boolean;
     Nodes: DiagramNode[];
     Edges: DiagramEdge[];
     Groups: DiagramGroup[];
@@ -358,6 +389,9 @@ export interface DiagramDocument {
 /** Structural validation finding produced by `ValidateDiagramDocument`. */
 export interface DiagramValidationIssue {
     Code:
+        | 'invalid-property'
+        | 'invalid-placement'
+        | 'invalid-reference'
         | 'invalid-schema-version'
         | 'future-schema-version'
         | 'duplicate-id'
@@ -365,11 +399,11 @@ export interface DiagramValidationIssue {
         | 'dangling-group-reference'
         | 'cyclic-group-hierarchy'
         | 'invalid-geometry'
-        | 'invalid-placement'
         | 'invalid-binding'
         | 'dangling-anchor'
         | 'invalid-viewport'
         | 'unsafe-property';
+    Path?: string;
     Severity: 'error' | 'warning';
     ElementID?: string;
     Message: string;

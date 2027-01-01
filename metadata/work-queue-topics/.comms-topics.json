@@ -78,5 +78,25 @@
       "lastModified": "2026-12-10T03:05:04.201Z",
       "checksum": "40bcfc9718103a04b1cc248ba51d62d27de34fed3c9ab2a5ee7c37050fc53a63"
     }
+  },
+  {
+    "fields": {
+      "Name": "agent.wake.immediate",
+      "Description": "Event-driven immediate wake dispatch for urgent inbound agent messages (e.g. verified SMS).",
+      "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
+      "IsFifo": false,
+      "AllowExternalPublish": false,
+      "MaxPayloadBytes": 65536,
+      "DefaultDeduplicationTTLSeconds": 600,
+      "RetentionDays": 7,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "00CB33EF-25D0-4338-A293-68D3EFA0EDC5"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:53.070Z",
+      "checksum": "8a27ba5ecb5fe3b9a4978e36a0838b5d039ebc12447e8fa83840871bbadde7d3"
+    }
   }
 ]

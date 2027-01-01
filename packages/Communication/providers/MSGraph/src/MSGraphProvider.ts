@@ -1,6 +1,7 @@
 import {
     AppliedMessageFilters,
     BaseCommunicationProvider,
+    CollectInboundHeaders,
     CombineFilterClauses,
     MessageRetrievalCapabilities,
     CreateDraftParams,
@@ -76,7 +77,15 @@ import {
     NormalizedNotification,
     BaseMessageResult,
     CalendarEventChange,
+    CalendarAttendeeResponse,
+    CalendarCapabilities,
+    CalendarEventAttendee,
     CalendarEventResult,
+    CalendarOnlineMeetingProvider,
+    CalendarShowAs,
+    CalendarSummary,
+    ListCalendarsParams,
+    ListCalendarsResult,
     CalendarTarget,
     CalendarTargetError,
     CalendarUpdateError,
@@ -1301,9 +1310,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 headerRequest = headerRequest.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
             }
             const messageHeaderResponse = await headerRequest.get();
-            return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
-                [header.name]: header.value
-            })) || {};
+            return CollectInboundHeaders(messageHeaderResponse.internetMessageHeaders ?? []);
         }
         return {};
     }
@@ -1407,9 +1414,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         if (params.IncludeHeaders && messageID) {
             const messageHeaderPath = `${this.getApiUri()}/${encodeURIComponent(userId)}/messages/${messageID}?$select=internetMessageHeaders`;
             const messageHeaderResponse = await client.api(messageHeaderPath).get();
-            return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
-                [header.name]: header.value
-            })) || {};
+            return CollectInboundHeaders(messageHeaderResponse.internetMessageHeaders ?? []);
         }
         return {};
     }
@@ -1555,6 +1560,90 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * return them once filtered - so `IncludeCancelled` is honoured before the `$top` cap rather
      * than by discarding rows after the fetch, which would silently shrink the page.
      */
+    public override GetCalendarCapabilities(): CalendarCapabilities {
+        return {
+            SupportsCalendarRead: true,
+            SupportsCalendarWrite: true,
+            SupportsFreeBusy: true,
+            SupportsFindMeetingTimes: true,
+            SupportsRSVP: true,
+            SupportsRecurrence: true,
+            SupportsOnlineMeetingCreation: true,
+            OnlineMeetingProvider: 'teams',
+            SupportsMultipleCalendars: true,
+            SupportsRoomResources: true,
+            SupportsIncrementalSync: true,
+        };
+    }
+
+    /**
+     * Lists calendars in the target Microsoft 365 mailbox via `GET /me/calendars` or `/users/{id}/calendars`.
+     * @requires MS Graph Scope: Calendars.Read (Delegated or Application)
+     */
+    public override async ListCalendars(
+        params: ListCalendarsParams,
+        credentials?: MSGraphCredentials
+    ): Promise<ListCalendarsResult> {
+        const creds = this.resolveCredentials(credentials);
+        const client = this.getGraphClient(creds);
+        const mailbox = creds.isExplicitDelegatedToken
+            ? 'me'
+            : (params.Identifier || creds.accountEmail || (creds.useDelegatedMeEndpoint ? 'me' : undefined));
+        if (!mailbox) {
+            return {
+                Success: false,
+                Calendars: [],
+                ErrorMessage: 'ListCalendars needs an Identifier (mailbox) or credentials scoped to one.',
+            };
+        }
+        try {
+            const maxCalendarPages = 10; // bounded OData pagination ceiling to discover secondary calendars without unbounded Graph paging
+            const base = this.getUserBaseUri(creds, mailbox);
+            type RawGraphCalendar = {
+                id?: string;
+                name?: string;
+                color?: string;
+                isDefaultCalendar?: boolean;
+                canEdit?: boolean;
+                owner?: { address?: string };
+            };
+            const rawList: RawGraphCalendar[] = [];
+            let nextLink: string | undefined;
+            let pageCount = 0;
+            do {
+                const response: { value?: RawGraphCalendar[]; '@odata.nextLink'?: string } = nextLink
+                    ? await client.api(nextLink).get()
+                    : await client
+                          .api(`${base}/calendars`)
+                          .select('id,name,color,isDefaultCalendar,canEdit,owner')
+                          .get();
+                if (Array.isArray(response?.value)) {
+                    rawList.push(...response.value);
+                }
+                nextLink = typeof response?.['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+                pageCount++;
+            } while (nextLink && pageCount < maxCalendarPages);
+
+            const calendars: CalendarSummary[] = rawList
+                .filter((c) => Boolean(c.id))
+                .map((c) => ({
+                    CalendarID: c.id ?? '',
+                    Name: c.name ?? 'Calendar',
+                    Color: c.color && c.color !== 'auto' ? c.color : undefined,
+                    IsPrimary: c.isDefaultCalendar === true,
+                    CanEdit: c.canEdit !== false,
+                    OwnerEmail: c.owner?.address?.trim().toLowerCase() || undefined,
+                }));
+            return { Success: true, Calendars: calendars, HasMore: Boolean(nextLink) };
+        } catch (err) {
+            return {
+                Success: false,
+                Calendars: [],
+                ErrorMessage: `Graph ListCalendars failed for ${mailbox}: ${err instanceof Error ? err.message : String(err)}`,
+            };
+        }
+    }
+
     public async GetEvents(
         params: GetEventsParams,
         credentials?: MSGraphCredentials
@@ -1577,16 +1666,20 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const expand = !!params.StartDateTime && !!params.EndDateTime;
         const base = this.getUserBaseUri(creds, mailbox);
 
+        const calendarPathPrefix = params.CalendarID?.trim()
+            ? `${base}/calendars/${encodeURIComponent(params.CalendarID.trim())}`
+            : base;
+
         try {
             let request = expand
                 ? client
-                      .api(`${base}/calendarView`)
+                      .api(`${calendarPathPrefix}/calendarView`)
                       .query({
                           startDateTime: params.StartDateTime!.toISOString(),
                           endDateTime: params.EndDateTime!.toISOString()
                       })
                       .orderby('start/dateTime')
-                : client.api(`${base}/events`).orderby('lastModifiedDateTime desc');
+                : client.api(`${calendarPathPrefix}/events`).orderby('lastModifiedDateTime desc');
 
             // Ask for UTC explicitly rather than relying on it. Graph returns start/end in UTC when no
             // `Prefer: outlook.timezone` is sent, so this changes nothing today — but the default is
@@ -1609,17 +1702,41 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 request = request.filter('isCancelled eq false');
             }
 
-            const response = await request.top(params.NumEvents).get();
-            if (!response) {
-                return { Success: false, Events: [], ErrorMessage: 'Graph returned no response for the calendar read.' };
-            }
+            const maxEventPages = 5; // bounded pagination ceiling to cover busy windows while bounding Graph latency
+            const sourceEvents: Record<string, unknown>[] = [];
+            let nextLink: string | undefined;
+            let pageCount = 0;
+            const limit = params.NumEvents && params.NumEvents > 0 ? params.NumEvents : 0;
+            let truncated = false;
+            do {
+                const response: { value?: Record<string, unknown>[]; '@odata.nextLink'?: string } | null | undefined = nextLink
+                    ? await client.api(nextLink).header('Prefer', 'outlook.timezone="UTC"').get()
+                    : await request.top(params.NumEvents).get();
+                if (!response) {
+                    if (pageCount === 0) {
+                        return { Success: false, Events: [], ErrorMessage: 'Graph returned no response for the calendar read.' };
+                    }
+                    truncated = true;
+                    break;
+                }
+                const pageItems = Array.isArray(response.value) ? response.value : [];
+                sourceEvents.push(...pageItems);
+                nextLink = typeof response['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+                pageCount++;
+                if (limit > 0 && sourceEvents.length >= limit) {
+                    if (sourceEvents.length > limit || nextLink) truncated = true;
+                    sourceEvents.length = limit;
+                    break;
+                }
+            } while (nextLink && pageCount < maxEventPages);
+            if (nextLink) truncated = true;
 
-            const sourceEvents: Record<string, unknown>[] = response.value ?? [];
             return {
                 Success: true,
                 SourceData: sourceEvents,
                 RecurrenceExpanded: expand,
-                Events: sourceEvents.map((e) => this.toGetEventsEvent(e))
+                HasMore: truncated,
+                Events: sourceEvents.map((e) => this.toGetEventsEvent(e, params.CalendarID))
             };
         } catch (err) {
             // Surfaced, not swallowed into an empty list: a caller advancing a watermark must be able
@@ -1639,18 +1756,33 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * naive local strings plus a separate timeZone, so a value with neither a zone suffix nor a UTC
      * marker genuinely has no instant here, and inventing one would file a meeting at the wrong time.
      */
-    private toGetEventsEvent(raw: Record<string, unknown>): GetEventsEvent {
+    private toGetEventsEvent(raw: Record<string, unknown>, calendarId?: string): GetEventsEvent {
         const event = raw as {
             id?: string;
             seriesMasterId?: string;
+            iCalUId?: string;
             subject?: string;
             bodyPreview?: string;
             start?: { dateTime?: string; timeZone?: string };
             end?: { dateTime?: string; timeZone?: string };
+            isAllDay?: boolean;
             location?: { displayName?: string };
-            organizer?: { emailAddress?: { address?: string } };
-            attendees?: { emailAddress?: { address?: string } }[];
+            organizer?: { emailAddress?: { address?: string; name?: string } };
+            attendees?: Array<{
+                emailAddress?: { address?: string; name?: string };
+                type?: string;
+                status?: { response?: string };
+            }>;
             isCancelled?: boolean;
+            onlineMeeting?: { joinUrl?: string };
+            onlineMeetingUrl?: string;
+            onlineMeetingProvider?: string;
+            showAs?: string;
+            responseStatus?: { response?: string };
+            webLink?: string;
+            sensitivity?: string;
+            recurrence?: { pattern?: { type?: string; interval?: number } };
+            lastModifiedDateTime?: string;
         };
 
         const organizer = event.organizer?.emailAddress?.address?.trim().toLowerCase() || undefined;
@@ -1658,18 +1790,121 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             .map((a) => a.emailAddress?.address?.trim().toLowerCase())
             .filter((a): a is string => !!a && a !== organizer);
 
+        const attendeeDetails: CalendarEventAttendee[] = (event.attendees ?? [])
+            .map((a): CalendarEventAttendee | null => {
+                const email = a.emailAddress?.address?.trim();
+                if (!email) return null;
+                return {
+                    Email: email,
+                    Name: a.emailAddress?.name?.trim() || undefined,
+                    Type: a.type?.toLowerCase() === 'optional' ? 'Optional' : 'Required',
+                    Response: this.mapGraphResponseStatus(a.status?.response),
+                };
+            })
+            .filter((a): a is CalendarEventAttendee => a !== null);
+
+        const joinUrl = event.onlineMeeting?.joinUrl?.trim() || event.onlineMeetingUrl?.trim() || null;
+        const onlineProvider = this.mapGraphOnlineMeetingProvider(event.onlineMeetingProvider, joinUrl);
+        const sensitivityLower = (event.sensitivity ?? '').toLowerCase();
+        const isPrivate = sensitivityLower === 'private' || sensitivityLower === 'confidential';
+        const lastModified = event.lastModifiedDateTime ? new Date(event.lastModifiedDateTime) : null;
+        const recurrenceSummary = this.formatGraphRecurrenceSummary(event.recurrence?.pattern);
+
         return {
             ExternalSystemRecordID: event.id ?? '',
             SeriesID: event.seriesMasterId ?? null,
+            ICalUID: event.iCalUId ?? null,
+            CalendarID: calendarId?.trim() || undefined,
             Subject: event.subject ?? '',
             Body: event.bodyPreview ?? '',
             StartTime: GraphInstant(event.start),
             EndTime: GraphInstant(event.end),
+            IsAllDay: event.isAllDay === true,
             Location: event.location?.displayName ?? null,
             Organizer: organizer,
+            OrganizerName: event.organizer?.emailAddress?.name?.trim() || undefined,
             Attendees: [...new Set(attendees)],
-            IsCancelled: event.isCancelled === true
+            AttendeeDetails: attendeeDetails.length > 0 ? attendeeDetails : undefined,
+            IsCancelled: event.isCancelled === true,
+            OnlineMeetingUrl: joinUrl,
+            OnlineMeetingProvider: onlineProvider,
+            ShowAs: this.mapGraphShowAs(event.showAs),
+            ResponseStatus: this.mapGraphResponseStatus(event.responseStatus?.response),
+            WebLink: event.webLink ?? null,
+            IsPrivate: isPrivate || undefined,
+            RecurrenceSummary: recurrenceSummary,
+            LastModified: lastModified && !Number.isNaN(lastModified.getTime()) ? lastModified : null,
         };
+    }
+
+    private mapGraphShowAs(raw: string | undefined): CalendarShowAs | undefined {
+        switch ((raw ?? '').toLowerCase()) {
+            case 'free': return 'free';
+            case 'tentative': return 'tentative';
+            case 'busy': return 'busy';
+            case 'oof': return 'oof';
+            case 'workingelsewhere': return 'workingElsewhere';
+            case 'unknown': return 'unknown';
+            default: return undefined;
+        }
+    }
+
+    private mapGraphResponseStatus(raw: string | undefined): CalendarAttendeeResponse {
+        switch ((raw ?? '').toLowerCase()) {
+            case 'accepted':
+            case 'organizer':
+                return 'Accepted';
+            case 'tentativelyaccepted':
+                return 'Tentative';
+            case 'declined':
+                return 'Declined';
+            default:
+                return 'None';
+        }
+    }
+
+    private mapGraphOnlineMeetingProvider(
+        providerRaw: string | undefined,
+        joinUrl: string | null
+    ): CalendarOnlineMeetingProvider | null {
+        const lower = (providerRaw ?? '').toLowerCase();
+        if (lower.includes('teams')) return 'teams';
+        if (joinUrl) {
+            let host = '';
+            try {
+                const parsed = new URL(joinUrl);
+                if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+                host = parsed.hostname.toLowerCase();
+            } catch {
+                return 'other';
+            }
+            if (
+                host === 'teams.microsoft.com' ||
+                host.endsWith('.teams.microsoft.com') ||
+                host === 'teams.live.com' ||
+                host.endsWith('.teams.live.com')
+            ) {
+                return 'teams';
+            }
+            if (host === 'meet.google.com') return 'google_meet';
+            if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
+            return 'other';
+        }
+        return null;
+    }
+
+    private formatGraphRecurrenceSummary(pattern: { type?: string; interval?: number } | undefined): string | null {
+        if (!pattern?.type) return null;
+        const interval = pattern.interval && pattern.interval > 1 ? pattern.interval : 1;
+        switch (pattern.type.toLowerCase()) {
+            case 'daily': return interval === 1 ? 'Daily' : `Every ${interval} days`;
+            case 'weekly': return interval === 1 ? 'Weekly' : `Every ${interval} weeks`;
+            case 'absolutemonthly':
+            case 'relativemonthly': return interval === 1 ? 'Monthly' : `Every ${interval} months`;
+            case 'absoluteyearly':
+            case 'relativeyearly': return interval === 1 ? 'Yearly' : `Every ${interval} years`;
+            default: return 'Recurring';
+        }
     }
 
     /**
@@ -1726,6 +1961,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 const errorObj = raw.error as { message?: string } | undefined;
                 const rawItems = (raw.scheduleItems as Array<Record<string, unknown>> | undefined) ?? [];
                 const slots: FreeBusyScheduleSlot[] = [];
+                let unparseableCount = 0;
 
                 for (const item of rawItems) {
                     const start = GraphInstant(
@@ -1734,7 +1970,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     const end = GraphInstant(
                         item.end as { dateTime?: string; timeZone?: string } | undefined
                     );
-                    if (!start || !end) continue;
+                    if (!start || !end) {
+                        unparseableCount++;
+                        continue;
+                    }
 
                     slots.push({
                         StartTime: start,
@@ -1744,11 +1983,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     });
                 }
 
+                const unparseableError = unparseableCount > 0
+                    ? `${unparseableCount} schedule item(s) had unparseable timestamps; availability coverage may be incomplete.`
+                    : undefined;
+                const combinedError = [errorObj?.message, unparseableError].filter(Boolean).join('; ') || undefined;
+
                 return {
                     ScheduleID: scheduleId,
                     AvailabilityView: typeof raw.availabilityView === 'string' ? raw.availabilityView : undefined,
                     Slots: slots,
-                    Error: errorObj?.message
+                    Error: combinedError
                 };
             });
 
@@ -2108,7 +2352,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 return { Success: true, DryRun: true };
             }
 
-            const path = `${this.getUserBaseUri(creds, mailbox)}/events/${encodeURIComponent(params.EventID)}/${actionSegment}`;
+            const explicitCalId = params.CalendarID?.trim();
+            const calPrefix =
+                explicitCalId && explicitCalId !== 'primary'
+                    ? `${this.getUserBaseUri(creds, mailbox)}/calendars/${encodeURIComponent(explicitCalId)}`
+                    : this.getUserBaseUri(creds, mailbox);
+            const path = `${calPrefix}/events/${encodeURIComponent(params.EventID)}/${actionSegment}`;
             await client.api(path).post(body);
             return { Success: true };
         } catch (ex) {
@@ -2283,6 +2532,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             'DeleteSubscription',
             'ParseNotification',
             'GetEvents',
+            'ListCalendars',
             'CreateEvent',
             'UpdateEvent',
             'CancelEvent',
@@ -2800,6 +3050,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return {
                 Success: true,
                 Message: {
+                    ...(params.IncludeHeaders ? {
+                        Headers: await this.GetHeadersWithEmail(client, emailToUse,
+                            { IncludeHeaders: true, NumMessages: 1 }, params.MessageID, this.getUserBaseUri(creds, emailToUse))
+                    } : {}),
                     From: msgTyped.from?.emailAddress?.address || '',
                     To: replyTo.length > 0 ? replyTo[0] : '',
                     ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),

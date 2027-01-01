@@ -519,6 +519,14 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
+            FieldName="CapabilityEnvelopeJSON"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
             FieldName="ParentRunIDDepth"
             Type="textbox"
             [EditMode]="EditMode"
@@ -1183,25 +1191,75 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Inbox Messages Section -->
+    <!-- Inbox Messages (Initiated By Agent Run ID) Section -->
     <mj-collapsible-panel
-        SectionKey="mJInboxMessages"
-        SectionName="Inbox Messages"
+        SectionKey="mJInboxMessagesInitiatedByAgentRunID"
+        SectionName="Inbox Messages (Initiated By Agent Run ID)"
         Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJInboxMessages')"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessagesInitiatedByAgentRunID')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','InitiatedByAgentRunID')"
                 [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','InitiatedByAgentRunID')"
-                [AllowLoad]="IsSectionExpanded('mJInboxMessages')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessagesInitiatedByAgentRunID')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJInboxMessages', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessagesInitiatedByAgentRunID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Record Digests Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRecordDigests"
+        SectionName="Record Digests"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRecordDigests')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Record Digests','AgentRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Record Digests','AgentRunID')"
+                [AllowLoad]="IsSectionExpanded('mJRecordDigests')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRecordDigests', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Messages (Agent Handled By Run ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessagesAgentHandledByRunID"
+        SectionName="Inbox Messages (Agent Handled By Run ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessagesAgentHandledByRunID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','AgentHandledByRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','AgentHandledByRunID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessagesAgentHandledByRunID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessagesAgentHandledByRunID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

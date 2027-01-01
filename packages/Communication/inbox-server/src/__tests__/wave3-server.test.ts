@@ -269,12 +269,23 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
       svc as unknown as { findAttachmentThreadIds: () => Promise<string[]> },
       'findAttachmentThreadIds',
     ).mockResolvedValue(['bbbbbbbb-2222-4222-8222-222222222222']);
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: { Get: () => undefined, [Symbol.iterator]: function* () {} },
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+      Clauses: [],
+      AllCandidateAccountsExcluded: false,
+    });
 
     const { RunView } = await import('@memberjunction/core');
     const runViewsSpy = vi.fn(async (specs: Array<{ ExtraFilter?: string; ResultType?: string }>) =>
       specs.map((spec) => {
         expect(spec.ResultType).toBe('count_only');
         const f = spec.ExtraFilter ?? '';
+        if (f.includes('IsRead = 0')) return { Success: true, Results: [], TotalRowCount: 11 };
         if (f.includes('NeedsReply = 1')) return { Success: true, Results: [], TotalRowCount: 7 };
         if (f.includes('IsStarred = 1')) return { Success: true, Results: [], TotalRowCount: 4 };
         if (f.includes("Status = 'Archived'")) return { Success: true, Results: [], TotalRowCount: 120 };
@@ -290,6 +301,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
     const counts = await svc.GetViewCounts({} as IMetadataProvider, user);
     expect(counts).toEqual({
       Inbox: 50,
+      InboxUnread: 11,
       NeedsReply: 7,
       Starred: 4,
       Snoozed: 2,

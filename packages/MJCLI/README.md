@@ -215,7 +215,7 @@ Every domain also provides `mj <domain> usage` for progressive-disclosure discov
 | [`mj app`](#mj-app) | Install, upgrade, enable, disable, and remove MJ Open Apps | `slow` |
 | [`mj artifacts`](#mj-artifacts) | Maintenance operations over stored conversation artifacts | `moderate` |
 | [`mj baseline`](#mj-baseline) | Build, compare, and round-trip deterministic database baseline SQL scripts | `slow` |
-| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` files | `fast` |
+| [`mj bump`](#mj-bump) | Bump `@memberjunction/*` dependency versions across `package.json` and `pnpm-workspace.yaml` override pins | `fast` |
 | [`mj bundle`](#mj-bundle) | Create self-contained distribution zips for offline/air-gapped installs | `moderate` |
 | [`mj cache`](#mj-cache) | Inspect and clear the shared Redis server cache (`REDIS_URL`) | `fast` |
 | [`mj clean`](#mj-clean) | Reset a MemberJunction database to a pre-installation state | `fast` |
@@ -288,11 +288,15 @@ mj ai agents list --format=json
 mj ai agents run -a "Requirements Expert" -p "Create a dashboard for sales metrics"
 mj ai agents run -a "Customer Insight Agent" -f ./prompt.txt --verbose --timeout=600000
 
+# Run a Flow agent, which takes its inputs as a JSON payload rather than a message
+mj ai agents run -a "Account Report Flow" --payload '{"region":"West"}'
+mj ai agents run -a "Account Report Flow" --payload-file ./payload.json --format=json
+
 # Start an interactive chat session with an agent
 mj ai agents run -a "Customer Insight Agent" --chat
 ```
 
-Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`).
+Key flags on `mj ai agents run`: `-a, --agent <name>` (required), `-p, --prompt <text>`, `-f, --prompt-file <path>`, `-c, --chat` (mutually exclusive), `--payload <json>` or `--payload-file <path>` (a JSON object the run starts with; a prompt is then optional, and neither works with `--chat`), `--format`, `-o, --output`, `-v, --verbose`, `--timeout <ms>` (default `300000`, five minutes: the run is cancelled when it elapses and the command exits with an error, so raise it for a long agent; with `--chat` it applies to each message).
 
 #### mj ai prompts list / mj ai prompts run
 
@@ -398,31 +402,42 @@ mj app remove acme-crm --keep-data --yes
 mj app check-updates
 ```
 
-#### Two-step install (Docker)
+#### Two-step install and upgrade (Docker)
 
-`mj app install` does a database step (schema, migrations, app records, post-install hooks and
-template user) and a package step (`package.json` files, the lockfile, `mj.config.cjs`,
-`angular.json`). A Docker build has no database, so run the two steps separately:
+`mj app install` and `mj app upgrade` each have a database step (schema, migrations, app records,
+post-install/post-upgrade hooks) and a package step (`package.json` files, the lockfile,
+`mj.config.cjs`, `angular.json`). A Docker build has no database, so run the two steps separately:
 
-- `--packages-only` — run in the Dockerfile. Runs only the package step, for the app and every
-  dependency app. It opens no database connection and needs no database settings in
-  `mj.config.cjs` or `.env`. It writes no app records and runs no hooks.
-- `--database-only` — run at container start, with the same source and `--version`. Runs only the
-  database step, for the app and every dependency app. It changes no files and runs no package
-  install.
+- `--packages-only` — run in the Dockerfile. Runs only the package step, for the app and any
+  required dependencies. It opens no database connection and needs no database settings in
+  `mj.config.cjs` or `.env`. It writes no app records and runs no hooks. For `mj app upgrade`,
+  pass the app's repository URL or local folder (or pass `--source <url|folder>` alongside the app
+  name) because there is no database to look up the app's repository.
+- `--database-only` — run at container start, with the same target version. Runs only the database
+  step, for the app and any new dependencies. It changes no files and runs no package install.
 
-The two flags cannot be used together. With neither, `mj app install` runs both steps.
+The two flags cannot be used together. With neither, both commands run both steps.
 
 ```bash
+# Two-step install
 # Dockerfile (build time, no database)
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --packages-only
 
 # Container entrypoint (database available)
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only --non-interactive
+
+# Two-step upgrade
+# Dockerfile (build time, no database)
+mj app upgrade https://github.com/acme/mj-crm --version 1.3.0 --packages-only
+# (or: mj app upgrade acme-crm --source https://github.com/acme/mj-crm --version 1.3.0 --packages-only)
+
+# Container entrypoint (database available)
+mj app upgrade acme-crm --version 1.3.0 --database-only --non-interactive
 ```
 
-`--database-only` does the same "already installed" check as a full install, so it fails for an app
-that is already `Active`. Run it once per new install, not on every container start.
+`mj app install --database-only` does the same "already installed" check as a full install, so it
+fails for an app that is already `Active`. `mj app upgrade --database-only` is a no-op once the
+app is already at the target version (unless `--reapply` is set).
 
 #### Private repositories
 
@@ -532,10 +547,14 @@ Related docs: [`packages/MJCLI/src/commands/baseline/PLAN.md`](src/commands/base
 
 ### mj bump
 
-Bump `@memberjunction/*` dependency versions in `package.json` files.
+Bump `@memberjunction/*` dependency versions in `package.json` files and exact `@memberjunction/*` override pins in `pnpm-workspace.yaml`.
+
+> If you edit MemberJunction versions in `package.json` manually instead of using `mj bump -r`, remember to also update any `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`) that were written by `mj app install` / `mj app upgrade`.
+>
+> **On npm:** When `mj bump` updates `@memberjunction/*` entries in root `package.json` `overrides`, it prints a follow-up `npm update <pinned-packages>` command. Run that command instead of `npm install` — on npm 10.x and 11.x, `npm install` alone does not re-resolve lockfile entries when only `overrides` change.
 
 ```bash
-# Bump current directory's package.json to the current CLI version
+# Bump current directory's package.json and pnpm-workspace.yaml overrides to the current CLI version
 mj bump
 
 # Dry-run recursively across subdirectories with verbose logging
@@ -549,7 +568,7 @@ mj bump -rqt v6.0.0 | xargs -n1 -I{} npm install --prefix {}
 |------|-------|-------------|
 | `--recursive` | `-r` | Bump versions in current directory and all subdirectories |
 | `--tag <ver>` | `-t` | Target version tag (defaults to the CLI's version) |
-| `--dry` | `-d` | Dry run without writing `package.json` changes |
+| `--dry` | `-d` | Dry run without writing `package.json` or `pnpm-workspace.yaml` changes |
 | `--quiet` | `-q` | Print only paths of updated packages |
 | `--verbose` | `-v` | Enable additional logging |
 
@@ -1465,6 +1484,9 @@ mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./e
 # Verify publish targets against an untampered, passed estate certification receipt and immutable release-manifest.json
 mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 
+# Check publish targets against a passed certification receipt and its release manifest (exits 1 if they differ)
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 
@@ -1580,6 +1602,36 @@ mj update claude --refresh-commands --refresh-skills --allow-major --json
 ```
 
 Key flags: `--dir <path>`, `--major <n>`, `--ref <git-ref>`, `--from <path>`, `--offline`, `--check`, `--dry-run`, `-y, --yes`, `--force`, `--skip-commands`, `--skip-skills`, `--skip-settings`, `--refresh-commands`, `--refresh-skills`, `--allow-major`, `--json`, `-v, --verbose`.
+
+---
+
+### mj encrypt
+
+Field-level encryption maintenance commands.
+
+#### mj encrypt scrub-record-changes
+
+Replace the values of encrypted entity fields (`EntityField.Encrypt = true`, including fields inherited through IS-A) stored in `MJ: Record Changes` history (`FullRecordJSON`, `ChangesJSON`, and `ChangesDescription`) with the `[!ENCRYPTED$]` placeholder. Stored encrypted forms in `FullRecordJSON` (including custom key markers) are kept so restores still work. Empty values are left as they are, and a row is written only when a value in it was actually replaced or its description no longer matches its changes.
+
+Dry-run by default; pass `--commit` to write the updated rows. **`--commit` cannot be undone — take a database backup first.** Rows whose JSON cannot be read, or whose update is refused, are reported as failed with their IDs, and the command exits with an error.
+
+```bash
+# Dry-run across all entities with encrypted fields
+mj encrypt scrub-record-changes
+
+# Dry-run for a single entity with JSON output
+mj encrypt scrub-record-changes --entity "MJ: Credentials" --json
+
+# Commit updated rows in pages of 500
+mj encrypt scrub-record-changes --commit --batch-size 500
+```
+
+| Flag | Description |
+|------|-------------|
+| `--entity <name>` | Limit to one entity name (its IS-A child entities are included) |
+| `--batch-size <n>` | Number of `MJ: Record Changes` rows per page, 1–10000 (default `200`) |
+| `--commit` | Write updated rows to the database (default is dry-run). Cannot be undone |
+| `--json` | Emit structured JSON summary, including failed row IDs |
 
 ---
 

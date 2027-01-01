@@ -120,16 +120,17 @@ interface ListMgmtStubConfig {
 
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
-  @Input() Record: BaseEntity | null = null; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
+  @Input() Provider: IMetadataProvider | null = null; @Input() Record: BaseEntity | null = null; @Input() EditMode = false; @Input() UserCanEdit = false; @Input() UserCanDelete = false;
   @Input() IsFavorite = false; @Input() FavoriteInitDone = false; @Input() IsDirty = false; @Input() DirtyFieldNames: string[] = [];
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: EntityInfo | null = null; @Input() Config: FormToolbarConfig | null = null;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode: FormWidthMode = 'centered'; @Input() HasCustomSectionOrder = false;
-  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0; @Input() ShowManageForm = false;
   @Input() Variants: VariantOption[] = []; @Input() CurrentVariantID: string | null = null; @Input() FormModeSwitch: FormModeSwitch | null = null;
   @Input() RegisteredItems: FormToolbarItemConfig[] = []; @Input() ItemOverrides: ReadonlyMap<string, Partial<FormToolbarItemConfig>> | null = null; @Input() FormComponent: BaseFormComponent | null = null;
   @Input() ChromeLayout = 'accordion';
   @Output() WidthModeChange = new EventEmitter<FormWidthMode>();
+  @Output() ManageFormRequested = new EventEmitter<void>();
   @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
   @Output() ResetViewRequested = new EventEmitter<void>();
 }

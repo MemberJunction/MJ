@@ -1,6 +1,7 @@
 /**
  * Tests for `TaskGraphPromptRunner`:
  * - Authoritative `CostUsd` and `TokensUsed` propagation on both successful and failed paid runs.
+ * - The data a prompt template can read: by field, and printed whole as JSON.
  */
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -142,5 +143,48 @@ describe('CR-PRODUCTION-WORKFLOW-USAGE: TaskGraphPromptRunner cost and token pro
         expect(outcome.PromptRunID).toBe('pr-parallel-1');
         expect(outcome.CostUsd).toBeCloseTo(0.22, 6);
         expect(outcome.TokensUsed).toBe(2200);
+    });
+});
+
+describe('TaskGraphPromptRunner template data', () => {
+    async function templateDataFor(overrides: Partial<TaskPromptRunParams>): Promise<Record<string, unknown>> {
+        vi.clearAllMocks();
+        executePrompt.mockResolvedValue(makePromptRunResult({ success: true, result: 'ok' }));
+        await new TaskGraphPromptRunner().RunPromptForTask(makeParams(overrides));
+        return executePrompt.mock.calls[0][0].data as Record<string, unknown>;
+    }
+
+    it('gives the payload under both names, readable by field and printable as JSON', async () => {
+        const InputPayload = { topic: 'quarterly report', answers: [{ text: 'Yes' }] };
+        const data = await templateDataFor({ InputPayload });
+
+        for (const name of ['payload', '_CURRENT_PAYLOAD']) {
+            expect(data[name]).toEqual(InputPayload);
+            expect(String(data[name])).toBe(JSON.stringify(InputPayload, null, 2));
+        }
+        // The same object, so the run record can tell the second name holds nothing new.
+        expect(data['payload']).toBe(data['_CURRENT_PAYLOAD']);
+    });
+
+    it('gives what the step depends on as a readable flowContext', async () => {
+        const data = await templateDataFor({ DependencyOutputs: new Map([['draft', { title: 'Q3' }]]) });
+
+        expect(data['flowContext']).toEqual({ dependencyOutputs: { draft: { title: 'Q3' } } });
+        expect(JSON.parse(String(data['flowContext']))).toEqual({ dependencyOutputs: { draft: { title: 'Q3' } } });
+    });
+
+    it('gives a loop item as an object, and leaves plain text alone', async () => {
+        const data = await templateDataFor({ TemplateParameters: { item: { name: 'Ada' }, tone: 'formal' } });
+
+        expect(data['item']).toEqual({ name: 'Ada' });
+        expect(String(data['item'])).toBe(JSON.stringify({ name: 'Ada' }, null, 2));
+        expect(data['tone']).toBe('formal');
+    });
+
+    it("lets a template parameter named 'payload' win, and keeps the real one under _CURRENT_PAYLOAD", async () => {
+        const data = await templateDataFor({ TemplateParameters: { payload: 'mine' } });
+
+        expect(data['payload']).toBe('mine');
+        expect(data['_CURRENT_PAYLOAD']).toEqual({ topic: 'quarterly report' });
     });
 });

@@ -875,6 +875,11 @@ START: What's the workflow nature?
 
 **Key Question**: "If I write out the steps, are they always the same?" → **Yes = Flow, No = Loop**
 
+**Then ask: "Will someone start it by chatting?"** A Flow is a graph that runs with data. It cannot ask a question or explain its result, so it is never the agent a person talks to:
+- **No** (a schedule, a record trigger, the Workflows page, another agent) → the Flow on its own, with `InvocationMode: "Sub-Agent"`. That keeps it out of the chat agent picker and does not limit how it runs.
+- **Yes** → a **Loop agent at the root with the Flow as its sub-agent**. The Loop agent collects the inputs, writes them to the payload fields the Flow reads, calls the Flow, and explains what came back. Write that sequence into the Loop agent's prompt, naming each input and result field.
+- **Not clear** → ask the user how they expect to start it.
+
 ## Payload Design is Critical
 
 The **payload** is the data structure that flows through your agent:
@@ -1020,6 +1025,9 @@ Create a **markdown document** that explains the technical architecture. This do
 - Flow agent doens't need prompt, but it could have a prompt step (or action/subagent step)
 - Requires Steps and StepPaths defining the workflow graph
 - Conditions evaluated against payload (not LLM decisions)
+- Inputs arrive in the payload, never as a chat message: list the starting payload fields in the design. {% raw %}Prompt steps read them as `{{ payload.fieldName }}`, or `{{ payload | safe }}` for all of it as JSON{% endraw %}
+- Set `InvocationMode: "Sub-Agent"`; add a Loop agent in front when people should start it from chat
+- A `ForEach` or `While` step with a **Prompt** body only runs when the Flow is started on its own. If the Flow will be a sub-agent, use an Action or Sub-Agent as the loop body
 - Best for: structured processes, approval workflows, multi-step pipelines
 
 **Choose Loop when**: Task requires reasoning, context evaluation, or adapting to results

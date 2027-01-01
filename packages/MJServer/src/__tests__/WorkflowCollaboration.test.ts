@@ -69,6 +69,14 @@ function edit(room: CollaborationRoom, work: (doc: Y.Doc) => void): Uint8Array {
     }
 }
 
+const SEEDED_VISUAL_ROOTS = {
+    VisualNodesByID: {},
+    VisualEdgesByID: {},
+    VisualGroupsByID: {},
+    VisualAnnotationsByID: {},
+    VisualSettings: { SchemaVersion: 1 },
+};
+
 describe('Workflow room reconciliation and checkpoints', () => {
     let server: WorkflowRoomServer;
     beforeEach(() => {
@@ -115,8 +123,8 @@ describe('Workflow room reconciliation and checkpoints', () => {
         expect(versions).toHaveLength(2);
         const merged = structuredClone(human);
         merged.StepsByID.right.Name = agent.StepsByID.right.Name;
-        expect(ParseWorkflowDraftContent(versions[1].Content)).toEqual(merged);
-        expect(ParseWorkflowDraftContent(result.MergedContent!)).toEqual(merged);
+        expect(ParseWorkflowDraftContent(versions[1].Content)).toEqual({ ...merged, ...SEEDED_VISUAL_ROOTS });
+        expect(ParseWorkflowDraftContent(result.MergedContent!)).toEqual({ ...merged, ...SEEDED_VISUAL_ROOTS });
         expect(room.Doc.getText('content').length).toBe(0);
     });
 
@@ -176,7 +184,7 @@ describe('Workflow room reconciliation and checkpoints', () => {
         expect((await server.CompactRoomToArtifactVersion(artifactID, editor)).Saved).toBe(true);
         const expected = structuredClone(agent);
         expected.StepsByID.left.Name = human.StepsByID.left.Name;
-        expect(ParseWorkflowDraftContent(versions[1].Content)).toEqual(expected);
+        expect(ParseWorkflowDraftContent(versions[1].Content)).toEqual({ ...expected, ...SEEDED_VISUAL_ROOTS });
     });
 
     it.each(['{"Revision":6,"Agent":6,"Agent":', '{}', JSON.stringify({ ...base, StepsByID: { left: {} } })])(
@@ -193,7 +201,7 @@ describe('Workflow room reconciliation and checkpoints', () => {
             // A damaged relay/checkpoint must also fail closed without relying on WebSocket validation.
             Y.applyUpdate(room.Doc, update, 'relay');
             expect(await server.FlushWorkingState(artifactID, editor)).toBe(false);
-            expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toEqual({ Saved: false });
+            expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toMatchObject({ Saved: false, ErrorMessage: expect.any(String) });
             expect(save).not.toHaveBeenCalled();
             expect(versions).toHaveLength(1);
             expect(versions[0].Content).toBe(JSON.stringify(base));
@@ -208,7 +216,7 @@ describe('Workflow room reconciliation and checkpoints', () => {
         });
         expect(server.Accepts(room, editor, update)).toBe(false);
         Y.applyUpdate(room.Doc, update, 'relay');
-        expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toEqual({ Saved: false });
+        expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toMatchObject({ Saved: false, ErrorMessage: expect.any(String) });
         expect(await server.FlushWorkingState(artifactID, editor)).toBe(false);
         expect(save).not.toHaveBeenCalled();
         expect(versions).toHaveLength(1);
@@ -222,6 +230,6 @@ describe('Workflow room reconciliation and checkpoints', () => {
         legacy.destroy();
         expect(room.Doc.getText('content').length).toBe(0);
         expect(room.Doc.getMap(WORKFLOW_DRAFT_MAP).size).toBeGreaterThan(0);
-        expect(ParseWorkflowDraftContent(await server.GetRoomContent(artifactID, editor))).toEqual(valid ? newer : base);
+        expect(ParseWorkflowDraftContent(await server.GetRoomContent(artifactID, editor))).toEqual({ ...(valid ? newer : base), ...SEEDED_VISUAL_ROOTS });
     });
 });

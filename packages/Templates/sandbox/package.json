@@ -1,0 +1,29 @@
+{
+  "name": "@memberjunction/nunjucks-sandbox",
+  "type": "module",
+  "version": "6.3.0-edge.8",
+  "description": "Leaf Nunjucks compile-time and render-time sandbox hardening for MemberJunction packages.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "clean": "rimraf dist",
+    "test": "vitest run"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "dependencies": {
+    "nunjucks": "3.2.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

@@ -21,11 +21,14 @@ import {
     AgentPromptSpec,
     AgentStep,
     AgentStepPath,
+    DefaultInvocationModeForAgentType,
     SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
 import type { MJAIPromptEntityExtended, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
+import { RemapWorkflowDiagramIdentifiers } from '@memberjunction/workflow-studio-core';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { ResolveAgentKind } from './agent-kind';
 import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
 import { BindOwnedPrompt, CheckPromptConfiguration, LoadOwnedPromptText, ReadOwnedPrompt, StepConfigurationForSpec } from './step-owned-prompts';
 
@@ -226,6 +229,8 @@ export class AgentSpecSync {
      * @private
      */
     private _stepIdMap = new Map<string, string>();
+    /** Exact original step ID → persisted step UUID pairs (never includes step Name aliases, §2.5.4). */
+    private _stepExactIdMap = new Map<string, string>();
 
     /**
      * Sub-agent links for steps saved with an empty `SubAgentID`, keyed by the step spec. Resolved
@@ -1083,7 +1088,12 @@ export class AgentSpecSync {
             agentEntity.OwnerUserID = this._contextUser.ID;
         }
 
-        agentEntity.InvocationMode = this.Spec.InvocationMode || 'Any';
+        if (this.Spec.InvocationMode) {
+            agentEntity.InvocationMode = this.Spec.InvocationMode;
+        } else if (!isUpdate) {
+            agentEntity.InvocationMode = DefaultInvocationModeForAgentType(ResolveAgentKind(this.Spec.TypeID));
+        }
+        // An update that names no mode keeps the stored one: it may be its author's deliberate choice.
 
         // Requirements and design documentation
         agentEntity.FunctionalRequirements = this.Spec.FunctionalRequirements || null;
@@ -1613,6 +1623,7 @@ export class AgentSpecSync {
     private async saveSteps(agentId: string, childWriter?: UserInfo): Promise<void> {
         console.log(`🔷 saveSteps: Called with agentId=${agentId}, Steps=${this.Spec.Steps ? this.Spec.Steps.length : 'undefined'}`);
         this._stepIdMap.clear();
+        this._stepExactIdMap.clear();
 
         if (!this.Spec.Steps || this.Spec.Steps.length === 0) {
             console.log('🔷 saveSteps: No steps to save, returning early');
@@ -1730,8 +1741,12 @@ export class AgentSpecSync {
 
             // Record both the pre-save correlation ID (e.g. 'wf-node-1') and the step Name
             // so saveStepPaths can resolve OriginStepID and DestinationStepID to the persisted UUID.
+            // _stepExactIdMap intentionally records ONLY originalStepId -> stepEntity.ID so a new
+            // step ('step_new' -> '<uuid>') does not collide with an extra self-mapping (<uuid> -> <uuid>)
+            // inside RemapWorkflowDiagramIdentifiers while still catching genuine many-to-one collisions (F-1).
             if (originalStepId) {
                 this._stepIdMap.set(originalStepId, stepEntity.ID);
+                this._stepExactIdMap.set(originalStepId, stepEntity.ID);
             }
             if (stepSpec.Name) {
                 if (!this._stepIdMap.has(stepSpec.Name)) this._stepIdMap.set(stepSpec.Name, stepEntity.ID);
@@ -1747,26 +1762,51 @@ export class AgentSpecSync {
         console.log(`✅ saveSteps: Successfully saved all ${this.Spec.Steps.length} step(s)`);
     }
 
-    /** Keep path ordering and dependency settings when temporary path IDs become persisted IDs. */
+    /**
+     * Keep path ordering/dependency settings AND `config.diagram` visual identities aligned when
+     * temporary step/path IDs become persisted UUIDs — including zero-path and no-`config.paths` cases (§2.5.4).
+     */
     private async remapPathSettings(originalIDs: Array<AgentStepPath['ID']>, validate: boolean): Promise<void> {
-        if (!this.Spec.TypeConfiguration || !originalIDs.length) return;
+        if (!this.Spec.TypeConfiguration) return;
         const config: IFlowAgentTypeConfiguration = JSON.parse(this.Spec.TypeConfiguration);
-        if (!config.paths) return;
         let changed = false;
+
+        const pathIdMap = new Map<string, string>();
         for (const [index, oldID] of originalIDs.entries()) {
-            const id = this.Spec.Paths?.[index].ID;
-            const key = oldID?.toLowerCase();
-            if (!key || !id || !Object.hasOwn(config.paths, key)) continue;
-            const group = config.paths[key].exclusiveGroup;
-            if (group && this._stepIdMap.has(group)) {
-                config.paths[key].exclusiveGroup = this._stepIdMap.get(group);
+            const id = this.Spec.Paths?.[index]?.ID;
+            if (oldID && id) {
+                pathIdMap.set(oldID, id);
+            }
+        }
+
+        if (config.paths && originalIDs.length > 0) {
+            for (const [index, oldID] of originalIDs.entries()) {
+                const id = this.Spec.Paths?.[index]?.ID;
+                const key = oldID?.toLowerCase();
+                if (!key || !id || !Object.hasOwn(config.paths, key)) continue;
+                const group = config.paths[key].exclusiveGroup;
+                if (group && this._stepIdMap.has(group)) {
+                    config.paths[key].exclusiveGroup = this._stepIdMap.get(group);
+                    changed = true;
+                }
+                if (UUIDsEqual(oldID, id)) continue;
+                config.paths[id.toLowerCase()] = config.paths[key];
+                delete config.paths[key];
                 changed = true;
             }
-            if (UUIDsEqual(oldID, id)) continue;
-            config.paths[id.toLowerCase()] = config.paths[key];
-            delete config.paths[key];
-            changed = true;
         }
+
+        if (config.diagram) {
+            const remapped = RemapWorkflowDiagramIdentifiers(config.diagram, {
+                StepIDMap: this._stepExactIdMap,
+                PathIDMap: pathIdMap,
+            });
+            if (remapped.Changed) {
+                config.diagram = remapped.Overlay;
+                changed = true;
+            }
+        }
+
         if (changed) {
             this.Spec.TypeConfiguration = JSON.stringify(config);
             await this.saveAgentEntity(validate);
@@ -1935,7 +1975,10 @@ export class AgentSpecSync {
             Isolation: partial.Isolation,
             DefaultArtifactTypeID: partial.DefaultArtifactTypeID,
             OwnerUserID: partial.OwnerUserID,
-            InvocationMode: partial.InvocationMode || 'Any',
+            // An existing agent keeps its stored mode when the spec names none (see saveAgentEntity).
+            InvocationMode: partial.InvocationMode || (isPersistedUUID(partial.ID)
+                ? undefined
+                : DefaultInvocationModeForAgentType(ResolveAgentKind(partial.TypeID))),
             FunctionalRequirements: partial.FunctionalRequirements,
             TechnicalDesign: partial.TechnicalDesign,
             Actions: partial.Actions || [],

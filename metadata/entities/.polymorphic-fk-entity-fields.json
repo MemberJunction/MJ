@@ -2400,5 +2400,121 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Record Digest Documents: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Digest Documents"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Digest Documents&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:29.760Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Digest Documents"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Record Digests: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Digests"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Digests&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:29.770Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Digests"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Record Digest Citations: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Digest Citations"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Digest Citations&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:29.779Z",
+            "checksum": "7c1fb13d70f9b476470f6546b04278252ad89099eddb035a1b46b14a49bbb883"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Digest Citations"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Process Run Items: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Process Run Items"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Process Run Items&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:29.787Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Process Run Items"
+    }
   }
 ]

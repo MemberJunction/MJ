@@ -17,6 +17,7 @@ export class MJAIAgentPersonaFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'agentAssignment', sectionName: 'Agent Assignment', isExpanded: true },
             { sectionKey: 'personaConfiguration', sectionName: 'Persona Configuration', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

@@ -1,3 +1,4 @@
+import { IndexByUUID, UUIDMap } from '@memberjunction/global';
 import type { RubricNodeSnapshot, RubricScaleSnapshot, RubricVersionSnapshot } from './types.js';
 
 /**
@@ -78,7 +79,7 @@ export function ScoringProjection(version: RubricVersionSnapshot): unknown {
 
 /** Everything, including wording. Nodes sorted by key, properties sorted by the JSON serializer below. */
 export function ContentProjection(version: RubricVersionSnapshot): unknown {
-    const scales = new Map(version.scales.map(scale => [scale.id, scale]));
+    const scales = new UUIDMap<RubricScaleSnapshot>(version.scales.map(scale => [scale.id, scale]));
     return {
         bands: [...version.bands]
             .sort((a, b) => a.sequence - b.sequence || CompareCodePoints(a.label, b.label))
@@ -94,37 +95,60 @@ export function ContentProjection(version: RubricVersionSnapshot): unknown {
         minimumCompleteness: version.minimumCompleteness ?? null,
         nodes: [...version.nodes]
             .sort((a, b) => CompareCodePoints(a.key, b.key))
-            .map(node => ({
-                anchors: [...(node.anchors ?? [])]
-                    .map(anchor => {
-                        const level = node.scaleId
-                            ? scales.get(node.scaleId)?.levels.find(item => item.id === anchor.scaleLevelId)
+            .map(node => {
+                const scale = node.scaleId ? scales.Get(node.scaleId) : undefined;
+                const levelById = scale ? IndexByUUID(scale.levels, item => item.id) : null;
+                const mappedExamples = (node.examples ?? [])
+                    .map(example => {
+                        const level = example.scaleLevelId && levelById
+                            ? levelById.Get(example.scaleLevelId)
                             : undefined;
                         return {
-                            anchorValue: anchor.anchorValue ?? null,
-                            descriptor: anchor.descriptor,
                             normalizedValue: level ? CanonicalNumber(level.normalizedValue) : null,
+                            numericValue: example.numericValue != null ? CanonicalNumber(example.numericValue) : null,
+                            rationale: example.rationale,
+                            sampleAnswer: example.sampleAnswer,
+                            sequence: example.sequence,
                         };
                     })
-                    .sort((a, b) => CompareCodePoints(a.normalizedValue ?? '', b.normalizedValue ?? '') || (a.anchorValue ?? 0) - (b.anchorValue ?? 0)),
-                description: node.description ?? null,
-                evidenceRequired: node.evidenceRequired,
-                evaluatorConfig: node.evaluatorConfig ?? null,
-                gateMinimumScore: node.gateMinimumScore ?? null,
-                guidance: node.guidance ?? null,
-                isAdvisory: node.isAdvisory,
-                isGate: node.isGate,
-                key: node.key,
-                name: node.name,
-                nodeType: node.nodeType,
-                notApplicablePolicy: node.notApplicablePolicy ?? null,
-                parentKey: parentKey(version, node),
-                rationaleRequired: node.rationaleRequired,
-                rollupMethod: node.rollupMethod ?? null,
-                scale: scaleSignature(node.scaleId ? scales.get(node.scaleId) : undefined),
-                sequence: node.sequence,
-                weight: CanonicalNumber(node.weight),
-            })),
+                    .sort((a, b) =>
+                        a.sequence - b.sequence
+                        || CompareCodePoints(a.normalizedValue ?? '', b.normalizedValue ?? '')
+                        || CompareCodePoints(a.numericValue ?? '', b.numericValue ?? '')
+                        || CompareCodePoints(a.sampleAnswer, b.sampleAnswer),
+                    );
+                return {
+                    anchors: [...(node.anchors ?? [])]
+                        .map(anchor => {
+                            const level = anchor.scaleLevelId && levelById ? levelById.Get(anchor.scaleLevelId) : undefined;
+                            return {
+                                anchorValue: anchor.anchorValue ?? null,
+                                descriptor: anchor.descriptor,
+                                normalizedValue: level ? CanonicalNumber(level.normalizedValue) : null,
+                            };
+                        })
+                        .sort((a, b) => CompareCodePoints(a.normalizedValue ?? '', b.normalizedValue ?? '') || (a.anchorValue ?? 0) - (b.anchorValue ?? 0)),
+                    description: node.description ?? null,
+                    evidenceRequired: node.evidenceRequired,
+                    evaluatorConfig: node.evaluatorConfig ?? null,
+                    // Omit examples when empty to preserve historical ContentHash compatibility for versions without examples.
+                    ...(mappedExamples.length > 0 ? { examples: mappedExamples } : {}),
+                    gateMinimumScore: node.gateMinimumScore ?? null,
+                    guidance: node.guidance ?? null,
+                    isAdvisory: node.isAdvisory,
+                    isGate: node.isGate,
+                    key: node.key,
+                    name: node.name,
+                    nodeType: node.nodeType,
+                    notApplicablePolicy: node.notApplicablePolicy ?? null,
+                    parentKey: parentKey(version, node),
+                    rationaleRequired: node.rationaleRequired,
+                    rollupMethod: node.rollupMethod ?? null,
+                    scale: scaleSignature(scale),
+                    sequence: node.sequence,
+                    weight: CanonicalNumber(node.weight),
+                };
+            }),
         notApplicablePolicy: version.notApplicablePolicy,
         passThreshold: version.passThreshold ?? null,
         scoreDisplayMax: CanonicalNumber(version.scoreDisplayMax),

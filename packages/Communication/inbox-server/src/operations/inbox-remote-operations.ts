@@ -1,5 +1,7 @@
+import { UUIDMap } from '@memberjunction/global';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
-import { RegisterClass } from '@memberjunction/global';
+import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
   ProjectEntityValueRowsForUser,
@@ -94,6 +96,7 @@ import type {
   ProviderActionParamValue,
   ProviderActionSemanticAlias,
 } from '../registries/base-channel-provider.js';
+import { IsAccountCoveredByOrgBackgroundSync, MAX_BACKGROUND_SYNC_INTERVAL_MINUTES } from '../engine/inbox-background-sync-policy.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 
@@ -103,6 +106,10 @@ let cachedSharedInboxService: InboxService | null = null;
  * Lazily construct the shared `InboxService` so module import succeeds cleanly before
  * environment configuration finishes; fails closed on first operation call if `INBOX_HMAC_SECRET` is unset.
  */
+export function GetSharedInboxService(): InboxService {
+  return getSharedInboxService();
+}
+
 function getSharedInboxService(): InboxService {
   if (!cachedSharedInboxService) {
     cachedSharedInboxService = new InboxService();
@@ -170,27 +177,52 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
           parsedCaps = {};
         }
       }
+      const effectiveCachePolicy = ResolveEffectiveInboxCachePolicy({
+        ChannelType: c,
+        ChannelRegistry: service.ChannelRegistry,
+      });
       if (liveDriverCaps) {
         parsedCaps = {
           ...parsedCaps,
           ...liveDriverCaps,
         };
       }
+      parsedCaps['CachePolicy'] = effectiveCachePolicy;
       parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
       parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
       parsedCaps['ReactionCapabilitiesByChannel'] = liveReactionCaps.ByChannel;
       row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
       return row;
     });
-    const maxSyncLookbackDays = await service.ResolveMaxSyncLookbackDays(provider, user);
+    const [maxSyncLookbackDays, orgBgPolicy] = await Promise.all([
+      service.ResolveMaxSyncLookbackDays(provider, user),
+      service.ResolveOrgBackgroundSyncPolicy(provider, user),
+    ]);
+    const driverByChannelTypeId = new UUIDMap<string>();
+    for (const c of data.ChannelTypes) {
+      if (c.ID && c.DriverClass) driverByChannelTypeId.Set(c.ID, c.DriverClass);
+    }
     return {
       ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       AccountsJSON: JSON.stringify(
-        data.Accounts.map((a) => ({
-          // fls-guard: loaded as the caller; width follows its user
-          ...a.GetAll(),
-          MaxSyncLookbackDays: maxSyncLookbackDays,
-        })),
+        data.Accounts.map((a) => {
+          // fls-guard: loaded as the caller; width follows its user; server-internal lease tokens excluded (H04)
+          const raw = { ...a.GetAll() } as Record<string, unknown>;
+          delete raw['SyncLeaseOwner'];
+          delete raw['SyncLeaseExpiresAt'];
+          delete raw['ReauthEpisodeID'];
+          delete raw['ReauthNotificationClaimExpiresAt'];
+          const acctDriver = a.ChannelTypeID ? driverByChannelTypeId.Get(a.ChannelTypeID) : undefined;
+          const acctCovered = IsAccountCoveredByOrgBackgroundSync(a.ID, acctDriver, orgBgPolicy);
+          return {
+            ...raw,
+            MaxSyncLookbackDays: maxSyncLookbackDays,
+            BackgroundSyncDefaultIntervalMinutes: orgBgPolicy.DefaultIntervalMinutes,
+            BackgroundSyncMinIntervalMinutes: orgBgPolicy.MinIntervalMinutes,
+            BackgroundSyncAllowUserOverride: orgBgPolicy.AllowUserOverride,
+            BackgroundSyncJobEnabled: acctCovered,
+          };
+        }),
       ),
       // fls-guard: loaded as the caller; width follows its user
       ConnectedAccountsJSON: JSON.stringify(data.ConnectedAccounts.map((u) => u.GetAll())),
@@ -205,7 +237,13 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSyncAccountOutput> {
-    const res = await getSharedInboxService().SyncAccount(provider, user, input.AccountID, Boolean(input.ForceFullSync));
+    const res = await getSharedInboxService().SyncAccount(
+      provider,
+      user,
+      input.AccountID,
+      Boolean(input.ForceFullSync),
+      input.Automatic ? { Mode: 'auto_foreground' } : undefined,
+    );
     return { ...res, AccountID: input.AccountID };
   }
 }
@@ -214,6 +252,7 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
 export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
   HasAttachmentsOnly?: boolean;
   IncludeViewCounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 /** Extended output for `Inbox.ListThreads` carrying authoritative independent per-view counts. */
@@ -246,6 +285,7 @@ export interface InboxGetViewCountsInput {
   AccountID?: string;
   ChannelTypeID?: string;
   IncludeInactiveAccounts?: boolean;
+  IncludeAgentAccounts?: boolean;
 }
 
 export interface InboxGetViewCountsOutput {
@@ -270,6 +310,7 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
       AccountID: input.AccountID,
       ChannelTypeID: input.ChannelTypeID,
       IncludeInactiveAccounts: input.IncludeInactiveAccounts,
+      IncludeAgentAccounts: input.IncludeAgentAccounts,
     });
     return {
       Success: true,
@@ -1022,6 +1063,7 @@ export interface InboxUpdateAccountSyncPolicyInput {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 export interface InboxUpdateAccountSyncPolicyOutput {
@@ -1033,6 +1075,10 @@ export interface InboxUpdateAccountSyncPolicyOutput {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string;
 }
 
@@ -1058,6 +1104,20 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
         ErrorMessage: 'SyncLookbackDays must be a positive number.',
       };
     }
+    if (
+      input.BackgroundSyncIntervalMinutes !== undefined &&
+      input.BackgroundSyncIntervalMinutes !== null &&
+      (typeof input.BackgroundSyncIntervalMinutes !== 'number' ||
+        !Number.isInteger(input.BackgroundSyncIntervalMinutes) ||
+        input.BackgroundSyncIntervalMinutes < 1 ||
+        input.BackgroundSyncIntervalMinutes > MAX_BACKGROUND_SYNC_INTERVAL_MINUTES)
+    ) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: `BackgroundSyncIntervalMinutes must be an integer between 1 and ${MAX_BACKGROUND_SYNC_INTERVAL_MINUTES} or null.`,
+      };
+    }
     const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);
     return {
       Success: res.Success,
@@ -1068,6 +1128,10 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       WriteCorrelationIdToSource: res.WriteCorrelationIdToSource,
       SyncLookbackDays: res.SyncLookbackDays,
       MaxSyncLookbackDays: res.MaxSyncLookbackDays,
+      BackgroundSyncIntervalMinutes: res.BackgroundSyncIntervalMinutes,
+      BackgroundSyncMinIntervalMinutes: res.BackgroundSyncMinIntervalMinutes,
+      BackgroundSyncDefaultIntervalMinutes: res.BackgroundSyncDefaultIntervalMinutes,
+      BackgroundSyncAllowUserOverride: res.BackgroundSyncAllowUserOverride,
       ErrorMessage: res.ErrorMessage,
     };
   }
@@ -2077,6 +2141,13 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
 > {
   public readonly OperationKey = 'Inbox.NotifySpaceGrantRevoked';
 
+  protected override async Authorize(
+    _input: InboxNotifySpaceGrantRevokedInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    return Boolean(user && user.ID && user.IsActive !== false && user.Type !== 'Guest');
+  }
+
   protected override async InternalExecute(
     input: InboxNotifySpaceGrantRevokedInput,
     provider: IMetadataProvider,
@@ -2085,6 +2156,22 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
     // Client-triggered revocation ONLY invalidates the authenticated caller's own caches and
     // Personal Graph inferred evidence — never allowing an unverified client RPC to delete
     // shared vectors needed by other authorized readers (R1-H18).
+    if (input?.AccountID && user.Type !== 'Owner') {
+      const rv = RunView.FromMetadataProvider(provider);
+      const acctRes = await rv.RunView<{ ID: string; UserID?: string }>(
+        {
+          EntityName: 'MJ: User Connected Accounts',
+          ExtraFilter: `ID = '${EscapeSQLString(input.AccountID)}'`,
+          Fields: ['ID', 'UserID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!acctRes.Success || !acctRes.Results || acctRes.Results.length === 0) {
+        throw new Error('Connected account does not exist or you do not have access to it');
+      }
+    }
     return getSharedInboxService().HandleSpaceGrantRevoked(provider, user, {
       ...input,
       AllowGlobalVectorDelete: false,
@@ -2126,5 +2213,39 @@ export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation
       CandidatesJSON: JSON.stringify(res.Candidates),
       ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
     };
+  }
+}
+
+export interface InboxCheckAgentEmailAvailabilityInput {
+  LocalPart: string;
+  Domain: string;
+  ExcludeAgentID?: string | null;
+}
+
+export interface InboxCheckAgentEmailAvailabilityOutput {
+  Available: boolean;
+  NormalizedAddress: string | null;
+  Reason?: 'invalid' | 'reserved' | 'taken';
+  Message: string;
+  Suggestions: string[];
+}
+
+/**
+ * Non-enumerating remote operation checking whether an agent email address is valid,
+ * unreserved, and available across the organization.
+ */
+@RegisterClass(BaseRemotableOperation, 'Inbox.CheckAgentEmailAvailability')
+export class InboxCheckAgentEmailAvailabilityServerOperation extends BaseRemotableOperation<
+  InboxCheckAgentEmailAvailabilityInput,
+  InboxCheckAgentEmailAvailabilityOutput
+> {
+  public readonly OperationKey = 'Inbox.CheckAgentEmailAvailability';
+
+  protected override async InternalExecute(
+    input: InboxCheckAgentEmailAvailabilityInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxCheckAgentEmailAvailabilityOutput> {
+    return getSharedInboxService().CheckAgentEmailAvailability(provider, user, input);
   }
 }

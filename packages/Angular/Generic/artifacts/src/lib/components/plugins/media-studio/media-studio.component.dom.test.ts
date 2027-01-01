@@ -1,3 +1,4 @@
+import { CreateStarterMediaProjectSpec } from '@memberjunction/artifacts-core';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
@@ -1845,9 +1846,11 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
           ID: `ent-${name}`,
           Name: name,
           FieldLevelSecurityApplies: false,
+          get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
           GetUserPermisions: (user: UserInfo) => ({
             CanRead: Boolean(permsByUser[user.ID]),
           }),
+          get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
           GetDeniedReadFields: () => new Set<string>(),
         };
       }),
@@ -2712,5 +2715,70 @@ describe('Media Studio Page publication', () => {
     }));
     expect(query(f, 'mj-artifact-page-links input')?.getAttribute('readonly')).not.toBeNull();
     f.destroy();
+  });
+});
+
+describe('MediaStudioComponent signed-media recovery & principal scoping (Round 2 H-1)', () => {
+  it('H-1: caps signed-media playback error recovery at 1 retry even when minting succeeds, then shows error + Retry', async () => {
+    const spec = CreateStarterMediaProjectSpec('audio', 'ICF Member Briefing Audio');
+    if (spec.MediaKind !== 'audio') throw new Error('expected audio');
+    spec.RenditionsById = {
+      'rend-1': {
+        RenditionID: 'rend-1',
+        RecipeKey: 'audio-master',
+        Format: 'mp3',
+        FileID: 'file-audio-1',
+        CreatedAt: '2026-12-29T00:00:00Z',
+      },
+    };
+    let mintCalls = 0;
+    const mockProvider = {
+      CurrentUser: { ID: 'user-icf-1', Name: 'Claire Dubois' },
+      ExecuteGQL: vi.fn(async () => {
+        mintCalls += 1;
+        return {
+          CreateMediaAccessToken: {
+            Success: true,
+            Url: `https://example.invalid/signed-audio-${mintCalls}.mp3`,
+            MimeType: 'audio/mpeg',
+          },
+        };
+      }),
+    };
+
+    const fixture = TestBed.createComponent(MediaStudioComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = mockProvider as unknown as typeof comp.Provider;
+    comp.ArtifactVersion = {
+      ID: 'ver-audio-1',
+      ArtifactID: 'art-audio-1',
+      Content: JSON.stringify(spec),
+    } as unknown as typeof comp.ArtifactVersion;
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 30));
+    fixture.detectChanges();
+
+    const initialCalls = mintCalls;
+    expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+    // 1st playback error -> triggers exactly 1 recovery re-mint
+    const audioEl1 = fixture.nativeElement.querySelector('audio') as HTMLAudioElement | null;
+    expect(audioEl1).not.toBeNull();
+    audioEl1!.dispatchEvent(new Event('error'));
+    await new Promise((r) => setTimeout(r, 30));
+    fixture.detectChanges();
+    expect(mintCalls).toBe(initialCalls + 1);
+
+    // 2nd playback error on the same file -> MUST NOT loop; stops minting and renders access error + Retry button
+    const audioEl2 = fixture.nativeElement.querySelector('audio') as HTMLAudioElement | null;
+    expect(audioEl2).not.toBeNull();
+    audioEl2!.dispatchEvent(new Event('error'));
+    await new Promise((r) => setTimeout(r, 30));
+    fixture.detectChanges();
+
+    expect(mintCalls).toBe(initialCalls + 1);
+    const errEl = fixture.nativeElement.querySelector('[data-testid="media-studio-access-error"]');
+    expect(errEl).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="media-studio-retry-access-btn"]')).not.toBeNull();
   });
 });

@@ -13,6 +13,7 @@
 
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
+import { RunWithPromptUsage } from './run-canon-dreaming-cycle.action';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     CanonHarnessRefinerService,
@@ -39,6 +40,8 @@ export interface RunCanonHarnessRefinerActionResult extends ActionResultSimple {
 
 @RegisterClass(BaseAction, 'Run Canon Harness Refiner')
 export class RunCanonHarnessRefinerAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
     protected async InternalRunAction(params: RunActionParams): Promise<RunCanonHarnessRefinerActionResult> {
         try {
             const user = params.ContextUser;
@@ -95,7 +98,8 @@ export class RunCanonHarnessRefinerAction extends BaseAction {
                 };
             }
 
-            const aiConfigName = GetGraphActionString(params, 'AIConfigurationName');
+            const allowOverrides = isOwnerOrSystemAdmin(user);
+            const aiConfigName = allowOverrides ? GetGraphActionString(params, 'AIConfigurationName') : undefined;
             let aiConfigId: string | null = null;
             if (aiConfigName) {
                 await AIEngine.Instance.Config(false, user, provider);
@@ -117,10 +121,10 @@ export class RunCanonHarnessRefinerAction extends BaseAction {
             const modelFingerprint =
                 GetGraphActionString(params, 'CurrentModelFingerprint') ?? DEFAULT_MODEL_FINGERPRINT;
             const minObservedEffect = GetGraphActionNumber(params, 'MinObservedEffect', NaN);
-            const maxCost = GetGraphActionNumber(params, 'MaxCostUSD', NaN);
+            const maxCost = allowOverrides ? GetGraphActionNumber(params, 'MaxCostUSD', NaN) : NaN;
 
             const service = new CanonHarnessRefinerService();
-            const result = await service.RunRefinement(
+            const result = await RunWithPromptUsage(user, provider, () => service.RunRefinement(
                 {
                     TargetAgentID: targetAgentId,
                     ProblemKey: problemKey,
@@ -130,14 +134,14 @@ export class RunCanonHarnessRefinerAction extends BaseAction {
                     MinObservedEffect: Number.isFinite(minObservedEffect) ? minObservedEffect : undefined,
                     MaxCostUSD: Number.isFinite(maxCost) ? maxCost : undefined,
                     AIConfigurationID: aiConfigId,
-                    ProposerModelID: GetGraphActionString(params, 'ProposerModelID') ?? null,
-                    JudgeModelID: GetGraphActionString(params, 'JudgeModelID') ?? null,
+                    ProposerModelID: allowOverrides ? GetGraphActionString(params, 'ProposerModelID') ?? null : null,
+                    JudgeModelID: allowOverrides ? GetGraphActionString(params, 'JudgeModelID') ?? null : null,
                     RequestForUserID: requestForUserId,
                     DryRun: dryRun,
                 },
                 user,
                 provider,
-            );
+            ));
 
             SetGraphActionOutput(params, 'Executed', result.Executed);
             SetGraphActionOutput(params, 'LearningCycleID', result.LearningCycleID ?? '');

@@ -93,6 +93,18 @@ export type { NormalizedAppSource } from './source/local-app-source.js';
 export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspaceParent } from './install/workspace-packages.js';
 export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
+export {
+    SnapshotExistingCatalogAgentsAndSkills,
+    BackfillNewlyAddedCatalogAgentAndSkillPermissions,
+    TrySnapshotExistingCatalogAgentsAndSkills,
+    TryBackfillNewlyAddedCatalogAgentAndSkillPermissions,
+} from './install/catalog-permission-backfill.js';
+export type {
+    CatalogAgentAndSkillSnapshot,
+    CatalogPermissionBackfillFailure,
+    CatalogPermissionBackfillResult,
+} from './install/catalog-permission-backfill.js';
+
 // Install handlers
 export {
     AcquirePostgreSQLRlsBypassSchemaCreate,
@@ -132,8 +144,8 @@ export {
 export type { RefreshDatabaseConfig } from './install/open-app-metadata-refresh.js';
 export type { MigrationRunOptions, MigrationRunResult, FlywayDatabaseConfig, SkywayDatabaseConfig } from './install/migration-runner.js';
 
-export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, RunPackageInstallAsync, EnsurePnpmHoistNpmrc, ResolvePackageInstallTimeoutMs, IsDefaultNpmRegistry, DEFAULT_PACKAGE_INSTALL_TIMEOUT_MS, PACKAGE_INSTALL_TIMEOUT_ENV_VAR, BumpPrefixedDependencies, DetectPackageManager, detectPackageManager, HasPnpmCatalog, hasPnpmCatalog } from './install/package-manager.js';
-export type { PackageManagerOptions, AppPackageGroups, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget } from './install/package-manager.js';
+export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, RunPackageInstallAsync, EnsurePnpmHoistNpmrc, DetectHostMjVersion, EnsureHostMjOverrides, ResolvePackageInstallTimeoutMs, IsDefaultNpmRegistry, DEFAULT_PACKAGE_INSTALL_TIMEOUT_MS, PACKAGE_INSTALL_TIMEOUT_ENV_VAR, BumpPrefixedDependencies, DetectPackageManager, detectPackageManager, HasPnpmCatalog, hasPnpmCatalog } from './install/package-manager.js';
+export type { PackageManagerOptions, AppPackageGroups, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget, HostMjOverridesOptions, HostMjOverridesResult } from './install/package-manager.js';
 
 export {
     AddServerDynamicPackages,
@@ -168,6 +180,7 @@ export {
     InstallApp,
     InstallAppPackages,
     UpgradeApp,
+    UpgradeAppPackages,
     RemoveApp,
     DisableApp,
     EnableApp,

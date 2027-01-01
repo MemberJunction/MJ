@@ -696,6 +696,13 @@ export class EntityRecordNameInput  {
 }
 
 /**
+ * Status value on {@link EntityRecordNameResult} indicating that the lookup itself failed
+ * (a thrown query or transport error), as distinct from a missing, withheld, or invalid-key
+ * lookup.
+ */
+export const ENTITY_RECORD_NAME_ERROR_STATUS = 'Error' as const;
+
+/**
  * Result of an entity record name lookup operation.
  * Contains the display name and status information for the requested record.
  */
@@ -705,6 +712,25 @@ export class EntityRecordNameResult  {
     CompositeKey: CompositeKey
     EntityName: string;
     RecordName?: string;
+
+    /**
+     * Status value on {@link EntityRecordNameResult} when the lookup itself failed (a thrown query
+     * or transport error), as distinct from a missing, withheld, or invalid-key lookup.
+     */
+    public static readonly ErrorStatus = ENTITY_RECORD_NAME_ERROR_STATUS;
+
+    /**
+     * True when `result` represents a failed record-name lookup (`Success === false` and
+     * `Status === 'Error'`) rather than a found, missing, withheld, or invalid-key outcome.
+     */
+    public static IsLookupFailure(result: Pick<EntityRecordNameResult, 'Success' | 'Status'> | null | undefined): boolean {
+        return result != null && result.Success === false && result.Status === EntityRecordNameResult.ErrorStatus;
+    }
+
+    /** The error a single-record lookup throws when it failed. The cause is logged where it happened, not repeated here. */
+    public static LookupFailureError(entityName: string): Error {
+        return new Error(`The name of this '${entityName}' record could not be looked up. Try again.`);
+    }
  }
 
 /**
@@ -1275,6 +1301,7 @@ export interface IMetadataProvider {
      * @param contextUser - the acting user; field- and row-level security are applied for them
      * @param forceRefresh - if true, bypasses cache and fetches fresh from database
      * @returns the name of the record
+     * @throws when the lookup itself failed, so a caller can offer a retry instead of showing the record as unnamed
      */
     GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh?: boolean): Promise<string>
 
@@ -1509,6 +1536,14 @@ export type RunViewResult<T = any> = {
      * or encountered a mid-scan page error.
      */
     TotalRowCountIsLowerBound?: boolean;
+    /**
+     * When `true`, an entity-configured `UserViewMaxRows` cap truncated the unpaged result set:
+     * the caller set no `MaxRows` (and no keyset page), the read came back full, and more rows
+     * matched than were returned (or the total is unknown because `SkipTotalRowCount` was set).
+     * Absent or `false` means the rows returned are every row that matched, or the page the
+     * caller asked for.
+     */
+    RowLimitApplied?: boolean;
     /**
      * Time elapsed in executing the view (in milliseconds)
      */
@@ -2195,6 +2230,54 @@ export type RemoteOpExecMode = 'Sync' | 'LongRunning';
 export type RemoteOpInvokeMode = 'attached' | 'detached';
 
 /**
+ * Ingress channel through which a Remote Operation invocation arrived.
+ * Governs exposure-tier enforcement, payload caps, and error redaction inside
+ * {@link DispatchRemoteOperationInProcess}.
+ */
+export type RemoteOpChannel = 'GraphQL' | 'ExternalGraphQL' | 'ExternalREST' | 'InProcess' | 'MCP' | 'A2A';
+
+/**
+ * Publication tier of a Remote Operation (`Code Floor ∩ Release Metadata ∩ Operator Override`).
+ * - `Internal`: callable only on internal staff/server channels (never on external surfaces).
+ * - `AuthenticatedExternal`: callable on external surfaces by authenticated external callers.
+ * - `PublicAnonymous`: callable on external surfaces with or without authentication.
+ */
+export type RemoteOpExposureTier = 'Internal' | 'AuthenticatedExternal' | 'PublicAnonymous';
+
+/** Coarse side-effect classification governing HTTP method and public-exposure invariants. */
+export type RemoteOpSideEffectClass = 'Read' | 'Write' | 'Admin';
+
+/** Default audit-logging verbosity for a Remote Operation. */
+export type RemoteOpAuditLevel = 'None' | 'Errors' | 'Always';
+
+/** Canonical principal authentication class stamped by the transport layer. */
+export type RemoteOpPrincipalClass = 'UserJWT' | 'APIKey' | 'MagicLink' | 'PublicAnonymous' | 'System';
+
+/** A single API-key scope requirement declared by an operation for one invocation. */
+export interface RemoteOpScopeRequirement {
+    /** Canonical API scope path (e.g. `entity:update`, `query:run`, `remoteop:execute`). */
+    Scope: string;
+    /** Target resource identifiers evaluated against the API key scope rules. */
+    ResourceIds: string[];
+}
+
+/** Parameters passed to a registered API-key scope authorizer callback. */
+export interface RemoteOpScopeAuthorizerParams {
+    ApiKeyHash: string;
+    ScopePath: string;
+    ResourceId: string;
+    User?: UserInfo;
+    Channel: RemoteOpChannel;
+    Endpoint?: string;
+    HttpMethod?: string;
+    ClientIp?: string;
+    UserAgent?: string;
+}
+
+/** Callback that validates an API key holds `ScopePath` on `ResourceId` (throws on denial). */
+export type RemoteOpScopeAuthorizer = (params: RemoteOpScopeAuthorizerParams) => Promise<void>;
+
+/**
  * A single progress update emitted by a `LongRunning` Remote Operation while it executes.
  * The shape is intentionally generic so any operation can stream meaningful progress.
  */
@@ -2260,6 +2343,22 @@ export interface RemoteOpInvokeOptions {
      * SHA-256 hash of the caller's MJ API key when authenticated via `mj_sk_*` API key / MCP.
      */
     apiKeyHash?: string;
+    /** Ingress channel that initiated this dispatch (defaults to `InProcess`). */
+    Channel?: RemoteOpChannel;
+    /** Server-stamped authentication method / principal class of the caller. */
+    AuthMethod?: RemoteOpPrincipalClass;
+    /** True when the caller authenticated as the system principal (e.g. system API key). */
+    IsSystemUser?: boolean;
+    /** Exact UTF-8 byte length of the raw wire input payload, when known before parsing. */
+    RawInputBytes?: number;
+    /** HTTP endpoint path recorded in API-key usage and audit logs. */
+    Endpoint?: string;
+    /** HTTP method recorded in API-key usage and audit logs. */
+    HttpMethod?: string;
+    /** Caller User-Agent header recorded in API-key usage and audit logs. */
+    UserAgent?: string;
+    /** Optional per-call API-key scope authorizer override (defaults to the registered host authorizer). */
+    ScopeAuthorizer?: RemoteOpScopeAuthorizer;
 }
 
 /**

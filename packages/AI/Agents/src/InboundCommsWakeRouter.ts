@@ -18,11 +18,19 @@ import {
     UNTRUSTED_EXTERNAL_DETAIL_EXTERNAL_ID_PREFIX,
 } from '@memberjunction/core-entities';
 import {
+    type ChannelPolicyActionMetadata,
+    type ChannelPolicyRuleDefinition,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     CommunicationChannelPolicyRow,
     LoadAndResolveEffectiveChannelPolicy,
     ResolveUntrustedSendersPolicy,
 } from '@memberjunction/ai-core-plus';
+import {
+    BuildIsolatedInboundWorkstreamKey,
+    type InboundOrgPolicyConfig,
+    type InboundThreadPolicyAttributes,
+    ResolveInboundChannelPolicyAndEnvelope,
+} from './InboundCommsPolicyAndIsolationHelper';
 import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { WrapUntrustedExternalData } from './client-tool-results';
@@ -35,6 +43,12 @@ import {
 } from './InboundCommsSenderResolver';
 import { CheckActivePolicyForAgentAndUser } from './wake-policy-guard';
 import { WakeStartupGuard } from './wake-coalescer';
+import { ResolveColleagueStatusForSender } from './helpers/AgentInboxOrgPolicyHelper';
+import {
+    ExecutePoliteDeclineIfEligible,
+    type PoliteDeclineDispatchPayload,
+    type UnmatchedExternalReplyMode,
+} from './helpers/AgentPoliteDeclineService';
 import type {
     AgentWakeResumeState,
     AgentWakeTriggerResult,
@@ -67,7 +81,7 @@ export interface InboundCommsMessageWakeInput {
     providerID?: string;
     workstreamKey?: string;
     /**
-     * When true (public webhook ingress), Email senders require provider SPF/DKIM/DMARC pass
+     * Email senders require provider SPF/DKIM/DMARC pass
      * (`senderAuthVerified === true`) to receive `verified_owner` trust.
      */
     requireSenderAuth?: boolean;
@@ -77,11 +91,29 @@ export interface InboundCommsMessageWakeInput {
     senderResolver?: IInboundSenderResolver;
     /** Optional pre-loaded `MJ: AI Agent User Policy Communication Channels` rows (for unit tests). */
     channelPolicyRows?: readonly CommunicationChannelPolicyRow[];
+    /** Optional pre-loaded `MJ: AI Agent Channel Policy Rules` rows (avoids DB query in tests). */
+    policyRules?: readonly ChannelPolicyRuleDefinition[];
+    /** Optional action catalog for CleanContext non-owner meta-action stripping. */
+    actionCatalog?: readonly ChannelPolicyActionMetadata[];
+    /** Optional pre-loaded org policy config (`AgentInbox.OrgPoliciesJSON`). */
+    orgSafetyLimits?: InboundOrgPolicyConfig;
+    /** Optional server-observed thread & message policy attributes. */
+    threadAttributes?: InboundThreadPolicyAttributes;
+    /** Optional application ID bucket (owner and external wakes are always isolated even within the same app). */
+    applicationID?: string;
     systemContextUser: UserInfo;
     metadataProvider?: IMetadataProvider;
     identities?: MJAIBridgeAgentIdentityEntity[];
     users?: UserInfo[];
     now?: Date;
+    /** Optional raw RFC 5322 headers for RFC 3834 automated-mail suppression checks. */
+    inboundHeaders?: Readonly<Record<string, string | null | undefined>> | null;
+    /** Pre-computed loop-suppression flag from inbound comms ingress. */
+    loopSuppressed?: boolean;
+    /** Unmatched external sender reply policy ('None' or 'PoliteDecline'). */
+    unmatchedExternalReplyMode?: UnmatchedExternalReplyMode;
+    /** Optional callback invoked to dispatch a fixed-template RFC 3834 polite decline. */
+    sendPoliteDecline?: (payload: PoliteDeclineDispatchPayload) => Promise<void>;
 }
 
 /** Callbacks supplied by `AgentWakeTriggerService` for primary-agent resolution and wake persistence. */
@@ -97,6 +129,7 @@ export interface InboundCommsWakeRouterDeps {
         targetAgentID: string;
         targetAgentName: string | null;
         workstreamKey: string;
+        applicationID?: string;
         wakeReason: string;
         resumeState: AgentWakeResumeState;
         contextUser: UserInfo;
@@ -358,12 +391,13 @@ export async function RouteInboundCommsMessageWakeImpl(
               SystemContextUser: input.systemContextUser,
               MetadataProvider: md,
               Users: input.users,
-              RequireSenderAuth: input.requireSenderAuth,
+              RequireSenderAuth: channel === 'Email' || input.requireSenderAuth,
               SenderAuthVerified: input.senderAuthVerified,
           })
         : { Verified: false, User: null, Reason: `No sender resolver registered for channel '${channel}'.` };
 
-    let targetUser: UserInfo | null = senderResolution.Verified ? senderResolution.User : null;
+    const hasEvidence = channel !== 'Email' || input.senderAuthVerified === true;
+    let targetUser: UserInfo | null = hasEvidence && senderResolution.Verified ? senderResolution.User : null;
     let senderTrustLevel: 'verified_owner' | 'untrusted_external' = 'verified_owner';
 
     if (!targetUser) {
@@ -521,6 +555,11 @@ export async function RouteInboundCommsMessageWakeImpl(
         md.Entities?.find((e) => e.Name.toLowerCase() === 'mj: communication logs') ??
         null;
 
+    const colleagueCheck =
+        channel === 'Email' && senderTrustLevel === 'untrusted_external' && input.senderAuthVerified === true
+            ? await ResolveColleagueStatusForSender(md, targetUser, input.fromAddress, true)
+            : { IsColleague: false, ConfiguredDomains: [] };
+
     if (senderTrustLevel === 'untrusted_external' && untrustedPolicy === 'NotifyOnly') {
         if (!homeConversationID) {
             return deps.notTriggered(
@@ -558,11 +597,68 @@ export async function RouteInboundCommsMessageWakeImpl(
         };
     }
 
-    const workstreamKey =
+    // Polite Decline runs strictly AFTER NotifyOnly so NotifyOnly preserves its zero-outbound-send guarantee.
+    if (
+        channel === 'Email' &&
+        senderTrustLevel === 'untrusted_external' &&
+        !colleagueCheck.IsColleague &&
+        input.unmatchedExternalReplyMode === 'PoliteDecline' &&
+        input.sendPoliteDecline
+    ) {
+        await ExecutePoliteDeclineIfEligible({
+            Mode: 'PoliteDecline',
+            SenderAddress: input.fromAddress,
+            AgentEmailAddress: identity.IdentityValue,
+            SenderAuthVerified: input.senderAuthVerified === true,
+            LoopSuppressed: input.loopSuppressed,
+            InboundHeaders: input.inboundHeaders,
+            InboundInternetMessageID: input.messageID,
+            Provider: md,
+            ContextUser: targetUser,
+            AgentID: resolvedTarget.ID,
+            OwnerUserID: targetUser.ID,
+            ChannelKey: 'Email',
+            Now: now,
+            SendDecline: input.sendPoliteDecline,
+        });
+    }
+    const subjectText = input.subject?.trim() || '';
+
+    // 5b. Evaluate stored MJ: AI Agent Channel Policy Rules + org safety limits and build
+    //     a server-enforced CapabilityEnvelope & safety-limit snapshot.
+    const policyResolution = await ResolveInboundChannelPolicyAndEnvelope({
+        channel,
+        channelPolicyRowID: channelPolicy.ChannelRowID ?? null,
+        senderTrustLevel,
+        senderAddress: input.fromAddress,
+        senderAuthVerified: input.senderAuthVerified === true,
+        subject: subjectText,
+        untrustedSendersPolicy: untrustedPolicy,
+        threadAttributes: input.threadAttributes,
+        policyRules: input.policyRules,
+        actionCatalog: input.actionCatalog,
+        orgSafetyLimits: input.orgSafetyLimits,
+        contextUser: targetUser,
+        metadataProvider: md,
+    });
+    if (policyResolution.AllAgentInboxesPaused) {
+        return deps.notTriggered(
+            'POLICY_DENIED',
+            'All agent inboxes are currently paused by organization policy; inbound message remains stored without waking agent.'
+        );
+    }
+
+    const baseWorkstreamKey =
         input.workstreamKey?.trim() ||
         identityConfig?.defaultWorkstreamKey?.trim() ||
         (channel === 'Email' ? 'inbound-utility-mailbox' : `inbound-${channel.toLowerCase()}`);
-    const subjectText = input.subject?.trim() || '';
+    // Strict wake isolation: owner wakes and outside-sender wakes NEVER share a workstream key or wake batch.
+    const workstreamKey = BuildIsolatedInboundWorkstreamKey(
+        baseWorkstreamKey,
+        senderTrustLevel,
+        policyResolution.MatchedRuleSignatureHash ?? null,
+        policyResolution.Envelope?.IsolationMode
+    );
     // Never interpolate sender-controlled address, subject, or body into untrusted wakeReason instructions.
     const wakeReason =
         senderTrustLevel === 'untrusted_external'
@@ -571,11 +667,31 @@ export async function RouteInboundCommsMessageWakeImpl(
               ? `Inbound utility mailbox email from ${targetUser.Email}: "${subjectText}"`
               : `Inbound ${channel} from verified sender ${input.fromAddress} (${targetUser.Email})`;
 
+    const resolvedThreadKey =
+        input.threadAttributes?.threadId?.trim() ||
+        input.messageID?.trim() ||
+        input.communicationLogID?.trim() ||
+        homeConversationID ||
+        null;
+
     const resumeState: AgentWakeResumeState = {
         triggerType: channel === 'Email' ? 'InboundUtilityMailboxEmail' : 'InboundCommsMessage',
         channel,
+        channelKey: channel.toLowerCase(),
+        ...(channelPolicy.ChannelRowID ? { channelPolicyRowID: channelPolicy.ChannelRowID } : {}),
+        ...(input.applicationID ? { applicationID: input.applicationID } : {}),
+        agentUserPolicyStatus: policy.Status,
         senderTrustLevel,
+        ...(colleagueCheck.IsColleague ? { isColleagueSender: true } : {}),
         ...(senderTrustLevel === 'untrusted_external' ? { untrustedSendersPolicy: untrustedPolicy } : {}),
+        ...(policyResolution.Envelope ? { capabilityEnvelope: JSON.stringify(policyResolution.Envelope) } : {}),
+        ...(policyResolution.MatchedRuleSignatureHash
+            ? { matchedRuleSignatureHash: policyResolution.MatchedRuleSignatureHash }
+            : {}),
+        ...(policyResolution.SafetyLimits
+            ? { channelSafetyLimitsJSON: JSON.stringify(policyResolution.SafetyLimits) }
+            : {}),
+        ...(resolvedThreadKey ? { threadKey: resolvedThreadKey } : {}),
         identityID: identity.ID,
         utilityMailboxAddress: identity.IdentityValue,
         senderUserID: senderTrustLevel === 'verified_owner' ? targetUser.ID : null,
@@ -602,6 +718,7 @@ export async function RouteInboundCommsMessageWakeImpl(
         targetAgentID: resolvedTarget.ID,
         targetAgentName: resolvedTarget.Name ?? policy?.Agent ?? null,
         workstreamKey,
+        ...(input.applicationID ? { applicationID: input.applicationID } : {}),
         wakeReason,
         resumeState,
         contextUser: targetUser,

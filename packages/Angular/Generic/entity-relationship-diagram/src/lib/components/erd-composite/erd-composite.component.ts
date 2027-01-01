@@ -1,13 +1,14 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, ViewChild, ChangeDetectorRef, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { FilterByUUIDs, UUIDsEqual } from '@memberjunction/global';
+import { FilterByUUIDs, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJEntityERDComponent } from '../mj-entity-erd.component';
 import { EntitySelectedEvent, OpenEntityRecordEvent } from '../mj-entity-erd.component';
-import { ERDConfig, ERDState } from '../../interfaces/erd-types';
+import { ERDConfig, ERDExportFormat, ERDExportOutput, ERDState } from '../../interfaces/erd-types';
 import { EntityFilter } from '../entity-filter-panel/entity-filter-panel.component';
+import { BuildNormalizedDeniedFieldsMap, DeriveDeniedFieldsByEntityId } from '../../utils/entity-to-erd-adapter';
 import { BuildAuthorizedErdCaptureScope, type SaveAsEditableDiagramRequestEvent } from '../../utils/erd-editable-capture';
 
 /**
@@ -75,8 +76,19 @@ export interface ERDCompositeState {
   templateUrl: './erd-composite.component.html',
   styleUrls: ['./erd-composite.component.css']
 })
-export class ERDCompositeComponent extends BaseAngularComponent implements OnInit, OnDestroy {
-  @ViewChild(MJEntityERDComponent) MjEntityErd!: MJEntityERDComponent;
+export class ERDCompositeComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private _mjEntityErd!: MJEntityERDComponent;
+  private _deniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+
+  @ViewChild(MJEntityERDComponent)
+  public set MjEntityErd(value: MJEntityERDComponent) {
+    this._mjEntityErd = value;
+    this.syncSecurityToEntityErd();
+  }
+  public get MjEntityErd(): MJEntityERDComponent {
+    return this._mjEntityErd;
+  }
 
   /** @deprecated Use {@link MjEntityErd}. */
   get mjEntityErd(): MJEntityERDComponent {
@@ -85,6 +97,24 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link MjEntityErd}. */
   set mjEntityErd(value: MJEntityERDComponent) {
     this.MjEntityErd = value;
+  }
+
+  /**
+   * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
+   * When omitted, `<mj-entity-erd>` derives denied fields automatically from
+   * `EntityInfo.GetEffectiveDeniedReadFields(this.ProviderToUse.CurrentUser)`.
+   */
+  @Input()
+  public set DeniedFieldsByEntityId(value: ReadonlyMap<string, ReadonlySet<string>> | undefined) {
+    if (value !== this._deniedFieldsByEntityId) {
+      this._deniedFieldsByEntityId = value;
+      this.rebuildAuthorizedEntityFields();
+      this.syncSecurityToEntityErd();
+      this.cdr.markForCheck();
+    }
+  }
+  public get DeniedFieldsByEntityId(): ReadonlyMap<string, ReadonlySet<string>> | undefined {
+    return this._deniedFieldsByEntityId;
   }
 
   /** Whether the ERD is in a refreshing state */
@@ -354,9 +384,18 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
     }
 
     this.IsDataLoaded = true;
+    this.syncSecurityToEntityErd();
+    this.cdr.markForCheck();
 
     // Notify parent that data is loaded and ready for state loading
     this.emitStateChange();
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['Provider'] || changes['DeniedFieldsByEntityId'] || changes['FocusEntities'] || changes['focusEntities']) {
+      this.rebuildAuthorizedEntityFields();
+      this.syncSecurityToEntityErd();
+    }
   }
 
   ngOnDestroy(): void {
@@ -368,14 +407,41 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   private async loadData(): Promise<void> {
     // Load entities from metadata (always needed for allEntityFields and relationship lookups)
     const md = this.ProviderToUse;
-    this.Entities = md.Entities;
+    this.Entities = md?.Entities ?? [];
+    this.rebuildAuthorizedEntityFields();
+  }
 
-    // Load all entity fields from entities
-    this.AllEntityFields = this.Entities
+  private rebuildAuthorizedEntityFields(): void {
+    const sourceEntities = this.Entities.length > 0
+      ? this.Entities
+      : (this.FocusEntities ?? []);
+    const effectiveDenied = this._deniedFieldsByEntityId !== undefined
+      ? BuildNormalizedDeniedFieldsMap(this._deniedFieldsByEntityId)
+      : DeriveDeniedFieldsByEntityId(sourceEntities, this.ProviderToUse?.CurrentUser);
+
+    this.AllEntityFields = sourceEntities
       .map((entity) => {
-        return entity.Fields;
+        const denied = effectiveDenied.get(NormalizeUUID(entity.ID));
+        if (!denied || denied.size === 0) return entity.Fields;
+        return entity.Fields.filter((f) => !denied.has(f.Name.trim().toLowerCase()));
       })
       .flat();
+  }
+
+  private syncSecurityToEntityErd(): void {
+    if (!this._mjEntityErd) return;
+    let needsRefresh = false;
+    if (this.Provider && this._mjEntityErd.Provider !== this.Provider) {
+      this._mjEntityErd.Provider = this.Provider;
+      needsRefresh = true;
+    }
+    if (this._mjEntityErd.DeniedFieldsByEntityId !== this._deniedFieldsByEntityId) {
+      this._mjEntityErd.DeniedFieldsByEntityId = this._deniedFieldsByEntityId;
+      needsRefresh = false; // Setter already rebuilds ERD nodes when Entities are present
+    }
+    if (needsRefresh && this._mjEntityErd.Entities.length > 0) {
+      this._mjEntityErd.Refresh();
+    }
   }
 
   private setupStateManagement(): void {
@@ -689,6 +755,15 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link RefreshERD}. */
   public refreshERD(): void {
     return this.RefreshERD();
+  }
+
+  /**
+   * Export the authorized visible ERD in any supported diagram-core format
+   * (`.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone SVG, PNG, or JSON).
+   */
+  public async ExportDiagram(format: ERDExportFormat): Promise<ERDExportOutput | null> {
+    if (!this.MjEntityErd) return null;
+    return this.MjEntityErd.ExportDiagram(format);
   }
 
   /**

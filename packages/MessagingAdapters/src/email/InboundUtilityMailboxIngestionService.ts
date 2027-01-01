@@ -1,3 +1,4 @@
+import type { InboundSenderAuthentication } from '@memberjunction/communication-types';
 import crypto from 'node:crypto';
 import { IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
@@ -15,6 +16,7 @@ import {
  * (Microsoft Graph change notifications, Gmail push, or 1-minute scheduled poll fallback).
  */
 export interface RawInboundMailboxMessage {
+    senderAuthentication?: InboundSenderAuthentication;
     messageID: string;
     toAddress: string;
     fromAddress: string;
@@ -22,6 +24,8 @@ export interface RawInboundMailboxMessage {
     bodyPreview?: string;
     receivedAtISO?: string;
     providerID?: string;
+    /** Provider SPF/DKIM/DMARC sender authentication pass result for the From domain. */
+    senderAuthVerified?: boolean;
 }
 
 /**
@@ -205,6 +209,8 @@ export class InboundUtilityMailboxIngestionService extends BaseSingleton<Inbound
             messageID: message.messageID,
             receivedAtISO: message.receivedAtISO,
             providerID: message.providerID,
+            requireSenderAuth: true,
+            senderAuthVerified: message.senderAuthentication ? message.senderAuthentication.Verified === true : message.senderAuthVerified === true,
             systemContextUser: effectiveUser,
             metadataProvider,
         };

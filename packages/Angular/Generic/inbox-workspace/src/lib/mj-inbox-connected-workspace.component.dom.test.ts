@@ -1,10 +1,15 @@
 import fs from 'node:fs';
+import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RemoteOpResult } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
-import type { InboxThreadModel } from '@memberjunction/inbox-core';
+import type {
+  InboxThreadModel,
+  InboxViewKey,
+  InboxViewStateChangedEventArgs,
+} from '@memberjunction/inbox-core';
 import { MJInboxConnectedWorkspaceComponent } from './mj-inbox-connected-workspace.component';
 
 function flushMicrotasks(): Promise<void> {
@@ -12,7 +17,7 @@ function flushMicrotasks(): Promise<void> {
 }
 
 function createWorkspaceProvider(
-  routeOperation?: (key: string) => Promise<RemoteOpResult<unknown>>,
+  routeOperation?: (key: string, input?: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>,
 ): IMetadataProvider {
   return {
     Entities: [],
@@ -20,9 +25,9 @@ function createWorkspaceProvider(
     CurrentUser: { ID: 'u-1', Name: 'Test User', Email: 'test@acme.internal' },
     RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
     RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
-    RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
+    RouteOperation: vi.fn(async (key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
       if (routeOperation) {
-        return routeOperation(key);
+        return routeOperation(key, input);
       }
       if (key === 'Inbox.ListThreads') {
         return {
@@ -2637,5 +2642,457 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(syncCalls).toHaveLength(2);
     expect(notifications.some((n) => n.Style === 'success' && n.Message.includes('Outlook Email & Microsoft Teams'))).toBe(true);
     fixture.destroy();
+  });
+
+  it('routes Inbox.GetAttachmentContent thumbnail & media variants through InboxRemoteAdapter in L3A connected workspace', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const remoteCalls: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+    const provider = createWorkspaceProvider(async (key, rawInput) => {
+      const input = rawInput ?? {};
+      remoteCalls.push({ Key: key, Input: input });
+      if (key === 'Inbox.GetAttachmentContent') {
+        if (input['Variant'] === 'thumbnail') {
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              Name: 'teams-image-1.png',
+              ContentType: 'image/png',
+              Base64Content: tinyPng,
+              SizeBytes: 68,
+            },
+          };
+        }
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            Name: 'sommelier-brief.mp3',
+            ContentType: 'audio/mpeg',
+            Base64Content: btoa('ID3-icf-l3a'),
+            SizeBytes: 11,
+          },
+        };
+      }
+      if (key === 'Inbox.GetEffectiveGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      const comp = fixture.componentInstance;
+      comp.Provider = provider;
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const thumbRes = await comp.WorkspaceCallbacks.OnGetAttachmentThumbnail!('msg-l3a-1', 'hosted:hc-1');
+      expect(thumbRes.Success).toBe(true);
+      expect(thumbRes.ContentType).toBe('image/png');
+      expect(thumbRes.Base64Content).toBe(tinyPng);
+
+      const audioRes = await comp.WorkspaceCallbacks.OnGetAttachmentContent!('msg-l3a-1', 'att-aud-1');
+      expect(audioRes.Success).toBe(true);
+      expect(audioRes.ContentType).toBe('audio/mpeg');
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && c.Input['Variant'] === 'thumbnail')).toBe(true);
+      expect(remoteCalls.some((c) => c.Key === 'Inbox.GetAttachmentContent' && (c.Input['Variant'] === undefined || c.Input['Variant'] === 'full'))).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('switches to Calendar on ONE single click when wrapped by an OnPush Explorer-style host echoing query params & bound inputs', async () => {
+    const channelId = 'aaaaaaaa-1111-1111-1111-111111111111';
+    const accountId = 'bbbbbbbb-2222-2222-2222-222222222222';
+    const threadId = 'cccccccc-3333-3333-3333-333333333333';
+    const remoteOps: Array<{ Key: string; Input: Record<string, unknown> }> = [];
+
+    const provider = createWorkspaceProvider(async (key, input) => {
+      remoteOps.push({ Key: key, Input: input ?? {} });
+      if (key === 'Inbox.ListChannels') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ChannelTypesJSON: JSON.stringify([
+              {
+                ID: channelId,
+                Name: 'Outlook',
+                DisplayName: 'Outlook Mail',
+                DriverClass: 'OutlookGraph',
+                Category: 'FirstParty',
+                AuthMode: 'OAuthDelegated',
+                Icon: 'fa-solid fa-envelope',
+                IsActive: true,
+                CapabilitiesJSON: JSON.stringify({
+                  Shape: 'Mail',
+                  SupportsRichHtml: true,
+                  SupportsThreads: true,
+                  SupportsAttachments: true,
+                  ReadStateMode: 'Bidirectional',
+                  CachePolicy: 'EncryptedBodyCache',
+                  ExternalAudienceAware: true,
+                }),
+              },
+            ]),
+            AccountsJSON: JSON.stringify([
+              {
+                ID: accountId,
+                ChannelTypeID: channelId,
+                DisplayLabel: 'Work Outlook',
+                AddressOrHandle: 'test@acme.internal',
+                AccountScope: 'Personal',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: threadId,
+                AccountID: accountId,
+                Subject: 'Calendar Switch Repro Thread',
+                Snippet: 'First click must work',
+                LastMessageAt: '2026-12-25T10:00:00.000Z',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: JSON.stringify([
+              {
+                ThreadID: threadId,
+                SenderName: 'Alex Rivera',
+                SenderAddress: 'alex@acme.internal',
+                Participants: [],
+                HasSentMessage: false,
+                MessagesPerHour: 1,
+                MentionsCurrentUser: false,
+                Tags: [],
+              },
+            ]),
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.ListCalendarEvents') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            SourcesJSON: '[]',
+            EventsJSON: '[]',
+            IncompleteSourcesJSON: '[]',
+          },
+        };
+      }
+      if (key === 'Inbox.GetEffectiveGovernance' || key === 'Inbox.GetGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      if (key === 'Inbox.GetAgentSlotContributions') {
+        return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '[]' } };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    @Component({
+      standalone: true,
+      imports: [MJInboxConnectedWorkspaceComponent],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <mj-inbox-connected-workspace
+          #workspace
+          [Provider]="Provider"
+          [InitialView]="ActiveView"
+          [InitialChannelID]="ActiveChannelID"
+          [InitialThreadID]="SelectedThreadID"
+          (ViewStateChanged)="OnViewStateChanged($event)"
+        />
+      `,
+    })
+    class ExplorerEchoHostComponent {
+      @ViewChild('workspace') public Workspace?: MJInboxConnectedWorkspaceComponent;
+      public Provider: IMetadataProvider = provider;
+      public ActiveView: InboxViewKey = 'inbox';
+      public ActiveChannelID: string | null = null;
+      public SelectedThreadID: string | null = null;
+      private suppressEcho = false;
+      private lastEchoKey = '';
+
+      public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+        this.ActiveView = args.View;
+        this.ActiveChannelID = args.ChannelID;
+        this.SelectedThreadID = args.SelectedThreadID;
+        if (this.suppressEcho) return;
+        const echoKey = `${args.View}|${args.ChannelID ?? ''}|${args.SelectedThreadID ?? ''}`;
+        if (echoKey === this.lastEchoKey) return;
+        this.lastEchoKey = echoKey;
+        this.suppressEcho = true;
+        try {
+          // Mirrors BaseResourceComponent.UpdateQueryParams -> ObserveTabQueryParams -> OnQueryParamsChanged
+          this.Workspace?.ApplyNavigationState({
+            View: this.ActiveView,
+            ChannelTypeID: this.ActiveChannelID,
+            SelectedThreadID: this.SelectedThreadID,
+          });
+        } finally {
+          this.suppressEcho = false;
+        }
+      }
+    }
+
+    const fixture = TestBed.createComponent(ExplorerEchoHostComponent);
+    try {
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const calModeBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]');
+      const inboxModeBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]');
+      expect(calModeBtn).toBeTruthy();
+      expect(inboxModeBtn?.getAttribute('aria-current')).toBe('page');
+      expect(fixture.componentInstance.SelectedThreadID).toBe(threadId);
+
+      const listThreadsCountBefore = remoteOps.filter((op) => op.Key === 'Inbox.ListThreads').length;
+
+      // ONE single click on Calendar must switch cleanly and STAY on Calendar after Angular CD + query-param echo!
+      calModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.ActiveView).toBe('calendar');
+      expect(fixture.componentInstance.SelectedThreadID).toBeNull();
+      expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
+      expect(inboxModeBtn!.getAttribute('aria-current')).toBeNull();
+      const calHost = el.querySelector<HTMLElement>('[data-testid="inbox-calendar-workspace"]')?.parentElement;
+      expect(calHost?.style.display).toBe('flex');
+      const inboxWorkspaceEl = el.querySelector<HTMLElement>('.mj-inbox-workspace');
+      expect(inboxWorkspaceEl?.style.display).toBe('none');
+
+      // Switching to Calendar must not issue a spurious Inbox.ListThreads request
+      const listThreadsCountAfter = remoteOps.filter((op) => op.Key === 'Inbox.ListThreads').length;
+      expect(listThreadsCountAfter).toBe(listThreadsCountBefore);
+
+      // Returning to Inbox and clicking Calendar again also succeeds on ONE single click
+      inboxModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.ActiveView).toBe('inbox');
+      expect(inboxModeBtn!.getAttribute('aria-current')).toBe('page');
+
+      calModeBtn!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.ActiveView).toBe('calendar');
+      expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('removes legacy .mj-inbox-mode-strip and unifies Inbox, Calendar, and Scheduling into ONE single 3-tab row across all 6 transitions', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      const schedEvents: Array<{ Open: boolean; SubView: string; TargetView?: InboxViewKey }> = [];
+      const viewEvents: InboxViewStateChangedEventArgs[] = [];
+      fixture.componentInstance.SchedulingModeChanged.subscribe((e) => schedEvents.push(e));
+      fixture.componentInstance.ViewStateChanged.subscribe((e) => viewEvents.push(e));
+
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      // Legacy second-level mode strip is completely gone!
+      expect(el.querySelector('.mj-inbox-mode-strip')).toBeNull();
+      expect(el.querySelector('[data-mj-inbox-mode-strip]')).toBeNull();
+
+      // Exactly ONE top navigation switcher row with all 3 tabs
+      const switchers = el.querySelectorAll('[data-testid="inbox-workspace-switcher"]');
+      expect(switchers.length).toBe(1);
+      const switcherEl = switchers[0]!;
+      const inboxBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!;
+      const calBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!;
+      const schedBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!;
+      expect(inboxBtn).toBeTruthy();
+      expect(calBtn).toBeTruthy();
+      expect(schedBtn).toBeTruthy();
+      expect(inboxBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(calBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+
+      // 1) Inbox -> Scheduling (first click)
+      schedBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(true);
+      expect(el.querySelector('[data-testid="inbox-workspace-switcher"]')).toBe(switcherEl);
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(schedBtn.getAttribute('aria-current')).toBe('page');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).not.toBeNull();
+      expect(el.querySelector('.mj-inbox-mode-strip')).toBeNull();
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(true);
+
+      // 2) Scheduling -> Calendar (first click)
+      calBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(false);
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+      expect(calBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(calBtn.getAttribute('aria-current')).toBe('page');
+      expect(schedEvents[schedEvents.length - 1]).toMatchObject({ Open: false, TargetView: 'calendar' });
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(false);
+      expect(fixture.componentInstance.LayoutPrefs.ActiveView).toBe('calendar');
+
+      // 3) Calendar -> Scheduling (first click)
+      schedBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(true);
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).not.toBeNull();
+
+      // 4) Scheduling -> Inbox (first click)
+      inboxBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(false);
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+      expect(inboxBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(inboxBtn.getAttribute('aria-current')).toBe('page');
+      expect(schedEvents[schedEvents.length - 1]).toMatchObject({ Open: false, TargetView: 'inbox' });
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(false);
+      expect(fixture.componentInstance.LayoutPrefs.ActiveView).toBe('inbox');
+
+      // 5) Inbox -> Calendar (first click)
+      calBtn.click();
+      fixture.detectChanges();
+      expect(calBtn.getAttribute('aria-current')).toBe('page');
+      expect(viewEvents[viewEvents.length - 1]?.View).toBe('calendar');
+
+      // 6) Calendar -> Inbox (first click)
+      inboxBtn.click();
+      fixture.detectChanges();
+      expect(inboxBtn.getAttribute('aria-current')).toBe('page');
+      expect(viewEvents[viewEvents.length - 1]?.View).toBe('inbox');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('loads Inbox rows after Calendar -> Scheduling -> Inbox and preserves Booking subview across host echo (Astra H2, M1)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      fixture.componentInstance.InitialView = 'calendar';
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+      fixture.componentInstance.OnSchedulingSubViewChanged('booking');
+      fixture.detectChanges();
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingSubView).toBe('booking');
+
+      // Simulate a synchronous host echo resetting subview during SchedulingModeChanged
+      const sub = fixture.componentInstance.SchedulingModeChanged.subscribe((ev) => {
+        if (!ev.Open) {
+          fixture.componentInstance.SyncSchedulingStateFromHost(false, 'team');
+        }
+      });
+      try {
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+        fixture.detectChanges();
+        await flushMicrotasks();
+      } finally {
+        sub.unsubscribe();
+      }
+
+      // Persisted subview captured BEFORE echo remains 'booking'
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingSubView).toBe('booking');
+      // Exiting Calendar -> Scheduling -> Inbox triggered Inbox.ListThreads({ Status: 'Open' })
+      const routeOp = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+      expect(routeOp).toHaveBeenCalledWith(
+        'Inbox.ListThreads',
+        expect.objectContaining({ Status: 'Open' }),
+        expect.anything(),
+      );
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('preserves previous filtered view (Starred) across Starred -> Calendar -> Scheduling -> Inbox without redundant thread requests (Astra R6-M4)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const routeOp = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+
+      // Navigate to Starred
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-view-starred"]')!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      expect(fixture.componentInstance.InitialView).toBe('starred');
+
+      // Starred -> Calendar -> Scheduling
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!.click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+
+      routeOp.mockClear();
+
+      // Scheduling -> Inbox restores Starred (not ordinary inbox) with exactly ONE ListThreads request
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      expect(fixture.componentInstance.InitialView).toBe('starred');
+      const listThreadCalls = routeOp.mock.calls.filter((c) => c[0] === 'Inbox.ListThreads');
+      expect(listThreadCalls.length).toBe(1);
+      expect(listThreadCalls[0]?.[1]).toMatchObject({ StarredOnly: true });
+    } finally {
+      fixture.destroy();
+    }
   });
 });

@@ -67,15 +67,26 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.clearAllMocks(); 
 
 describe('semantic overlay governance and integrity', () => {
   it('fails closed without a rule result, on AI opt-out, committed retries and explicit deterministic skips', () => {
-    const allowed = (EnableAITriage: boolean, SkipAITriage: boolean, CoreAlreadyApplied = false) =>
+    const allowed = (
+      EnableAITriage: boolean,
+      SkipAITriage: boolean,
+      CoreAlreadyApplied = false,
+      CachePolicy: 'EncryptedBodyCache' | 'NoCache' | null = 'EncryptedBodyCache',
+    ) =>
       IsSemanticWorkflowAllowed({
-        LoadedContext: { ResolvedPolicy: { EffectivePolicy: { EnableAITriage } }, CoreAlreadyApplied },
+        LoadedContext: {
+          ResolvedPolicy: { EffectivePolicy: { EnableAITriage } },
+          CoreAlreadyApplied,
+          ...(CachePolicy !== null ? { CachePolicy } : {}),
+        },
         EvaluatedRuleOutcome: { MatchedRuleIDs: ['rule'], SkipAITriage },
       } as InboxTriageWorkflowRuntimeState);
     expect(IsSemanticWorkflowAllowed({})).toBe(false);
     expect(allowed(false, false)).toBe(false);
     expect(allowed(true, true)).toBe(false);
     expect(allowed(true, false, true)).toBe(false);
+    expect(allowed(true, false, false, 'NoCache')).toBe(false);
+    expect(allowed(true, false, false, null)).toBe(false);
     expect(allowed(true, false)).toBe(true);
   });
 

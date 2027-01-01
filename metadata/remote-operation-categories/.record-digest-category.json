@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "Name": "Record Digests",
+      "Description": "Core Record Digest generation, authorized version retrieval, comparison, citation provenance, identity disambiguation, and fail-closed revocation epoch management.",
+      "ParentID": null
+    },
+    "primaryKey": {
+      "ID": "2FAE2A1E-B87A-4F9E-9094-1BA6F46F1B62"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:55.779Z",
+      "checksum": "7a963432682f3a3ea76774c56bddfd2e35b4252664a3c48e6432571c0325f9ef"
+    }
+  }
+]

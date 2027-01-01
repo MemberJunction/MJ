@@ -1,10 +1,17 @@
 import { CanonicalWorkflowJSON, ComputeWorkflowDraftDiff } from './diff.js';
+import {
+    NormalizeWorkflowPoint,
+    NormalizeWorkflowSize,
+    SyncWorkflowVisualMirrorsInPlace,
+} from './diagram/visual-geometry.js';
+import { PruneWorkflowVisualReferences, ResolveWorkflowVisualKey } from './diagram/visual-identity.js';
 import type {
     WorkflowDraftDocument,
     WorkflowDraftOperation,
     WorkflowDraftPath,
     WorkflowDraftChange,
     WorkflowDraftConflict,
+    WorkflowObject,
 } from './types.js';
 
 export function WorkflowKey(value: string): string {
@@ -31,6 +38,68 @@ function ensureFields(fields: object, forbidden: string[]): void {
     }
 }
 
+function assertNoReservedTypeConfigurationKeys(raw: string | null | undefined): void {
+    if (raw === undefined || raw === null || !raw.trim()) return;
+    let parsed: WorkflowObject;
+    try {
+        parsed = JSON.parse(raw) as WorkflowObject;
+    } catch {
+        return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    if (Object.hasOwn(parsed, 'paths') || Object.hasOwn(parsed, 'diagram')) {
+        throw new Error('Reserved TypeConfiguration keys ("paths", "diagram") cannot be written via set_agent_fields.');
+    }
+}
+
+function syncPatchedStepVisual(d: WorkflowDraftDocument, key: string, changes: Partial<WorkflowDraftDocument['StepsByID'][string]>): void {
+    const step = d.StepsByID[key];
+    if (!step) return;
+    const hasPos = changes.PositionX !== undefined || changes.PositionY !== undefined;
+    const hasSize = changes.Width !== undefined || changes.Height !== undefined;
+    if (!hasPos && !hasSize) return;
+    if (!d.VisualNodesByID?.[key]) return;
+    const visual = d.VisualNodesByID[key]!;
+    if (hasPos && typeof step.PositionX === 'number' && typeof step.PositionY === 'number') {
+        const pt = NormalizeWorkflowPoint({ X: step.PositionX, Y: step.PositionY });
+        visual.Position = pt;
+        step.PositionX = pt.X;
+        step.PositionY = pt.Y;
+    }
+    if (hasSize && typeof step.Width === 'number' && typeof step.Height === 'number') {
+        const sz = NormalizeWorkflowSize({ Width: step.Width, Height: step.Height });
+        visual.Size = sz;
+        step.Width = sz.Width;
+        step.Height = sz.Height;
+    }
+}
+
+function clearStaleEdgeVisualLabel(
+    d: WorkflowDraftDocument,
+    key: string,
+    previous: WorkflowDraftPath | undefined,
+    changes: Partial<WorkflowDraftPath>,
+    next: WorkflowDraftPath,
+): void {
+    if (!previous || !d.VisualEdgesByID) return;
+    const prevCond = previous.Condition ?? '';
+    const nextCond = next.Condition ?? '';
+    const conditionChanged = Object.hasOwn(changes, 'Condition') && prevCond !== nextCond;
+    const isUnconditional = !prevCond.trim() && !nextCond.trim();
+    const descriptionChangedOnUnconditional =
+        isUnconditional &&
+        Object.hasOwn(changes, 'Description') &&
+        (previous.Description ?? '') !== (next.Description ?? '');
+    if (!conditionChanged && !descriptionChangedOnUnconditional) return;
+    const visualKey = ResolveWorkflowVisualKey(d.VisualEdgesByID, key);
+    const visualEdge = visualKey ? d.VisualEdgesByID[visualKey] : undefined;
+    if (!visualEdge || !Object.hasOwn(visualEdge, 'Label')) return;
+    delete visualEdge.Label;
+    if (Object.keys(visualEdge).length === 0 && visualKey) {
+        delete d.VisualEdgesByID[visualKey];
+    }
+}
+
 function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation, { PathID: string }>): void {
     const key = WorkflowKey(op.PathID);
     const items = d.PathsByID;
@@ -38,11 +107,13 @@ function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
     else if (items[key]) throw new Error('Duplicate path');
     if (op.Type === 'remove_path') {
         delete items[key];
+        PruneWorkflowVisualReferences(d, { RemovedPathIDs: [key] });
         return;
     }
+    const previous = items[key];
     const fields = op.Type === 'connect_steps' ? op.Path : op.Changes;
     ensureFields(fields, ['ID']);
-    const path = { ...items[key], ...fields } as WorkflowDraftPath;
+    const path = { ...previous, ...fields } as WorkflowDraftPath;
     path.OriginStepID = WorkflowKey(path.OriginStepID);
     path.DestinationStepID = WorkflowKey(path.DestinationStepID);
     requireItem(d.StepsByID, path.OriginStepID);
@@ -56,6 +127,9 @@ function changePath(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
         for (const [, p] of siblings) if (p.Sequence >= path.Sequence) p.Sequence++;
     }
     items[key] = path;
+    if (op.Type === 'update_path') {
+        clearStaleEdgeVisualLabel(d, key, previous, op.Changes, path);
+    }
 }
 
 function changeStep(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation, { StepID: string }>): void {
@@ -71,6 +145,7 @@ function changeStep(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
         case 'update_step':
             ensureFields(op.Changes, ['ID', 'Paths']);
             Object.assign(step, op.Changes);
+            syncPatchedStepVisual(d, key, op.Changes);
             break;
         case 'set_mapping':
             if (!['ActionInputMapping', 'ActionOutputMapping'].includes(op.Field)) throw new Error('Invalid mapping field');
@@ -82,12 +157,19 @@ function changeStep(d: WorkflowDraftDocument, op: Extract<WorkflowDraftOperation
             else if (IsWorkflowFixtureRef(op.Fixture)) d.FixtureRefsByStepID[key] = op.Fixture;
             else throw new Error('Expected sanitized fixture reference');
             break;
-        case 'remove_step':
+        case 'remove_step': {
             delete d.StepsByID[key];
             delete d.FixtureRefsByStepID[key];
+            const removedPathIDs: string[] = [];
             for (const [id, p] of Object.entries(d.PathsByID)) {
-                if (p.OriginStepID === key || p.DestinationStepID === key) delete d.PathsByID[id];
+                if (p.OriginStepID === key || p.DestinationStepID === key) {
+                    delete d.PathsByID[id];
+                    removedPathIDs.push(id);
+                }
             }
+            PruneWorkflowVisualReferences(d, { RemovedStepIDs: [key], RemovedPathIDs: removedPathIDs });
+            break;
+        }
     }
 }
 
@@ -126,41 +208,120 @@ export function ApplyWorkflowDraftOperation(draft: WorkflowDraftDocument, operat
             break;
         case 'set_agent_fields':
             ensureFields(op.Changes, ['ID', 'OwnerUserID', 'Steps', 'Paths', 'Actions', 'Prompts', 'SubAgents']);
+            assertNoReservedTypeConfigurationKeys(op.Changes.TypeConfiguration);
             Object.assign(d.Agent, op.Changes);
             break;
         default:
             throw new Error('Unsupported workflow operation');
     }
+    SyncWorkflowVisualMirrorsInPlace(d);
     d.Revision++;
     return d;
 }
 
 export function ApplyWorkflowDraftOperations(
     draft: WorkflowDraftDocument,
-    operations: readonly WorkflowDraftOperation[]
+    operations: readonly WorkflowDraftOperation[],
 ): WorkflowDraftDocument {
     return operations.reduce(ApplyWorkflowDraftOperation, draft);
 }
 
-function invalidates(a: WorkflowDraftChange, b: WorkflowDraftChange): boolean {
-    if (a.Section !== 'StepsByID' || a.Field || a.Kind !== 'Removed' || b.Kind === 'Removed') return false;
-    if (b.Section === 'FixtureRefsByStepID') return b.Key === a.Key;
-    if (b.Section !== 'PathsByID') return false;
-    const path = b.After;
-    return (
-        path === a.Key ||
-        (!!path &&
-            typeof path === 'object' &&
-            !Array.isArray(path) &&
-            (path.OriginStepID === a.Key || path.DestinationStepID === a.Key))
-    );
+function referencesRemovedTarget(
+    value: WorkflowDraftChange['After'],
+    anchorKind: 'step' | 'path' | 'group',
+    removedKey: string,
+): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const obj = value as WorkflowObject;
+    if (anchorKind === 'group' && (obj.GroupID === removedKey || obj.ParentGroupID === removedKey)) return true;
+    const anchor = obj.Anchor;
+    if (anchor && typeof anchor === 'object' && !Array.isArray(anchor)) {
+        const aObj = anchor as WorkflowObject;
+        if (aObj.Kind === anchorKind && aObj.ElementID === removedKey) return true;
+    }
+    if (obj.Kind === anchorKind && obj.ElementID === removedKey) return true;
+    return false;
 }
 
-/** Three-way conflict detection. Identical edits and independent fields commute. */
+function invalidates(a: WorkflowDraftChange, b: WorkflowDraftChange): boolean {
+    if (a.Field || a.Kind !== 'Removed' || b.Kind === 'Removed') return false;
+
+    if (a.Section === 'StepsByID') {
+        if (b.Section === 'FixtureRefsByStepID' || b.Section === 'VisualNodesByID') return b.Key === a.Key;
+        if (b.Section === 'VisualAnnotationsByID') return referencesRemovedTarget(b.After, 'step', a.Key);
+        if (b.Section !== 'PathsByID') return false;
+        const path = b.After;
+        return (
+            path === a.Key ||
+            (!!path &&
+                typeof path === 'object' &&
+                !Array.isArray(path) &&
+                (path.OriginStepID === a.Key || path.DestinationStepID === a.Key))
+        );
+    }
+
+    if (a.Section === 'PathsByID') {
+        if (b.Section === 'VisualEdgesByID') return b.Key === a.Key;
+        if (b.Section === 'VisualAnnotationsByID') return referencesRemovedTarget(b.After, 'path', a.Key);
+        return false;
+    }
+
+    if (a.Section === 'VisualGroupsByID') {
+        if (b.Section === 'VisualNodesByID') {
+            return (b.Field === 'GroupID' && b.After === a.Key) || referencesRemovedTarget(b.After, 'group', a.Key);
+        }
+        if (b.Section === 'VisualGroupsByID' && b.Key !== a.Key) {
+            return (b.Field === 'ParentGroupID' && b.After === a.Key) || referencesRemovedTarget(b.After, 'group', a.Key);
+        }
+        if (b.Section === 'VisualAnnotationsByID') {
+            return referencesRemovedTarget(b.After, 'group', a.Key);
+        }
+        return false;
+    }
+
+    return false;
+}
+
+const VISUAL_COLLECTION_SECTIONS: ReadonlySet<WorkflowDraftChange['Section']> = new Set([
+    'VisualNodesByID',
+    'VisualEdgesByID',
+    'VisualGroupsByID',
+    'VisualAnnotationsByID',
+]);
+
+function bothAddedDisjointVisualRow(a: WorkflowDraftChange, b: WorkflowDraftChange): boolean {
+    if (
+        a.Section !== b.Section ||
+        a.Key !== b.Key ||
+        !VISUAL_COLLECTION_SECTIONS.has(a.Section) ||
+        a.Kind !== 'Added' ||
+        b.Kind !== 'Added' ||
+        a.Field ||
+        b.Field
+    ) {
+        return false;
+    }
+    const left = a.After;
+    const right = b.After;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) || Array.isArray(right)) {
+        return false;
+    }
+    const leftObj = left as WorkflowObject;
+    const rightObj = right as WorkflowObject;
+    for (const field of Object.keys(leftObj)) {
+        if (!Object.hasOwn(rightObj, field)) continue;
+        if (CanonicalWorkflowJSON([leftObj[field]]) !== CanonicalWorkflowJSON([rightObj[field]])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Three-way conflict detection. Identical edits and independent fields commute (§2.5.3). */
 export function DetectWorkflowDraftConflicts(
     base: WorkflowDraftDocument,
     local: WorkflowDraftDocument,
-    remote: WorkflowDraftDocument
+    remote: WorkflowDraftDocument,
 ): WorkflowDraftConflict[] {
     const conflicts: WorkflowDraftConflict[] = [];
     const other = ComputeWorkflowDraftDiff(base, remote);
@@ -177,9 +338,10 @@ export function DetectWorkflowDraftConflicts(
                 right &&
                 left.OriginStepID === right.OriginStepID &&
                 left.Sequence === right.Sequence;
+            const disjointNewVisualRow = overlaps && bothAddedDisjointVisualRow(a, b);
             if (
                 orderConflict ||
-                (overlaps && CanonicalWorkflowJSON(a) !== CanonicalWorkflowJSON(b)) ||
+                (overlaps && !disjointNewVisualRow && CanonicalWorkflowJSON(a) !== CanonicalWorkflowJSON(b)) ||
                 invalidates(a, b) ||
                 invalidates(b, a)
             ) {

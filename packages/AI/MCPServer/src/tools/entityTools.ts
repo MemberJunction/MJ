@@ -6,6 +6,9 @@
  * that user, and every value a tool returns has been projected for that user.
  */
 import {
+    StripExecutedSQL, UnwrapSQLExecutionError,
+    MarkClientSafeRefusal,
+    ResolvePublicOperationError,
     AssertClientInputWritableForUser,
     BaseEntity,
     CompositeKey,
@@ -19,12 +22,34 @@ import {
     RunView,
     UserInfo
 } from "@memberjunction/core";
-import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
-import { PIIScrubPolicy } from '@memberjunction/pii-protection';
+import { SerializeValidationErrors } from '@memberjunction/global';
+import { ClientClauseScreen, RunWithReadLimitsBudget } from '@memberjunction/generic-database-provider';
+import { PIIPolicyConfigurationError, PIIStage2FailedClosedError, PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { z } from "zod";
 import { McpServerSettings } from '../config.js';
-import type { AddToolFn } from '../Server.js';
+import type { AddToolFn, ToolConfig } from '../Server.js';
 import { RunViewForClient } from './viewQueryFailure.js';
+
+function registerEntityTool(register: AddToolFn, tool: ToolConfig): void {
+    register({
+        ...tool,
+        async execute(props, session) {
+            try {
+                return await tool.execute(props, session);
+            } catch (error) {
+                // A scrub failure must reject the tool call so the transport cannot treat it as usable data.
+                if (error instanceof PIIPolicyConfigurationError) throw new PIIPolicyConfigurationError('Invalid policy.');
+                if (error instanceof PIIStage2FailedClosedError) throw new PIIStage2FailedClosedError('Scrubbing failed.');
+                const view = tool.name.endsWith('_View');
+                const failure = ResolvePublicOperationError({
+                    Operation: view ? 'View' : 'Other',
+                    Error: error instanceof Error ? error : undefined,
+                });
+                throw MarkClientSafeRefusal(new Error(failure.Message));
+            }
+        },
+    });
+}
 
 /**
  * Creates a RunView tool for querying entity records.
@@ -40,7 +65,7 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
         fields: z.array(z.string()).optional(),
     });
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Run_${entity.ClassName}_View`,
         description: `Returns data from the ${entity.Name} entity, optionally filtered by extraFilter and ordered by orderBy`,
         parameters: paramObject,
@@ -57,13 +82,14 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const result = await RunViewForClient(rv.RunView<Record<string, unknown>>({
+            const result = await RunWithReadLimitsBudget(() => RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
                 ResultType: 'simple',
-            }, sessionUser), entity.Name);
+            }, sessionUser), entity.Name));
+            if (!result.Success) return JSON.stringify({ Success: false, Results: [], ErrorMessage: result.ErrorMessage });
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
             return JSON.stringify({ ...result, Results: policy ? await policy.Scrub(rows) : rows });
         }
@@ -84,8 +110,8 @@ function clientClauseRefusal(md: Metadata, extraFilter: string | undefined, orde
             user,
         );
         return null;
-    } catch (error) {
-        return error instanceof Error ? error.message : String(error);
+    } catch {
+        return 'Invalid ExtraFilter or OrderBy.';
     }
 }
 
@@ -102,7 +128,7 @@ export function AddEntityCreateTool(addToolWithFilter: AddToolFn, entity: Entity
         (user) => deniedFieldsUnion(entity, user, (u) => entity.GetDeniedCreateFields(u)),
     );
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Create_${entity.ClassName}_Record`,
         description: `Creates a new record in the ${entity.Name} entity`,
         parameters: schemas.Shared,
@@ -120,7 +146,7 @@ export function AddEntityCreateTool(addToolWithFilter: AddToolFn, entity: Entity
             record.SetMany(props, true);
             const success = await record.Save();
             if (!success) {
-                return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
+                return JSON.stringify({success, record: undefined, ...writeFailure(record) });
             }
             else {
                 return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md, policy), errorMessage: undefined });
@@ -142,7 +168,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
         (user) => deniedFieldsUnion(entity, user, (u) => entity.GetDeniedUpdateFields(u)),
     );
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Update_${entity.ClassName}_Record`,
         description: `Updates the specified record in the ${entity.Name} entity`,
         parameters: schemas.Shared,
@@ -166,7 +192,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
                 }
                 record.SetMany(newProps, true);
                 const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser, md, policy), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: success ? await convertEntityObjectToJSON(record, sessionUser, md, policy) : undefined, ...(!success && writeFailure(record)) });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -185,7 +211,7 @@ export function AddEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
 export function AddEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Delete_${entity.ClassName}_Record`,
         description: `Deletes the specified record from the ${entity.Name} entity`,
         parameters: z.object(pkeyParams),
@@ -199,7 +225,7 @@ export function AddEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
             if (loaded) {
                 const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser, md, policy);
                 const success = await record.Delete();
-                return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: success ? savedRecordJSON : undefined, ...(!success && writeFailure(record)) });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -319,10 +345,10 @@ class EntityToolSchemaCache {
  * given verb denies. Empty without computing anything when field security does not apply.
  */
 function deniedFieldsUnion(entity: EntityInfo, user: UserInfo, deniedForVerb: (user: UserInfo) => Set<string>): Set<string> {
-    if (!entity.FieldLevelSecurityApplies || !user) {
+    if (!entity.EffectiveReadFieldSecurityApplies || !user) {
         return new Set<string>();
     }
-    return new Set([...entity.GetDeniedReadFields(user), ...deniedForVerb(user)]);
+    return new Set([...entity.GetEffectiveDeniedReadFields(user), ...deniedForVerb(user)]);
 }
 
 /**
@@ -455,7 +481,7 @@ function getEntityPrimaryKeyParamsObject(entity: EntityInfo): Record<string, z.Z
 export function AddEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
-    addToolWithFilter({
+    registerEntityTool(addToolWithFilter, {
         name: `Get_${entity.ClassName}_Record`,
         description: `Retrieves the specified record from the ${entity.Name} entity`,
         parameters: z.object(pkeyParams),
@@ -472,4 +498,13 @@ export function AddEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInf
             return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser, md, policy);
         }
     });
+}
+
+function writeFailure(record: BaseEntity) {
+    const validationErrors = SerializeValidationErrors(record.LatestResult?.Errors).map(error => ({
+        ...error, Message: UnwrapSQLExecutionError(StripExecutedSQL(error.Message)), Value: null,
+    }));
+    return validationErrors.length
+        ? { errorMessage: 'Validation failed', validationErrors }
+        : { errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
 }

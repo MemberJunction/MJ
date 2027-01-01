@@ -38,6 +38,7 @@ function makeMockEntity(params: {
     PrimaryKeys: pks,
     FirstPrimaryKey: pks[0],
     GetUserPermisions: () => ({ CanRead: params.canRead !== false }),
+    get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
     GetDeniedReadFields: () => params.deniedFields ?? [],
   } as unknown as EntityInfo;
 }

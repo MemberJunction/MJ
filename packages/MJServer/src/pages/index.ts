@@ -3,6 +3,7 @@
  * @module @memberjunction/server/pages
  */
 export * from './PagesEdgeRouter.js';
+export * from './pagePasswordCrypto.js';
 export * from './pagesConsent.js';
 export * from './pagesData.js';
 export * from './pagesRequest.js';

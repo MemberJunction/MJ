@@ -1,4 +1,4 @@
-import { createRef } from 'react';
+import { act, createRef } from 'react';
 import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -17,6 +17,7 @@ import {
   MJInboxThreadList,
   MJInboxWorkspace,
   type MJInboxAttachmentPreviewModalHandle,
+  type MJInboxWorkspaceHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -358,9 +359,10 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     data.Threads = [withAtt, withoutAtt];
     data.ViewCounts = {
       Inbox: 18,
+      InboxUnread: 3,
       NeedsReply: 4,
       Starred: 2,
-      Snoozed: 1,
+      Snoozed: 0,
       Archive: 9,
       Sent: 6,
       Attachments: 3,
@@ -374,15 +376,23 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
 
-    // Built-in Attachments view present in left rail with independent authoritative count
+    // Left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
     const attachmentsNav = getByTestId('inbox-view-attachments');
-    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-archive').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-sent').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-snoozed').querySelector('.mj-inbox-rail-count')).toBeNull();
+    expect(getByTestId('inbox-view-needsReply').querySelector('.mj-inbox-rail-count')?.textContent).toBe('4');
+    expect(getByTestId('inbox-view-starred').querySelector('.mj-inbox-rail-count')?.textContent).toBe('2');
 
-    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    // Switching to Attachments filters to attachment threads, keeps center list header count, and preserves Inbox unread badge (3) + tooltip
     fireEvent.click(attachmentsNav);
     expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
-    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+    expect(container.querySelector('.mj-inbox-stream-count')?.textContent).toBe('1');
+    const inboxNav = getByTestId('inbox-view-inbox');
+    expect(inboxNav.title).toBe('3 unread · 18 total');
+    expect(inboxNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
   });
 
   it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
@@ -525,5 +535,340 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     });
     expect(container.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
     expect(container.querySelector('[data-testid="inbox-queued-undo-m-queued-no-toast"]')).not.toBeNull();
+  });
+
+  it('supports Wave 4 multi-select bulk bar, right-click bulk menu, and collapsed Aa formatting toolbar with L1R imperative handle', async () => {
+    const data = makeData();
+    const secondThread = {
+      ...data.Threads[0]!,
+      ID: 't-2',
+      Subject: 'ICF Teams Cellar Sync',
+      ChannelDisplayName: 'Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation' as const,
+      SourceChannelKind: 'Teams' as const,
+      LastActivityAt: '2026-12-27T11:00:00.000Z',
+    };
+    data.Threads = [data.Threads[0]!, secondThread];
+
+    const actionSpy = vi.fn(async () => true);
+    const wsRef = createRef<MJInboxWorkspaceHandle>();
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        ref={wsRef}
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{ OnThreadAction: actionSpy }}
+      />,
+    );
+
+    // Formatting toolbar hidden by default in inline reply; Aa toggle reveals it
+    const replyToolbar = container.querySelector<HTMLElement>('.mj-he-toolbar[role="toolbar"]')!;
+    const replyToggle = getByTestId('inbox-composer-format-toggle');
+    expect(replyToolbar.hidden).toBe(true);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(replyToggle);
+    expect(replyToolbar.hidden).toBe(false);
+    expect(replyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Multi-select both mixed threads via checkboxes
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-1'));
+    fireEvent.click(getByTestId('inbox-thread-select-checkbox-t-2'));
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual(['t-1', 't-2']);
+    expect(getByTestId('inbox-bulk-count').textContent).toBe('2 selected');
+
+    // Right-click inside selection opens bulk context menu with badge
+    fireEvent.contextMenu(getByTestId('inbox-thread-row-t-1'), { clientX: 100, clientY: 140 });
+    expect(getByTestId('inbox-ctx-bulk-header').textContent).toContain('2 threads selected');
+    fireEvent.click(getByTestId('inbox-ctx-bulk-star'));
+    await vi.waitFor(() => {
+      expect(actionSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Clear selection via imperative L1R handle
+    wsRef.current?.ClearMultiSelection();
+    expect(wsRef.current?.GetMultiSelectedThreadIDs()).toEqual([]);
+  });
+
+  it('renders real image thumbnails, inline video & audio player tiles, speed toggle, and Preview Pane expand in React L1R', async () => {
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'hosted:hc-r1',
+        FileName: 'teams-image-1.png',
+        ContentType: 'image/png',
+        SizeBytes: 68,
+        AttachmentKind: 'HostedImage',
+        SourceLabel: 'Teams',
+      },
+      {
+        ID: 'att-vid-r1',
+        FileName: 'cellar-demo.mp4',
+        ContentType: 'video/mp4',
+        SizeBytes: 4096,
+      },
+      {
+        ID: 'att-aud-r1',
+        FileName: 'tasting-voice.mp3',
+        ContentType: 'audio/mpeg',
+        SizeBytes: 2048,
+      },
+    ];
+
+    const thumbSpy = vi.fn(async () => ({
+      Success: true,
+      Name: 'teams-image-1.png',
+      ContentType: 'image/png',
+      Base64Content: tinyPng,
+      SizeBytes: 68,
+    }));
+    const contentSpy = vi.fn(async (_msgId: string, attId: string) => {
+      if (attId === 'att-vid-r1') {
+        return { Success: true, Name: 'cellar-demo.mp4', ContentType: 'video/mp4', Base64Content: btoa('ftypisom'), SizeBytes: 8 };
+      }
+      if (attId === 'att-aud-r1') {
+        return { Success: true, Name: 'tasting-voice.mp3', ContentType: 'audio/mpeg', Base64Content: btoa('ID3demo'), SizeBytes: 7 };
+      }
+      return { Success: true, Name: 'teams-image-1.png', ContentType: 'image/png', Base64Content: tinyPng, SizeBytes: 68 };
+    });
+
+    const { getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        Callbacks={{
+          OnGetAttachmentThumbnail: thumbSpy,
+          OnGetAttachmentContent: contentSpy,
+        }}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-attachment-thumb-hosted:hc-r1')).toBeTruthy();
+      expect(getByTestId('inbox-video-el-att-vid-r1')).toBeTruthy();
+      expect(getByTestId('inbox-audio-el-att-aud-r1')).toBeTruthy();
+    });
+
+    const speedBtn = getByTestId('inbox-audio-speed-att-aud-r1');
+    expect(speedBtn.textContent).toBe('1x');
+    fireEvent.click(speedBtn);
+    expect(speedBtn.textContent).toBe('1.5x');
+
+    fireEvent.click(getByTestId('inbox-media-expand-att-vid-r1'));
+    await vi.waitFor(() => {
+      expect(getByTestId('inbox-att-preview-video')).toBeTruthy();
+    });
+  });
+
+  it('renders unified single-row 3-tab switcher (Inbox | Calendar | Scheduling) and mounts SchedulingContent below topbar', () => {
+    const data = makeData();
+    const onSchedChange = vi.fn();
+
+    const { getByTestId, queryByTestId, rerender } = render(
+      <MJInboxWorkspace
+        Data={data}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        OnSchedulingActiveChange={onSchedChange}
+        Callbacks={{
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="react-scheduling-body">Unified Scheduling View</div>}
+      />,
+    );
+
+    expect(getByTestId('inbox-workspace-switcher')).toBeTruthy();
+    expect(getByTestId('inbox-mode-inbox-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(getByTestId('inbox-mode-calendar-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(getByTestId('inbox-mode-scheduling-btn').getAttribute('aria-pressed')).toBe('false');
+    expect(queryByTestId('react-scheduling-body')).toBeNull();
+
+    fireEvent.click(getByTestId('inbox-mode-scheduling-btn'));
+    expect(onSchedChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <MJInboxWorkspace
+        Data={data}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        OnSchedulingActiveChange={onSchedChange}
+        Callbacks={{
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="react-scheduling-body">Unified Scheduling View</div>}
+      />,
+    );
+
+    expect(getByTestId('inbox-mode-scheduling-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(getByTestId('react-scheduling-body').textContent).toBe('Unified Scheduling View');
+
+    fireEvent.click(getByTestId('inbox-mode-calendar-btn'));
+    expect(onSchedChange).toHaveBeenCalledWith(false, 'calendar');
+  });
+
+  it('supports uncontrolled/imperative Scheduling sync (Astra M2) and suppresses stale Inbox ViewStateChanged when Data and SchedulingActive change together (Astra M3)', () => {
+    const emptyLoadingData: InboxWorkspaceData = { ...makeData(), Threads: [], IsLoading: true };
+    const loadedData: InboxWorkspaceData = { ...makeData(), IsLoading: false };
+    const onViewStateChanged = vi.fn();
+
+    // Astra M3: rerendering loading -> loaded data + SchedulingActive=true together must NOT emit Inbox ViewStateChanged!
+    const { rerender, unmount } = render(
+      <MJInboxWorkspace
+        Data={emptyLoadingData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{ OnViewStateChanged: onViewStateChanged }}
+        SchedulingContent={<div data-testid="sched-m3">Scheduling M3</div>}
+      />,
+    );
+    onViewStateChanged.mockClear();
+    rerender(
+      <MJInboxWorkspace
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        Callbacks={{ OnViewStateChanged: onViewStateChanged }}
+        SchedulingContent={<div data-testid="sched-m3">Scheduling M3</div>}
+      />,
+    );
+    expect(onViewStateChanged).not.toHaveBeenCalled();
+    unmount();
+
+    // Astra M2: uncontrolled React wrapper keeps SchedulingContent synced on both click and imperative UpdateSchedulingActive
+    const ref = createRef<MJInboxWorkspaceHandle>();
+    const view = render(
+      <MJInboxWorkspace
+        ref={ref}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingContent={<div data-testid="sched-m2">Uncontrolled Scheduling</div>}
+      />,
+    );
+    expect(view.queryByTestId('sched-m2')).toBeNull();
+    fireEvent.click(view.getByTestId('inbox-mode-scheduling-btn'));
+    expect(view.getByTestId('sched-m2').textContent).toBe('Uncontrolled Scheduling');
+    expect(ref.current?.GetSchedulingActive()).toBe(true);
+
+    fireEvent.click(view.getByTestId('inbox-mode-inbox-btn'));
+    expect(view.queryByTestId('sched-m2')).toBeNull();
+    expect(ref.current?.GetSchedulingActive()).toBe(false);
+    view.unmount();
+
+    // Astra M2b & R3-M1/M2: controlled SchedulingActive stays authoritative on clicks, imperative calls, and declined exits
+    const declinedRef = createRef<MJInboxWorkspaceHandle>();
+    const onViewChangedDeclined = vi.fn();
+    const declined = render(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {
+          // Intentionally decline by keeping SchedulingActive={false}
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Declined</div>}
+      />,
+    );
+    fireEvent.click(declined.getByTestId('inbox-mode-scheduling-btn'));
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.queryByTestId('sched-m2b')).toBeNull();
+    expect(declined.getByTestId('inbox-mode-inbox-btn').getAttribute('aria-pressed')).toBe('true');
+
+    // Imperative UpdateSchedulingActive(true) must also respect controlled SchedulingActive={false} (Astra R3-M1, R4-L1)
+    act(() => {
+      declinedRef.current?.UpdateSchedulingActive(true);
+    });
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+
+    // Declined Calendar exit while controlled SchedulingActive={true} must NOT emit Calendar view change (Astra R3-M2)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={true}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {
+          // Intentionally decline exit by keeping SchedulingActive={true}
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Active Scheduling</div>}
+      />,
+    );
+    onViewChangedDeclined.mockClear();
+    fireEvent.click(declined.getByTestId('inbox-mode-calendar-btn'));
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(true);
+    expect(onViewChangedDeclined).not.toHaveBeenCalled();
+
+    // Delayed controlled acceptance after forced sync tick still completes transition to Calendar (Astra R4-M1)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={true}
+        SchedulingActive={false}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        OnSchedulingActiveChange={() => {}}
+        SchedulingContent={<div data-testid="sched-m2b">Active Scheduling</div>}
+      />,
+    );
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.getByTestId('inbox-mode-calendar-btn').getAttribute('aria-pressed')).toBe('true');
+
+    // Hiding ShowSchedulingTab while Scheduling is active cleanly exits Scheduling (Astra R3-M3)
+    declined.rerender(
+      <MJInboxWorkspace
+        ref={declinedRef}
+        Data={loadedData}
+        ShowSchedulingTab={false}
+        SchedulingActive={true}
+        Callbacks={{
+          OnViewStateChanged: onViewChangedDeclined,
+          OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }),
+        }}
+        SchedulingContent={<div data-testid="sched-m2b">Should Hide</div>}
+      />,
+    );
+    expect(declinedRef.current?.GetSchedulingActive()).toBe(false);
+    expect(declined.queryByTestId('sched-m2b')).toBeNull();
+    declined.unmount();
+
+    // Astra M10: explicit ShowSchedulingTab={false} hides Scheduling button even when SchedulingContent/callback are supplied
+    const hidden = render(
+      <MJInboxWorkspace
+        Data={loadedData}
+        ShowSchedulingTab={false}
+        SchedulingActive={false}
+        OnSchedulingActiveChange={vi.fn()}
+        Callbacks={{ OnLoadCalendarEvents: async () => ({ Success: true, Events: [], Sources: [], IncompleteSources: [] }) }}
+        SchedulingContent={<div>Hidden</div>}
+      />,
+    );
+    expect(hidden.queryByTestId('inbox-mode-scheduling-btn')).toBeNull();
+    hidden.unmount();
+
+    // Astra R5-L1: imperative UpdateSchedulingActive(true) without Scheduling props still syncs wrapper layout back on exit
+    const impRef = createRef<MJInboxWorkspaceHandle>();
+    const imp = render(<MJInboxWorkspace ref={impRef} Data={loadedData} />);
+    const l1Host = imp.container.querySelector('[data-testid="mj-inbox-react-workspace"] > div') as HTMLElement;
+    act(() => {
+      impRef.current?.UpdateSchedulingActive(true);
+    });
+    expect(impRef.current?.GetSchedulingActive()).toBe(true);
+    expect(l1Host.style.height).toBe('auto');
+    fireEvent.click(imp.getByTestId('inbox-mode-inbox-btn'));
+    expect(impRef.current?.GetSchedulingActive()).toBe(false);
+    expect(l1Host.style.height).toBe('100%');
+    imp.unmount();
   });
 });

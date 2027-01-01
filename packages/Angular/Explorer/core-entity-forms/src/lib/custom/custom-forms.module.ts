@@ -137,6 +137,8 @@ import { LoadAIAgentToolbarActions } from "../panels/ai-agents/agent-toolbar-act
 // Imported here so the @RegisterClassEx decorator runs at module load.
 import { ModelPredictionPanel } from "../panels/model-predictions/model-prediction.panel";
 import { FeatureValuesPanel } from "../panels/feature-values/feature-values.panel";
+import { RecordDigestFormPanel, LoadRecordDigestFormPanel } from "../panels/record-digests/record-digest-form-panel.component";
+import { LoadRecordDigestsToolbarAction } from "../panels/record-digests/record-digests-toolbar-action";
 // AI Skills modern form host, panels (Pattern 1 — BaseFormPanel slots), and rich hovercard.
 // Imported so the @RegisterClass / @RegisterClassEx decorators run at module load.
 import { MJAISkillFormComponentExtended, LoadMJAISkillFormComponentExtended } from "./AISkills/ai-skill-form.component";
@@ -174,6 +176,8 @@ import { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended } 
 import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended } from "./SplitTests/split-test-form.component";
 
 LoadDiagnosticSenderRegistrationToolbarActions();
+LoadRecordDigestsToolbarAction();
+LoadRecordDigestFormPanel();
 LoadMJAIAgentFormComponentExtended();
 LoadMJAISkillFormComponentExtended();
 LoadAISkillRecordPreviewPopoverComponent();
@@ -255,6 +259,7 @@ LoadMJSplitTestFormComponentExtended();
         // Entity-agnostic ('*') Model Predictions panel — mounts on every form, self-hides when N/A.
         ModelPredictionPanel,
         FeatureValuesPanel,
+        RecordDigestFormPanel,
         MJAISkillFormComponentExtended,
         AISkillOverviewPanel,
         AISkillInstructionsPanel,
@@ -420,6 +425,7 @@ LoadMJSplitTestFormComponentExtended();
         WebsiteCrawlerSettingsPanel,
         ModelPredictionPanel,
         FeatureValuesPanel,
+        RecordDigestFormPanel,
         MJAISkillFormComponentExtended,
         AISkillOverviewPanel,
         AISkillInstructionsPanel,

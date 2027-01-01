@@ -739,6 +739,15 @@ Similar to install, but:
 - Updates the existing `MJ: Open Apps` record
 - Runs `postUpgrade` hook instead of `postInstall`
 
+Like `mj app install`, `mj app upgrade` supports `--packages-only` and `--database-only` for Docker workflows:
+
+| Flag | Engine call | Changes |
+|------|-------------|---------|
+| `--packages-only` | `UpgradeAppPackages(options, context)` (or `UpgradeApp` with `PackagesOnly: true`) | `package.json` files, the lockfile, `mj.config.cjs`, `angular.json` for the app and any new dependencies. Opens **no** database connection; pass the app's repository URL or local folder (or `--source <url|folder>` alongside the app name). |
+| `--database-only` | `UpgradeApp` with `DatabaseOnly: true` | Migrations, `MJ: Open Apps` record and dependency records, post-upgrade hooks, and upgrade history for the app and any new dependencies. Changes **no** file and runs no package install. |
+
+The two flags cannot be used together; with neither, `mj app upgrade` runs every step.
+
 ### Remove Flow (`mj app remove`)
 
 1. Check for dependent apps (fails unless `--force`)
@@ -765,6 +774,10 @@ mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only
 # Upgrade an installed app
 mj app upgrade acme-crm
 mj app upgrade acme-crm --version 2.0.0
+
+# Two-step upgrade: packages in a Docker build, database at container start
+mj app upgrade https://github.com/acme/mj-crm --version 2.0.0 --packages-only
+mj app upgrade acme-crm --version 2.0.0 --database-only --non-interactive
 
 # Development only: check installed apps against their default branches
 mj app install https://github.com/acme/mj-crm --dependencies-from-head mj-common
@@ -995,6 +1008,21 @@ catalog:
 #### yarn Example
 
 For yarn workspaces, the engine runs `yarn install` instead of `npm install`. No special configuration is needed beyond having a `yarn.lock` in your repo root.
+
+### Host MemberJunction Version Pinning (Overrides)
+
+When a host repository pins an exact MemberJunction version (for example, `6.3.0-edge.6` or `6.2.8` rather than `workspace:*`, `catalog:`, or a semver range), `mj app install` and `mj app upgrade` automatically write explicit `@memberjunction/<pkg>` pins into the host's package-manager override map so Open Apps with wider dependency ranges do not install a second copy of `@memberjunction/core`, `@memberjunction/global`, or other host MJ packages:
+
+- **pnpm 11+**: always written to `overrides:` in `pnpm-workspace.yaml`
+- **pnpm 10 and earlier**: written to `overrides:` in `pnpm-workspace.yaml` if that file already defines `overrides:` (and `package.json` does not), otherwise to `pnpm.overrides` in root `package.json`
+- **npm**: written to top-level `overrides` in root `package.json` (skipping any package that root `package.json` itself declares with a different spec, which would fail `npm install` with `EOVERRIDE`)
+- **yarn**: written to top-level `resolutions` in root `package.json`
+
+Whenever pins are written or updated, the CLI logs the target file and pinned version. Independently-versioned packages (such as `@memberjunction/skyway-*`) and host-authored non-exact overrides (`link:`, `npm:`, semver ranges) are left untouched (non-exact overrides emit a warning).
+
+> **Upgrading MemberJunction after installing an Open App:** Because override pins take precedence over workspace `package.json` versions, use **`mj bump -r`** when upgrading the host's MemberJunction version — `mj bump` updates both `package.json` files and `pnpm-workspace.yaml` overrides. If you edit MemberJunction versions in `package.json` by hand instead, you must also update the matching `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`), or your package manager will keep resolving the previous version (or fail with `EOVERRIDE` on npm).
+>
+> **On npm:** `npm install` does not re-resolve packages already in `package-lock.json` when only `overrides` change (leaving the old version or installing duplicate copies on npm 10.x and 11.x). After running `mj bump -r` (or editing versions and overrides by hand), run `npm update <pinned-packages>` with the pinned `@memberjunction/*` package names instead of `npm install` (`mj bump` prints the exact `npm update` command when it updates root `package.json` overrides).
 
 ### Azure SQL Auto-Detection
 

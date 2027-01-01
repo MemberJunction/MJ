@@ -2,6 +2,7 @@ import { TrimTrailingChars } from '@memberjunction/global';
 import {
   AppliedMessageFilters,
   BaseCommunicationProvider,
+    CollectInboundHeaders,
   CombineFilterClauses,
   MessageRetrievalCapabilities,
   CreateDraftParams,
@@ -57,7 +58,15 @@ import {
   NormalizedNotification,
   ParseNotificationResult,
   BaseMessageResult,
+  CalendarAttendeeResponse,
+  CalendarCapabilities,
+  CalendarEventAttendee,
   CalendarEventResult,
+  CalendarOnlineMeetingProvider,
+  CalendarShowAs,
+  CalendarSummary,
+  ListCalendarsParams,
+  ListCalendarsResult,
   CalendarTarget,
   CalendarTargetError,
   CalendarUpdateError,
@@ -128,6 +137,12 @@ export interface GmailCredentials extends ProviderCredentialsBase {
    * preserve explicit `CalendarID` / `Identifier` targeting unless opting in.
    */
   useDelegatedMeEndpoint?: boolean;
+  /**
+   * Explicit opt-in allowing delegated tokens (`usePrimaryCalendar: true`) to target an explicit
+   * secondary `CalendarID` (after the caller verifies ownership via `ListCalendars`). Defaults to
+   * `false` so untrusted callers cannot target arbitrary calendars via `CalendarID`.
+   */
+  allowDelegatedSecondaryCalendar?: boolean;
 }
 
 /**
@@ -147,6 +162,8 @@ interface ResolvedGmailCredentials {
   usePrimaryCalendar?: boolean;
   /** Explicit opt-in required before delegated tokens may call send/reply/forward. */
   allowDelegatedSend?: boolean;
+  /** Explicit opt-in allowing delegated tokens to target an explicit secondary `CalendarID`. */
+  allowDelegatedSecondaryCalendar?: boolean;
 }
 
 /**
@@ -335,7 +352,8 @@ export class GmailProvider extends BaseCommunicationProvider {
         accessToken,
         isExplicitDelegatedToken: Boolean(delegatedToken),
         usePrimaryCalendar,
-        allowDelegatedSend: Boolean(credentials?.allowDelegatedSend)
+        allowDelegatedSend: Boolean(credentials?.allowDelegatedSend),
+        allowDelegatedSecondaryCalendar: Boolean(credentials?.allowDelegatedSecondaryCalendar)
       };
     }
 
@@ -756,6 +774,7 @@ export class GmailProvider extends BaseCommunicationProvider {
         );
 
         return {
+          ...(params.IncludeHeaders ? { Headers: CollectInboundHeaders(headers) } : {}),
           From: from || '',
           To: to || '',
           ToRecipients: ParseEmailAddressList(to),
@@ -1110,6 +1129,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       'GetEvent',
       'SyncEvents',
       'GetEvents',
+      'ListCalendars',
       'GetFreeBusy',
       'CreateCalendarEvent',
       'UpdateCalendarEvent',
@@ -1147,9 +1167,72 @@ export class GmailProvider extends BaseCommunicationProvider {
   /**
    * Normalizes a Google Calendar v3 event into MJ's GetEventsEvent format.
    */
-  private toGetEventsEvent(raw: googleApis.calendar_v3.Schema$Event): GetEventsEvent {
-    const startRaw = raw.start?.dateTime ?? raw.start?.date ?? null;
-    const endRaw = raw.end?.dateTime ?? raw.end?.date ?? null;
+  public override GetCalendarCapabilities(): CalendarCapabilities {
+    return {
+      SupportsCalendarRead: true,
+      SupportsCalendarWrite: true,
+      SupportsFreeBusy: true,
+      SupportsFindMeetingTimes: false,
+      SupportsRSVP: true,
+      SupportsRecurrence: true,
+      SupportsOnlineMeetingCreation: true,
+      OnlineMeetingProvider: 'google_meet',
+      SupportsMultipleCalendars: true,
+      SupportsRoomResources: false,
+      SupportsIncrementalSync: true,
+    };
+  }
+
+  /**
+   * Lists calendars from Google Calendar v3 (`calendar.calendarList.list`).
+   */
+  public override async ListCalendars(
+    _params: ListCalendarsParams,
+    credentials?: GmailCredentials
+  ): Promise<ListCalendarsResult> {
+    try {
+      const creds = this.resolveCredentials(credentials);
+      const maxCalendarPages = 10; // bounded Google calendarList pagination ceiling
+      const calendar = this.createCalendarClient(creds);
+      const items: googleApis.calendar_v3.Schema$CalendarListEntry[] = [];
+      let pageToken: string | undefined;
+      let pageCount = 0;
+      do {
+        const response = await calendar.calendarList.list({ pageToken });
+        if (Array.isArray(response?.data?.items)) {
+          items.push(...response.data.items);
+        }
+        pageToken = response?.data?.nextPageToken || undefined;
+        pageCount++;
+      } while (pageToken && pageCount < maxCalendarPages);
+
+      const calendars: CalendarSummary[] = items
+        .filter((c) => Boolean(c.id))
+        .map((c) => ({
+          CalendarID: c.id ?? 'primary',
+          Name: c.summaryOverride || c.summary || c.id || 'Calendar',
+          Color: c.backgroundColor || undefined,
+          IsPrimary: c.primary === true,
+          CanEdit: c.accessRole === 'owner' || c.accessRole === 'writer',
+          OwnerEmail: c.primary && c.id && c.id.includes('@') ? c.id.toLowerCase() : undefined,
+          TimeZone: c.timeZone || undefined,
+        }));
+      return { Success: true, Calendars: calendars, HasMore: Boolean(pageToken) };
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError('Error listing Google Calendars', undefined, error);
+      return {
+        Success: false,
+        Calendars: [],
+        ErrorMessage: `Google Calendar ListCalendars failed: ${errorMessage}`,
+      };
+    }
+  }
+
+  private toGetEventsEvent(raw: googleApis.calendar_v3.Schema$Event, calendarId?: string): GetEventsEvent {
+    const isAllDay = Boolean(raw.start?.date && !raw.start?.dateTime);
+    const startRaw = raw.start?.dateTime ?? (raw.start?.date ? `${raw.start.date}T00:00:00Z` : null);
+    const endRaw = raw.end?.dateTime ?? (raw.end?.date ? `${raw.end.date}T00:00:00Z` : null);
     const startDate = startRaw ? new Date(startRaw) : null;
     const endDate = endRaw ? new Date(endRaw) : null;
     const organizer = raw.organizer?.email?.trim().toLowerCase() || undefined;
@@ -1157,18 +1240,88 @@ export class GmailProvider extends BaseCommunicationProvider {
       .map((a) => a.email?.trim().toLowerCase())
       .filter((a): a is string => !!a && a !== organizer);
 
+    const attendeeDetails: CalendarEventAttendee[] = (raw.attendees ?? [])
+      .map((a): CalendarEventAttendee | null => {
+        const email = a.email?.trim();
+        if (!email) return null;
+        return {
+          Email: email,
+          Name: a.displayName?.trim() || undefined,
+          Type: a.optional ? 'Optional' : 'Required',
+          Response: this.mapGoogleAttendeeResponse(a.responseStatus),
+        };
+      })
+      .filter((a): a is CalendarEventAttendee => a !== null);
+
+    const selfAttendee = (raw.attendees ?? []).find((a) => a.self === true);
+    const responseStatus: CalendarAttendeeResponse = selfAttendee
+      ? this.mapGoogleAttendeeResponse(selfAttendee.responseStatus)
+      : (raw.organizer?.self ? 'Accepted' : 'None');
+
+    const videoEntry = (raw.conferenceData?.entryPoints ?? []).find((ep) => ep.entryPointType === 'video' && ep.uri);
+    const joinUrl = raw.hangoutLink?.trim() || videoEntry?.uri?.trim() || null;
+    const onlineProvider = this.detectGoogleMeetingProvider(joinUrl);
+    const showAs: CalendarShowAs = raw.transparency === 'transparent' ? 'free' : 'busy';
+    const isPrivate = raw.visibility === 'private' || raw.visibility === 'confidential';
+    const updatedDate = raw.updated ? new Date(raw.updated) : null;
+
     return {
       ExternalSystemRecordID: raw.id ?? '',
       SeriesID: raw.recurringEventId ?? null,
+      ICalUID: raw.iCalUID ?? null,
+      CalendarID: calendarId?.trim() || undefined,
       Subject: raw.summary ?? '',
       Body: raw.description ?? '',
       StartTime: startDate && !Number.isNaN(startDate.getTime()) ? startDate : null,
       EndTime: endDate && !Number.isNaN(endDate.getTime()) ? endDate : null,
+      IsAllDay: isAllDay,
       Location: raw.location ?? null,
       Organizer: organizer,
+      OrganizerName: raw.organizer?.displayName?.trim() || undefined,
       Attendees: [...new Set(attendees)],
-      IsCancelled: raw.status === 'cancelled'
+      AttendeeDetails: attendeeDetails.length > 0 ? attendeeDetails : undefined,
+      IsCancelled: raw.status === 'cancelled',
+      OnlineMeetingUrl: joinUrl,
+      OnlineMeetingProvider: onlineProvider,
+      ShowAs: showAs,
+      ResponseStatus: responseStatus,
+      WebLink: raw.htmlLink ?? null,
+      IsPrivate: isPrivate || undefined,
+      RecurrenceSummary: raw.recurringEventId ? 'Recurring' : null,
+      LastModified: updatedDate && !Number.isNaN(updatedDate.getTime()) ? updatedDate : null,
     };
+  }
+
+  private mapGoogleAttendeeResponse(status: string | null | undefined): CalendarAttendeeResponse {
+    switch (status) {
+      case 'accepted': return 'Accepted';
+      case 'tentative': return 'Tentative';
+      case 'declined': return 'Declined';
+      default: return 'None';
+    }
+  }
+
+  private detectGoogleMeetingProvider(joinUrl: string | null): CalendarOnlineMeetingProvider | null {
+    if (!joinUrl) return null;
+    let host = '';
+    try {
+      const parsed = new URL(joinUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'other';
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return 'other';
+    }
+    if (host === 'meet.google.com') return 'google_meet';
+    if (
+      host === 'teams.microsoft.com' ||
+      host.endsWith('.teams.microsoft.com') ||
+      host === 'teams.live.com' ||
+      host.endsWith('.teams.live.com')
+    ) {
+      return 'teams';
+    }
+    if (host === 'zoom.us' || host.endsWith('.zoom.us')) return 'zoom';
+    return 'other';
   }
 
   /**
@@ -1181,26 +1334,48 @@ export class GmailProvider extends BaseCommunicationProvider {
     try {
       const creds = this.resolveCredentials(credentials);
       const calendar = this.createCalendarClient(creds);
-      const calendarId = creds.usePrimaryCalendar
-        ? 'primary'
-        : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
+      const calendarId = this.resolveCalendarId(
+        creds,
+        params.CalendarID,
+        params.Identifier || (params.ContextData?.Email as string | undefined),
+      );
       const expand = Boolean(params.StartDateTime && params.EndDateTime);
 
-      const response = await calendar.events.list({
-        calendarId,
-        timeMin: params.StartDateTime?.toISOString(),
-        timeMax: params.EndDateTime?.toISOString(),
-        singleEvents: expand,
-        orderBy: expand ? 'startTime' : 'updated',
-        showDeleted: Boolean(params.IncludeCancelled),
-        maxResults: params.NumEvents
-      });
+      const maxEventPages = 5; // bounded pagination ceiling to cover busy windows predictably
+      const items: googleApis.calendar_v3.Schema$Event[] = [];
+      let pageToken: string | undefined;
+      let pageCount = 0;
+      const limit = params.NumEvents && params.NumEvents > 0 ? params.NumEvents : 0;
+      let truncated = false;
+      do {
+        const remaining = limit > 0 ? Math.max(1, limit - items.length) : undefined;
+        const response = await calendar.events.list({
+          calendarId,
+          timeMin: params.StartDateTime?.toISOString(),
+          timeMax: params.EndDateTime?.toISOString(),
+          singleEvents: expand,
+          orderBy: expand ? 'startTime' : 'updated',
+          showDeleted: Boolean(params.IncludeCancelled),
+          maxResults: remaining,
+          pageToken,
+        });
+        const pageItems = response?.data?.items ?? [];
+        items.push(...pageItems);
+        pageToken = response?.data?.nextPageToken || undefined;
+        pageCount++;
+        if (limit > 0 && items.length >= limit) {
+          if (items.length > limit || pageToken) truncated = true;
+          items.length = limit;
+          break;
+        }
+      } while (pageToken && pageCount < maxEventPages);
+      if (pageToken) truncated = true;
 
-      const items = response?.data?.items ?? [];
       return {
         Success: true,
-        Events: items.map((e) => this.toGetEventsEvent(e)),
+        Events: items.map((e) => this.toGetEventsEvent(e, calendarId)),
         RecurrenceExpanded: expand,
+        HasMore: truncated,
         SourceData: items as Array<Record<string, unknown>>
       };
     } catch (error: unknown) {
@@ -1244,23 +1419,41 @@ export class GmailProvider extends BaseCommunicationProvider {
       const calendarsMap = response?.data?.calendars ?? {};
       const schedules: GetFreeBusyResult['Schedules'] = params.Schedules.map((scheduleId) => {
         const calEntry = calendarsMap[scheduleId];
-        const busyList = calEntry?.busy ?? [];
-        const errors = calEntry?.errors ?? [];
+        if (!calEntry) {
+          return {
+            ScheduleID: scheduleId,
+            Slots: [],
+            Error: `Calendar '${scheduleId}' was omitted from Google free/busy response; availability is unchecked.`,
+          };
+        }
+        const busyList = calEntry.busy ?? [];
+        const errors = calEntry.errors ?? [];
         const slots: FreeBusyScheduleSlot[] = [];
+        let unparseableCount = 0;
 
         for (const interval of busyList) {
-          if (!interval.start || !interval.end) continue;
+          const start = interval.start ? new Date(interval.start) : null;
+          const end = interval.end ? new Date(interval.end) : null;
+          if (!start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+            unparseableCount++;
+            continue;
+          }
           slots.push({
-            StartTime: new Date(interval.start),
-            EndTime: new Date(interval.end),
+            StartTime: start,
+            EndTime: end,
             Status: 'Busy'
           });
+        }
+
+        const errorParts = errors.map((e) => e.reason ?? 'error');
+        if (unparseableCount > 0) {
+          errorParts.push(`${unparseableCount} unparseable free/busy interval(s)`);
         }
 
         return {
           ScheduleID: scheduleId,
           Slots: slots,
-          Error: errors.length > 0 ? errors.map((e) => e.reason ?? 'error').join(', ') : undefined
+          Error: errorParts.length > 0 ? errorParts.join(', ') : undefined
         };
       });
 
@@ -1458,9 +1651,11 @@ export class GmailProvider extends BaseCommunicationProvider {
   ): Promise<RespondToCalendarEventResult> {
     try {
       const creds = this.resolveCredentials(credentials);
-      const calendarId = creds.usePrimaryCalendar
-        ? 'primary'
-        : (params.Identifier || (params.ContextData?.Email as string | undefined) || 'primary');
+      const calendarId = this.resolveCalendarId(
+        creds,
+        params.CalendarID,
+        params.Identifier || (params.ContextData?.Email as string | undefined),
+      );
 
       if (params.DryRun) {
         LogStatus(`[DryRun] Google Calendar: RespondToCalendarEvent (${params.Response}) '${params.EventID}' for ${calendarId} — external call skipped`);
@@ -1785,13 +1980,27 @@ export class GmailProvider extends BaseCommunicationProvider {
       const creds = this.resolveCredentials(credentials);
       const cached = this.getGmailClient(creds);
       cached.calendar ??= googleApis.google.calendar({ version: 'v3', auth: cached.auth });
-      const calendarId = creds.usePrimaryCalendar
-        ? 'primary'
-        : (target.CalendarID?.trim() || target.Identifier.trim());
+      const calendarId = this.resolveCalendarId(creds, target.CalendarID, target.Identifier);
       return await work(cached.calendar, calendarId);
     } catch (err) {
       return failure(`Google Calendar ${operation} failed for ${target.Identifier}: ${err instanceof Error ? err.message : String(err)}`, err);
     }
+  }
+
+  /**
+   * Resolves the Google Calendar ID while preserving delegated `'primary'` isolation by default.
+   * Secondary `CalendarID` targeting under delegated tokens requires explicit `allowDelegatedSecondaryCalendar: true`.
+   */
+  private resolveCalendarId(
+    creds: ResolvedGmailCredentials,
+    explicitCalendarId?: string,
+    fallbackIdentifier?: string,
+  ): string {
+    const cleanExplicit = explicitCalendarId?.trim();
+    if (creds.usePrimaryCalendar) {
+      return creds.allowDelegatedSecondaryCalendar && cleanExplicit ? cleanExplicit : 'primary';
+    }
+    return cleanExplicit || fallbackIdentifier?.trim() || 'primary';
   }
 
   /** The HTTP status on a googleapis (Gaxios) error: `.code`, `.status` or `.response.status`. */
@@ -2052,6 +2261,7 @@ export class GmailProvider extends BaseCommunicationProvider {
       }
 
       const message = this.parseGmailMessage(response.data);
+      if (params.IncludeHeaders) message.Headers = CollectInboundHeaders(response.data.payload?.headers ?? []);
 
       return {
         Success: true,

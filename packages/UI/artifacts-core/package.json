@@ -49,6 +49,7 @@
     "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/financial-math": "6.3.0-edge.8",
     "@memberjunction/markdown-core": "6.3.0-edge.8",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.8",
     "dompurify": "^3.3.0",
     "lib0": "^0.2.99",
     "saxes": "^6.0.0",

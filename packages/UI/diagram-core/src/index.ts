@@ -19,3 +19,20 @@ export * from './history.js';
 export * from './scene.js';
 export * from './v2-validation.js';
 export * from './export.js';
+export {
+    ParseDiagramJson,
+    CheckDiagramColor,
+    CompareDiagramOrder,
+    DiagramPaintComparator,
+    EditableDiagramLayers,
+    NormalizeDiagramDocument,
+    DiagramWireSnapshot,
+    OrderedDiagramSnapshot,
+    SerializeDiagramJson,
+} from './model-validation.js';
+export * from './operations.js';
+export * from './materialize.js';
+export * from './theme.js';
+export * from './scene-geometry.js';
+export * from './scene-svg.js';
+export * from './stencil-icons.js';

@@ -3,7 +3,7 @@ import { AgentSpecToWorkflowDraft, WorkflowDraftToAgentSpec, type AgentSpec, typ
 import { type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AgentSpecSync } from '../agent-spec-sync';
-import { FLOW_AGENT_TYPE_ID } from '../agent-spec-diagnostics';
+import { FLOW_AGENT_TYPE_ID } from '../agent-kind';
 
 const caller = { ID: '10000000-0000-4000-8000-000000000001' } as UserInfo;
 const system = { ID: '10000000-0000-4000-8000-000000000002' } as UserInfo;

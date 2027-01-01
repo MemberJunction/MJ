@@ -23,7 +23,7 @@ import {
     type ConfiguredFlowAgentRunner,
     type ExecuteConfiguredFlowWorkflowResult,
 } from '@memberjunction/ai-agents';
-import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { IsGeneratedOrRuntimeAction, MJActionEntity, MJQueryEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
@@ -816,18 +816,12 @@ export class GovernanceRunArtifactPreReviewAction extends BaseAction {
                 user,
             );
             if (!res.Success || res.Results.length === 0) {
-                return {
-                    Success: false,
-                    Blocked: true,
-                    RiskLevel: 'High',
-                    FindingCount: 0,
-                    RequiresElevatedReview: true,
-                    Findings: [],
-                    Message: `Query '${recordId}' could not be loaded for pre-review.`,
-                    ResultCode: 'ARTIFACT_NOT_FOUND',
-                };
+                return blockedPreReview(`Query '${recordId}' could not be loaded for pre-review.`, 'ARTIFACT_NOT_FOUND');
             }
             const row = res.Results[0];
+            if (!hasReviewedColumns(row, ['SQL'])) {
+                return blockedPreReview(`Query '${recordId}' SQL could not be read for pre-review.`, 'ARTIFACT_CODE_UNAVAILABLE');
+            }
             const evaluated = EvaluateStaticArtifactPreReview({
                 ArtifactType: 'Query',
                 SQL: row.SQL,
@@ -845,29 +839,41 @@ export class GovernanceRunArtifactPreReviewAction extends BaseAction {
             };
         }
 
-        const res = await rv.RunView<Pick<MJActionEntity, 'ID' | 'Code' | 'RuntimeActionConfiguration'>>(
-            {
-                EntityName: 'MJ: Actions',
-                Fields: ['ID', 'Code', 'RuntimeActionConfiguration'],
-                ExtraFilter: `ID = '${EscapeSQLString(recordId)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-            },
+        return this.preReviewAction(rv, recordId, user, provider);
+    }
+
+    /**
+     * Pre-reviews an Action's code. The caller must be able to read the Action; the code itself is
+     * then read as the system user, because field security may hide `Code` from the caller while
+     * still letting them run the review. The code is only analysed here and never returned to the
+     * caller: findings carry codes and summaries, not source. A review that cannot see the code
+     * fails rather than reporting the Action as low risk.
+     */
+    private async preReviewAction(
+        rv: RunView,
+        recordId: string,
+        user: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ArtifactPreReviewOutcome> {
+        const filter = `ID = '${EscapeSQLString(recordId)}'`;
+        const visible = await rv.RunView<Pick<MJActionEntity, 'ID'>>(
+            { EntityName: 'MJ: Actions', Fields: ['ID'], ExtraFilter: filter, MaxRows: 1, ResultType: 'simple' },
             user,
         );
-        if (!res.Success || res.Results.length === 0) {
-            return {
-                Success: false,
-                Blocked: true,
-                RiskLevel: 'High',
-                FindingCount: 0,
-                RequiresElevatedReview: true,
-                Findings: [],
-                Message: `Action '${recordId}' could not be loaded for pre-review.`,
-                ResultCode: 'ARTIFACT_NOT_FOUND',
-            };
+        if (!visible.Success || visible.Results.length === 0) {
+            return blockedPreReview(`Action '${recordId}' could not be loaded for pre-review.`, 'ARTIFACT_NOT_FOUND');
         }
-        const row = res.Results[0];
+        // Where this process has no system user the caller reads the code instead; if field
+        // security hides it from them, the column check below fails the review.
+        const codeReader = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
+        const res = await rv.RunView<Pick<MJActionEntity, 'ID' | 'Code' | 'RuntimeActionConfiguration'>>(
+            { EntityName: 'MJ: Actions', Fields: ['ID', 'Code', 'RuntimeActionConfiguration'], ExtraFilter: filter, MaxRows: 1, ResultType: 'simple' },
+            codeReader,
+        );
+        const row = res.Success ? res.Results[0] : undefined;
+        if (!row || !hasReviewedColumns(row, ['Code', 'RuntimeActionConfiguration'])) {
+            return blockedPreReview(`Action '${recordId}' code could not be read for pre-review.`, 'ARTIFACT_CODE_UNAVAILABLE');
+        }
         const evaluated = EvaluateStaticArtifactPreReview({
             ArtifactType: 'Action',
             Code: row.Code,
@@ -884,6 +890,28 @@ export class GovernanceRunArtifactPreReviewAction extends BaseAction {
             ResultCode: 'SUCCESS',
         };
     }
+}
+
+/** A pre-review that could not run: blocked and treated as high risk. */
+function blockedPreReview(message: string, resultCode: string): ArtifactPreReviewOutcome {
+    return {
+        Success: false,
+        Blocked: true,
+        RiskLevel: 'High',
+        FindingCount: 0,
+        RequiresElevatedReview: true,
+        Findings: [],
+        Message: message,
+        ResultCode: resultCode,
+    };
+}
+
+/**
+ * True when every reviewed column came back in the row. A `simple` result leaves out a column the
+ * reader may not see, and reviewing the empty value in its place would report nothing to find.
+ */
+function hasReviewedColumns(row: object, columns: readonly string[]): boolean {
+    return columns.every((column) => Object.prototype.hasOwnProperty.call(row, column));
 }
 
 // ── Step 3: Route Non-Author Approval Gate ──────────────────────────────────────────────────

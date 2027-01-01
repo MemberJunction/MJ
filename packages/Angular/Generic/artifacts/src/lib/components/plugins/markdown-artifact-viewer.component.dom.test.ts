@@ -28,9 +28,25 @@ import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agen
 import { DocumentCollaborationService, DocumentCollaborationSession } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
 import {
-  StubArtifactEmbedFrameComponent,
+  StubArtifactEmbedFrameComponent as BaseStubArtifactEmbedFrameComponent,
   StubUniversalEmbedPickerComponent,
 } from '../artifact-embed-frame/embed-test-stubs';
+
+@Component({
+  standalone: true,
+  selector: 'mj-artifact-embed-frame',
+  template: `<div
+    class="stub-artifact-embed-frame"
+    data-testid="stub-artifact-embed-frame"
+    [attr.data-source-kind]="Spec?.SourceKind || ''"
+    [attr.data-display-mode]="PresentationMode ? 'snapshot' : Spec?.DisplayMode || ''"
+    [attr.data-presentation-mode]="PresentationMode"
+  ></div>`,
+})
+class StubArtifactEmbedFrameComponent extends BaseStubArtifactEmbedFrameComponent {
+  @Input() HostArtifactID: string | null = null;
+  @Input() PageID: string | null = null;
+}
 
 @Component({
   standalone: true,
@@ -166,6 +182,7 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
       BaseTable: 'Artifact',
       Icon: 'fa-solid fa-cube',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       Fields: [
         { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, DefaultInView: true, Type: 'uniqueidentifier' },
         { Name: 'Name', DisplayName: 'Name', IsNameField: true, DefaultInView: true, Type: 'nvarchar' },
@@ -179,6 +196,7 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
       BaseTable: 'Project',
       Icon: 'fa-solid fa-diagram-project',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       Fields: [
         { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, DefaultInView: true, Type: 'uniqueidentifier' },
         { Name: 'Name', DisplayName: 'Name', IsNameField: true, DefaultInView: true, Type: 'nvarchar' },
@@ -192,6 +210,7 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
       BaseTable: 'Conversation',
       Icon: 'fa-solid fa-comments',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       Fields: [
         { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, DefaultInView: true, Type: 'uniqueidentifier' },
         { Name: 'Name', DisplayName: 'Name', IsNameField: true, DefaultInView: true, Type: 'nvarchar' },
@@ -213,6 +232,7 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
       BaseTable: 'AIModel',
       Icon: 'fa-solid fa-microchip',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       Fields: [
         { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, DefaultInView: true, Type: 'uniqueidentifier' },
       ],
@@ -3040,8 +3060,11 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         { Name: 'TotalAmount', DisplayNameOrName: 'Total Amount' },
         { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
       ],
-      FieldLevelSecurityApplies: true,
-      GetDeniedReadFields: () => new Set(['internalmargin']),
+      // The entity's own field security is off: InternalMargin is a declared column whose source is closed.
+      FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: true,
+      GetDeniedReadFields: () => new Set<string>(),
+      GetEffectiveDeniedReadFields: () => new Set(['internalmargin']),
     };
     const origEntityByName = mock.provider.EntityByName?.bind(mock.provider);
     mock.provider.EntityByName = ((name: string) =>
@@ -3086,7 +3109,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(comp.GetFrozenSnapshotForBlock(structuredClone(frozenSpec))).toBe(frameSnap);
     const revised = { ...frozenSpec, FrozenSnapshot: { ...frozenSpec.FrozenSnapshot, DisplayState: '{}' } };
     expect(comp.GetFrozenSnapshotForBlock(revised)).not.toBe(frameSnap);
-    ordersEntity.GetDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
+    ordersEntity.GetEffectiveDeniedReadFields = () => new Set(['internalmargin', 'totalamount']);
     const restricted = comp.GetFrozenSnapshotForBlock(revised);
     expect(restricted?.Columns.map(column => column.Name)).toEqual(['OrderName']);
     expect(restricted?.Rows[0]).not.toHaveProperty('TotalAmount');

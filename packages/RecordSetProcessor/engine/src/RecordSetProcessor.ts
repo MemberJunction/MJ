@@ -1,9 +1,8 @@
 /**
  * @fileoverview The Record Set Processor engine — the single substrate every set-iterating job
- * routes through. It owns batching, bounded concurrency, optional rate limiting, an error-rate
- * circuit breaker, a budget-gate hook, progress events, the pause/cancel handshake, resume from a
- * checkpoint, and per-record error isolation — while delegating *what to iterate* (source), *what
- * to do* (processor), and *where to persist* (tracker) to pluggable seams.
+ * routes through. It owns async orchestration for batching, bounded concurrency, optional rate
+ * limiting, checkpoints, and tracker persistence while delegating pure state transitions to
+ * {@link RecordSetStateTransitions}.
  * @module @memberjunction/record-set-processor
  */
 
@@ -16,7 +15,6 @@ import {
     ProcessRunMeta,
     ProcessRunResult,
     ProcessRunStatusValue,
-    ProcessRunSummary,
     RecordIDs,
     RecordProcessorContext,
     RecordRef,
@@ -27,20 +25,33 @@ import {
     TriggeredByValue,
 } from '@memberjunction/record-set-processor-base';
 import { RateLimiter } from './RateLimiter';
+import {
+    ApplyBatchOutcome,
+    BuildProcessRunSummary,
+    ComputeBatchRequestSize,
+    ComputeWaveSize,
+    EvaluateCircuitBreaker,
+    EvaluateStopDecision,
+    NormalizeRunOptions,
+    ResolveWriteBackFields,
+    ShouldAdvanceWatermark,
+    ShouldReadWatermarks,
+    type BatchOutcomeItem,
+    type GateVerdict,
+    type RunTallyState,
+    type SettledRecordOutcome,
+    type StopDecision,
+} from './RecordSetStateTransitions';
 import { GenericProcessRunTracker } from './trackers/GenericProcessRunTracker';
 import { WatermarkService, type WatermarkDecision } from './watermark/WatermarkService';
 import type { OutputMappingConfig } from './writeBack';
 
-/** Default batch size when none is supplied. */
-const DEFAULT_BATCH_SIZE = 100;
-/** Default error-rate circuit-breaker threshold (percent). */
-const DEFAULT_ERROR_THRESHOLD = 20;
 /**
  * How many of a batch's watermark writes run at once on the batch path (`ProcessBatch`). Each record's watermark is its
  * own row (read, then saved, in that order); no state is shared across records, so they run concurrently once the
  * batch's results are in.
  */
-export const BATCH_WATERMARK_WRITE_CONCURRENCY = 8;
+export const BATCH_WATERMARK_WRITE_CONCURRENCY = 8; // Bounded concurrent watermark row upserts per batch
 
 /**
  * The server-side engine that processes a record set through the source/processor/tracker pipeline.
@@ -60,19 +71,13 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
      * @returns The run summary plus the persisted run ID (when a persisting tracker was used).
      */
     public async Process(options: RecordSetProcessOptions): Promise<ProcessRunResult> {
-        const { Source: source, Processor: processor, ContextUser: contextUser } = options;
         const provider: IMetadataProvider = options.Provider ?? Metadata.Provider;
         const tracker: IProcessRunTracker = options.Tracker ?? new GenericProcessRunTracker();
-        const batchSize = options.BatchSize ?? DEFAULT_BATCH_SIZE;
-        const maxConcurrency = Math.max(1, options.MaxConcurrency ?? 1);
-        const errorThreshold = options.ErrorThresholdPercent ?? DEFAULT_ERROR_THRESHOLD;
-        const delayMs = options.DelayBetweenBatchesMs ?? 0;
-        const shouldResume = options.Resume ?? true;
+        const normalized = NormalizeRunOptions(options);
         const rateLimiter = options.RateLimit
             ? new RateLimiter({ RequestsPerMinute: options.RateLimit.RequestsPerMinute, TokensPerMinute: options.RateLimit.TokensPerMinute })
             : undefined;
-
-        const descriptor = source.Describe();
+        const descriptor = options.Source.Describe();
         const meta: ProcessRunMeta = {
             RecordProcessID: options.RecordProcessID,
             ScheduledJobRunID: options.ScheduledJobRunID,
@@ -81,32 +86,29 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             SourceType: descriptor.SourceType,
             SourceID: descriptor.SourceID,
             SourceFilter: descriptor.SourceFilter,
-            BatchSize: batchSize,
+            BatchSize: normalized.BatchSize,
             Configuration: options.Configuration,
             DryRun: options.DryRun,
+            ResumeProcessRunID: options.ResumeProcessRunID,
         };
 
-        const handle = await tracker.BeginRun(meta, contextUser, provider);
-        const counts: RunCounts = { Processed: 0, Success: 0, Error: 0, Skipped: 0 };
-        const tally: RunTally = {
-            WatermarkSkipped: 0,
-            RejectedInvalid: 0,
-        };
-        const collectedResults: RecordResult[] | undefined =
-            typeof processor.BuildRunSummary === 'function' ? [] : undefined;
+        const handle = await tracker.BeginRun(meta, options.ContextUser, provider);
+        const counts: RunCounts = handle.InitialCounts
+            ? { ...handle.InitialCounts }
+            : { Processed: 0, Success: 0, Error: 0, Skipped: 0 };
+        const tally: RunTallyState = { WatermarkSkipped: 0, RejectedInvalid: 0 };
+        const collectedResults: RecordResult[] | undefined = options.Processor.BuildRunSummary ? [] : undefined;
         const logRowsInFlight = new Set<Promise<void>>();
-        let cursor = shouldResume ? await tracker.LoadResumeCursor(handle, contextUser, provider) : undefined;
+        let cursor = normalized.ShouldResume ? await tracker.LoadResumeCursor(handle, options.ContextUser, provider) : undefined;
         let total: number | null = null;
         let status: ProcessRunStatusValue = 'Running';
         let errorMessage: string | undefined;
         const startTime = new Date();
 
         try {
-            // Run-level readiness gate: a processor whose prerequisite is missing refuses the run up
-            // front with one clear message rather than failing every record into the circuit breaker.
-            if (processor.Preflight) {
-                await processor.Preflight({
-                    ContextUser: contextUser,
+            if (options.Processor.Preflight) {
+                await options.Processor.Preflight({
+                    ContextUser: options.ContextUser,
                     Provider: provider,
                     ProcessRunID: handle.ProcessRunID,
                     RecordProcessID: options.RecordProcessID,
@@ -116,16 +118,12 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
                 });
             }
             status = await this.runBatchLoop({
-                options, source, processor, tracker, handle, provider, triggeredBy: meta.TriggeredBy,
-                batchSize, maxConcurrency, errorThreshold, delayMs, rateLimiter,
-                counts,
-                tally,
-                collectedResults,
-                logRowsInFlight,
-                getCursor: () => cursor,
-                setCursor: (c) => { cursor = c; },
-                getTotal: () => total,
-                setTotal: (t) => { total = t; },
+                options, source: options.Source, processor: options.Processor, tracker, handle, provider,
+                triggeredBy: meta.TriggeredBy, batchSize: normalized.BatchSize, maxConcurrency: normalized.MaxConcurrency,
+                errorThreshold: normalized.ErrorThresholdPercent, delayMs: normalized.DelayMs, rateLimiter,
+                counts, tally, collectedResults, logRowsInFlight,
+                getCursor: () => cursor, setCursor: (c) => { cursor = c; },
+                getTotal: () => total, setTotal: (t) => { total = t; },
                 setErrorMessage: (m) => { errorMessage = m; },
             });
         } catch (e) {
@@ -133,154 +131,174 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             errorMessage = e instanceof Error ? e.message : String(e);
             LogError(`RecordSetProcessor: run failed: ${errorMessage}`);
         } finally {
-            await this.safeCloseSource(source);
+            await this.safeCloseSource(options.Source);
         }
 
-        const attempted = this.attemptedOf(counts, tally);
-        if (options.Processor.FailRunOnRecordError && status === 'Completed' && counts.Error > 0) {
-            status = 'Failed';
-            errorMessage = `${counts.Error} of ${attempted} attempted records failed (${tally.RejectedInvalid} rejected by output constraints)`;
-        }
-        const processorSummary =
-            typeof options.Processor.BuildRunSummary === 'function' && collectedResults
-                ? options.Processor.BuildRunSummary({
-                      RecordProcessID: options.RecordProcessID,
-                      Counts: counts,
-                      Status: status,
-                      DryRun: options.DryRun === true,
-                      Results: collectedResults,
-                  })
-                : undefined;
-
-        const summary: ProcessRunSummary = {
+        const summary = BuildProcessRunSummary({
+            RecordProcessID: options.RecordProcessID,
+            DryRun: options.DryRun,
             Status: status,
+            ErrorMessage: errorMessage,
+            Counts: counts,
+            Tally: tally,
             Total: total,
-            Processed: counts.Processed,
-            Success: counts.Success,
-            Error: counts.Error,
-            Skipped: counts.Skipped,
             StartTime: startTime,
             EndTime: new Date(),
-            ErrorMessage: errorMessage,
-            ...(processorSummary?.ResultSummary !== undefined ? { ResultSummary: processorSummary.ResultSummary } : {}),
-            ...(processorSummary?.WouldRefuse !== undefined ? { WouldRefuse: processorSummary.WouldRefuse } : {}),
-        };
-        // The loop never waits for a record's Action log row (#6045); the run does, once, here. A tracker that
-        // writes a detail per record already waits on it, but one that writes none (NoOpTracker) would otherwise
-        // let Process() return with log writes still queued, and a caller closing its pool would lose them.
+            CollectedResults: collectedResults,
+            Processor: options.Processor,
+        });
         await Promise.all(logRowsInFlight);
-        await tracker.CompleteRun(handle, summary, contextUser, provider);
+        await tracker.CompleteRun(handle, summary, options.ContextUser, provider);
         return { ...summary, ProcessRunID: handle.ProcessRunID };
     }
 
     /**
-     * The core batch loop. Returns the terminal status. Each turn is a wave of up to `MaxConcurrentBatches` batches
-     * (default 1: one batch per turn), processed concurrently; the cursor checkpoint, budget gate and breaker follow the
-     * whole wave.
+     * Core async batch loop: reads waves, executes batches concurrently, checkpoints, and evaluates
+     * pure stop and circuit-breaker transitions.
      */
     private async runBatchLoop(ctx: BatchLoopContext): Promise<ProcessRunStatusValue> {
-        const { options, counts } = ctx;
-        const contextUser = options.ContextUser;
-        const waveSize = Math.max(1, Math.floor(options.Processor.MaxConcurrentBatches || 1));
-
+        const waveSize = ComputeWaveSize(ctx.options.Processor.MaxConcurrentBatches);
         // eslint-disable-next-line no-constant-condition
         while (true) {
-            if (options.Signal?.aborted) {
-                return this.stopped(ctx);
-            }
-            if (options.OnBeforeBatch) {
-                const preVerdict = await this.safeBeforeBatch(options.OnBeforeBatch, counts.Processed);
-                if (preVerdict && !preVerdict.Continue) {
-                    ctx.setErrorMessage(preVerdict.Reason ? `Auto-paused: ${preVerdict.Reason}` : 'Auto-paused: pre-batch gate refused');
-                    return 'Paused';
-                }
+            const preStop = await this.checkBeforeWave(ctx);
+            if (preStop) {
+                return preStop;
             }
             const wave = await this.readWave(ctx, waveSize);
             if (wave.Batches.length === 0) {
                 return 'Completed';
             }
-            if (ctx.rateLimiter) {
-                for (let i = 0; i < wave.Batches.length; i++) await ctx.rateLimiter.Acquire();
+            await this.executeWave(ctx, wave.Batches);
+            const postStop = await this.checkAfterWave(ctx, wave);
+            if (postStop) {
+                return postStop;
             }
-
-            // Disjoint record sets; the shared counters are only incremented (single-threaded event loop), never reset.
-            // Every batch of the wave settles before a rejection fails the run, so no batch writes after the run closes.
-            const settled = await Promise.allSettled(wave.Batches.map((records) => this.processBatch(records, ctx)));
-            const rejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-            if (rejected) {
-                throw rejected.reason;
-            }
-
-            options.OnProgress?.({ ...counts, Total: ctx.getTotal() });
-
-            // Stopped mid-wave: end before the cursor moves, so a resumed run reads this wave again and
-            // picks up the records the stop left unreached.
-            if (options.Signal?.aborted) {
-                return this.stopped(ctx);
-            }
-
-            // Checkpoint + pause/cancel handshake.
-            ctx.setCursor(wave.NextCursor);
-            const shouldContinue = await ctx.tracker.Checkpoint(ctx.handle, wave.NextCursor, counts, contextUser, ctx.provider);
-            if (!shouldContinue) {
-                return 'Paused';
-            }
-
-            // Budget gate.
-            if (options.OnAfterBatch) {
-                const verdict = await this.safeAfterBatch(options.OnAfterBatch, wave.Batches.flat(), counts.Processed);
-                if (verdict && !verdict.Continue) {
-                    ctx.setErrorMessage(verdict.Reason ? `Auto-paused: ${verdict.Reason}` : 'Auto-paused: budget exceeded');
-                    return 'Paused';
-                }
-            }
-
-            // Error-rate circuit breaker, over the records handed to the processor (watermark skips excluded).
-            const attempted = this.attemptedOf(counts, ctx.tally);
-            if (attempted > 0 && counts.Error > 0) {
-                const errorRate = (counts.Error / attempted) * 100;
-                if (errorRate > ctx.errorThreshold) {
-                    ctx.setErrorMessage(`Circuit breaker: error rate ${errorRate.toFixed(1)}% of ${attempted} attempted records exceeded ${ctx.errorThreshold}%`);
-                    return 'Failed';
-                }
-            }
-
             if (wave.Exhausted) {
                 return 'Completed';
             }
             if (ctx.delayMs > 0) {
-                await this.delay(ctx.delayMs);
+                await new Promise((resolve) => setTimeout(resolve, ctx.delayMs));
             }
         }
     }
 
-    /**
-     * Reads up to `waveSize` consecutive batches from the cursor, trimming at `MaxRecords`. `Exhausted` when the source
-     * or the cap ended inside the wave; `NextCursor` follows the wave's last batch.
-     */
-    private async readWave(ctx: BatchLoopContext, waveSize: number): Promise<{ Batches: RecordRef[][]; NextCursor: ProcessCursor | undefined; Exhausted: boolean }> {
-        const { options, source, batchSize, counts } = ctx;
+    /** Evaluates run-level abort signal and pre-batch gate before reading the next wave (failing closed on hook error). */
+    private async checkBeforeWave(ctx: BatchLoopContext): Promise<ProcessRunStatusValue | undefined> {
+        let beforeVerdict: GateVerdict | null | undefined;
+        if (!ctx.options.Signal?.aborted && ctx.options.OnBeforeBatch) {
+            try {
+                beforeVerdict = await ctx.options.OnBeforeBatch(ctx.counts.Processed);
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                LogError(`RecordSetProcessor: OnBeforeBatch hook threw (failing closed): ${msg}`);
+                beforeVerdict = { Continue: false, Reason: `Pre-batch hook failed: ${msg}` };
+            }
+        }
+        return this.applyStopDecision(
+            ctx,
+            EvaluateStopDecision({
+                SignalAborted: ctx.options.Signal?.aborted === true,
+                SignalReason: ctx.options.Signal?.reason,
+                BeforeBatchVerdict: beforeVerdict,
+            }),
+        );
+    }
+
+    /** Acquires rate-limit permits and executes all batches of a wave concurrently. */
+    private async executeWave(ctx: BatchLoopContext, batches: RecordRef[][]): Promise<void> {
+        if (ctx.rateLimiter) {
+            for (let i = 0; i < batches.length; i++) {
+                await ctx.rateLimiter.Acquire();
+            }
+        }
+        const settled = await Promise.allSettled(batches.map((records) => this.processBatch(records, ctx)));
+        const rejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (rejected) {
+            throw rejected.reason;
+        }
+        ctx.options.OnProgress?.({ ...ctx.counts, Total: ctx.getTotal() });
+    }
+
+    /** Evaluates mid-wave abort, cursor checkpoint, budget gate, and circuit breaker after a wave. */
+    private async checkAfterWave(ctx: BatchLoopContext, wave: WaveReadResult): Promise<ProcessRunStatusValue | undefined> {
+        const midStop = this.applyStopDecision(
+            ctx,
+            EvaluateStopDecision({
+                SignalAborted: ctx.options.Signal?.aborted === true,
+                SignalReason: ctx.options.Signal?.reason,
+            }),
+        );
+        if (midStop) {
+            return midStop;
+        }
+
+        ctx.setCursor(wave.NextCursor);
+        const checkpointContinue = await ctx.tracker.Checkpoint(
+            ctx.handle,
+            wave.NextCursor,
+            ctx.counts,
+            ctx.options.ContextUser,
+            ctx.provider,
+        );
+        if (!checkpointContinue) {
+            const intent = ctx.tracker.GetControlIntent?.(ctx.handle);
+            return intent === 'Cancel' ? 'Cancelled' : 'Paused';
+        }
+        const afterVerdict = ctx.options.OnAfterBatch
+            ? await this.safeAfterBatch(ctx.options.OnAfterBatch, wave.Batches.flat(), ctx.counts.Processed)
+            : undefined;
+        const postStop = this.applyStopDecision(
+            ctx,
+            EvaluateStopDecision({
+                SignalAborted: false,
+                CheckpointContinue: checkpointContinue,
+                AfterBatchVerdict: afterVerdict,
+            }),
+        );
+        if (postStop) {
+            return postStop;
+        }
+
+        const breaker = EvaluateCircuitBreaker({
+            Counts: ctx.counts,
+            WatermarkSkipped: ctx.tally.WatermarkSkipped,
+            ErrorThresholdPercent: ctx.errorThreshold,
+        });
+        if (breaker.Tripped) {
+            ctx.setErrorMessage(breaker.ErrorMessage ?? 'Circuit breaker tripped');
+            return 'Failed';
+        }
+        return undefined;
+    }
+
+    /** Applies a {@link StopDecision} to run error state and returns the stop status if stopped. */
+    private applyStopDecision(ctx: BatchLoopContext, decision: StopDecision): ProcessRunStatusValue | undefined {
+        if (!decision.ShouldStop) {
+            return undefined;
+        }
+        if (decision.ErrorMessage) {
+            ctx.setErrorMessage(decision.ErrorMessage);
+        }
+        return decision.Status ?? 'Paused';
+    }
+
+    /** Reads up to `waveSize` consecutive batches from the cursor, bounded by `MaxRecords`. */
+    private async readWave(ctx: BatchLoopContext, waveSize: number): Promise<WaveReadResult> {
         const batches: RecordRef[][] = [];
         let cursor = ctx.getCursor();
         let read = 0;
         while (batches.length < waveSize) {
-            // S0: Never ask a claiming source (e.g. Work Queue) for more records than MaxRecords permits.
-            let requestSize = batchSize;
-            if (options.MaxRecords != null) {
-                const remaining = options.MaxRecords - counts.Processed - read;
-                if (remaining <= 0) {
-                    return { Batches: batches, NextCursor: cursor, Exhausted: true };
-                }
-                requestSize = Math.min(batchSize, remaining);
+            const requestSize = ComputeBatchRequestSize(ctx.batchSize, ctx.options.MaxRecords, ctx.counts.Processed + read);
+            if (requestSize <= 0) {
+                return { Batches: batches, NextCursor: cursor, Exhausted: true };
             }
-            const batch = await source.NextBatch(cursor, requestSize, options.ContextUser, ctx.provider);
+            const batch = await ctx.source.NextBatch(cursor, requestSize, ctx.options.ContextUser, ctx.provider);
             if (batch.TotalRowCount != null && ctx.getTotal() == null) {
                 ctx.setTotal(batch.TotalRowCount);
             }
             if (batch.Records.length === 0) {
                 return { Batches: batches, NextCursor: cursor, Exhausted: true };
             }
-            // Defensively trim if a custom source ignored requestSize.
             const records = batch.Records.length > requestSize ? batch.Records.slice(0, requestSize) : batch.Records;
             batches.push(records);
             read += records.length;
@@ -292,219 +310,45 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         return { Batches: batches, NextCursor: cursor, Exhausted: false };
     }
 
-    /** Processes one batch with bounded concurrency, isolating per-record failures. */
+    /** Evaluates watermarks, skips unchanged records, and dispatches batch or per-record execution. */
     private async processBatch(records: RecordRef[], ctx: BatchLoopContext): Promise<void> {
-        const { options, counts } = ctx;
         const recordContext: RecordProcessorContext = {
-            ContextUser: options.ContextUser,
+            ContextUser: ctx.options.ContextUser,
             Provider: ctx.provider,
             ProcessRunID: ctx.handle.ProcessRunID,
-            RecordProcessID: options.RecordProcessID,
-            EntityID: options.EntityID,
-            OverwriteHumanValues: options.OverwriteHumanValues,
-            DryRun: options.DryRun === true,
+            RecordProcessID: ctx.options.RecordProcessID,
+            EntityID: ctx.options.EntityID,
+            OverwriteHumanValues: ctx.options.OverwriteHumanValues,
+            DryRun: ctx.options.DryRun === true,
             TriggeredBy: ctx.triggeredBy,
-            Signal: options.Signal,
+            Signal: ctx.options.Signal,
         };
 
-        // P1-7b Watermark check: batch-evaluate unchanged records when SkipUnchanged is active (a real run without it
-        // still reads basis hashes, so its watermarks record what was processed)
-        let watermarkDecisions: Map<string, WatermarkDecision> | undefined;
-        if (this.readsWatermarks(options)) {
-            try {
-                let writeBackFields: string[] | undefined;
-                const procWithWriteBack = options.Processor as { GetWriteBackFields?: () => string[]; getWriteBackFields?: () => string[]; OutputMapping?: OutputMappingConfig };
-                if (typeof procWithWriteBack.GetWriteBackFields === 'function') {
-                    writeBackFields = procWithWriteBack.GetWriteBackFields();
-                } else if (typeof procWithWriteBack.getWriteBackFields === 'function') {
-                    writeBackFields = procWithWriteBack.getWriteBackFields();
-                } else if (procWithWriteBack.OutputMapping?.fields) {
-                    writeBackFields = Object.keys(procWithWriteBack.OutputMapping.fields);
-                }
-
-                watermarkDecisions = await WatermarkService.Instance.CheckBatchWatermarks({
-                    RecordProcessID: options.RecordProcessID,
-                    EntityID: options.EntityID,
-                    Records: records,
-                    Strategy: options.WatermarkStrategy ?? 'Checksum',
-                    SkipUnchanged: options.SkipUnchanged,
-                    LastRunAt: options.LastRunAt,
-                    Processor: options.Processor,
-                    ContextUser: options.ContextUser,
-                    Provider: ctx.provider,
-                    ProcessRunID: ctx.handle.ProcessRunID,
-                    MaxConcurrency: ctx.maxConcurrency,
-                    ExcludeFields: writeBackFields,
-                    OverwriteHumanValues: options.OverwriteHumanValues === true,
-                });
-            } catch (e) {
-                LogError(`RecordSetProcessor: Watermark check failed (proceeding without skipping): ${e instanceof Error ? e.message : String(e)}`);
-            }
-        }
-
+        const watermarkDecisions = await this.loadBatchWatermarks(records, ctx);
         const skippedRecords = records.filter((r) => watermarkDecisions?.get(r.RecordID)?.ShouldSkip);
         const eligibleRecords = records.filter((r) => !watermarkDecisions?.get(r.RecordID)?.ShouldSkip);
 
         for (const record of skippedRecords) {
-            counts.Processed++;
-            counts.Skipped++;
-            ctx.tally.WatermarkSkipped++;
-            const skipResult: RecordResult = { Status: 'Skipped', DurationMs: 0 };
-            await ctx.tracker.RecordResult(ctx.handle, record, skipResult, options.ContextUser, ctx.provider);
+            this.settleBatchItems([], 1, ctx);
+            await ctx.tracker.RecordResult(ctx.handle, record, { Status: 'Skipped', DurationMs: 0 }, ctx.options.ContextUser, ctx.provider);
         }
 
-        if (eligibleRecords.length === 0 || options.Signal?.aborted) {
+        if (eligibleRecords.length === 0 || ctx.options.Signal?.aborted) {
             return;
         }
-
-        // P1-7c Two-phase batch execution seam (e.g. InferProcessor dedup across distinct keys)
-        if (this.supportsProcessBatch(options.Processor)) {
-            const batchStarted = Date.now();
-            let batchResults: Map<string, RecordResult>;
-            try {
-                const rawBatchResults = await options.Processor.ProcessBatch(eligibleRecords, recordContext);
-                if (rawBatchResults instanceof Map) {
-                    batchResults = rawBatchResults;
-                } else if (Array.isArray(rawBatchResults)) {
-                    batchResults = new Map();
-                    for (let i = 0; i < eligibleRecords.length; i++) {
-                        const res = rawBatchResults[i] ?? { Status: 'Failed', ErrorMessage: 'No result returned for record' };
-                        batchResults.set(eligibleRecords[i].DeliveryID ?? eligibleRecords[i].RecordID, res);
-                    }
-                } else {
-                    batchResults = new Map();
-                }
-            } catch (e) {
-                const errMsg = e instanceof Error ? e.message : String(e);
-                batchResults = new Map();
-                for (const r of eligibleRecords) {
-                    batchResults.set(r.DeliveryID ?? r.RecordID, { Status: 'Failed', ErrorMessage: errMsg });
-                }
-            }
-
-            const totalDuration = Date.now() - batchStarted;
-            const perRecordDuration = Math.round(totalDuration / Math.max(1, eligibleRecords.length));
-
-            const watermarkWritesByRecord = new Map<string, Parameters<WatermarkService['UpdateWatermark']>[0]>();
-            for (const record of eligibleRecords) {
-                const lookupKey = record.DeliveryID && batchResults.has(record.DeliveryID) ? record.DeliveryID : record.RecordID;
-                if (!batchResults.has(lookupKey) && options.Signal?.aborted) {
-                    continue; // the stop came before the processor reached it; it is still ready for the next run
-                }
-                let result = batchResults.get(lookupKey) ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' };
-                if (options.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
-                    continue; // run-level stop before settling: leave delivery unsettled so source.Close() releases it cleanly
-                }
-                const perRecordAborted = record.Signal?.aborted === true && !options.Signal?.aborted;
-                if (perRecordAborted && result.Status === 'Failed') {
-                    // Per-record lease loss or operator cancellation is not a processor defect; settle without tripping ErrorThresholdPercent.
-                    result = { ...result, Status: 'Skipped' };
-                }
-                if (result.DurationMs == null) {
-                    result = { ...result, DurationMs: perRecordDuration };
-                }
-                result = this.attachSourceMeta(record, result);
-                counts.Processed++;
-                if (result.Status === 'Succeeded') {
-                    counts.Success++;
-                    const decision = watermarkDecisions?.get(record.RecordID);
-                    if (!options.DryRun && decision?.BasisHash && options.RecordProcessID && options.EntityID) {
-                        watermarkWritesByRecord.set(RecordIDs.Key(record.RecordID), {
-                            RecordProcessID: options.RecordProcessID, EntityID: options.EntityID, RecordID: record.RecordID, BasisHash: decision.BasisHash,
-                            ExistingWatermark: decision.ExistingWatermark, ContextUser: options.ContextUser, Provider: ctx.provider,
-                        });
-                    }
-                } else if (result.Status === 'Skipped') {
-                    counts.Skipped++;
-                } else {
-                    counts.Error++;
-                }
-                this.tallyRecord(result, ctx.tally);
-                ctx.collectedResults?.push(result);
-                this.holdRunForLogRow(result, ctx.logRowsInFlight);
-                await ctx.tracker.RecordResult(ctx.handle, record, result, options.ContextUser, ctx.provider);
-            }
-            await this.runWithConcurrency(
-                Array.from(watermarkWritesByRecord.values()),
-                BATCH_WATERMARK_WRITE_CONCURRENCY,
-                (params) => this.updateWatermark(params),
-            );
+        if (this.supportsProcessBatch(ctx.options.Processor)) {
+            await this.runBatchProcessor(eligibleRecords, watermarkDecisions, recordContext, ctx);
             return;
         }
-
-        const worker = async (record: RecordRef): Promise<void> => {
-            const perRecordContext = this.buildRecordContext(recordContext, record);
-            if (options.Signal?.aborted) {
-                return; // run-level stop before start: leave ready for the next run
-            }
-            if (perRecordContext.Signal?.aborted) {
-                // Per-record cancellation or lease loss fired before start: settle immediately (e.g. AcknowledgeCancel) without counting as an error.
-                const abortedResult = this.attachSourceMeta(record, {
-                    Status: 'Skipped',
-                    ErrorMessage: 'Record aborted before processing (cancelled or lease lost)',
-                    DurationMs: 0,
-                });
-                counts.Processed++;
-                counts.Skipped++;
-                this.tallyRecord(abortedResult, ctx.tally);
-                ctx.collectedResults?.push(abortedResult);
-                await ctx.tracker.RecordResult(ctx.handle, record, abortedResult, options.ContextUser, ctx.provider);
-                return;
-            }
-            const decision = watermarkDecisions?.get(record.RecordID);
-            const started = Date.now();
-            let result: RecordResult;
-            try {
-                result = await options.Processor.ProcessRecord(record, perRecordContext);
-            } catch (e) {
-                result = { Status: 'Failed', ErrorMessage: e instanceof Error ? e.message : String(e) };
-            }
-            if (options.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
-                return; // stopped before settling: not committed, still ready for the next run
-            }
-            if (record.Signal?.aborted && result.Status !== 'Succeeded' && result.Status !== 'Skipped') {
-                // Per-record lease loss or operator cancellation mid-flight: settle immediately without tripping ErrorThresholdPercent.
-                result = { ...result, Status: 'Skipped' };
-            }
-            if (result.DurationMs == null) {
-                result.DurationMs = Date.now() - started;
-            }
-            result = this.attachSourceMeta(record, result);
-            counts.Processed++;
-            if (result.Status === 'Succeeded') {
-                counts.Success++;
-                // Upsert watermark on success (if not DryRun and BasisHash exists)
-                if (!options.DryRun && decision?.BasisHash && options.RecordProcessID && options.EntityID) {
-                    try {
-                        await WatermarkService.Instance.UpdateWatermark({
-                            RecordProcessID: options.RecordProcessID,
-                            EntityID: options.EntityID,
-                            RecordID: record.RecordID,
-                            BasisHash: decision.BasisHash,
-                            ExistingWatermark: decision.ExistingWatermark,
-                            ContextUser: options.ContextUser,
-                            Provider: ctx.provider,
-                        });
-                    } catch (e) {
-                        LogError(`RecordSetProcessor: Failed to update watermark for record '${record.RecordID}': ${e instanceof Error ? e.message : String(e)}`);
-                    }
-                }
-            } else if (result.Status === 'Skipped') {
-                counts.Skipped++;
-            } else {
-                counts.Error++;
-            }
-            this.tallyRecord(result, ctx.tally);
-            ctx.collectedResults?.push(result);
-            this.holdRunForLogRow(result, ctx.logRowsInFlight);
-            await ctx.tracker.RecordResult(ctx.handle, record, result, options.ContextUser, ctx.provider);
-        };
-
-        await this.runWithConcurrency(eligibleRecords, ctx.maxConcurrency, worker);
+        await this.runWithConcurrency(eligibleRecords, ctx.maxConcurrency, (record) =>
+            this.runRecordWorker(record, watermarkDecisions, recordContext, ctx),
+        );
     }
 
     /** Whether the processor (or a decorator's wrapped inner processor) supports `ProcessBatch`. */
-    private supportsProcessBatch(processor: IRecordProcessor): processor is IRecordProcessor & Required<Pick<IRecordProcessor, 'ProcessBatch'>> {
+    private supportsProcessBatch(
+        processor: IRecordProcessor,
+    ): processor is IRecordProcessor & Required<Pick<IRecordProcessor, 'ProcessBatch'>> {
         if (typeof processor.ProcessBatch !== 'function') {
             return false;
         }
@@ -514,49 +358,230 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         return true;
     }
 
-    /**
-     * Whether a batch's watermarks are read: a run that skips unchanged records, or a real run that does not (its
-     * succeeded records' watermarks are refreshed). A dry run without skipping writes no watermark.
-     */
-    private readsWatermarks(options: RecordSetProcessOptions): options is RecordSetProcessOptions & { RecordProcessID: string; EntityID: string } {
-        if (!options.RecordProcessID || !options.EntityID) {
-            return false;
+    /** Loads batch watermark decisions when change tracking or refresh is enabled for the run. */
+    private async loadBatchWatermarks(
+        records: RecordRef[],
+        ctx: BatchLoopContext,
+    ): Promise<Map<string, WatermarkDecision> | undefined> {
+        const {
+            RecordProcessID,
+            EntityID,
+            WatermarkStrategy = 'Checksum',
+            SkipUnchanged,
+            LastRunAt,
+            Processor,
+            ContextUser,
+            OverwriteHumanValues,
+            DryRun,
+        } = ctx.options;
+        if (!ShouldReadWatermarks({ RecordProcessID, EntityID, SkipUnchanged, DryRun }) || !RecordProcessID || !EntityID) {
+            return undefined;
         }
-        return options.SkipUnchanged === true || options.DryRun !== true;
+        try {
+            const writeBackFields = ResolveWriteBackFields(
+                Processor as {
+                    GetWriteBackFields?: () => string[];
+                    getWriteBackFields?: () => string[];
+                    OutputMapping?: OutputMappingConfig;
+                },
+            );
+            return await WatermarkService.Instance.CheckBatchWatermarks({
+                RecordProcessID,
+                EntityID,
+                Records: records,
+                Strategy: WatermarkStrategy,
+                SkipUnchanged,
+                LastRunAt,
+                Processor,
+                ContextUser,
+                Provider: ctx.provider,
+                ProcessRunID: ctx.handle.ProcessRunID,
+                MaxConcurrency: ctx.maxConcurrency,
+                ExcludeFields: writeBackFields,
+                OverwriteHumanValues: OverwriteHumanValues === true,
+            });
+        } catch (e) {
+            LogError(`RecordSetProcessor: Watermark check failed (proceeding without skipping): ${e instanceof Error ? e.message : String(e)}`);
+            return undefined;
+        }
     }
 
-    /** Records the processor was handed: every processed record except those skipped on their watermark. */
-    private attemptedOf(counts: RunCounts, tally: RunTally): number {
-        return counts.Processed - tally.WatermarkSkipped;
+    /** Executes a batch processor, settling and persisting one outcome at a time against live abort signals. */
+    private async runBatchProcessor(
+        eligibleRecords: RecordRef[],
+        watermarkDecisions: Map<string, WatermarkDecision> | undefined,
+        recordContext: RecordProcessorContext,
+        ctx: BatchLoopContext,
+    ): Promise<void> {
+        const batchStarted = Date.now();
+        const batchResults = await this.invokeProcessBatch(eligibleRecords, recordContext, ctx.options.Processor);
+        const fallbackDurationMs = Math.round((Date.now() - batchStarted) / Math.max(1, eligibleRecords.length));
+
+        const watermarkWritesByRecord = new Map<string, () => Promise<void>>();
+        for (const record of eligibleRecords) {
+            const lookupKey = record.DeliveryID && batchResults.has(record.DeliveryID) ? record.DeliveryID : record.RecordID;
+            const settled = this.settleBatchItems([{
+                Record: record,
+                Result: batchResults.get(lookupKey),
+                HasResult: batchResults.has(lookupKey),
+                FallbackDurationMs: fallbackDurationMs,
+                BasisHash: watermarkDecisions?.get(record.RecordID)?.BasisHash,
+            }], 0, ctx);
+            if (settled.length === 0) {
+                continue;
+            }
+            const [outcome] = settled;
+            await this.persistOutcome(outcome, ctx);
+            if (outcome.AdvanceWatermark) {
+                watermarkWritesByRecord.set(RecordIDs.Key(outcome.Record.RecordID), () =>
+                    this.writeRecordWatermark(outcome, watermarkDecisions?.get(outcome.Record.RecordID), ctx),
+                );
+            }
+        }
+        await this.runWithConcurrency(
+            Array.from(watermarkWritesByRecord.values()),
+            BATCH_WATERMARK_WRITE_CONCURRENCY,
+            (write) => write(),
+        );
     }
 
-    /**
-     * Keeps a result's pending Action log row in the run's in-flight set until it settles, so Process() can await
-     * it before CompleteRun without the per-record loop ever waiting. Each entry removes itself, so the set holds
-     * only rows still in flight.
-     */
-    private holdRunForLogRow(result: RecordResult, inFlight: Set<Promise<void>>): void {
-        const persisted = result.ActionExecutionLogPersisted;
-        if (!persisted) {
+    /** Calls `Processor.ProcessBatch` and normalizes Map, array, or thrown results into a keyed map. */
+    private async invokeProcessBatch(
+        eligibleRecords: RecordRef[],
+        recordContext: RecordProcessorContext,
+        processor: RecordSetProcessOptions['Processor'],
+    ): Promise<Map<string, RecordResult>> {
+        try {
+            const raw = await processor.ProcessBatch!(eligibleRecords, recordContext);
+            if (raw instanceof Map) {
+                return raw;
+            }
+            if (Array.isArray(raw)) {
+                return new Map(
+                    eligibleRecords.map((rec, i) => [
+                        rec.DeliveryID ?? rec.RecordID,
+                        raw[i] ?? { Status: 'Failed', ErrorMessage: 'No result returned for record' },
+                    ]),
+                );
+            }
+            return new Map();
+        } catch (e) {
+            const errMsg = e instanceof Error ? e.message : String(e);
+            return new Map(
+                eligibleRecords.map((r) => [r.DeliveryID ?? r.RecordID, { Status: 'Failed', ErrorMessage: errMsg }]),
+            );
+        }
+    }
+
+    /** Processes one eligible record and settles its outcome via {@link ApplyBatchOutcome}. */
+    private async runRecordWorker(
+        record: RecordRef,
+        watermarkDecisions: Map<string, WatermarkDecision> | undefined,
+        recordContext: RecordProcessorContext,
+        ctx: BatchLoopContext,
+    ): Promise<void> {
+        if (ctx.options.Signal?.aborted) {
             return;
         }
-        const held: Promise<void> = persisted.then(() => { inFlight.delete(held); }, () => { inFlight.delete(held); });
-        inFlight.add(held);
-    }
-
-    /** Adds one record's outcome to the run's tally. */
-    private tallyRecord(result: RecordResult, tally: RunTally): void {
-        if (result.Status === 'Failed' && result.FailureKind === 'RejectedInvalid') {
-            tally.RejectedInvalid++;
+        const perRecordContext = this.buildRecordContext(recordContext, record);
+        const decision = watermarkDecisions?.get(record.RecordID);
+        const preStartAborted = perRecordContext.Signal?.aborted === true;
+        const started = Date.now();
+        let rawResult: RecordResult | undefined;
+        if (!preStartAborted) {
+            try {
+                rawResult = await ctx.options.Processor.ProcessRecord(record, perRecordContext);
+            } catch (e) {
+                rawResult = { Status: 'Failed', ErrorMessage: e instanceof Error ? e.message : String(e) };
+            }
         }
+        const settled = this.settleBatchItems([{
+            Record: record,
+            Result: rawResult,
+            HasResult: rawResult !== undefined,
+            FallbackDurationMs: Date.now() - started,
+            BasisHash: decision?.BasisHash,
+            PreStartRecordAborted: preStartAborted,
+        }], 0, ctx);
+        if (settled.length === 0) {
+            return;
+        }
+        const [outcome] = settled;
+        if (outcome.AdvanceWatermark) {
+            await this.writeRecordWatermark(outcome, decision, ctx);
+        }
+        await this.persistOutcome(outcome, ctx);
     }
 
-    /** One record's watermark write; a failure is logged, never thrown (the record's result stands). */
-    private async updateWatermark(params: Parameters<WatermarkService['UpdateWatermark']>[0]): Promise<void> {
+    /** Applies pure state accounting to `ctx.counts` and `ctx.tally` and returns settled items. */
+    private settleBatchItems(
+        items: BatchOutcomeItem[],
+        watermarkSkippedCount: number,
+        ctx: BatchLoopContext,
+    ): SettledRecordOutcome[] {
+        const next = ApplyBatchOutcome({
+            Counts: ctx.counts,
+            Tally: ctx.tally,
+            Items: items,
+            WatermarkSkippedCount: watermarkSkippedCount,
+            RunSignalAborted: ctx.options.Signal?.aborted === true,
+            DryRun: ctx.options.DryRun,
+            RecordProcessID: ctx.options.RecordProcessID,
+            EntityID: ctx.options.EntityID,
+        });
+        Object.assign(ctx.counts, next.Counts);
+        Object.assign(ctx.tally, next.Tally);
+        return next.Settled;
+    }
+
+    /** Records a settled outcome in summary results, tracks pending log rows, and writes tracker detail. */
+    private async persistOutcome(outcome: SettledRecordOutcome, ctx: BatchLoopContext): Promise<void> {
+        ctx.collectedResults?.push(outcome.Result);
+        const persisted = outcome.Result.ActionExecutionLogPersisted;
+        if (persisted) {
+            const held: Promise<void> = persisted.then(
+                () => { ctx.logRowsInFlight.delete(held); },
+                () => { ctx.logRowsInFlight.delete(held); },
+            );
+            ctx.logRowsInFlight.add(held);
+        }
+        await ctx.tracker.RecordResult(ctx.handle, outcome.Record, outcome.Result, ctx.options.ContextUser, ctx.provider);
+    }
+
+    /** Persists one record's watermark when {@link ShouldAdvanceWatermark} holds, without throwing on save failure. */
+    private async writeRecordWatermark(
+        outcome: SettledRecordOutcome,
+        decision: WatermarkDecision | undefined,
+        ctx: BatchLoopContext,
+    ): Promise<void> {
+        const { RecordProcessID, EntityID, DryRun, ContextUser } = ctx.options;
+        const basisHash = decision?.BasisHash;
+        if (
+            !ShouldAdvanceWatermark({
+                Status: outcome.Result.Status,
+                DryRun,
+                BasisHash: basisHash,
+                RecordProcessID,
+                EntityID,
+            }) ||
+            !basisHash ||
+            !RecordProcessID ||
+            !EntityID
+        ) {
+            return;
+        }
         try {
-            await WatermarkService.Instance.UpdateWatermark(params);
+            await WatermarkService.Instance.UpdateWatermark({
+                RecordProcessID,
+                EntityID,
+                RecordID: outcome.Record.RecordID,
+                BasisHash: basisHash,
+                ExistingWatermark: decision.ExistingWatermark,
+                ContextUser,
+                Provider: ctx.provider,
+            });
         } catch (e) {
-            LogError(`RecordSetProcessor: Failed to update watermark for record '${params.RecordID}': ${e instanceof Error ? e.message : String(e)}`);
+            LogError(`RecordSetProcessor: Failed to update watermark for record '${outcome.Record.RecordID}': ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -578,34 +603,12 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => runNext()));
     }
 
-    /** Ends a run its caller stopped: `Paused`, saying why. */
-    private stopped(ctx: BatchLoopContext): ProcessRunStatusValue {
-        const reason = ctx.options.Signal?.reason;
-        const detail = reason instanceof Error ? reason.message : reason != null ? String(reason) : 'stop signal';
-        ctx.setErrorMessage(`Stopped: ${detail}`);
-        return 'Paused';
-    }
-
-    /** Invokes the pre-batch gate hook, failing closed (pausing the run) if the hook throws. */
-    private async safeBeforeBatch(
-        hook: NonNullable<RecordSetProcessOptions['OnBeforeBatch']>,
-        processed: number,
-    ): Promise<{ Continue: boolean; Reason?: string } | null> {
-        try {
-            return await hook(processed);
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            LogError(`RecordSetProcessor: OnBeforeBatch hook threw (failing closed): ${msg}`);
-            return { Continue: false, Reason: `Pre-batch hook failed: ${msg}` };
-        }
-    }
-
     /** Invokes the budget-gate hook, treating a thrown hook as non-fatal (continue). */
     private async safeAfterBatch(
         hook: NonNullable<RecordSetProcessOptions['OnAfterBatch']>,
         records: RecordRef[],
         processed: number,
-    ): Promise<{ Continue: boolean; Reason?: string } | null> {
+    ): Promise<GateVerdict | null> {
         try {
             return await hook(records, processed);
         } catch (e) {
@@ -614,7 +617,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         }
     }
 
-    /** Merge per-record source controls (signal, attempt, delivery ID, progress) into the base context. */
+    /** Merges per-record source controls (signal, attempt, delivery ID, progress) into the base context. */
     private buildRecordContext(base: RecordProcessorContext, record: RecordRef): RecordProcessorContext {
         if (!record.Signal && record.Attempt == null && record.MaxAttempts == null && !record.DeliveryID && !record.ReportProgress) {
             return base;
@@ -632,21 +635,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         };
     }
 
-    /** Copy source-supplied DeliveryID / Attempt onto the result when the processor did not set them. */
-    private attachSourceMeta(record: RecordRef, result: RecordResult): RecordResult {
-        const needsDelivery = record.DeliveryID && !result.DeliveryID;
-        const needsAttempt = record.Attempt != null && (result.AttemptCount == null || result.AttemptCount < record.Attempt);
-        if (!needsDelivery && !needsAttempt) {
-            return result;
-        }
-        return {
-            ...result,
-            ...(needsDelivery ? { DeliveryID: record.DeliveryID } : {}),
-            ...(needsAttempt ? { AttemptCount: record.Attempt } : {}),
-        };
-    }
-
-    /** Release claiming-source resources (heartbeat timers, consumers) without masking run errors. */
+    /** Releases claiming-source resources (heartbeat timers, consumers) without masking run errors. */
     private async safeCloseSource(source: RecordSetProcessOptions['Source']): Promise<void> {
         if (typeof source.Close !== 'function') {
             return;
@@ -657,10 +646,13 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             LogError(`RecordSetProcessor: source.Close() failed: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
+}
 
-    private delay(ms: number): Promise<void> {
-        return new Promise((resolve) => setTimeout(resolve, ms));
-    }
+/** Wave read result returned by {@link RecordSetProcessor.readWave}. */
+interface WaveReadResult {
+    Batches: RecordRef[][];
+    NextCursor: ProcessCursor | undefined;
+    Exhausted: boolean;
 }
 
 /** Internal mutable context threaded through the batch loop. */
@@ -671,7 +663,6 @@ interface BatchLoopContext {
     tracker: IProcessRunTracker;
     handle: RunHandle;
     provider: IMetadataProvider;
-    /** What triggered the run (the run header's `TriggeredBy`), handed to every record's context. */
     triggeredBy: TriggeredByValue;
     batchSize: number;
     maxConcurrency: number;
@@ -679,20 +670,12 @@ interface BatchLoopContext {
     delayMs: number;
     rateLimiter?: RateLimiter;
     counts: RunCounts;
-    tally: RunTally;
+    tally: RunTallyState;
     collectedResults?: RecordResult[];
-    /** Action log rows the run's results named that have not landed yet; awaited before CompleteRun. */
     logRowsInFlight: Set<Promise<void>>;
     getCursor: () => ProcessCursor | undefined;
     setCursor: (c: ProcessCursor) => void;
     getTotal: () => number | null;
     setTotal: (t: number) => void;
     setErrorMessage: (m: string) => void;
-}
-
-/** What a run counts beyond {@link RunCounts}: its watermark skips (for the breaker) and rejected-invalid failures. */
-interface RunTally {
-    /** Records skipped on their watermark without being handed to the processor (not attempted). */
-    WatermarkSkipped: number;
-    RejectedInvalid: number;
 }

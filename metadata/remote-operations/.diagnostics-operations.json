@@ -66,7 +66,7 @@
       "OutputTypeDefinition": "@file:types/diagnostics.types.ts",
       "OutputTypeIsArray": false,
       "ExecutionMode": "Sync",
-      "RequiredScope": null,
+      "RequiredScope": "diagnostics:read",
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
@@ -76,8 +76,8 @@
       "ID": "8F71C490-5B21-4E3A-9C14-207000000003"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:22.786Z",
-      "checksum": "119bd61fe027275548fabac4dfacc20150357d8b47881c3eee118f96eb35c65b"
+      "lastModified": "2027-01-01T03:22:56.482Z",
+      "checksum": "6e08eee02cfc986518b69ef6e5e4707d87ee8c0b860a604054a69eb2665226ca"
     }
   },
   {
@@ -93,7 +93,7 @@
       "OutputTypeDefinition": "@file:types/diagnostics.types.ts",
       "OutputTypeIsArray": false,
       "ExecutionMode": "Sync",
-      "RequiredScope": null,
+      "RequiredScope": "diagnostics:manage",
       "RequiresSystemUser": false,
       "GenerationType": "Manual",
       "CodeApprovalStatus": "Approved",
@@ -103,8 +103,8 @@
       "ID": "8F71C490-5B21-4E3A-9C14-207000000004"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:22.810Z",
-      "checksum": "7831ef81ad68b6f2733ff9350f4af1c830b367acb7e2ea4196aa9b4c8aa8a190"
+      "lastModified": "2027-01-01T03:22:56.492Z",
+      "checksum": "b65498784a2ba676101fe8ba45f181be5cba38a494159abda5f10c0642fe423f"
     }
   },
   {

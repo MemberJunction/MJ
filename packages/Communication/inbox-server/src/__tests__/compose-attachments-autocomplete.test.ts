@@ -213,6 +213,7 @@ describe('Outbound Attachments, Provider Capabilities & Smart Recipient Autocomp
               Fields: [],
               PrimaryKeys: [{ Name: 'ID' }],
               FieldLevelSecurityApplies: false,
+              get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
               GetUserPermisions: () => ({ CanRead: true }),
             }
           : undefined,

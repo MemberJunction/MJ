@@ -552,6 +552,28 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT271 - Flow Agents As DAGs",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "c48e6cba-ec0a-4835-9bf2-3b4063dcdc9f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT270 - Declared Virtual Columns",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3B443E5A-2E5C-4E8B-8122-18949BF76A64"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT227 - Canon Wave 7: Scorecards, Retrospectives, Scale and Demo Metadata (Slices 7.1-7.4)",
             "Sequence": 48,
             "Status": "Active"
@@ -701,8 +723,8 @@
             "ID": "C7010AE1-872E-4A24-A5B4-4E69FC625466"
           },
           "sync": {
-            "lastModified": "2026-12-03T23:24:30.388Z",
-            "checksum": "4fa209c18ccb1ba3386b0121643036a0a4d6fdb562264d94f2bc05e3e9004972"
+            "lastModified": "2026-12-29T23:41:40.764Z",
+            "checksum": "029c9cf8766cfc3ae5a8281a714ea995083fed2ef73b114f86142a74f9b45912"
           }
         },
         {
@@ -716,8 +738,8 @@
             "ID": "9F5E95A1-6883-4FE4-A569-62E245D3FB3D"
           },
           "sync": {
-            "lastModified": "2026-12-03T23:24:30.436Z",
-            "checksum": "b1579fa97a75005aa9cc074c373a671b37dfa1ff334e82d7f901fae402da739b"
+            "lastModified": "2026-12-29T23:41:40.764Z",
+            "checksum": "11ebdd793071cc00acf044febf611831130a44d14d390ee00afdbeddc655a8ef"
           }
         },
         {
@@ -731,8 +753,8 @@
             "ID": "25202F2D-5B25-45DF-818F-9EBC60C44F71"
           },
           "sync": {
-            "lastModified": "2026-12-03T23:24:30.494Z",
-            "checksum": "24b73532604947ff4c8ff3994ac7b69b533454373705083ddc82b990ddf18e4d"
+            "lastModified": "2026-12-29T23:41:40.764Z",
+            "checksum": "6dd2a7682cc9762396309a3bc9d07ed40e32031e583488b69ac13b021b88a3ea"
           }
         },
         {
@@ -746,8 +768,8 @@
             "ID": "6E581282-6ABB-4741-8502-F947BBF7B02E"
           },
           "sync": {
-            "lastModified": "2026-12-03T23:24:30.555Z",
-            "checksum": "6e6e0e6561ce311a8d2034850bb7c2122aa7f7d8dc8f2ce1c1e9de97a013e8f5"
+            "lastModified": "2026-12-29T23:41:40.765Z",
+            "checksum": "abe3caa791f911c420d708ce5cb8581aea3581ab61b4b0fb1bd90a85bc3204c0"
           }
         },
         {
@@ -761,8 +783,8 @@
             "ID": "E74B8956-FFF5-47FF-B7B2-60EC4CDF3BE7"
           },
           "sync": {
-            "lastModified": "2026-12-03T23:24:30.594Z",
-            "checksum": "83c0ea02713155e14cce11e2f9daf5bc1c05dc39ccf0d592fd141267adf0fda6"
+            "lastModified": "2026-12-29T23:41:40.765Z",
+            "checksum": "bf29f2bb85049e9b910eb1c2b5f48bd98e50e401bcbec8a1e5f5fdd3190c4606"
           }
         },
         {
@@ -3245,6 +3267,10 @@
           },
           "primaryKey": {
             "ID": "26A7AC20-B826-4CD3-815F-86E3854C6302"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.849Z",
+            "checksum": "b57f282877fb2406e565fc9ca4c9d9270d31e24f49fa941b6676df0398242aec"
           }
         },
         {
@@ -3256,6 +3282,10 @@
           },
           "primaryKey": {
             "ID": "0DD3EBBC-7B5E-4ABB-A0CB-526BD92161AC"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.859Z",
+            "checksum": "6a9786af3904c8b10d4d1afe09b68fc5452056b45aafcc573773bd42383f76ee"
           }
         },
         {
@@ -3267,6 +3297,25 @@
           },
           "primaryKey": {
             "ID": "5D2F8A19-6C3E-4B17-9A82-3F4E1C7B2D02"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.869Z",
+            "checksum": "abf17ef5c9a8f539a06893786cb701e28ad2939a3396bfd77aac3076984ac6f5"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT262 - Inbox Optional Mirror Snooze to Mailbox Folder (MJ Snoozed)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2B41CD3B-772E-4215-A798-37B1E6503E00"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.879Z",
+            "checksum": "adc036df7a8527ba9f0f3b0bcb28bc081d178c98c79a98ad3ab50e8a53180944"
           }
         },
         {
@@ -3311,6 +3360,10 @@
           },
           "primaryKey": {
             "ID": "CDB41F85-258D-4829-938A-F70A316EE0FD"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.890Z",
+            "checksum": "574029f349d3152fc0367c16091413c43c63d9bbd6f3ddffba7d664d14530cac"
           }
         },
         {
@@ -3322,6 +3375,10 @@
           },
           "primaryKey": {
             "ID": "D81DE945-287D-47B7-87CC-53E9B8BA5FED"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.901Z",
+            "checksum": "d4a855418c5f6bd7e2b0b94e2b7cda7fefd9c5e3128a799d4a0e7987733cc7e1"
           }
         },
         {
@@ -3333,6 +3390,87 @@
           },
           "primaryKey": {
             "ID": "91B70057-FF06-48E1-BA36-C7E2C9938FF8"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.911Z",
+            "checksum": "3e14b183f15ebae54d74c975f8f2dd8e118291f8866cf70737d5501f7ba4b953"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT263 - Inbox User Calendars Capability Gating and Meeting Prep Dossier",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9E41F82-3B7A-4C61-A5E8-2F9B7C1D4E60"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT264 - Inbox Attachment Media Preview Tiles (Thumbnails, Video/Audio Proxy, RLS)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B1E159A2-1A18-43AC-907B-913C1061F62C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT265 - Record Digests and Record Processes (Security Allowlists Hashing Queue)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7B3E9A54-2F81-4D62-9C47-1E8A5B2C6D91"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT266 - Unified Multi-Account Availability, Governed AI Scheduling Actions and Public Booking",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "19F27361-6C2D-49B9-B0F9-39CCAD47CB37"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT267 - MJ Diagrams Pillar, Multi-Format Codecs, CRDT Relay and Workflow Decorative Palette",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EF786B12-6A36-46F1-BCB9-F1BA1E4AD42A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT268 - Unified Inbox CachePolicy NoCache Enforcement (Sync Scrub, Approval Redaction, Live Read-Through)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "40CD4A18-AFFE-4E07-AC1C-BDBA89C9A8EE"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT269 - Inbox Collaboration ApplicationScope Isolation Guard",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FBAD3D38-4902-4C0F-B30B-59558F054D5F"
           }
         }
       ]
@@ -3756,6 +3894,10 @@
           },
           "primaryKey": {
             "ID": "188F9DA0-E587-48F8-A6F9-95521E05D7A9"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.931Z",
+            "checksum": "8b97d99e658dc555e84a4afb670de1f9b05fda1f4ecc260ae7876e17ad77e466"
           }
         },
         {
@@ -3767,6 +3909,10 @@
           },
           "primaryKey": {
             "ID": "A21FD32E-EB2E-482B-B1FA-E4EE168874B7"
+          },
+          "sync": {
+            "lastModified": "2026-12-29T23:41:40.940Z",
+            "checksum": "d1eb98e606d39abc5feb1fe0949164d494084b1c94fd1cf0558983100f4ca353"
           }
         }
       ]

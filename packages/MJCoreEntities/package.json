@@ -14,6 +14,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./remote-operations-server": {
+      "types": "./dist/generated/remote_operations.server.d.ts",
+      "default": "./dist/generated/remote_operations.server.js"
+    },
     "./dist/*": "./dist/*"
   },
   "files": [
@@ -35,6 +39,7 @@
     "@memberjunction/ai": "6.3.0-edge.8",
     "@memberjunction/artifacts-core": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/interactive-component-types": "6.3.0-edge.8",
     "@memberjunction/theme-engine": "6.3.0-edge.8",

@@ -10,16 +10,18 @@ import {
     type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
-    ApplyDiagramOperationsToCrdt,
-    ComputeDiagramContentChanges,
     HasYDocStructuredContent,
-    PopulateDiagramCrdt,
-    ProjectDiagramForFreeze,
-    ReadDiagramFromCrdt,
     ReadEffectiveContentFromYDoc,
-    ValidateDiagramCrdt,
     ValidateFrozenDiagramScenePayload,
 } from '../../index.js';
+import {
+    ApplyDiagramOperationsToCrdt,
+    ComputeDiagramContentChanges,
+    PopulateDiagramCrdt,
+    ReadDiagramFromCrdt,
+    ValidateDiagramCrdt,
+} from '../diagram-crdt-codec.js';
+import { ProjectDiagramForFreeze } from '../diagram-freeze-projection.js';
 
 const PERSON_ID = '22222222-2222-4222-8222-222222222222';
 

@@ -24,6 +24,10 @@
       "types": "./dist/services/TaskGraphActionRunner.d.ts",
       "default": "./dist/services/TaskGraphActionRunner.js"
     },
+    "./task-graph-prompt-runner": {
+      "types": "./dist/services/TaskGraphPromptRunner.d.ts",
+      "default": "./dist/services/TaskGraphPromptRunner.js"
+    },
     "./rest-entity-crud": {
       "types": "./dist/rest/EntityCRUDHandler.d.ts",
       "default": "./dist/rest/EntityCRUDHandler.js"
@@ -192,6 +196,7 @@
     "@memberjunction/remote-browser-server": "6.3.0-edge.8",
     "@memberjunction/scheduling-actions": "6.3.0-edge.8",
     "@memberjunction/scheduling-base-types": "6.3.0-edge.8",
+    "@memberjunction/scheduling-core": "6.3.0-edge.8",
     "@memberjunction/scheduling-engine": "6.3.0-edge.8",
     "@memberjunction/scheduling-engine-base": "6.3.0-edge.8",
     "@memberjunction/schema-engine": "6.3.0-edge.8",
@@ -216,6 +221,7 @@
     "@memberjunction/whiteboard-core": "6.3.0-edge.8",
     "@memberjunction/work-queue-core": "6.3.0-edge.8",
     "@memberjunction/work-queue-engine": "6.3.0-edge.8",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.8",
     "@octokit/auth-app": "^7.1.5",
     "@octokit/rest": "^21.1.1",
     "@types/compression": "^1.8.1",
@@ -257,6 +263,8 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@memberjunction/communication-signalwire": "6.3.0-edge.8",
+    "@memberjunction/communication-telnyx": "6.3.0-edge.8",
     "@memberjunction/conversations-runtime": "6.3.0-edge.8",
     "@memberjunction/work-queue-aws": "6.3.0-edge.8",
     "@types/express": "^5.0.6",

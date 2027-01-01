@@ -418,6 +418,19 @@
               <span class="mj-forms-menu-label">Hide toolbar now</span>
             </button>
             }
+            @if (CanManageForm) {
+              @if (HasViewMenuItemsBeforeAdvanced) {
+                <div class="mj-forms-menu-sep" data-view-separator="manage-form"></div>
+              }
+              <button class="mj-forms-menu-item"
+                type="button"
+                data-view-action="manage-form"
+                title="Choose your form, hide panels you do not need, and manage the ones you added"
+                (click)="OnManageFormFromView()">
+                <span class="mj-forms-menu-icon"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></span>
+                <span class="mj-forms-menu-label">Advanced...</span>
+              </button>
+            }
         </ng-template>
       </div>
     }

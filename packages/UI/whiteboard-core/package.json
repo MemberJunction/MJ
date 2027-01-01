@@ -42,5 +42,8 @@
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
     "vitest": "^4.0.18"
+  },
+  "dependencies": {
+    "@memberjunction/diagram-core": "6.3.0-edge.8"
   }
 }

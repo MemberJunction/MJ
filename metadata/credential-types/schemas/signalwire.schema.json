@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "projectId": {
+      "type": "string",
+      "title": "Project ID",
+      "description": "SignalWire Project ID (the Compatibility API AccountSid and Basic-auth username).",
+      "isSecret": false,
+      "order": 0
+    },
+    "apiToken": {
+      "type": "string",
+      "title": "API Token",
+      "description": "SignalWire API token (Basic-auth password).",
+      "isSecret": true,
+      "order": 1
+    },
+    "spaceUrl": {
+      "type": "string",
+      "title": "Space URL",
+      "description": "Your SignalWire Space host, e.g. example.signalwire.com. Credentials are only ever sent to *.signalwire.com hosts.",
+      "isSecret": false,
+      "order": 2
+    },
+    "phoneNumber": {
+      "type": "string",
+      "title": "Default From Number",
+      "description": "Default sending number in E.164 format (e.g. +18005550100).",
+      "isSecret": false,
+      "order": 3
+    },
+    "signingKey": {
+      "type": "string",
+      "title": "Webhook Signing Key",
+      "description": "The Space's Signing Key, used to verify X-SignalWire-Signature on inbound webhooks.",
+      "isSecret": true,
+      "order": 4
+    },
+    "defaultCountryCode": {
+      "type": "string",
+      "title": "Default Country Calling Code",
+      "description": "Digits applied to stored numbers without a + country code (e.g. 1 for US/Canada).",
+      "isSecret": false,
+      "order": 5
+    }
+  },
+  "required": ["projectId", "apiToken", "spaceUrl"]
+}

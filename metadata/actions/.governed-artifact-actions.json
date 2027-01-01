@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Create Governed Artifact",
-      "Description": "Create a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, or Whiteboard artifact in MJ: Artifacts with Version 1 persisted, optional initial content or worksheets, and live presence hooks.",
+      "Description": "Create a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, Diagram, or Whiteboard artifact in MJ: Artifacts with Version 1 persisted, optional initial content or worksheets, and live presence hooks.",
       "DriverClass": "__CreateGovernedArtifact",
       "Type": "Custom",
       "Status": "Active",
@@ -37,15 +37,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Artifact type name: 'Markdown Document', 'Presentation', 'Excel Spreadsheet', or 'Whiteboard'.",
+            "Description": "Artifact type name: 'Markdown Document', 'Presentation', 'Excel Spreadsheet', 'Diagram', or 'Whiteboard'.",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "CCF835BF-4B18-435D-82B3-F49ED54C9E62"
           },
           "sync": {
-            "lastModified": "2026-11-18T00:23:32.033Z",
-            "checksum": "d410a84d85e25631a5b417e9719e756a0dcff90381e54a613cb9c6f1ddf7af3b"
+            "lastModified": "2027-01-01T03:22:45.233Z",
+            "checksum": "39eb305b12d3e1fc4a9fdefa1798f36dcf7f631b92ca84ceddc9eace38c2bdde"
           }
         },
         {
@@ -91,15 +91,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional initial artifact payload (markdown string, slide deck spec JSON, or workbook spec JSON).",
+            "Description": "Optional initial artifact payload (markdown string, slide deck spec JSON, workbook spec JSON, or diagram document JSON).",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "3195BEBA-2ADF-48BF-9292-12E7BCF42489"
           },
           "sync": {
-            "lastModified": "2026-11-18T00:23:32.093Z",
-            "checksum": "89dcd5acf779a5f1ae9e1e06127a50e12839c17b8eed0245e535a91451e4b9a5"
+            "lastModified": "2027-01-01T03:22:45.239Z",
+            "checksum": "5af0132577a5708d628e681d26711ae81007b9687532ca2a2b53b9657d32bb04"
           }
         },
         {
@@ -441,8 +441,8 @@
       "ID": "40261865-845E-451D-BDC7-532514878BAB"
     },
     "sync": {
-      "lastModified": "2026-11-18T00:23:31.900Z",
-      "checksum": "112f0aa33c158402b394b99056c779a34b210982432f626717e31382907cbc75"
+      "lastModified": "2027-01-01T03:22:45.194Z",
+      "checksum": "9ea3c82dcd31f063e8ed9df520fcc80ba71724e5a18313c0b42ea3fc103d48d3"
     }
   },
   {
@@ -451,7 +451,7 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Inspect a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, or Whiteboard artifact (summary or read-only tool such as get_outline, get_workbook_outline, read_deck, get_sheets, read_range, search_cells, get_board_summary, list_elements), hydrating uncompacted edits from any active live Yjs collaboration room.",
+      "Description": "Inspect a permission-checked collaborative Markdown Document, Presentation, Excel Spreadsheet, Diagram, Workflow, or Whiteboard artifact (summary or read-only tool such as get_outline, get_workbook_outline, read_deck, get_sheets, read_range, search_cells, get_diagram_summary, list_elements, get_element, validate_diagram, get_board_summary), hydrating uncompacted edits from any active live Yjs collaboration room.",
       "DriverClass": "__InspectGovernedArtifact",
       "Type": "Custom",
       "Status": "Active",
@@ -726,14 +726,14 @@
       "ID": "5CD2C263-9F87-4CED-BB72-7BB4DD2C6D0F"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:03:50.154Z",
-      "checksum": "6c2a59171261e417562e6b5a600eb9d3928c9f08baaf78c8441397f85282b443"
+      "lastModified": "2027-01-01T03:22:45.204Z",
+      "checksum": "f6b99e04c15351edf48c5f777a5b87bbd6bcbde282b45b0eba8ce23b2f388ffa"
     }
   },
   {
     "fields": {
       "Name": "Mutate Governed Artifact",
-      "Description": "Apply one or more typed tool mutations to an existing collaborative Markdown Document, Presentation, Excel Spreadsheet, or Whiteboard artifact (e.g., upsert_live_table, write_cells, format_range, upsert_chart, add_sheet, insert_block_after, replace_block, add_slide, upsert_slide_element, upsert_nodes, connect_nodes, add_sticky_notes), synchronizing through any live Yjs collaboration room and broadcasting spoof-proof agent presence.",
+      "Description": "Apply one or more typed tool mutations to an existing collaborative Markdown Document, Presentation, Excel Spreadsheet, Diagram, Workflow (Agent Manager only), or Whiteboard artifact (e.g., upsert_live_table, write_cells, format_range, upsert_chart, add_sheet, insert_block_after, replace_block, add_slide, upsert_slide_element, add_node, add_edge, add_group, auto_layout, apply_brand_kit, batch, upsert_nodes, connect_nodes, add_sticky_notes), synchronizing through any live Yjs collaboration room and broadcasting spoof-proof agent presence.",
       "DriverClass": "__MutateGovernedArtifact",
       "Type": "Custom",
       "Status": "Active",
@@ -990,8 +990,8 @@
       "ID": "7EBC0DFD-ECEF-4442-8F6D-1521ED2FB5AC"
     },
     "sync": {
-      "lastModified": "2026-11-15T22:21:14.307Z",
-      "checksum": "b4093c099408406f519cc213445c9c11b6abb1b16294b9bff5fcedff3a21b80e"
+      "lastModified": "2027-01-01T03:22:45.212Z",
+      "checksum": "9f25fac0a55513b5decfd08b5d790df81addee489d799e0adb210dfd1418ac62"
     }
   },
   {

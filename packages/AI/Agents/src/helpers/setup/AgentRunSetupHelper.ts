@@ -42,7 +42,7 @@ import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-pro
 import { OpeningRequestText } from '../../catalog-narrowing';
 import { IsOpeningTurn } from '../../decision-discovery';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext'; import { IsCleanContextEnvelope } from '../AgentCapabilityEnvelopeHelper'; import { InjectAgentInboxPromptDigest } from '../prompt/AgentInboxDigestHelper';
 import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentLivenessWatchdog } from '../limits/AgentLivenessWatchdog';
 import { AgentRunFinalizationHelper } from './AgentRunFinalizationHelper';
@@ -159,6 +159,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.EffectiveActions = [];
         ctx.EffectiveSubAgents = [];
         ctx.EffectiveCatalogComputed = false;
+        ctx.ResetCapabilityEnvelopeForNewRun?.();
         ctx.ActiveToolPolicy = params.ToolPolicy;
         ctx.DynamicActionLimits = {};
         ctx.TaintedSources = [];
@@ -470,14 +471,14 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
             const memoryStagedMessages: ChatMessage[] = [];
             const ragStagedMessages: ChatMessage[] = [];
-            const discoveryStagedMessages: ChatMessage[] = [];
+            const discoveryStagedMessages: ChatMessage[] = []; const inboxDigestStagedMessages: ChatMessage[] = [];
             // Findings 485 & 504: read the single host flag (default OFF); `params.useCanonContextResolver`
             // may ONLY opt OUT (`false`), never force the resolver ON when the host flag is OFF.
             // Finding 495 note: when CanonContextResolver is enabled, it replaces the legacy Phase-2
             // InjectContextMemory, InjectPreExecutionRAG, and InjectAgentPersonaAndInstructions paths;
             // subclass overrides of those three hooks are intentionally bypassed in unified Canon mode.
-            const useCanonResolver =
-                params.useCanonContextResolver === false
+            const isCleanContext = IsCleanContextEnvelope(ctx, params);
+            const useCanonResolver = isCleanContext || params.useCanonContextResolver === false
                     ? false
                     : await IsCanonContextResolverEnabled(
                           params.contextUser,
@@ -497,7 +498,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                           runScope,
                           memoryStagedMessages
                       )
-                    : ctx.Hooks.InjectContextMemory(
+                    : isCleanContext ? Promise.resolve(null) : ctx.Hooks.InjectContextMemory(
                           typeof inputText === 'string' ? inputText : '',
                           params.agent,
                           userId,
@@ -510,9 +511,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                           ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
                           ctx.Hooks.RunAudienceAddsReader(params)
                       ),
-                useCanonResolver
-                    ? Promise.resolve(null)
-                    : ctx.Hooks.InjectPreExecutionRAG(
+                isCleanContext || useCanonResolver ? Promise.resolve(null) : ctx.Hooks.InjectPreExecutionRAG(
                           typeof inputText === 'string' ? inputText : '',
                           params.agent,
                           params.contextUser,
@@ -534,18 +533,11 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                     params.data
                 ),
                 ctx.MessagingHelper.LoadOpenConsults(ctx, wrappedParams),
+                InjectAgentInboxPromptDigest(ctx, wrappedParams, inboxDigestStagedMessages),
             ]);
 
-            if (
-                memoryStagedMessages.length > 0 ||
-                ragStagedMessages.length > 0 ||
-                discoveryStagedMessages.length > 0
-            ) {
-                wrappedParams.conversationMessages.unshift(
-                    ...memoryStagedMessages,
-                    ...ragStagedMessages,
-                    ...discoveryStagedMessages
-                );
+            if (memoryStagedMessages.length || ragStagedMessages.length || discoveryStagedMessages.length || inboxDigestStagedMessages.length) {
+                wrappedParams.conversationMessages.unshift(...memoryStagedMessages, ...ragStagedMessages, ...discoveryStagedMessages, ...inboxDigestStagedMessages);
             }
 
             ctx.Hooks.ApplyStoppedRunContinuation(wrappedParams, stoppedRunContinuation, continuationMessage);

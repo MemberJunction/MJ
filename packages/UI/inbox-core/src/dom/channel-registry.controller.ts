@@ -7,6 +7,8 @@
 import { OpenConnectedAccountsRequestedEventArgs } from '../events/inbox-events.js';
 import {
   DEFAULT_INBOX_SYNC_LOOKBACK_DAYS,
+  DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES,
+  INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES,
   INBOX_SYNC_LOOKBACK_PRESET_DAYS,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
@@ -72,6 +74,7 @@ export class MJInboxChannelRegistryController {
   private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
   private draftFoldersByAccountId = new Map<string, Set<string>>();
   private folderErrorByAccountId = new Map<string, string>();
+  private intervalErrorByAccountId = new Map<string, string>();
 
   constructor(options: InboxChannelRegistryControllerOptions) {
     this.options = {
@@ -353,8 +356,22 @@ export class MJInboxChannelRegistryController {
         row.append(info, actions);
         card.appendChild(row);
 
+        const telemetryEl = this.buildAccountSyncTelemetryRow(doc, acct);
+        if (telemetryEl) {
+          card.appendChild(telemetryEl);
+        }
+        if (acct.LastSyncError?.trim()) {
+          const errEl = CreateEl(doc, 'div', 'mj-inbox-account-sync-error', acct.LastSyncError.trim());
+          errEl.dataset['testid'] = `inbox-account-sync-error-${acct.ID}`;
+          errEl.setAttribute('role', 'status');
+          card.appendChild(errEl);
+        }
+
         if (this.options.OnUpdateAccountSyncPolicy && acct.DriverClass !== 'MJCollaboration') {
           card.appendChild(this.buildSyncLookbackRow(doc, acct, isSaving));
+        }
+        if (this.options.OnUpdateAccountSyncPolicy && acct.BackgroundSyncAllowUserOverride) {
+          card.appendChild(this.buildBackgroundSyncIntervalRow(doc, acct, isSaving));
         }
 
         if (this.openFoldersAccountId === acctKey) {
@@ -503,6 +520,122 @@ export class MJInboxChannelRegistryController {
     footerActions.append(saveBtn, cancelBtn);
     panel.appendChild(footerActions);
     return panel;
+  }
+
+  private formatTelemetryTimestamp(iso: string | null | undefined): string | null {
+    if (!iso || !iso.trim()) return null;
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return parsed.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
+  private buildAccountSyncTelemetryRow(doc: Document, acct: InboxAccountModel): HTMLElement | null {
+    const parts: string[] = [];
+    // L02: Separate last successful sync (LastSyncedAt) from last background attempt (LastBackgroundSyncAt)
+    const lastSuccessText = this.formatTelemetryTimestamp(acct.LastSyncedAt);
+    const lastAttemptText = this.formatTelemetryTimestamp(acct.LastBackgroundSyncAt);
+    parts.push(`Last sync: ${lastSuccessText ?? 'Never'}`);
+    if (lastAttemptText && (!lastSuccessText || lastAttemptText !== lastSuccessText) && acct.LastSyncError) {
+      parts.push(`Last attempt: ${lastAttemptText}`);
+    }
+    if (acct.HealthStatus === 'ReauthRequired') {
+      parts.push('Next sync: Paused (re-authentication required)');
+    } else if (!acct.IsActive) {
+      parts.push('Next sync: Paused (inactive)');
+    } else if (!acct.BackgroundSyncJobEnabled) {
+      parts.push('Next sync: No scheduled sync for this account');
+    } else {
+      const nextSyncText = this.formatTelemetryTimestamp(acct.NextBackgroundSyncAt);
+      if (nextSyncText) {
+        parts.push(`Next sync: ${nextSyncText}`);
+      } else {
+        parts.push('Next sync: Due on next sweep');
+      }
+    }
+    const el = CreateEl(doc, 'div', 'mj-inbox-account-telemetry', parts.join(' · '));
+    el.dataset['testid'] = `inbox-account-telemetry-${acct.ID}`;
+    return el;
+  }
+
+  private buildBackgroundSyncIntervalRow(
+    doc: Document,
+    acct: InboxAccountModel,
+    isSaving: boolean,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-lookback-row');
+    row.dataset['testid'] = `inbox-bg-sync-interval-row-${acct.ID}`;
+    const minMin = Math.max(1, acct.BackgroundSyncMinIntervalMinutes ?? 1);
+    const orgDefault = Math.max(minMin, acct.BackgroundSyncDefaultIntervalMinutes ?? DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES);
+    const currentOverride = typeof acct.BackgroundSyncIntervalMinutes === 'number' && acct.BackgroundSyncIntervalMinutes >= minMin
+      ? acct.BackgroundSyncIntervalMinutes
+      : null;
+    const labelWrap = CreateEl(doc, 'div', 'mj-inbox-lookback-label-wrap');
+    labelWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-lookback-label', 'Background sync interval'));
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', `Background sync interval for ${acct.DisplayLabel}`);
+    const hasStoredOverride = typeof acct.BackgroundSyncIntervalMinutes === 'number';
+    const defaultBtn = CreateBtn(doc, 'mj-inbox-view-mode', `Default (${orgDefault}m)`, `inbox-bg-sync-acct-${acct.ID}-default`);
+    defaultBtn.setAttribute('aria-pressed', String(!hasStoredOverride));
+    defaultBtn.disabled = isSaving || !acct.IsActive;
+    this.listeners.Add(defaultBtn, 'click', () => {
+      if (hasStoredOverride) void this.handleUpdateBackgroundSyncInterval(acct, null);
+    });
+    group.appendChild(defaultBtn);
+    for (const mins of INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES) {
+      const belowMin = mins < minMin;
+      const btn = CreateBtn(doc, 'mj-inbox-view-mode', `${mins}m`, `inbox-bg-sync-acct-${acct.ID}-${mins}`);
+      btn.setAttribute('aria-pressed', String(!belowMin && currentOverride === mins));
+      btn.disabled = isSaving || belowMin || !acct.IsActive;
+      if (belowMin) btn.title = `Disabled by organization minimum (${minMin}m)`;
+      this.listeners.Add(btn, 'click', () => {
+        if (!belowMin && currentOverride !== mins) void this.handleUpdateBackgroundSyncInterval(acct, mins);
+      });
+      group.appendChild(btn);
+    }
+    row.append(labelWrap, group);
+    const intervalErr = this.intervalErrorByAccountId.get(acct.ID.toLowerCase());
+    if (intervalErr) {
+      const errEl = CreateEl(doc, 'div', 'mj-inbox-preflight', intervalErr);
+      errEl.setAttribute('role', 'alert');
+      errEl.dataset['testid'] = `inbox-bg-sync-interval-error-${acct.ID}`;
+      row.appendChild(errEl);
+    }
+    return row;
+  }
+
+  private async handleUpdateBackgroundSyncInterval(
+    acct: InboxAccountModel,
+    intervalMinutes: number | null,
+  ): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    this.savingAccountIds.add(acctKey);
+    this.Render();
+    this.intervalErrorByAccountId.delete(acctKey);
+    try {
+      const res = await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        BackgroundSyncIntervalMinutes: intervalMinutes,
+      });
+      if (res && !res.Success) {
+        this.intervalErrorByAccountId.set(acctKey, res.ErrorMessage || 'Failed to save background sync interval.');
+      }
+    } catch (err) {
+      this.intervalErrorByAccountId.set(
+        acctKey,
+        err instanceof Error ? err.message : 'Failed to save background sync interval.',
+      );
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      if (this.container) this.Render();
+    }
   }
 
   private buildSyncLookbackRow(

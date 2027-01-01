@@ -104,6 +104,7 @@ export * from './AgentRunPersistenceCoordinator';
 export * from './ActiveRunGovernanceRegistry';
 export * from './DefaultResumeContinuationDispatcher';
 export * from './BudgetEnforcementGuard';
+export * from './PromptUsagePolicy';
 export * from './DeterministicProgressDetector';
 export * from './FastConvergenceJudge';
 export * from './RunawayCheckpointManager';
@@ -256,4 +257,20 @@ export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiv
 export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';
 export * from './actionable-commands';
 export * from './artifact-tools/WorkflowToolLibrary';
+export * from './artifact-tools/DiagramToolLibrary';
+export * from './artifact-tools/diagram-transfer-tools';
+export * from './artifact-tools/workflow-visual-tools';
 export * from './artifact-tools/MediaToolLibrary';
+
+export * from './AgentChannelSafetyGuard';
+export * from './operations/my-agents-setup-turn.operation';
+export * from './operations/comms-turnkey-setup.operations';
+export * from './helpers/AgentInboxOrgPolicyHelper';
+export * from './helpers/AgentPoliteDeclineService';
+export * from './operations/agent-inbox.operations';
+export * from './operations/agent-inbox-rules.operations';
+export { ShouldInjectAgentInboxDigest, InjectAgentInboxPromptDigest, StripPriorAgentInboxDigestMessages } from './helpers/prompt/AgentInboxDigestHelper';
+export * from './InboundCommsPolicyAndIsolationHelper';
+
+export * from './helpers/AgentCapabilityEnvelopeHelper';
+export { POLICY_APPROVAL_REQUIRED_RESULT_CODE } from './helpers/base-agent-types';

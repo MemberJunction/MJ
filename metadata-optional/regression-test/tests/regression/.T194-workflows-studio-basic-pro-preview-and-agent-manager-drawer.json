@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t194-workflows-studio-basic-pro-preview-and-agent-manager-drawer.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,workflows,workflow-studio,agents",

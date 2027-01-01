@@ -34,6 +34,8 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = false;
   private inFlightSweep: Promise<void> | null = null;
+  private snoozeReconcileRunning = false;
+  private inFlightSnoozeReconcile: Promise<void> | null = null;
 
   protected constructor() {
     super();
@@ -90,14 +92,16 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
       clearInterval(this.timer);
       this.timer = undefined;
     }
-    const active = this.inFlightSweep;
-    if (!active) {
+    const pending: Promise<void>[] = [];
+    if (this.inFlightSweep) pending.push(this.inFlightSweep);
+    if (this.inFlightSnoozeReconcile) pending.push(this.inFlightSnoozeReconcile);
+    if (pending.length === 0) {
       return;
     }
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        active,
+        Promise.all(pending).then(() => undefined),
         new Promise<void>((resolve) => {
           timeoutHandle = setTimeout(resolve, Math.max(0, drainTimeoutMs));
           if (typeof timeoutHandle.unref === 'function') {
@@ -122,7 +126,11 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     service: InboxService,
     now: Date = new Date(),
   ): Promise<InboxOutboxSweepResult> {
-    const wakeOutcome = await service.WakeExpiredSnoozedThreads(provider, discoveryUser, now);
+    // M8: Wake expired threads in DB + stamp durable pending_restore markers BEFORE outbox dispatch
+    // without blocking outbound sends on external mailbox folder APIs.
+    const wakeOutcome = await service.WakeExpiredSnoozedThreads(provider, discoveryUser, now, {
+      SkipInlineMirrorRestore: true,
+    });
     const errors: string[] = [...wakeOutcome.Errors];
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -205,6 +213,10 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
       }
     }
 
+    // R2-M4: Trigger bounded snooze-mirror reconciliation AFTER outbound sends complete in a decoupled
+    // non-overlapping background slot so slow external mailbox APIs NEVER hold `this.running` or stall outbox ticks.
+    this.scheduleBackgroundSnoozeReconcile(provider, discoveryUser, service, now);
+
     return {
       OwnersProcessed: ownersProcessed,
       FlushedCount: flushedCount,
@@ -213,6 +225,45 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
       WokeSnoozedCount: wakeOutcome.WokeCount,
       Errors: errors,
     };
+  }
+
+  /** Await any background snooze-mirror reconciliation launched by {@link RunOnce} (for tests and graceful shutdown). */
+  public async WaitForPendingSnoozeReconcile(): Promise<void> {
+    if (this.inFlightSnoozeReconcile) {
+      await this.inFlightSnoozeReconcile;
+    }
+  }
+
+  private scheduleBackgroundSnoozeReconcile(
+    provider: IMetadataProvider,
+    discoveryUser: UserInfo,
+    service: InboxService,
+    now: Date,
+  ): void {
+    if (this.snoozeReconcileRunning) {
+      return;
+    }
+    const DISPATCHER_SNOOZE_RECONCILE_BUDGET_MS = 15_000; // caps per-pass background mirror I/O
+    const DISPATCHER_SNOOZE_RECONCILE_MAX_THREADS = 10; // bounds threads reconciled per background pass
+    this.snoozeReconcileRunning = true;
+    const task = service
+      .ReconcilePendingSnoozeMirrors(provider, discoveryUser, {
+        Now: now,
+        MaxThreads: DISPATCHER_SNOOZE_RECONCILE_MAX_THREADS,
+        DeadlineMs: Date.now() + DISPATCHER_SNOOZE_RECONCILE_BUDGET_MS,
+      })
+      .then(() => undefined)
+      .catch((reconcileErr) => {
+        const detail = reconcileErr instanceof Error ? reconcileErr.message : String(reconcileErr);
+        LogError(`InboxOutboxDispatcher pending snooze mirror reconciliation failed softly: ${detail}`);
+      })
+      .finally(() => {
+        this.snoozeReconcileRunning = false;
+        if (this.inFlightSnoozeReconcile === task) {
+          this.inFlightSnoozeReconcile = null;
+        }
+      });
+    this.inFlightSnoozeReconcile = task;
   }
 
   private async loadOwnerUser(userId: string): Promise<UserInfo | null> {

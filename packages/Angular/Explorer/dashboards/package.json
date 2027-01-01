@@ -108,6 +108,10 @@
     "./inbox-dashboards.module": {
       "types": "./dist/inbox-dashboards.module.d.ts",
       "default": "./dist/inbox-dashboards.module.js"
+    },
+    "./record-digests-dashboards.module": {
+      "types": "./dist/record-digests-dashboards.module.d.ts",
+      "default": "./dist/record-digests-dashboards.module.js"
     }
   },
   "files": [
@@ -146,6 +150,7 @@
     "@codemirror/state": "^6.5.4",
     "@codemirror/view": "^6.39.12",
     "@memberjunction/actions-base": "6.3.0-edge.8",
+    "@memberjunction/agent-ux-core": "6.3.0-edge.8",
     "@memberjunction/ai-core-plus": "6.3.0-edge.8",
     "@memberjunction/ai-engine-base": "6.3.0-edge.8",
     "@memberjunction/api-keys-base": "6.3.0-edge.8",
@@ -204,6 +209,7 @@
     "@memberjunction/ng-pages": "6.3.0-edge.8",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.8",
     "@memberjunction/ng-react": "6.3.0-edge.8",
+    "@memberjunction/ng-record-digests": "6.3.0-edge.8",
     "@memberjunction/ng-record-process-studio": "6.3.0-edge.8",
     "@memberjunction/ng-resource-permissions": "6.3.0-edge.8",
     "@memberjunction/ng-rubrics": "6.3.0-edge.8",
@@ -223,6 +229,7 @@
     "@memberjunction/ng-workflow-studio": "6.3.0-edge.8",
     "@memberjunction/predictive-studio-core": "6.3.0-edge.8",
     "@memberjunction/public-pages-core": "6.3.0-edge.8",
+    "@memberjunction/record-digests-core": "6.3.0-edge.8",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.8",
     "@memberjunction/rubrics-base": "6.3.0-edge.8",
     "@memberjunction/tag-engine-base": "6.3.0-edge.8",

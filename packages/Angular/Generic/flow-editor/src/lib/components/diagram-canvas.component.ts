@@ -12,6 +12,9 @@ import {
   inject,
 } from '@angular/core';
 import {
+  ComputeDiagramRoutes,
+  ComputeDocumentBounds,
+  ComputeFitViewport,
   DiagramIdsEqual,
   type AfterDiagramDeleteEventArgs,
   type AfterDiagramEdgeCreateEventArgs,
@@ -43,6 +46,7 @@ import {
 import {
   DEFAULT_DIAGRAM_STENCILS,
   MJDiagramCanvasController,
+  type DiagramCanvasEventMap,
   type DiagramCanvasOptions,
   type DiagramNodeCustomRenderer,
   type DiagramStencilDefinition,
@@ -54,6 +58,13 @@ const EMPTY_DIAGRAM_DOCUMENT: DiagramDocument = {
   Edges: [],
   Groups: [],
 };
+
+/** Default FitToView padding (px) matching MJDiagramCanvasController. */
+const STAGE_FIT_PADDING_PX = 56;
+/** Top safe-area inset (px) reserved below the floating toolbar during FitToView so upper shapes/groups never clip behind toolbar controls. */
+const TOOLBAR_FIT_TOP_INSET_PX = 52;
+/** Upper zoom clamp for FitToView matching MJDiagramCanvasController. */
+const DEFAULT_MAX_FIT_SCALE = 1.25;
 
 /**
  * Generic, domain-agnostic Angular wrapper (`<mj-diagram-canvas>`) mounting the
@@ -100,6 +111,8 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
 
   private controller: MJDiagramCanvasController | null = null;
   private mounted = false;
+  private toolbarFitClickHandler: ((evt: MouseEvent) => void) | null = null;
+  private initialToolbarFitRaf: number | null = null;
 
   // ── Inputs (getter/setter pattern — zero ngOnChanges) ───────
 
@@ -111,7 +124,11 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set Document(value: DiagramDocument | null | undefined) {
     const next = value ?? EMPTY_DIAGRAM_DOCUMENT;
-    if (this.controller && !this.controller.IsDestroyed && (next === this.controller.Document || next === this.lastEmittedDocument)) {
+    if (
+      this.controller &&
+      !this.controller.IsDestroyed &&
+      (next === this._document || next === this.controller.Document || next === this.lastEmittedDocument)
+    ) {
       this._document = next;
       return;
     }
@@ -123,6 +140,45 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
         PreserveHistory: this._controlled && sameDocument,
         AutoFit: this._autoFitOnDocumentChange,
       });
+    }
+  }
+
+  /**
+   * Synchronously commits a controlled document update with an explicit history transition
+   * (`'record' | 'undo' | 'redo' | 'none'`) so toolbar `CanUndo`/`CanRedo` stay in lockstep
+   * with host-owned draft history (F-5).
+   */
+  public ApplyControlledDocument(
+    document: DiagramDocument,
+    historyAction: 'record' | 'undo' | 'redo' | 'none',
+  ): void {
+    this._document = document;
+    this.lastEmittedDocument = document;
+    if (this.controller && !this.controller.IsDestroyed) {
+      const sameDocument = DiagramIdsEqual(this.controller.Document.ID, document.ID);
+      this.controller.SetDocument(document, {
+        PreserveHistory: this._controlled && sameDocument,
+        AutoFit: this._autoFitOnDocumentChange,
+        HistoryAction: historyAction,
+      });
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Resets controlled undo/redo history in the underlying L1 canvas controller when switching
+   * sessions, refreshing versions, resolving conflicts, or rebasing (§2.4.2).
+   */
+  public ResetControlledHistory(document?: DiagramDocument): void {
+    const next = document ?? this._document;
+    this._document = next;
+    this.lastEmittedDocument = next;
+    if (this.controller && !this.controller.IsDestroyed) {
+      this.controller.SetDocument(next, {
+        PreserveHistory: false,
+        AutoFit: this._autoFitOnDocumentChange,
+      });
+      this.cdr.markForCheck();
     }
   }
 
@@ -176,13 +232,13 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     this.updateOption({ ShowMinimap: this._showMinimap });
   }
 
-  private _showGrid = true;
+  private _showGrid: boolean | undefined;
   @Input()
   public get ShowGrid(): boolean {
-    return this._showGrid;
+    return this._showGrid ?? this._document?.ShowGrid ?? true;
   }
-  public set ShowGrid(value: boolean) {
-    this._showGrid = Boolean(value);
+  public set ShowGrid(value: boolean | undefined) {
+    this._showGrid = value === undefined ? undefined : Boolean(value);
     this.updateOption({ ShowGrid: this._showGrid });
   }
 
@@ -294,6 +350,8 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   @Output() public DocumentChanged = new EventEmitter<DiagramDocumentChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ViewportChanged = new EventEmitter<DiagramViewportChangedEventArgs<MJDiagramCanvasController>>();
   @Output() public ElementActivated = new EventEmitter<DiagramElementActivatedEventArgs<MJDiagramCanvasController>>();
+  @Output() public AnnotationActivated = new EventEmitter<DiagramCanvasEventMap['AnnotationActivated']>();
+  @Output() public OperationsRequested = new EventEmitter<DiagramCanvasEventMap['OperationsRequested']>();
 
   /** Underlying pure L1 `MJDiagramCanvasController` instance once mounted. */
   public get Controller(): MJDiagramCanvasController | null {
@@ -315,6 +373,15 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
 
   public ngOnDestroy(): void {
     this.mounted = false;
+    if (this.initialToolbarFitRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.initialToolbarFitRaf);
+      this.initialToolbarFitRaf = null;
+    }
+    const hostEl = this.canvasHost?.nativeElement;
+    if (hostEl && this.toolbarFitClickHandler) {
+      hostEl.removeEventListener('click', this.toolbarFitClickHandler, true);
+      this.toolbarFitClickHandler = null;
+    }
     if (this.controller) {
       this.controller.Destroy();
       this.controller = null;
@@ -332,7 +399,7 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
 
   public FitToView(): void {
-    this.controller?.FitToView(true);
+    this.fitWithToolbarSafeInset(true);
   }
 
   public ResetViewport(): void {
@@ -404,17 +471,42 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       ShowToolbar: this._showToolbar,
       ShowPalette: this._showPalette,
       ShowMinimap: this._showMinimap,
-      ShowGrid: this._showGrid,
+      ...(this._showGrid !== undefined ? { ShowGrid: this._showGrid } : {}),
       ShowStatusBar: this._showStatusBar,
       GridSize: this._gridSize,
       RoutingStyle: this._routingStyle,
       LayoutDirection: this._layoutDirection,
-      AutoFitOnMount: this._autoFitOnMount,
+      AutoFitOnMount: this._autoFitOnMount && !this._showToolbar,
       AriaLabel: this._ariaLabel,
       Stencils: this._stencils,
       RenderCustomNode: this._renderCustomNode,
     });
     this.controller = ctrl;
+
+    this.toolbarFitClickHandler = (evt: MouseEvent) => {
+      if (!this._showToolbar) return;
+      const target = evt.target as HTMLElement | null;
+      if (target?.closest('[data-tool-id="fit"]')) {
+        evt.preventDefault();
+        evt.stopImmediatePropagation();
+        this.fitWithToolbarSafeInset(true);
+      }
+    };
+    hostEl.addEventListener('click', this.toolbarFitClickHandler, true);
+
+    if (this._autoFitOnMount && this._showToolbar) {
+      const stageEl = hostEl.querySelector<HTMLElement>('.mj-diagram-stage');
+      if (stageEl && stageEl.clientWidth > 0 && stageEl.clientHeight > 0) {
+        this.fitWithToolbarSafeInset(false);
+      } else if (typeof requestAnimationFrame === 'function') {
+        this.initialToolbarFitRaf = requestAnimationFrame(() => {
+          this.initialToolbarFitRaf = null;
+          this.fitWithToolbarSafeInset(false);
+        });
+      } else {
+        this.fitWithToolbarSafeInset(false);
+      }
+    }
 
     ctrl.On('BeforeSelectionChange', (args) => this.BeforeSelectionChange.emit(args));
     ctrl.On('AfterSelectionChange', (args) => {
@@ -463,6 +555,53 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
       this.cdr.markForCheck();
     });
     ctrl.On('ElementActivated', (args) => this.ElementActivated.emit(args));
+    ctrl.On('AnnotationActivated', (args) => this.AnnotationActivated.emit(args));
+    ctrl.On('OperationsRequested', (args) => this.OperationsRequested.emit(args));
+  }
+
+  private fitWithToolbarSafeInset(emitEvent: boolean): void {
+    if (!this.controller || this.controller.IsDestroyed) return;
+    const hostEl = this.canvasHost?.nativeElement;
+    const stageEl = hostEl?.querySelector<HTMLElement>('.mj-diagram-stage') ?? hostEl;
+    const vw = stageEl?.clientWidth ?? 0;
+    const vh = stageEl?.clientHeight ?? 0;
+    const topInset =
+      this._showToolbar && vh > TOOLBAR_FIT_TOP_INSET_PX + STAGE_FIT_PADDING_PX * 2
+        ? TOOLBAR_FIT_TOP_INSET_PX
+        : 0;
+    if (topInset === 0 || vw <= 0 || vh <= 0) {
+      this.controller.FitToView(emitEvent);
+      return;
+    }
+    const doc = this.controller.Document;
+    const routes = ComputeDiagramRoutes(doc);
+    const contentBounds = ComputeDocumentBounds(
+      { Nodes: doc.Nodes, Groups: doc.Groups },
+      {
+        ExtraBounds: [...routes.Values()].map((r) => r.Bounds),
+        ExtraRects: (doc.Annotations ?? []).map((a) => ({
+          X: a.Position.X,
+          Y: a.Position.Y,
+          Width: a.Size.Width,
+          Height: a.Size.Height,
+        })),
+      },
+    );
+    if (!contentBounds) {
+      this.controller.FitToView(emitEvent);
+      return;
+    }
+    const fitted = ComputeFitViewport(
+      [{ X: contentBounds.MinX, Y: contentBounds.MinY, Width: contentBounds.Width, Height: contentBounds.Height }],
+      vw,
+      vh - topInset,
+      { Padding: STAGE_FIT_PADDING_PX, MaxScale: DEFAULT_MAX_FIT_SCALE },
+    );
+    if (fitted) {
+      this.controller.SetViewport({ ...fitted, Y: fitted.Y + topInset }, emitEvent);
+    } else {
+      this.controller.FitToView(emitEvent);
+    }
   }
 
   private updateOption(partial: Partial<Omit<DiagramCanvasOptions, 'Document'>>): void {

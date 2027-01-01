@@ -1,25 +1,10 @@
-import { z } from 'zod';
+import { StrictBoolean } from '@memberjunction/config';
 
 /**
  * Zod field accepting a boolean, string, or number config value and normalizing it to a boolean
- * (`'1'` / `'true'` (any case) / `1` / `true` → `true`; anything else → `false`). Absent values parse
- * as `false` unless the caller chains its own `.default(...)`.
- *
- * Lives outside `config.ts` so config-unit modules (and their tests) can build schemas with the exact
- * same coercion without importing `config.ts`'s full dependency graph.
+ * using strict boolean parsing (rejecting JavaScript truthiness coercion of `"false"` / `"0"` / `"N"`).
+ * Absent or empty-string values parse as `false`.
  */
 export function ZodBooleanWithTransforms() {
-  return z
-    .union([z.boolean(), z.string(), z.number()])
-    .optional()
-    .default(false)
-    .transform((v) => {
-      if (typeof v === 'string') {
-        return v === '1' || v.toLowerCase() === 'true';
-      }
-      if (typeof v === 'number') {
-        return v === 1;
-      }
-      return v === true;
-    });
+  return StrictBoolean(false);
 }

@@ -23,6 +23,7 @@ vi.mock('@memberjunction/global', () => {
     return {
         ENCRYPTION_MARKER,
         ENCRYPTED_SENTINEL,
+        NormalizeUUID: (id: string) => id.toUpperCase(),
         BaseSingleton,
         IsValueEncrypted: (value: string | null | undefined, marker?: string): boolean => {
             if (!value || typeof value !== 'string') return false;
@@ -43,6 +44,8 @@ vi.mock('@memberjunction/global', () => {
 vi.mock('@memberjunction/core', () => ({
     IMetadataProvider: {},
     LogError: vi.fn(),
+    LogErrorEx: vi.fn(),
+    WithoutDiagnosticCapture: (fn: () => void) => fn(),
     UserInfo: class {},
     RegisterForStartup: () => (target: Function) => target
 }));
@@ -359,7 +362,7 @@ describe('EncryptionEngine', () => {
             expect(mockValidateKeyAccessibility).toHaveBeenCalledWith('MY_KEY', '1', 32);
         });
 
-        it('should propagate provider validation errors', async () => {
+        it('redacts provider details on validation failure', async () => {
             const mockSource = {
                 ValidateKeyAccessibility: vi.fn().mockResolvedValue({
                     IsAccessible: false,
@@ -383,8 +386,7 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('MY_KEY');
-            expect(results[0].Error).toContain('not set');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('should handle buildKeyConfiguration errors gracefully', async () => {
@@ -398,7 +400,7 @@ describe('EncryptionEngine', () => {
 
             const results = await engine.ValidateAllKeys();
             expect(results[0].IsAccessible).toBe(false);
-            expect(results[0].Error).toContain('bad-key');
+            expect(results[0].Error).toBe('Encryption key unavailable — contact administrator');
         });
 
         it('engine should never receive key material during validation', async () => {
@@ -859,5 +861,44 @@ describe('EncryptionEngine - security fixes', () => {
 
         buildKeyConfigSpy.mockReturnValue({ ...keyConfig, marker: '$OTHER$' });
         await expect(engine.Decrypt(encrypted)).rejects.toThrow('Encryption marker mismatch');
+    });
+});
+
+describe('EncryptionEngine.ValidateKeyForWrite with an environment-variable key', () => {
+    const KEY_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+    const ENV_NAME = 'MJ_TEST_VALIDATE_FOR_WRITE_KEY';
+    let engine: EncryptionEngine;
+
+    beforeEach(async () => {
+        const { EnvVarKeySource } = await import('../providers/EnvVarKeySource');
+        const { EncryptionEngineBase } = await import('@memberjunction/core-entities');
+        engine = EncryptionEngine.Instance;
+        engine.ClearCaches();
+        (engine as unknown as { _keySourceCache: Map<string, unknown> })._keySourceCache.clear();
+        process.env[ENV_NAME] = crypto.randomBytes(32).toString('base64');
+        vi.spyOn(EncryptionEngineBase.Instance, 'GetKeyConfiguration').mockReturnValue({
+            key: { ID: KEY_ID, Name: 'Env Key', Status: 'Active', IsActive: true, KeyVersion: '1', KeyLookupValue: ENV_NAME, Marker: null },
+            algorithm: { Name: 'AES-256-GCM', NodeCryptoName: 'aes-256-gcm', KeyLengthBits: 256, IVLengthBytes: 12, IsAEAD: true, IsActive: true },
+            source: { Name: 'Environment Variable', DriverClass: 'EnvVarKeySource', IsActive: true },
+        } as never);
+        vi.mocked(MJGlobal.Instance.ClassFactory.CreateInstance).mockImplementation(() => new EnvVarKeySource() as never);
+    });
+
+    afterEach(() => {
+        delete process.env[ENV_NAME];
+        vi.restoreAllMocks();
+    });
+
+    it("loads the key material from the environment variable the key's KeyLookupValue names", async () => {
+        await expect(engine.ValidateKeyForWrite(KEY_ID)).resolves.toBeUndefined();
+    });
+
+    it('rejects when that environment variable is not set', async () => {
+        delete process.env[ENV_NAME];
+        await expect(engine.ValidateKeyForWrite(KEY_ID)).rejects.toThrow();
+    });
+
+    it('cannot resolve an environment-variable key by its ID used as a lookup value', async () => {
+        await expect(engine.ValidateKeyMaterial(KEY_ID, KEY_ID)).rejects.toThrow();
     });
 });

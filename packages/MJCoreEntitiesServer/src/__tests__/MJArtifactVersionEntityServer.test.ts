@@ -204,16 +204,22 @@ describe('ArtifactVersionPreRunViewHook & ArtifactVersionPostRunViewHook narrow 
         const fakeDbProvider = { ProviderType: 'Database', Entities: [] } as unknown as IMetadataProvider;
         Object.defineProperty(readerUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, targetArtifactId) => ({
-                ArtifactID: targetArtifactId,
-                CanRead: targetArtifactId === allowedArtifactId,
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: targetArtifactId === allowedArtifactId ? 'ArtifactPermission' : 'Denied',
-                Reason: targetArtifactId === allowedArtifactId ? 'Allowed' : 'Denied'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, targetArtifactIds) =>
+                new Map(
+                    targetArtifactIds.map((targetArtifactId) => [
+                        targetArtifactId,
+                        {
+                            ArtifactID: targetArtifactId,
+                            CanRead: targetArtifactId === allowedArtifactId,
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: targetArtifactId === allowedArtifactId ? 'ArtifactPermission' : 'Denied',
+                            Reason: targetArtifactId === allowedArtifactId ? 'Allowed' : 'Denied'
+                        }
+                    ])
+                )
         );
 
         const origFields = ['ID', 'VersionNumber'];
@@ -252,16 +258,22 @@ describe('ArtifactVersionPreRunViewHook & ArtifactVersionPostRunViewHook narrow 
         Object.defineProperty(readerUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
         Object.defineProperty(outsiderUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, targetArtifactId, user) => ({
-                ArtifactID: targetArtifactId,
-                CanRead: targetArtifactId === allowedArtifactId && user.ID === readerUser.ID,
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: user.ID === readerUser.ID ? 'ArtifactPermission' : 'Denied',
-                Reason: user.ID === readerUser.ID ? 'Allowed' : 'Denied'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, targetArtifactIds, user) =>
+                new Map(
+                    targetArtifactIds.map((targetArtifactId) => [
+                        targetArtifactId,
+                        {
+                            ArtifactID: targetArtifactId,
+                            CanRead: targetArtifactId === allowedArtifactId && user?.ID === readerUser.ID,
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: user?.ID === readerUser.ID ? 'ArtifactPermission' : 'Denied',
+                            Reason: user?.ID === readerUser.ID ? 'Allowed' : 'Denied'
+                        }
+                    ])
+                )
         );
 
         const maxVerParams: RunViewParams = {
@@ -311,16 +323,22 @@ describe('ArtifactVersionPreRunViewHook & ArtifactVersionPostRunViewHook narrow 
         } as unknown as IMetadataProvider & IRunViewProvider;
         Object.defineProperty(readerUser, 'OwningProvider', { value: fakeDbProvider, configurable: true });
 
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, targetArtifactId) => ({
-                ArtifactID: targetArtifactId,
-                CanRead: targetArtifactId === allowedArtifactId,
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: false,
-                Source: targetArtifactId === allowedArtifactId ? 'ArtifactPermission' : 'Denied',
-                Reason: targetArtifactId === allowedArtifactId ? 'Allowed' : 'Denied'
-            })
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, targetArtifactIds) =>
+                new Map(
+                    targetArtifactIds.map((targetArtifactId) => [
+                        targetArtifactId,
+                        {
+                            ArtifactID: targetArtifactId,
+                            CanRead: targetArtifactId === allowedArtifactId,
+                            CanEdit: false,
+                            CanDelete: false,
+                            CanShare: false,
+                            Source: targetArtifactId === allowedArtifactId ? 'ArtifactPermission' : 'Denied',
+                            Reason: targetArtifactId === allowedArtifactId ? 'Allowed' : 'Denied'
+                        }
+                    ])
+                )
         );
 
         const narrowParams: RunViewParams = {

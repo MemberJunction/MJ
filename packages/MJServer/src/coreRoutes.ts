@@ -43,13 +43,26 @@ import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRout
 import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { CreatePagesEdgeRouter, PAGES_BEACON_PATH, PAGES_MOUNT_PATH } from './pages/index.js';
+import { PublicClientIdentityResolver, PublicEdgeGuard } from './publicEdge/index.js';
+import { RegisterLiveSchedulingAdapters } from '@memberjunction/inbox-server';
+import {
+    CreateBookingApiRouter,
+    CreateBookingPageRouter,
+    BOOKING_API_MOUNT_PATH,
+    BOOKING_PAGE_MOUNT_PATH,
+} from './booking/index.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
+import { CreateExternalOpsAuthMiddleware } from './externalOps/ExternalOpsAuthMiddleware.js';
+import { CreateExternalOpsRESTRouter } from './externalOps/ExternalOpsRESTRouter.js';
+import { EXTERNAL_OPS_REST_MOUNT_PATH } from './externalOps/ExternalOpsConstants.js';
+import type { DataSourceInfo } from './types.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
     EventLoopStallMonitor,
     BuildHealthcheckPayload,
-    HasRecordAccessGrantDrift,
+    BuildHealthcheckRLSEnforcementStatus,
+    GetRecordAccessGrantDriftState,
     type HealthcheckRLSEnforcementStatus,
 } from './eventLoopStallMonitor.js';
 
@@ -76,22 +89,13 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
         return null;
     }
     const report = provider.LastRLSEnforcementHealthReport;
-    const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
-    const hasGrantDrift = HasRecordAccessGrantDrift();
-
-    let status: HealthcheckRLSEnforcementStatus | null = null;
-    if (report && report.Status !== 'healthy') {
-        status = { status: report.Status, mode: report.Mode };
-    } else if (runtimeDriftCount > 0) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    } else if (hasGrantDrift) {
-        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
-    }
-
-    if (status && hasGrantDrift) {
-        status.grantDriftDetected = true;
-    }
-    return status;
+    return BuildHealthcheckRLSEnforcementStatus({
+        ReportStatus: report?.Status ?? null,
+        ReportMode: report?.Mode ?? null,
+        RolloutMode: provider.RLSEnforcementRolloutConfig.Mode,
+        RuntimeDriftCount: provider.GetRLSEntitiesNeedingReconciliation().length,
+        GrantDriftState: GetRecordAccessGrantDriftState(),
+    });
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {
@@ -128,6 +132,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     log.LogIf('verbose', `[Comms] Public webhook/tracking/unsubscribe routes registered at ${ApiRoute('/comms')}`);
 
     mountPagesPublic(app, log);
+    mountBookingPublic(app, log);
 
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
     app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
@@ -159,8 +164,25 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
  * Public MJ Pages SSR edge. Only `Published` pages with a published version render; every request
  * runs `PublicEdgeGuard` (CORS, rate limit, frame-ancestors) and gets a fresh-nonce strict CSP. The
  * router brings its own CORS handling through the guard, so no blanket `cors()` is applied here.
+ *
+ * Behind a reverse proxy / CDN, configure `MJ_PAGES_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs)
+ * and/or `MJ_PAGES_TRUSTED_PROXY_COUNT` (non-negative hop count) so per-visitor rate limiting
+ * (including password-gate brute-force throttling) keys off the real client IP rather than the
+ * shared proxy IP.
  */
 function mountPagesPublic(app: Application, log: RouteLog): void {
+    const trustedProxyCidrs = (process.env['MJ_PAGES_TRUSTED_PROXY_CIDRS'] ?? '')
+        .split(',')
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+    const rawProxyCount = process.env['MJ_PAGES_TRUSTED_PROXY_COUNT']?.trim();
+    const parsedProxyCount = rawProxyCount && /^\d+$/.test(rawProxyCount) ? Number.parseInt(rawProxyCount, 10) : 0;
+    const identityResolver = new PublicClientIdentityResolver({
+        TrustedProxyCIDRs: trustedProxyCidrs,
+        TrustedProxyCount: parsedProxyCount,
+    });
+    const guard = new PublicEdgeGuard({ IdentityResolver: identityResolver });
+
     app.use(ApiRoute(PAGES_MOUNT_PATH), CreatePagesEdgeRouter({
         BeaconURL: ApiRoute(`${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`, { absolute: true }),
         ApiBasePath: ApiRootPath(),
@@ -168,8 +190,31 @@ function mountPagesPublic(app: Application, log: RouteLog): void {
         ExplorerBaseUrl: configInfo.magicLink?.explorerUrl,
         TrustForwardedHost: process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true',
         ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
+        Guard: guard,
     }));
     log.LogIf('verbose', `[Pages] Public page SSR routes registered at ${ApiRoute(PAGES_MOUNT_PATH)}/:slug and ${ApiRoute(PAGES_MOUNT_PATH)}/domain/:hostname`);
+}
+
+/**
+ * Public & Team Booking Links (`/book/:profile/:event`) and public booking API (`/booking/v1/*`).
+ * Strictly separated from `/meet/*` (guest meeting join routes). Anonymous slot reads query ONLY
+ * the Stored Busy Projection (`MJ: Calendar Availability Projections`), never live Graph/Google APIs.
+ */
+function mountBookingPublic(app: Application, log: RouteLog): void {
+    // Composition root (Opus 5.6 H10): register live CommunicationEngine-backed calendar & OTP/approval adapters at startup
+    RegisterLiveSchedulingAdapters();
+    const bookingOpts = {
+        ApiBaseUrl: ApiRoute(BOOKING_API_MOUNT_PATH),
+        PublicBookingBaseUrl: ApiRoute(BOOKING_PAGE_MOUNT_PATH, { absolute: true }),
+        TurnstileSiteKey: process.env['MJ_TURNSTILE_SITE_KEY']?.trim() || undefined,
+        ContextUserForLookup: process.env['MJ_SCHEDULING_PUBLIC_USER'] ?? process.env['MJ_PAGES_CONTEXT_USER'],
+    };
+    app.use(ApiRoute(BOOKING_PAGE_MOUNT_PATH), CreateBookingPageRouter(bookingOpts));
+    app.use(ApiRoute(BOOKING_API_MOUNT_PATH), CreateBookingApiRouter(bookingOpts));
+    log.LogIf(
+        'verbose',
+        `[Booking] Public booking routes registered at ${ApiRoute(BOOKING_PAGE_MOUNT_PATH)}/:profile/:event and ${ApiRoute(BOOKING_API_MOUNT_PATH)}/v1/*`,
+    );
 }
 
 function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: RouteLog): void {
@@ -467,4 +512,38 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
         app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), routers.Widget);
         log.LogIf('verbose', `[Widget] Authenticated route registered at ${ApiRoute(WIDGET_MOUNT_PATH)}/resolve-identity`);
     }
+}
+
+/**
+ * Mounts the hardened external Remote Operations REST surface (`ApiRoute(restPath)`, default
+ * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. Returns the mounted path or `undefined`
+ * when disabled. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware} so both
+ * `PublicAnonymous` and authenticated external operations are served cleanly while invalid
+ * credentials still fail closed with 401.
+ */
+export function MountExternalOpsRESTRoute(
+    app: Application,
+    dataSources: DataSourceInfo[],
+    log: RouteLog,
+): string | undefined {
+    const extConfig = configInfo.externalOpsSurface;
+    if (!extConfig?.enabled) {
+        return undefined;
+    }
+    const restPath = extConfig.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
+    const mountPath = ApiRoute(restPath);
+    const authMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
+    const restRouter = CreateExternalOpsRESTRouter({
+        ResolveProvider: async () => CreateIsolatedProvider(),
+        Config: {
+            RestPath: restPath,
+            DefaultMaxInputBytes: extConfig.defaultMaxInputBytes,
+            AllowedOrigins: extConfig.allowedOrigins,
+            EnforceOriginCheck: extConfig.enforceOriginCheck,
+            PublicUrl: configInfo.publicUrl,
+        },
+    });
+    app.use(mountPath, authMiddleware, restRouter);
+    log.LogIf('verbose', `[ExternalOps] External REST operations surface registered at ${mountPath}/:opName`);
+    return mountPath;
 }

@@ -1,3 +1,4 @@
+import { InboxServiceBackgroundSyncExecutor } from './engine/inbox-background-sync-executor.js';
 // MemberJunction Unified Inbox v3 — Core Primitive Server Engine
 // ZERO agent coupling: no imports of Chief of Staff or any specific agent.
 
@@ -13,6 +14,8 @@ export * from './registries/base-message-action.js';
 export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
+export * from './registries/snooze-mirror-helpers.js';
+export * from './registries/collaboration-scope-guard.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
@@ -35,10 +38,15 @@ export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-recipient-search.js';
+export * from './engine/inbox-account-sync-lease.js';
+export * from './engine/inbox-background-sync-policy.js';
 export * from './engine/inbox-service.js';
+export * from './engine/inbox-background-sync-executor.js';
+export * from './engine/inbox-calendar-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
 export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
+export * from './operations/calendar-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
 export * from './graph/inbox-graph-contributor.js';
@@ -48,10 +56,26 @@ export * from './registries/semantic-mention-recall.js';
 export * from './ai/semantic-span-extraction.js';
 export * from './ai/semantic-span-decision.js';
 export * from './engine/inbox-semantic-link-service.js';
+export * from './scheduling/index.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { LoadInboxCalendarOperations } from './operations/calendar-remote-operations.js';
+import {
+  FindMutualMeetingTimesAction,
+  FindUnifiedAvailabilityAction,
+  InboxDispatchTeamBookingServerOperation,
+  InboxFindMutualMeetingTimesServerOperation,
+  InboxGetUnifiedAvailabilityServerOperation,
+  InboxRespondHostPoolConsentServerOperation,
+  InboxSaveCalendarAvailabilityAccountServerOperation,
+  RescheduleOrCancelBookingAction,
+  ScheduleCalendarInviteAction,
+} from './scheduling/index.js';
 import {
   InboxGetViewCountsServerOperation,
+  InboxCheckAgentEmailAvailabilityServerOperation,
+  type InboxCheckAgentEmailAvailabilityInput,
+  type InboxCheckAgentEmailAvailabilityOutput,
   InboxSearchRecipientsServerOperation,
 } from './operations/inbox-remote-operations.js';
 
@@ -67,6 +91,7 @@ import {
   ExplainInboxThreadTriageAction,
   GetInboxThreadAction,
   RollbackInboxTriagePlanAction,
+  GetInboxBriefingSummaryAction,
   SearchInboxMessagesAction,
   SendInboxMessageAction,
   SimulateInboxTriagePlanAction,
@@ -95,8 +120,12 @@ export function LoadInboxServer(): void {
   RegisterInboxGraphContributor();
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
+  LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
+  void InboxCheckAgentEmailAvailabilityServerOperation;
   void InboxSearchRecipientsServerOperation;
+  void InboxServiceBackgroundSyncExecutor;
+  void GetInboxBriefingSummaryAction;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;
   void DraftInboxReplyAction;
@@ -115,4 +144,20 @@ export function LoadInboxServer(): void {
   void InboxAIClassifyThreadAction;
   void InboxApplyTriageOutcomesAction;
   void InboxHandleUrgentEscalationAction;
+  void FindUnifiedAvailabilityAction;
+  void FindMutualMeetingTimesAction;
+  void ScheduleCalendarInviteAction;
+  void RescheduleOrCancelBookingAction;
+  void InboxGetUnifiedAvailabilityServerOperation;
+  void InboxFindMutualMeetingTimesServerOperation;
+  void InboxDispatchTeamBookingServerOperation;
+  void InboxSaveCalendarAvailabilityAccountServerOperation;
+  void InboxRespondHostPoolConsentServerOperation;
 }
+
+export * from './registries/sendgrid-channel-provider.js';
+export * from './security/inbox-tier0-sanitizer.js';
+export * from './actions/inbox-untrusted-summary.action.js';
+export * from './ai/inbox-untrusted-trust-rater.js';
+export * from './operations/inbox-untrusted-summary.operation';
+export * from './actions/agent-inbox-briefing.action.js';

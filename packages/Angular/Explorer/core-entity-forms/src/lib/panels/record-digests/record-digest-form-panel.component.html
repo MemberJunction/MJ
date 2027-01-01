@@ -1,0 +1,42 @@
+@if (ActiveDigests.length > 0) {
+  <mj-collapsible-panel
+      SectionKey="recordDigests"
+      [Order]="DisplayOrder"
+      SectionName="Record Dossier"
+      Icon="fa-solid fa-book-open-reader"
+      [Form]="FormComponent"
+      [FormContext]="FormContext"
+      [BadgeCount]="ActiveDigests.length">
+    <div class="rdfp-list">
+      @for (item of ActiveDigests; track item.ID) {
+        <div class="rdfp-card">
+          <div class="rdfp-card-top">
+            <div class="rdfp-badges">
+              <span class="rdfp-type-badge">{{ item.DigestTypeName }}</span>
+              <span class="rdfp-meta-badge">v{{ item.VersionNumber }}</span>
+              <span class="rdfp-meta-badge">{{ item.CitationCountLabel }}</span>
+            </div>
+            @if (item.AsOfAt) {
+              <span class="rdfp-asof">As of {{ item.AsOfAt | date: 'mediumDate' }}</span>
+            }
+          </div>
+
+          @if (item.Snippet) {
+            <p class="rdfp-snippet">{{ item.Snippet }}</p>
+          }
+
+          <div class="rdfp-actions">
+            <button type="button" mjButton variant="primary" size="sm" (click)="OpenFullDossier(item, false)">
+              <i class="fa-solid fa-book-open-reader" aria-hidden="true"></i>
+              Open Full Dossier
+            </button>
+            <button type="button" mjButton variant="secondary" size="sm" (click)="OpenFullDossier(item, true)">
+              <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+              Refresh
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  </mj-collapsible-panel>
+}

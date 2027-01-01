@@ -197,6 +197,7 @@ describe('MJServer Host-Granted Workflow Submission & ActionResolver Receipt Sha
         } as Partial<MJActionEntityExtended> as MJActionEntityExtended;
 
         vi.spyOn(ActionEngineServer.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(ActionEngineServer.Instance, 'CheckRunAuthorization').mockResolvedValue(null);
         vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([actionEntity]);
         vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(caller);
 

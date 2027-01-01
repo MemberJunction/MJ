@@ -35,6 +35,9 @@ describe('coreReservedServerExtensionRoots', () => {
             exportedStringConst('realtimeWidget/WidgetRouter.ts', 'WIDGET_MOUNT_PATH'),
             exportedStringConst('visitors/EngagementBeaconRouter.ts', 'ENGAGEMENT_BEACON_MOUNT_PATH'),
             exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
+            exportedStringConst('booking/BookingEdgeRouter.ts', 'BOOKING_PAGE_MOUNT_PATH'),
+            exportedStringConst('booking/BookingEdgeRouter.ts', 'BOOKING_API_MOUNT_PATH'),
+            exportedStringConst('externalOps/ExternalOpsConstants.ts', 'EXTERNAL_OPS_GRAPHQL_MOUNT_PATH'),
         ]);
     });
 
@@ -49,6 +52,8 @@ describe('coreReservedServerExtensionRoots', () => {
                 '/widget',
                 '/engagement',
                 '/pages',
+                '/book',
+                '/booking',
                 '/healthcheck',
                 '/esignature',
                 '/media',

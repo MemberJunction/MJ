@@ -6,6 +6,7 @@
   "mjUILayer": "L0",
   "mjUILayerExports": {
     ".": "L0",
+    "./calendar": "L0",
     "./dom": "L1"
   },
   "sideEffects": [
@@ -24,13 +25,18 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./calendar": {
+      "types": "./dist/calendar-entry.d.ts",
+      "default": "./dist/calendar-entry.js"
+    },
     "./dom": {
       "types": "./dist/dom/index.d.ts",
       "default": "./dist/dom/index.js"
     },
     "./inbox-tokens.css": "./styles/inbox-tokens.css",
     "./inbox-widgets.css": "./styles/inbox-widgets.css",
-    "./styles/*": "./styles/*"
+    "./styles/*": "./styles/*",
+    "./inbox-calendar.css": "./styles/inbox-calendar.css"
   },
   "scripts": {
     "clean": "rimraf dist",
@@ -56,7 +62,8 @@
     "@memberjunction/html-editor-core": "6.3.0-edge.8",
     "@memberjunction/record-preview-core": "6.3.0-edge.8",
     "pdfjs-dist": "^4.10.38",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "@memberjunction/calendar-core": "6.3.0-edge.8"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

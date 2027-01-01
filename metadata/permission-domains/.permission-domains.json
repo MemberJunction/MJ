@@ -110,9 +110,9 @@
   {
     "fields": {
       "Name": "AI Agent Permissions",
-      "Description": "User- or role-level permissions on AI agents. Actions: View (Read), Run (Execute), Edit (Update), Delete.",
+      "Description": "Everyone-, user- or role-level permissions on AI agents. Actions: View (Read), Run (Execute), Edit (Update), Delete. An agent with no rows is usable only by its owner, Owners and the system user; an Everyone row grants every signed-in (non-anonymous) user.",
       "ProviderClassName": "MJAIAgentPermissionProvider",
-      "SupportedGranteeTypes": "User,Role",
+      "SupportedGranteeTypes": "User,Role,Everyone",
       "SupportedActions": "Read,Execute,Update,Delete",
       "SupportsDeny": false,
       "SupportsExpiration": false,
@@ -123,14 +123,18 @@
     },
     "primaryKey": {
       "ID": "85981CAB-60B0-4DE8-9921-3963FDE1F3E7"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:40.601Z",
+      "checksum": "c9fd6c5e0c7995954e9489192c21164e5bac035867feb201066046e931c365ba"
     }
   },
   {
     "fields": {
       "Name": "AI Skill Permissions",
-      "Description": "User- or role-level permissions on AI skills. Actions: View (Read), Run (Execute — request/activate at agent runtime), Edit (Update), Delete. Open-by-default at runtime (no rows → View+Run for everyone) via AISkillPermissionHelper; this provider reports explicit grants for the Sharing Center.",
+      "Description": "Everyone-, user- or role-level permissions on AI skills. Actions: View (Read), Run (Execute — request/activate at agent runtime), Edit (Update), Delete. A skill with no rows is usable only by its creator, Owners and the system user; an Everyone row grants every signed-in (non-anonymous) user. AISkillPermissionHelper and this provider apply the same rule.",
       "ProviderClassName": "MJAISkillPermissionProvider",
-      "SupportedGranteeTypes": "User,Role",
+      "SupportedGranteeTypes": "User,Role,Everyone",
       "SupportedActions": "Read,Execute,Update,Delete",
       "SupportsDeny": false,
       "SupportsExpiration": false,
@@ -141,6 +145,10 @@
     },
     "primaryKey": {
       "ID": "A426FB70-1254-4620-AAB1-130B10170EB4"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:40.615Z",
+      "checksum": "6437546ccf2b913d193b4595230f621aa0410b4b61493a632fbbbf7684e34062"
     }
   },
   {

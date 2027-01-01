@@ -651,6 +651,8 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
     }
     // True while the element that has the keyboard focus is known from an earlier recorded action.
     let focusKnown = false;
+    // True after a skipped ungrounded click until a recorded action re-establishes focus or navigates.
+    let focusInvalidatedBySkippedClick = false;
     const held: KeyModifier[] = [];
     for (const step of result.Steps) {
         if (step.Error) {
@@ -658,6 +660,11 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
         }
         if (step.ToolCalls.length > 0) {
             return { recordable: false, reason: `step ${step.StepNumber} used tool calls (not deterministically replayable)` };
+        }
+        if (isNoOpUngroundedClickStep(step, held)) {
+            focusKnown = false;
+            focusInvalidatedBySkippedClick = true;
+            continue;
         }
         for (const actionResult of successfulResults(step)) {
             const { Action: action, HitSelector: hitSelector, GroundedElement: groundedElement } = actionResult;
@@ -689,6 +696,23 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
                     recordable: false,
                     reason: `step ${step.StepNumber} used a coordinate click that matches no extracted element (nothing to replay or heal from) [${describeElementsUnderClick(action, step.InteractiveElements)}]`,
                 };
+            }
+            if (action.Type === 'Keypress' && focusInvalidatedBySkippedClick) {
+                return {
+                    recordable: false,
+                    reason: `step ${step.StepNumber} used Keypress after a skipped ungrounded click before focus was re-established`,
+                };
+            }
+            if (
+                FOCUS_GIVING_TYPES.has(action.Type) ||
+                (action.Type === 'Type' && Boolean(action.Selector)) ||
+                action.Type === 'SelectOption' ||
+                action.Type === 'Navigate' ||
+                action.Type === 'GoBack' ||
+                action.Type === 'GoForward' ||
+                action.Type === 'Refresh'
+            ) {
+                focusInvalidatedBySkippedClick = false;
             }
             focusKnown = focusAfter(action, focusKnown);
             if (isUngroundedType(action) && !focusKnown) {
@@ -817,6 +841,69 @@ function resolveRecordedClickElement(
     return undefined;
 }
 
+/** Stable comparison key for one interactive element across pre/post snapshots. */
+function interactiveElementSignature(el: InteractiveElement): string {
+    const opts = el.Options ? el.Options.join('\u0002') : '';
+    return [
+        el.Role ?? '',
+        el.Name ?? '',
+        el.Selector ?? '',
+        el.Scope ?? '',
+        el.Value ?? '',
+        el.Disabled ? '1' : '0',
+        opts,
+    ].join('\u0001');
+}
+
+/** True when pre-action and post-action interactive element snapshots are semantically identical. */
+function interactiveElementsUnchanged(before: InteractiveElement[], after: InteractiveElement[]): boolean {
+    if (before.length !== after.length) {
+        return false;
+    }
+    for (let i = 0; i < before.length; i++) {
+        if (interactiveElementSignature(before[i]) !== interactiveElementSignature(after[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * True when every non-dropped successful action in `step` is an ungrounded
+ * coordinate click AND post-action evidence proves the step changed nothing
+ * (same URL, identical interactive elements, and pixel-identical screenshots).
+ */
+function isNoOpUngroundedClickStep(step: StepRecord, held: readonly KeyModifier[]): boolean {
+    if (
+        held.length > 0 ||
+        step.PostActionInteractiveElements === undefined ||
+        step.PostActionScreenshotIdentical !== true
+    ) {
+        return false;
+    }
+    const urlBefore = NormalizeTraceUrl(step.UrlBefore || step.Url);
+    const urlAfter = NormalizeTraceUrl(step.UrlAfter || step.UrlBefore || step.Url);
+    if (urlBefore !== urlAfter) {
+        return false;
+    }
+    if (!interactiveElementsUnchanged(step.InteractiveElements, step.PostActionInteractiveElements)) {
+        return false;
+    }
+    let hasUngroundedClick = false;
+    for (const r of successfulResults(step)) {
+        const action = r.Action;
+        if (DROPPED_TYPES.has(action.Type)) {
+            continue;
+        }
+        if (isUngroundedClick(action) && !resolveRecordedClickElement(action, step.InteractiveElements, r.HitSelector, r.GroundedElement)) {
+            hasUngroundedClick = true;
+            continue;
+        }
+        return false;
+    }
+    return hasUngroundedClick;
+}
+
 /**
  * Flatten one recorded step into zero or more replay steps — one per
  * successfully-executed, replayable action. The parent step's instruction +
@@ -832,6 +919,9 @@ function distillStep(
     held: KeyModifier[],
     variableValues?: Record<string, string>
 ): TraceStep[] {
+    if (isNoOpUngroundedClickStep(step, held)) {
+        return [];
+    }
     const urlBefore = LocalizeTraceUrl(NormalizeTraceUrl(step.UrlBefore || step.Url, volatile), appOrigin);
     const urlAfter = LocalizeTraceUrl(NormalizeTraceUrl(step.UrlAfter || step.UrlBefore || step.Url, volatile), appOrigin);
     // Tokenized like Text/Url: the controller narrates what it is doing, so a

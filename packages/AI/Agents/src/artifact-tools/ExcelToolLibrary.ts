@@ -107,7 +107,7 @@ export class ExcelToolLibrary extends BaseArtifactToolLibrary {
       {
         name: 'get_sheets',
         description: 'Returns sheet names, row counts, and column counts for every sheet in the workbook.',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_sheet_data',
@@ -120,7 +120,7 @@ export class ExcelToolLibrary extends BaseArtifactToolLibrary {
             rowCount: { type: 'number', description: 'Number of data rows to return. Default: 50' },
           },
           required: ['sheet'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'search_cells',
@@ -134,7 +134,7 @@ export class ExcelToolLibrary extends BaseArtifactToolLibrary {
             isRegex: { type: 'boolean', description: 'When true, treat query as a regular expression (default: false)' },
           },
           required: ['query'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'aggregate_column',
@@ -147,7 +147,7 @@ export class ExcelToolLibrary extends BaseArtifactToolLibrary {
             operation: { type: 'string', description: 'Aggregate operation: sum, avg, count, min, max' },
           },
           required: ['sheet', 'column', 'operation'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_formulas',
@@ -158,7 +158,7 @@ export class ExcelToolLibrary extends BaseArtifactToolLibrary {
             sheet: { type: 'string', description: 'Sheet name' },
           },
           required: ['sheet'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
     ];
   }

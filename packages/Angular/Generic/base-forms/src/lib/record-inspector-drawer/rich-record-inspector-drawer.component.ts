@@ -448,8 +448,8 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
       return [];
     }
     const user = this.EffectiveProvider?.CurrentUser;
-    const denied = user && entity.FieldLevelSecurityApplies
-      ? entity.GetDeniedReadFields(user)
+    const denied = user && entity.EffectiveReadFieldSecurityApplies
+      ? entity.GetEffectiveDeniedReadFields(user)
       : new Set<string>();
 
     const eligible = entity.Fields.filter(

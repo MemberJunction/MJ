@@ -289,20 +289,22 @@ export class MJFormSchemaAdapter {
     };
   }
 
-  /** Evaluates Field-Level Security read access for a field (fails closed when FLS is enabled and user is missing). */
+  /**
+   * Whether the user may read a field, declared columns hidden because of what they read included
+   * (fails closed when reading the field can be restricted and the user is missing).
+   */
   public static CanUserReadField(
     field: EntityFieldInfo,
     entityInfo: EntityInfo,
     contextUser?: UserInfo | null,
   ): boolean {
-    if (!entityInfo.EnableFieldLevelSecurity || !field.HasFieldPermissions) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies || !entityInfo.IsReadRestrictable(field)) {
       return true;
     }
     if (!contextUser) {
       return false;
     }
-    const perms = field.GetUserFieldPermissions(contextUser, entityInfo.EnableFieldLevelSecurity);
-    return perms.CanRead;
+    return entityInfo.IsFieldReadableByUser(field.Name, contextUser);
   }
 
   /** Evaluates Field-Level Security write access for a field on create or update. */

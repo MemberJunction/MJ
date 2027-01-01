@@ -161,6 +161,54 @@ and search text — all filter and layout preferences persist in your user setti
 
 ![Workflows Runs tab with Workflow, Trigger, Date Range, and Status filters](images/workflow-studio/07-workflow-runs-filtered.png)
 
+## 9. Organize visually with phase zones, callouts, and one-click export
+
+Workflow Studio is powered by the unified **MJ Diagrams** authoring canvas (`@memberjunction/diagram-core`
+and `@memberjunction/workflow-studio-core`). Every Flow draft defaults to a clean **top-to-bottom (`TB`)**
+vertical layout (with one-click **TB / LR** toggle and persisted direction in `TypeConfiguration.diagram`),
+while keeping executable steps and paths strictly separated from visual presentation:
+
+- **Non-functional decorative palette (0 execution impact)**: Drag shaded **Phase / Section** zones,
+  **Swimlanes**, **Sticky Notes**, **Callout Boxes**, and **Floating Text Labels** from the palette to
+  explain business ownership, SLA thresholds, or compliance guardrails without changing a single compiled step.
+- **Crisp connector pills with full hover tooltips**: Connector pills display concise 2–5 word branch
+  labels (such as *High Confidence*, *Escalate to LLM*, or *Urgent / VIP*) capped at 32 characters,
+  while hovering reveals the full condition expression and path description.
+- **Visual review & one-click export**: Propose visual layout/annotation suggestions in **Visual Review**,
+  and export any workflow diagram in one click to **`.vsdx`**, **`.lucid`**, **`.drawio`**, **Mermaid**,
+  **SVG**, or **PNG** (vector/visual copy; live execution stays governed by published Flow metadata).
+
+## Shipped Workflow Visual Quality SOP
+
+Every shipped MJ Core or Open App Flow workflow (`metadata/agents/` or `config/agents/`) MUST meet
+this visual quality standard before merging:
+
+1. **Top-to-bottom (`TB`) vertical spine**: Author `TypeConfiguration.diagram` with `"SchemaVersion": 1`
+   and `"Direction": "TB"`, mirrored to each step's `PositionX`, `PositionY`, `Width`, and `Height`.
+2. **Generous collision-free spacing**: Keep at least `120px` vertical rank clearance between consecutive
+   step cards and `100px` horizontal separation between sibling branches so orthogonal connectors and
+   pills sit in clean whitespace with zero node/edge/zone overlaps.
+3. **Shaded numbered phase zones (`GroupsByID`)**: Group workflow stages into labeled shaded phase boxes
+   (for example, on *Inbox: Message Triage Workflow*: **1. Load & Policy Rules**, **2. Tiered AI Triage**,
+   **3. Persist Outcomes & VIP Escalation**) tinted exclusively with MemberJunction semantic design tokens
+   (`var(--mj-brand-primary)`, `var(--mj-status-info)`, `var(--mj-status-warning)`, `var(--mj-status-success)`,
+   `var(--mj-status-error)`). Never hardcode raw hex or RGB colors.
+4. **Semantic shapes & callout annotations (`AnnotationsByID`)**: Mark entry/terminal steps as `start-end`
+   pills, branching gates as `decision` diamonds, loops/AI pipelines as `subprocess`, and human/steward
+   gates as `manual-operation`. Place concise `callout` or `sticky` annotations in a dedicated side column
+   (`>= 60px` clear of all zones and nodes) explaining guardrails, cost caps, or escalation rules.
+5. **Crisp 2–5 word connector labels (`EdgesByPathID[*].Label`)**: Always set a short 2–5 word label
+   (`<= 32` characters, e.g., `High Confidence`, `Escalate to LLM`, `Urgent / VIP`, `Fallback`) on every
+   connector — **never** paragraph prose on edge pills. Keep full technical rationale in `Path.Description`
+   for hover tooltips. Authors can edit or clear a connector's pill label directly in the Workflow Studio
+   Path inspector (`Connector label`), and changing a path's condition automatically clears any stale
+   override so pills never contradict live rules (Agent Manager `set_visual_edge` `Label` parameter support
+   is tracked as a follow-up in `@memberjunction/ai-agents`).
+6. **Zero semantic drift & live screenshot verification**: All UUID keys in `NodesByStepID`,
+   `EdgesByPathID`, and `Anchor.ElementID` MUST be lowercase and pass `ValidateWorkflowDiagramOverlay`
+   in strict mode plus `CompileFlowToTaskGraph` equivalence checks (`diagram-flow-equivalence.test.ts`).
+   Inspect live `@2x` MJExplorer screenshots in light and dark modes before sign-off.
+
 ## Troubleshooting
 
 | What you see | What to check |

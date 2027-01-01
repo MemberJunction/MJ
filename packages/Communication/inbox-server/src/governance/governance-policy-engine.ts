@@ -230,7 +230,7 @@ export interface InboxGovernancePolicyRecord {
   UndoWindowSeconds: number;
   ReadDwellMs: number;
   BusyChatCollapseThreshold: number;
-  BodyRetentionDays: number;
+  BodyRetentionDays: number | null;
   AllowedChannelTypeIDsJSON?: string | null;
   EnableAITriage: boolean;
   DefaultTriagePromptID?: string | null;
@@ -336,7 +336,8 @@ export interface EffectiveInboxPolicy {
   UndoWindowSeconds: number;
   ReadDwellMs: number;
   BusyChatCollapseThreshold: number;
-  BodyRetentionDays: number;
+  /** `null` means unlimited/permanent body retention (e.g. dedicated Agent-owned accounts). */
+  BodyRetentionDays: number | null;
   /** `null` means unrestricted across all active channel types. */
   AllowedChannelTypeIDs: string[] | null;
   EnableAITriage: boolean;
@@ -725,7 +726,10 @@ function applyNextPolicyMonotonically(
     effective.MaxAutoSendsPerHour = policy.MaxAutoSendsPerHour;
     if (isUpperTier) locked.MaxAutoSendsPerHour = policy.ScopeLevel;
   }
-  if (policy.BodyRetentionDays < effective.BodyRetentionDays) {
+  if (
+    policy.BodyRetentionDays !== null &&
+    (effective.BodyRetentionDays === null || policy.BodyRetentionDays < effective.BodyRetentionDays)
+  ) {
     effective.BodyRetentionDays = policy.BodyRetentionDays;
     if (isUpperTier) locked.BodyRetentionDays = policy.ScopeLevel;
   }
@@ -1382,4 +1386,122 @@ export async function LoadAndResolveOrgInboxPolicy(
     orgOnly,
     { BaselineInternalDomains: baselineDomains.Valid },
   );
+}
+
+
+/**
+ * Resolves the effective body retention window (in days) for a specific Inbox account.
+ * Dedicated Agent-owned accounts (`account.AgentID != null`) default to permanent retention
+ * (`null` = unlimited, never clamped down to 90 days) unless an explicit numeric override is
+ * stored in `account.SyncPolicyJSON.agentBodyRetentionDays`.
+ */
+export function ResolveAccountEffectiveBodyRetentionDays(
+  effectivePolicy: Pick<EffectiveInboxPolicy, 'BodyRetentionDays'>,
+  account: { AgentID?: string | null; SyncPolicyJSON?: string | null } | null | undefined,
+): number | null {
+  if (account?.AgentID?.trim()) {
+    if (account.SyncPolicyJSON) {
+      try {
+        const parsed = JSON.parse(account.SyncPolicyJSON) as { agentBodyRetentionDays?: number | null };
+        if (typeof parsed.agentBodyRetentionDays === 'number' && parsed.agentBodyRetentionDays >= 0) {
+          return parsed.agentBodyRetentionDays;
+        }
+      } catch {
+        // Ignore malformed SyncPolicyJSON and keep permanent retention
+      }
+    }
+    return null;
+  }
+  return effectivePolicy.BodyRetentionDays;
+}
+
+/**
+ * Evaluates whether an `MJ: Inbox Messages` record's body has exceeded its effective retention window.
+ * Explicitly returns `false` (never expires) when `ResolveAccountEffectiveBodyRetentionDays` resolves
+ * to `null` (unlimited/permanent retention — default for Agent-owned mailboxes).
+ */
+export function IsMessageBodyExpiredByRetention(
+  messageReceivedAt: Date | string | null | undefined,
+  effectivePolicy: Pick<EffectiveInboxPolicy, 'BodyRetentionDays'>,
+  account: { AgentID?: string | null; SyncPolicyJSON?: string | null } | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  const effectiveDays = ResolveAccountEffectiveBodyRetentionDays(effectivePolicy, account);
+  if (effectiveDays === null) {
+    return false;
+  }
+  if (!messageReceivedAt) {
+    return false;
+  }
+  const receivedMs =
+    messageReceivedAt instanceof Date ? messageReceivedAt.getTime() : Date.parse(messageReceivedAt);
+  if (!Number.isFinite(receivedMs)) {
+    return false;
+  }
+  const ageMs = now.getTime() - receivedMs;
+  return ageMs > effectiveDays * 24 * 60 * 60 * 1000;
+}
+
+/** Runtime safety signals evaluated before auto-enabling Tier-2 AI triage on an Agent-owned account. */
+export interface AgentAccountAITriageGateOptions {
+  /** Explicit upper-tier governance locks from `ResolveEffectiveInboxPolicy`; if `EnableAITriage` is locked off, never override. */
+  readonly LockedByTier?: LockedByTierMap;
+  /** True when the target message is Quarantined or Held by the Tier-0 sanitizer (always $0 skip). */
+  readonly IsQuarantinedOrHeld?: boolean;
+  /** True when the agent, its user policy, or owner user account is paused/inactive (always $0 skip). */
+  readonly IsAgentOrOrgPaused?: boolean;
+  /** True when a durable per-sender, per-agent, or org daily spend cap has tripped (always $0 skip). */
+  readonly SpendCapTripped?: boolean;
+}
+
+/**
+ * Resolves whether Tier-2 AI triage is enabled for a specific Inbox account.
+ *
+ * - Personal and Org Shared accounts (`account.AgentID == null`) obey `effectivePolicy.EnableAITriage`
+ *   verbatim (default `false`).
+ * - Dedicated Agent-owned accounts (`account.AgentID != null`) automatically enable Tier-2 AI triage
+ *   UNLESS:
+ *   1. An explicit upper-tier governance policy locked `EnableAITriage = false` (`LockedByTier.EnableAITriage`),
+ *   2. `effectivePolicy.FastDecisionMode === 'Off'` (explicit org-level kill switch),
+ *   3. `account.SyncPolicyJSON` is malformed (fail closed) or sets `agentEnableAITriage === false`,
+ *   4. The message is Quarantined or Held by the Tier-0 sanitizer,
+ *   5. The agent / policy / owner is paused or inactive, OR
+ *   6. A durable daily spend ceiling has tripped.
+ */
+export function ResolveAccountEffectiveAITriageEnabled(
+  effectivePolicy: { EnableAITriage: boolean; FastDecisionMode?: InboxFastDecisionMode },
+  account: { AgentID?: string | null; SyncPolicyJSON?: string | null } | null | undefined,
+  options?: AgentAccountAITriageGateOptions,
+): boolean {
+  if (!account?.AgentID?.trim()) {
+    return effectivePolicy.EnableAITriage;
+  }
+  if (!effectivePolicy.EnableAITriage && options?.LockedByTier?.EnableAITriage) {
+    return false;
+  }
+  if (effectivePolicy.FastDecisionMode === 'Off') {
+    return false;
+  }
+  if (options?.IsQuarantinedOrHeld || options?.IsAgentOrOrgPaused || options?.SpendCapTripped) {
+    return false;
+  }
+  if (account.SyncPolicyJSON && account.SyncPolicyJSON.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(account.SyncPolicyJSON) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      const flag = parsed['agentEnableAITriage'];
+      if (flag !== undefined && flag !== null && typeof flag !== 'boolean') {
+        return false;
+      }
+      if (flag === false) {
+        return false;
+      }
+    } catch {
+      // Fail closed on malformed SyncPolicyJSON so corrupt config never auto-enables AI spend.
+      return false;
+    }
+  }
+  return true;
 }

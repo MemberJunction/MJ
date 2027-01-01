@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -58,6 +58,24 @@ it.each([
     const result = detect('video-studio-render', changes);
     expect(result.status).toBe(0);
     expect(result.output).toBe(`relevant=${expected}`);
+});
+
+// Read from the Dockerfile, so a package added there must also be added to the workflow's filter.
+const dockerfile = readFileSync(new URL('../../../packages/AI/VideoStudio/RenderWorker/Dockerfile', import.meta.url), 'utf8');
+const copiedPackages = [...dockerfile.matchAll(/^COPY (packages\/\S+) \.\/\1$/gm)]
+    .map((match) => match[1])
+    .filter((path) => existsSync(new URL(`../../../${path}/package.json`, import.meta.url)));
+
+it('finds the packages the RenderWorker image copies', () => {
+    expect(copiedPackages).toContain('packages/UI/artifacts-core');
+});
+
+it.each(copiedPackages)('runs the render check when %s changes its package.json', (path) => {
+    expect(detect('video-studio-render', { [`${path}/package.json`]: '{}' }).output).toBe('relevant=true');
+});
+
+it('skips the render check when a copied package changes only its source', () => {
+    expect(detect('video-studio-render', { 'packages/UI/artifacts-core/src/index.ts': 'changed' }).output).toBe('relevant=false');
 });
 
 it('keeps the scheduled render independent of PR history', () => {

@@ -23,6 +23,7 @@ const DATE_FNS_STUB = path.join(STUBS_DIR, 'date-fns-stub.cjs');
 const LODASH_SHIM_STUB = path.join(STUBS_DIR, 'lodash-shim.cjs');
 const DATABASE_PROVIDER_BASE_STUB = path.join(STUBS_DIR, 'database-provider-base-stub.cjs');
 const VIEWING_UTILITIES_STUB = path.join(STUBS_DIR, 'viewing-utilities-stub.cjs');
+const ARTIFACTS_CORE_STUB = path.join(STUBS_DIR, 'artifacts-core-stub.cjs');
 const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs');
 const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
@@ -48,6 +49,20 @@ const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
   'query/viewer-query-planner.js',
   'utils/field-formatter.core.js',
   'utils/record.util.js',
+]);
+
+/**
+ * `@memberjunction/inbox-core` files MobileApp executes (`InboxUserSettings` parsing/serialization
+ * and meeting-invite normalization). Everything else under `dist/` (desktop spreadsheet/PDF/HTML
+ * preview engines pulling `xlsx`, `pdfjs-dist`, `record-preview-core`, `diagram-core`,
+ * `display-core`) is reached only via `dist/index.js` `export *` and is replaced with an empty
+ * ESM stub to protect the Hermes `< 15 MB` bundle budget (ADR-3).
+ */
+const INBOX_CORE_MOBILE_KEEP_FILES = new Set([
+  'index.js',
+  'calendar-entry.js',
+  'types/inbox-models.js',
+  'engines/meeting-invite.engine.js',
 ]);
 
 /**
@@ -93,6 +108,18 @@ function IsUnusedViewingCoreDistFile(normalized) {
     return false;
   }
   return !VIEWING_CORE_MOBILE_KEEP_FILES.has(match[1]);
+}
+
+/**
+ * @param {string} normalized Posix absolute path.
+ * @returns {boolean} True when the file is an unused desktop-only inbox-core dist module.
+ */
+function IsUnusedInboxCoreDistFile(normalized) {
+  const match = normalized.match(/\/packages\/UI\/inbox-core\/dist\/(.+\.js)$/);
+  if (!match) {
+    return false;
+  }
+  return !INBOX_CORE_MOBILE_KEEP_FILES.has(match[1]);
 }
 
 function createManifestEntry(entry) {
@@ -180,7 +207,7 @@ const STUB_MANIFEST = Object.freeze([
   }),
   createManifestEntry({
     id: 'artifacts-core-specifier',
-    stubFile: 'empty-module.cjs',
+    stubFile: 'artifacts-core-stub.cjs',
     ownerPackage: '@memberjunction/artifacts-core',
     category: 'desktop-only',
     matchKind: 'specifier',
@@ -294,6 +321,16 @@ const STUB_MANIFEST = Object.freeze([
     predicate: IsUnusedViewingCoreDistFile,
     rationale:
       'Keeps only the 5 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+  }),
+  createManifestEntry({
+    id: 'inbox-core-unused-desktop-exports',
+    stubFile: 'viewing-core-unused.mjs',
+    ownerPackage: '@memberjunction/inbox-core',
+    category: 'bundle-size-shim',
+    matchKind: 'custom',
+    predicate: IsUnusedInboxCoreDistFile,
+    rationale:
+      'Keeps inbox-models (InboxUserSettings) and meeting-invite engines while collapsing desktop preview engines (xlsx/pdfjs-dist/diagram-core/display-core) reached via `export *` to empty ESM.',
   }),
   createManifestEntry({
     id: 'acorn-node-modules',
@@ -931,6 +968,7 @@ module.exports = {
   LODASH_SHIM_STUB,
   DATABASE_PROVIDER_BASE_STUB,
   VIEWING_UTILITIES_STUB,
+  ARTIFACTS_CORE_STUB,
   AI_VECTORS_MEMORY_STUB,
   LIMITS_DIAGNOSTICS_STUB,
   RUNAWAY_GOVERNANCE_STUB,

@@ -1,6 +1,12 @@
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
+    ClassifyProtectedArtifactLeaf,
+    ValidateDiagramVersionLocks,
+    ValidateDirectDiagramVersionSave,
+    ValidateSignedFrozenScenesInVersionContent,
+} from './diagram-version-validation';
+import {
     AttachVersionDependentCancellationInGroup,
     FindPendingVersionTxItemsInGroup,
     HasPendingVideoProductionVersionInGroup,
@@ -476,8 +482,12 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
 
     const preResolved = ConsumePreResolvedIdsForParams(params);
     const readAllowedByArtifact = new Map<string, boolean>(preResolved);
-    const keptRows: ArtifactVersionViewRow[] = [];
+    const resolvedPermsByArtifact = new Map<string, Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>>();
+    const hasVersionDelegates = ArtifactPermissionEngine.Instance.HasVersionLevelDelegates();
 
+    const rowArtifactIds: Array<string | null> = [];
+    const unresolvedIds: string[] = [];
+    const seenUnresolved = new Set<string>();
     for (const row of rawRows) {
         let artifactId = readVersionArtifactId(row) ?? filterArtifactId;
         if (!artifactId && hydratedArtifactIds) {
@@ -486,32 +496,73 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
                 artifactId = hydratedArtifactIds.get(NormalizeUUID(versionId)) ?? null;
             }
         }
+        rowArtifactIds.push(artifactId);
+        if (!artifactId) {
+            continue;
+        }
+        const normId = NormalizeUUID(artifactId);
+        if (readAllowedByArtifact.has(normId) || seenUnresolved.has(normId)) {
+            continue;
+        }
+        seenUnresolved.add(normId);
+        unresolvedIds.push(artifactId);
+    }
+
+    if (unresolvedIds.length > 0) {
+        try {
+            const batchPerms = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(
+                provider,
+                unresolvedIds,
+                contextUser
+            );
+            for (const artifactId of unresolvedIds) {
+                const perms = batchPerms.get(artifactId);
+                const normId = NormalizeUUID(artifactId);
+                readAllowedByArtifact.set(normId, Boolean(perms?.CanRead));
+                if (perms) {
+                    resolvedPermsByArtifact.set(normId, perms);
+                }
+            }
+        } catch (error) {
+            LogError(
+                `ArtifactVersionPostRunViewHook failed batch resolving CanRead for ${unresolvedIds.length} artifact(s): ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            for (const artifactId of unresolvedIds) {
+                readAllowedByArtifact.set(NormalizeUUID(artifactId), false);
+            }
+        }
+    }
+
+    const keptRows: ArtifactVersionViewRow[] = [];
+    for (let i = 0; i < rawRows.length; i++) {
+        const artifactId = rowArtifactIds[i];
         if (!artifactId) {
             // Fail CLOSED on unclassifiable rows (no ArtifactID, no single-artifact filter, and no resolvable ID).
             continue;
         }
         const normId = NormalizeUUID(artifactId);
-        let allowed = readAllowedByArtifact.get(normId);
-        if (allowed === undefined) {
-            try {
-                const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
-                    provider,
-                    artifactId,
-                    contextUser
-                );
-                allowed = perms.CanRead;
-            } catch (error) {
-                LogError(
-                    `ArtifactVersionPostRunViewHook failed resolving CanRead for artifact ${artifactId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
-                allowed = false;
+        if (readAllowedByArtifact.get(normId)) {
+            const resolvedPerms = resolvedPermsByArtifact.get(normId);
+            const shouldCheckVersion =
+                hasVersionDelegates && (resolvedPerms === undefined || resolvedPerms.Source === 'Delegate');
+            if (shouldCheckVersion) {
+                const versionRowId = readVersionRowId(rawRows[i]);
+                if (versionRowId) {
+                    const versionAllowed = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+                        provider,
+                        artifactId,
+                        versionRowId,
+                        contextUser,
+                        resolvedPerms,
+                    );
+                    if (!versionAllowed) {
+                        continue;
+                    }
+                }
             }
-            readAllowedByArtifact.set(normId, allowed);
-        }
-        if (allowed) {
-            keptRows.push(StripSyntheticFieldsFromRow(row, originalFields));
+            keptRows.push(StripSyntheticFieldsFromRow(rawRows[i], originalFields));
         }
     }
 
@@ -598,6 +649,19 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 this.NewRecord();
                 return false;
             }
+            if (perms.Source === 'Delegate' && ArtifactPermissionEngine.Instance.HasVersionLevelDelegates()) {
+                const canReadVersion = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+                    provider,
+                    this.ArtifactID,
+                    this.ID,
+                    actor,
+                    perms
+                );
+                if (!canReadVersion) {
+                    this.NewRecord();
+                    return false;
+                }
+            }
         }
 
         try {
@@ -641,6 +705,10 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const token = db?.CapturePostCommitToken();
         const group = this.TransactionGroup;
         let workflow = false;
+        let diagram = false;
+        let isOwnerForDiagram = false;
+        let priorContentForDiagram: string | null = null;
+        let workingStateContentForDiagram: string | null = null;
         let videoProduction = IsVideoProductionArtifact(
             null,
             this.hasInitializedFields() ? this.MimeType : null,
@@ -750,14 +818,14 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         EntityName: 'MJ: Artifacts',
                         ExtraFilter: 'ID=@id',
                         Parameters: { id: authArtifactId },
-                        Fields: ['ID', 'UserID', 'Type'],
+                        Fields: ['ID', 'UserID', 'Type', 'TypeID'],
                         MaxRows: 1,
                         SkipTotalRowCount: true,
                         ResultType: 'simple'
                     };
                     getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS).add(artParams);
                     ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(artParams);
-                    const artRes = await RunView.FromMetadataProvider(provider).RunView<Pick<MJArtifactEntity, 'ID' | 'UserID' | 'Type'>>(
+                    const artRes = await RunView.FromMetadataProvider(provider).RunView<Pick<MJArtifactEntity, 'ID' | 'UserID' | 'Type' | 'TypeID'>>(
                         artParams,
                         systemActor
                     );
@@ -768,13 +836,25 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         );
                     }
                     const artRow = artRes.Results?.[0];
-                    workflow = artRow?.Type === 'Workflow';
+                    const leafClass = ClassifyProtectedArtifactLeaf({
+                        TypeID: artRow?.TypeID,
+                        TypeName: artRow?.Type,
+                    });
+                    if (leafClass.CycleDetected) {
+                        return this.recordPermissionFailure(
+                            saveType,
+                            'Permission denied: parent artifact type hierarchy is invalid or cyclic.'
+                        );
+                    }
+                    workflow = leafClass.Kind === 'workflow';
+                    diagram = leafClass.Kind === 'diagram';
                     if (IsVideoProductionArtifact(artRow?.Type, this.hasInitializedFields() ? this.MimeType : null)) {
                         videoProduction = true;
                     }
                     if (artRow?.UserID && UUIDsEqual(artRow.UserID, actor.ID)) {
                         isArtifactOwner = true;
                     }
+                    isOwnerForDiagram = isArtifactOwner;
                 }
 
                 if (!this.IsSaved) {
@@ -828,6 +908,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                                 }
                                 if (!isTrustedCompaction) {
                                     const priorContent = typeof priorRow.Content === 'string' ? priorRow.Content : '';
+                                    priorContentForDiagram = priorContent;
                                     const priorConfig = typeof priorRow.Configuration === 'string' ? priorRow.Configuration : null;
                                     const priorXlsxErr =
                                         (await preParseIfXlsx(priorContent, priorConfig)) ??
@@ -937,6 +1018,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                                         );
                                     }
                                     if (wsContent && wsContent !== (priorRow?.Content ?? '')) {
+                                        workingStateContentForDiagram = wsContent;
                                         const wsConfig = priorRow?.Configuration ?? null;
                                         const wsXlsxErr =
                                             (await preParseIfXlsx(wsContent, wsConfig)) ??
@@ -1048,6 +1130,15 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         const oldConfig = typeof configurationField?.OldValue === 'string' ? configurationField.OldValue : null;
                         const nextConfig = this.safeReadStringProp('Configuration');
                         if (!isTrustedCompaction && ((oldContent.length > 0 && oldContent !== nextContent) || (oldConfig && oldConfig !== nextConfig))) {
+                            if (diagram) {
+                                const diagLock = ValidateDiagramVersionLocks(oldContent, nextContent, isArtifactOwner);
+                                if (!diagLock.Valid) {
+                                    return this.recordPermissionFailure(
+                                        'update',
+                                        diagLock.Reason ?? 'Write rejected: draft update modifies a locked diagram element or layer.'
+                                    );
+                                }
+                            }
                             const draftXlsxErr =
                                 (await preParseIfXlsx(oldContent, oldConfig)) ??
                                 (oldConfig !== null ? await preParseIfXlsx(oldContent, null) : null) ??
@@ -1130,23 +1221,58 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             if (effectiveContentChanged || this.safeGetField('ContentMode')?.Dirty) {
                 if (db && isServerSystemUser(actor) && IsValidUUID(this.ArtifactID)) {
                     // Trusted compaction must obey the same schema as an interactive save.
-                    const parent = await RunView.FromMetadataProvider(db).RunView<Pick<MJArtifactEntity, 'Type'>>({
+                    const parent = await RunView.FromMetadataProvider(db).RunView<Pick<MJArtifactEntity, 'Type' | 'TypeID'>>({
                         EntityName: 'MJ: Artifacts', ExtraFilter: 'ID=@id', Parameters: {id: this.ArtifactID},
-                        Fields: ['Type'], ResultType: 'simple', BypassCache: true,
+                        Fields: ['Type', 'TypeID'], ResultType: 'simple', BypassCache: true,
                     }, actor);
                     if (!parent.Success) return this.recordPermissionFailure(saveType, 'Cannot verify artifact type.');
-                    workflow = parent.Results[0]?.Type === 'Workflow';
+                    const leafClass = ClassifyProtectedArtifactLeaf({
+                        TypeID: parent.Results[0]?.TypeID,
+                        TypeName: parent.Results[0]?.Type,
+                    });
+                    if (leafClass.CycleDetected) {
+                        return this.recordPermissionFailure(saveType, 'Cannot verify artifact type hierarchy.');
+                    }
+                    workflow = leafClass.Kind === 'workflow';
+                    diagram = leafClass.Kind === 'diagram';
                     if (IsVideoProductionArtifact(parent.Results[0]?.Type, this.hasInitializedFields() ? this.MimeType : null)) {
                         videoProduction = true;
                     }
                 }
                 if (workflow && (currentContentMode === 'File' || !ParseWorkflowDraftContent(this.safeReadStringProp('Content') ?? '')))
                     return this.recordPermissionFailure(saveType, 'Invalid Workflow draft content. No version was saved.');
+                if (diagram) {
+                    const diagramCheck = ValidateDirectDiagramVersionSave({
+                        Content: this.safeReadStringProp('Content') ?? '',
+                        ContentMode: currentContentMode,
+                        PriorContent: priorContentForDiagram,
+                        WorkingStateContent: workingStateContentForDiagram,
+                        IsArtifactOwner: isOwnerForDiagram || isServerSystemUser(actor),
+                        SkipLockChecks: isTrustedCompaction || isTrustedRestore,
+                    });
+                    if (!diagramCheck.Valid) {
+                        return this.recordPermissionFailure(
+                            saveType,
+                            diagramCheck.Reason ?? 'Invalid Diagram content. No version was saved.'
+                        );
+                    }
+                }
             }
 
             if ((effectiveContentChanged || configDirty) && currentContentMode !== 'File') {
                 const effectiveContent = this.safeReadStringProp('Content') ?? '';
                 const effectiveConfig = this.safeReadStringProp('Configuration');
+                const frozenSceneCheck = ValidateSignedFrozenScenesInVersionContent({
+                    Content: effectiveContent,
+                    Configuration: effectiveConfig,
+                    HostArtifactID: this.ArtifactID,
+                });
+                if (!frozenSceneCheck.Valid) {
+                    return this.recordPermissionFailure(
+                        saveType,
+                        frozenSceneCheck.Reason ?? 'Write rejected: invalid or tampered frozen protected scene.'
+                    );
+                }
                 const looksLikeSpreadsheet = (raw: string | null | undefined): boolean => {
                     if (!raw || typeof raw !== 'string') return false;
                     const trimmed = raw.trim();

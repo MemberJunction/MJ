@@ -1,9 +1,28 @@
 import http from 'node:http';
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
+
+/**
+ * "Global" carrier verification keys, set as environment variables BEFORE the Telnyx / SignalWire providers load their
+ * config, so the env-fallback isolation tests can prove a per-credential route never authenticates against them.
+ * The Telnyx value is the Ed25519 public key for the fixed, test-only seed `GLOBAL_TELNYX_SEED_BYTE` (asserted below).
+ */
+const { GLOBAL_TELNYX_PUBLIC_KEY, GLOBAL_SIGNALWIRE_SIGNING_KEY } = vi.hoisted(() => {
+    const keys = {
+        GLOBAL_TELNYX_PUBLIC_KEY: '6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=',
+        GLOBAL_SIGNALWIRE_SIGNING_KEY: 'PSK-global-env-signing-key-test-only',
+    };
+    process.env.TELNYX_PUBLIC_KEY = keys.GLOBAL_TELNYX_PUBLIC_KEY;
+    process.env.SIGNALWIRE_SIGNING_KEY = keys.GLOBAL_SIGNALWIRE_SIGNING_KEY;
+    return keys;
+});
 import type { BaseCommunicationProvider, ParseNotificationResult } from '@memberjunction/communication-types';
 import type { CommsInboundWorkPayload } from '@memberjunction/communication-engine';
+import crypto from 'node:crypto';
 import { PostmarkProvider } from '@memberjunction/communication-postmark';
+import { SendGridProvider } from '@memberjunction/communication-sendgrid';
+import { TelnyxProvider } from '@memberjunction/communication-telnyx';
+import { SignalWireProvider } from '@memberjunction/communication-signalwire';
 import {
     ComputeClientStateHash,
     CreateCommsInboundHandler,
@@ -19,7 +38,8 @@ const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
 async function withApp(
     resolveCtx: (providerKey: string, credentialId: string) => Promise<ResolvedInboundIngressContext | null>,
     enqueue: (items: CommsInboundWorkPayload[]) => Promise<void>,
-    fn: (baseUrl: string) => Promise<void>
+    fn: (baseUrl: string) => Promise<void>,
+    resolveRequestUrl?: () => string
 ): Promise<void> {
     const app = express();
     app.use(
@@ -27,6 +47,7 @@ async function withApp(
         CreateCommsInboundHandler({
             ResolveIngressContext: resolveCtx,
             EnqueueInbound: enqueue,
+            ...(resolveRequestUrl ? { ResolveRequestUrl: resolveRequestUrl } : {}),
         })
     );
     const server = http.createServer(app);
@@ -105,6 +126,53 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('SMS');
                 expect(enqueued[0].ProviderKey).toBe('twilio');
+            }
+        );
+    });
+
+    it.each(['telnyx', 'signalwire'])('BYO carrier %s: fails closed on a bad signature and files a subscription-less inbound as SMS', async (carrier) => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        let signatureValid = false;
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: signatureValid,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['msg-1'],
+                            Identifier: '+15550001111',
+                            Message: { From: '+15559998888', To: '+15550001111', Body: 'Wake up' },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: {},
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const request = () =>
+                    fetch(`${baseUrl}/comms/inbound/${carrier}/${CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: '{"data":{"event_type":"message.received"}}',
+                    });
+                expect((await request()).status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+
+                signatureValid = true;
+                expect((await request()).status).toBe(202);
+                expect(enqueued).toHaveLength(1);
+                expect(enqueued[0].Channel).toBe('SMS');
+                expect(enqueued[0].ProviderKey).toBe(carrier);
             }
         );
     });
@@ -508,5 +576,414 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
             }
         );
+    });
+
+    it('returns 401 BEFORE buffering or calling ParseNotification on unauthenticated 25 MiB SendGrid multipart requests', async () => {
+        const secret = 'sg-preauth-secret-123';
+        const parseSpy = vi.fn(async () => ({
+            Success: true,
+            Notifications: [],
+            SuggestedResponseStatus: 200,
+        }));
+        const enqueued: CommsInboundWorkPayload[] = [];
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: { ParseNotification: parseSpy } as unknown as BaseCommunicationProvider,
+                CredentialID: credentialId,
+                Credentials: { inboundSharedSecret: secret },
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // Send an unauthenticated 6 MiB multipart body (larger than the 5 MiB default cap)
+                // — MUST be rejected with 401 pre-parse BEFORE ParseNotification is invoked!
+                const bigBody = Buffer.alloc(6 * 1024 * 1024, 0x41);
+                const resp = await fetch(`${baseUrl}/comms/inbound/sendgrid/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'multipart/form-data; boundary=UnauthBound' },
+                    body: bigBody,
+                });
+                expect(resp.status).toBe(401);
+                expect(parseSpy).not.toHaveBeenCalled();
+                expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
+
+    it('persists binary PDF/PNG attachments byte-for-byte via FileStorage, blocks executables, neutralizes HTML/SVG MIME, and strips raw binary from WorkQueue', async () => {
+        const secret = 'sg-binary-secret-456';
+        const boundary = 'LiveSendGridBoundary';
+        const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0xff, 0xfe, 0x80, 0x99]);
+        const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', 'utf8');
+        const exeBytes = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]);
+
+        const multipartBody = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="envelope"\r\n\r\n{"from":"alex@icf-demo.org","to":["assistant@agents.icf-demo.org"]}\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="subject"\r\n\r\nAttachments check\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nPlease inspect these files.\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="headers"\r\n\r\nMessage-ID: <att-check-1@icf-demo.org>\r\n\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="../docs/report.pdf"\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+            pdfBytes,
+            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="attachment2"; filename="diagram.svg"\r\nContent-Type: image/svg+xml\r\n\r\n`, 'utf8'),
+            svgBytes,
+            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="attachment3"; filename="installer.exe"\r\nContent-Type: application/x-msdownload\r\n\r\n`, 'utf8'),
+            exeBytes,
+            Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+        ]);
+
+        const storedUploads: Array<{ FileName: string; ContentType: string; Bytes: Buffer; Sha256Hex: string }> = [];
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const realSendGrid = new SendGridProvider();
+
+        const app = express();
+        app.use(
+            '/comms/inbound',
+            CreateCommsInboundHandler({
+                ResolveIngressContext: async (providerKey, credentialId) => ({
+                    ProviderKey: providerKey,
+                    CommunicationProviderID: PROVIDER_ID,
+                    ProviderInstance: realSendGrid,
+                    CredentialID: credentialId,
+                    Credentials: { inboundSharedSecret: secret },
+                    Subscriptions: [
+                        {
+                            ID: SUB_ID,
+                            BaseMessageTypeID: EMAIL_TYPE_ID,
+                            ClientStateHash: ComputeClientStateHash(secret),
+                            AddressOrMailbox: 'agents.icf-demo.org',
+                            Status: 'Active',
+                        },
+                    ],
+                }),
+                EnqueueInbound: async (items) => {
+                    enqueued.push(...items);
+                },
+                PersistInboundAttachment: async (att, ctx) => {
+                    storedUploads.push({
+                        FileName: ctx.SafeFileName,
+                        ContentType: ctx.SafeContentType,
+                        Bytes: Buffer.from(att.ContentBytes),
+                        Sha256Hex: ctx.Sha256Hex,
+                    });
+                    return { FileID: `file-${storedUploads.length}` };
+                },
+            })
+        );
+
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        try {
+            const basic = Buffer.from(`mj:${secret}`).toString('base64');
+            const resp = await fetch(`http://127.0.0.1:${port}/comms/inbound/sendgrid/${CRED_ID}`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Basic ${basic}`,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                body: multipartBody,
+            });
+            expect(resp.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+
+            // Binary PDF round-tripped byte-for-byte with matching SHA-256; path traversal stripped
+            expect(storedUploads).toHaveLength(2); // .exe blocked and never uploaded!
+            expect(storedUploads[0].FileName).toBe('_docs_report.pdf');
+            expect(storedUploads[0].ContentType).toBe('application/pdf');
+            expect(storedUploads[0].Bytes.equals(pdfBytes)).toBe(true);
+            expect(storedUploads[0].Sha256Hex).toBe(crypto.createHash('sha256').update(pdfBytes).digest('hex'));
+
+            // Active SVG downgraded to application/octet-stream
+            expect(storedUploads[1].FileName).toBe('diagram.svg');
+            expect(storedUploads[1].ContentType).toBe('application/octet-stream');
+            expect(storedUploads[1].Bytes.equals(svgBytes)).toBe(true);
+
+            // WorkQueue payload contains ONLY opaque StoredAttachments refs and zero BinaryAttachments
+            const queuedNotification = enqueued[0].Notification;
+            expect(queuedNotification.BinaryAttachments).toBeUndefined();
+            expect(queuedNotification.StoredAttachments).toHaveLength(3);
+            expect(queuedNotification.StoredAttachments![0].FileID).toBe('file-1');
+            expect(queuedNotification.StoredAttachments![1].FileID).toBe('file-2');
+            expect(queuedNotification.StoredAttachments![1].ContentType).toBe('application/octet-stream');
+            expect(queuedNotification.StoredAttachments![2].FileID).toBeNull();
+            expect(queuedNotification.StoredAttachments![2].Blocked).toBe(true);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    it('keeps non-multipart routes (e.g. Twilio) capped at 5 MiB while allowing >5 MiB authenticated SendGrid multipart', async () => {
+        const secret = 'sg-limit-secret-789';
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const realSendGrid = new SendGridProvider();
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance:
+                    providerKey === 'sendgrid'
+                        ? realSendGrid
+                        : makeFakeProvider({ Success: true, SignatureValid: true, Notifications: [], SuggestedResponseStatus: 202 }),
+                CredentialID: credentialId,
+                Credentials: { inboundSharedSecret: secret, authToken: 'twilio-tok' },
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // Twilio >5 MiB rejected with 413 Payload Too Large
+                const sixMbForm = Buffer.alloc(6 * 1024 * 1024, 0x61);
+                const twilioRes = await fetch(`${baseUrl}/comms/inbound/twilio/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                    body: sixMbForm,
+                });
+                expect(twilioRes.status).toBe(413);
+
+                // Authenticated SendGrid multipart >5 MiB accepted
+                const boundary = 'LargeBound';
+                const bigText = 'x'.repeat(6 * 1024 * 1024);
+                const largeMultipart =
+                    `--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n` +
+                    `--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n` +
+                    `--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n${bigText}\r\n` +
+                    `--${boundary}--\r\n`;
+                const basic = Buffer.from(`mj:${secret}`).toString('base64');
+                const sgRes = await fetch(`${baseUrl}/comms/inbound/sendgrid/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        authorization: `Basic ${basic}`,
+                        'content-type': `multipart/form-data; boundary=${boundary}`,
+                    },
+                    body: largeMultipart,
+                });
+                expect(sgRes.status).toBe(200);
+                expect(enqueued).toHaveLength(1);
+            }
+        );
+    });
+
+    it('fails closed with 503 (zero WorkQueue enqueue) when binary attachment persistence fails', async () => {
+        const secret = 'sg-storage-fail-secret';
+        const boundary = 'StorageFailBoundary';
+        const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe]);
+        const multipartBody = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nAttachment must not be lost\r\n`, 'utf8'),
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="contract.pdf"\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+            pdfBytes,
+            Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+        ]);
+
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const app = express();
+        app.use(
+            '/comms/inbound',
+            CreateCommsInboundHandler({
+                ResolveIngressContext: async (providerKey, credentialId) => ({
+                    ProviderKey: providerKey,
+                    CommunicationProviderID: PROVIDER_ID,
+                    ProviderInstance: new SendGridProvider(),
+                    CredentialID: credentialId,
+                    Credentials: { inboundSharedSecret: secret },
+                    Subscriptions: [],
+                }),
+                EnqueueInbound: async (items) => {
+                    enqueued.push(...items);
+                },
+                PersistInboundAttachment: async () => ({
+                    FileID: null,
+                    ErrorMessage: 'Simulated blob storage outage',
+                }),
+            })
+        );
+
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        try {
+            const basic = Buffer.from(`mj:${secret}`).toString('base64');
+            const resp = await fetch(`http://127.0.0.1:${port}/comms/inbound/sendgrid/${CRED_ID}`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Basic ${basic}`,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                body: multipartBody,
+            });
+            expect(resp.status).toBe(503);
+            expect(enqueued).toHaveLength(0);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+});
+
+/** Ed25519 key pair from a fixed 32-byte seed (PKCS#8 DER prefix + seed), so a test-only key is reproducible. */
+function ed25519FromSeed(seedByte: number): { privateKey: crypto.KeyObject; publicKeyBase64: string } {
+    const pkcs8 = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, seedByte)]);
+    const privateKey = crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+    const spki = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+    return { privateKey, publicKeyBase64: spki.subarray(spki.length - 32).toString('base64') };
+}
+
+describe('CommsInboundHandler — real BYO carrier providers (Telnyx, SignalWire)', () => {
+    const GLOBAL_TELNYX_SEED_BYTE = 7;
+    const globalTelnyx = ed25519FromSeed(GLOBAL_TELNYX_SEED_BYTE);
+    const tenantTelnyx = ed25519FromSeed(9);
+    const SHARED_SECRET = 'tenant-shared-webhook-secret-77';
+    const SIGNALWIRE_URL = 'https://mj.example.com/comms/inbound/signalwire/' + CRED_ID;
+    const TENANT_SIGNALWIRE_KEY = 'PSK-tenant-signing-key-test-only';
+
+    function smsSubscription(): ResolvedInboundIngressContext['Subscriptions'][number] {
+        return { ID: SUB_ID, BaseMessageTypeID: SMS_TYPE_ID, ClientStateHash: ComputeClientStateHash(SHARED_SECRET), AddressOrMailbox: '+18005550100', Status: 'Active' };
+    }
+
+    function telnyxRequest(signWith: crypto.KeyObject, timestamp = String(Math.floor(Date.now() / 1000)), extraHeaders: Record<string, string> = {}): RequestInit {
+        const body = JSON.stringify({
+            data: { event_type: 'message.received', id: 'evt-1', payload: { id: 'tx-msg-1', from: { phone_number: '+14155550199' }, to: [{ phone_number: '+18005550100' }], text: 'hi' } },
+        });
+        const signature = crypto.sign(null, Buffer.from(`${timestamp}|${body}`), signWith).toString('base64');
+        return {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'telnyx-signature-ed25519': signature, 'telnyx-timestamp': timestamp, ...extraHeaders },
+            body,
+        };
+    }
+
+    function signalWireRequest(params: Record<string, string>, signingKey: string, extraHeaders: Record<string, string> = {}): RequestInit {
+        const body = new URLSearchParams(params).toString();
+        const data = SIGNALWIRE_URL + Object.keys(params).sort().map((k) => `${k}${params[k]}`).join('');
+        const signature = crypto.createHmac('sha1', signingKey).update(data).digest('base64');
+        return { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-signalwire-signature': signature, ...extraHeaders }, body };
+    }
+
+    const inboundSignalWire = { MessageSid: 'SM-sw-1', From: '+14155550199', To: '+18005550100', Body: 'hi', NumMedia: '0', SmsStatus: 'received' };
+
+    async function runAgainst(
+        provider: BaseCommunicationProvider,
+        credentials: Record<string, unknown> | null,
+        fn: (baseUrl: string, enqueued: CommsInboundWorkPayload[]) => Promise<void>
+    ): Promise<void> {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: provider,
+                CredentialID: credentialId,
+                Credentials: credentials,
+                Subscriptions: [smsSubscription()],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            (baseUrl) => fn(baseUrl, enqueued),
+            () => SIGNALWIRE_URL
+        );
+    }
+
+    it('test fixture: the env-var Telnyx key is the public half of the fixed test seed', () => {
+        expect(globalTelnyx.publicKeyBase64).toBe(GLOBAL_TELNYX_PUBLIC_KEY);
+    });
+
+    it('telnyx: a per-credential route never authenticates with the global TELNYX_PUBLIC_KEY (env fallback disabled)', async () => {
+        const telnyx = new TelnyxProvider();
+        const parseSpy = vi.spyOn(telnyx, 'ParseNotification');
+        for (const credentials of [{}, null]) {
+            await runAgainst(telnyx, credentials, async (baseUrl, enqueued) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(globalTelnyx.privateKey));
+                expect(resp.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+            });
+        }
+        expect(parseSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ disableEnvironmentFallback: true }));
+    });
+
+    it('telnyx: accepts a genuine signature from the credential key, and refuses shared-secret fallback on a forged or replayed one', async () => {
+        await runAgainst(new TelnyxProvider(), { publicKey: tenantTelnyx.publicKeyBase64 }, async (baseUrl, enqueued) => {
+            const secretHeaders = { 'x-mj-webhook-secret': SHARED_SECRET, authorization: `Bearer ${SHARED_SECRET}` };
+            const forged = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(globalTelnyx.privateKey, undefined, secretHeaders));
+            expect(forged.status).toBe(401);
+            const replayed = await fetch(
+                `${baseUrl}/comms/inbound/telnyx/${CRED_ID}`,
+                telnyxRequest(tenantTelnyx.privateKey, String(Math.floor(Date.now() / 1000) - 3600), secretHeaders)
+            );
+            expect(replayed.status).toBe(401);
+            expect(enqueued).toHaveLength(0);
+
+            const genuine = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, telnyxRequest(tenantTelnyx.privateKey));
+            expect(genuine.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+            expect(enqueued[0].ProviderKey).toBe('telnyx');
+            expect(enqueued[0].Channel).toBe('SMS');
+        });
+    });
+
+    it('telnyx: hostile pre-auth JSON shapes are rejected cleanly (401), never a 500', async () => {
+        await runAgainst(new TelnyxProvider(), { publicKey: tenantTelnyx.publicKeyBase64 }, async (baseUrl) => {
+            for (const payload of ['{"to":"x"}', '{"media":[null]}', '{"to":[null],"from":5}', 'null']) {
+                const resp = await fetch(`${baseUrl}/comms/inbound/telnyx/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: `{"data":{"event_type":"message.received","payload":${payload}}}`,
+                });
+                expect(resp.status).toBe(401);
+            }
+        });
+    });
+
+    it('signalwire: a per-credential route never authenticates with the global SIGNALWIRE_SIGNING_KEY (env fallback disabled)', async () => {
+        const signalWire = new SignalWireProvider();
+        const parseSpy = vi.spyOn(signalWire, 'ParseNotification');
+        for (const credentials of [{}, null]) {
+            await runAgainst(signalWire, credentials, async (baseUrl, enqueued) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, signalWireRequest(inboundSignalWire, GLOBAL_SIGNALWIRE_SIGNING_KEY));
+                expect(resp.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+            });
+        }
+        expect(parseSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ disableEnvironmentFallback: true }));
+    });
+
+    it('signalwire: accepts a genuine signature from the credential key, and refuses shared-secret fallback on a forged one', async () => {
+        await runAgainst(new SignalWireProvider(), { signingKey: TENANT_SIGNALWIRE_KEY }, async (baseUrl, enqueued) => {
+            const forged = await fetch(
+                `${baseUrl}/comms/inbound/signalwire/${CRED_ID}`,
+                signalWireRequest(inboundSignalWire, 'not-the-key', { 'x-mj-webhook-secret': SHARED_SECRET, authorization: `Basic ${Buffer.from(`mj:${SHARED_SECRET}`).toString('base64')}` })
+            );
+            expect(forged.status).toBe(401);
+            expect(enqueued).toHaveLength(0);
+
+            const genuine = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, signalWireRequest(inboundSignalWire, TENANT_SIGNALWIRE_KEY));
+            expect(genuine.status).toBe(200);
+            expect(enqueued).toHaveLength(1);
+            expect(enqueued[0].ProviderKey).toBe('signalwire');
+        });
+    });
+
+    it('signalwire: an unauthenticated NumMedia=9007199254740991 request is rejected promptly (no event-loop DoS)', async () => {
+        await runAgainst(new SignalWireProvider(), { signingKey: TENANT_SIGNALWIRE_KEY }, async (baseUrl) => {
+            const started = Date.now();
+            const resp = await fetch(`${baseUrl}/comms/inbound/signalwire/${CRED_ID}`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'NumMedia=9007199254740991',
+            });
+            expect(resp.status).toBe(401);
+            expect(Date.now() - started).toBeLessThan(2000);
+        });
     });
 });

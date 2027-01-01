@@ -762,6 +762,8 @@ describe('P0 Next-Wave Adversarial Regression Suite (NW-2, P0-R5, P0-R6)', () =>
         expect(ws.Cells['A4']?.SpilledFrom).toBe('A1');
 
         // Also include an =MJ.IMPORTRANGE spill that MUST still be stripped
+        const secretRow1 = 'VIEWER_SCOPED_SECRET_ROW_1';
+        const secretRow2 = 'VIEWER_SCOPED_SECRET_ROW_2';
         engine.SetCell(wb, ws.SheetID, 'C1', { Formula: `=MJ.IMPORTRANGE("${UUID_ART}", "Sheet1!A1:C2")` }, false);
         await engine.EvaluateMjCustomFunctions(wb, makeUser(UUID_OWNER), Metadata.Provider, {
             ImportRangeResolver: async () => ({
@@ -770,18 +772,26 @@ describe('P0 Next-Wave Adversarial Regression Suite (NW-2, P0-R5, P0-R6)', () =>
                 Mode: 'Live',
                 Success: true,
                 Columns: [{ Name: 'Secret', DisplayName: 'Secret', Type: 'string' }],
-                Rows: [{ Secret: 'r1' }, { Secret: 'r2' }],
+                Rows: [{ Secret: secretRow1 }, { Secret: secretRow2 }],
                 TotalRowCount: 2,
             }),
         });
-        expect(ws.Cells['C2']?.ComputedValue).toBe('r2');
+        expect(ws.Cells['C1']?.ComputedValue).toBe(secretRow1);
+        expect(ws.Cells['C2']?.ComputedValue).toBe(secretRow2);
         expect(ws.Cells['C2']?.SpilledFrom).toBe('C1');
 
         const serialized = engine.SerializeWorkbook(wb);
-        expect(serialized).not.toContain('r2');
-        const parsed = JSON.parse(serialized) as { Worksheets: Array<{ Cells: Record<string, { ComputedValue?: number; SpilledFrom?: string | null }> }> };
+        expect(serialized).not.toContain(secretRow1);
+        expect(serialized).not.toContain(secretRow2);
+        const parsed = JSON.parse(serialized) as {
+            Worksheets: Array<{
+                Cells: Record<string, { ComputedValue?: number | string | null; DisplayValue?: string; SpilledFrom?: string | null }>;
+            }>;
+        };
         expect(parsed.Worksheets[0].Cells['A4']?.ComputedValue).toBe(4);
         expect(parsed.Worksheets[0].Cells['A4']?.SpilledFrom).toBe('A1');
+        expect(parsed.Worksheets[0].Cells['C1']?.ComputedValue ?? null).toBeNull();
+        expect(parsed.Worksheets[0].Cells['C1']?.DisplayValue ?? '').toBe('');
         expect(parsed.Worksheets[0].Cells['C2']).toBeUndefined();
     });
 

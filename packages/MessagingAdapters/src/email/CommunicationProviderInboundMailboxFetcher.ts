@@ -1,6 +1,6 @@
 import { LogError, UserInfo } from '@memberjunction/core';
 import { MJAIBridgeAgentIdentityEntity } from '@memberjunction/core-entities';
-import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { CommunicationEngine, EvaluateInboundEmailSenderAuth } from '@memberjunction/communication-engine';
 import { BaseCommunicationProvider, GetMessageMessage } from '@memberjunction/communication-types';
 import { SafeJSONParse } from '@memberjunction/global';
 import {
@@ -174,6 +174,7 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
         if (typeof provider.GetSingleMessage === 'function' && provider.supportsOperation('GetSingleMessage')) {
             try {
                 const res = await provider.GetSingleMessage({
+                    IncludeHeaders: true,
                     MessageID: trimmedMsgId,
                     ContextData: { Email: mailboxAddress },
                 });
@@ -225,6 +226,7 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
 
         const result = await resolved.provider.GetMessages({
             Identifier: mailboxAddress,
+            IncludeHeaders: true,
             NumMessages: this.maxMessagesPerPoll,
             UnreadOnly: unreadOnly,
             ...(validReceivedAfter ? { ReceivedAfter: validReceivedAfter } : {}),
@@ -270,10 +272,13 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
 
         const bodyText = typeof msg.Body === 'string' ? msg.Body.trim() : '';
         const receivedAt = msg.ReceivedAt ?? msg.CreatedAt ?? undefined;
+        const senderAuthentication = EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers ?? undefined);
         return {
             messageID: (msg.ExternalSystemRecordID ?? '').trim(),
             toAddress: mailboxAddress.trim(),
             fromAddress,
+            senderAuthentication,
+            senderAuthVerified: senderAuthentication.Verified,
             subject: (msg.Subject ?? '').trim(),
             bodyPreview: bodyText.slice(0, 1000),
             ...(receivedAt ? { receivedAtISO: receivedAt.toISOString() } : {}),

@@ -1,3 +1,4 @@
+import type { IMetadataProvider } from '@memberjunction/core';
 /**
  * @fileoverview Channel-neutral inbound communication message contracts, address normalization,
  * CTIA SMS compliance keyword classification (`STOP`/`HELP`/`START`), and Twilio MMS media
@@ -7,7 +8,10 @@
  */
 
 import crypto from 'node:crypto';
-import type { NormalizedNotification } from '@memberjunction/communication-types';
+import {
+    BuildAgentOutboundEmailHeaders,
+    type NormalizedNotification,
+} from '@memberjunction/communication-types';
 
 /** Normalized channel family for an inbound communication message. */
 export type InboundCommsChannel = 'Email' | 'SMS' | 'Messaging' | 'Phone' | 'Calendar';
@@ -15,9 +19,14 @@ export type InboundCommsChannel = 'Email' | 'SMS' | 'Messaging' | 'Phone' | 'Cal
 /** Attachment or media link carried on an inbound communication message. */
 export interface InboundCommsAttachment {
     readonly Url?: string;
+    readonly FileID?: string | null;
     readonly FileName?: string;
     readonly ContentType: string;
     readonly SizeBytes?: number;
+    readonly Sha256Hex?: string;
+    readonly ContentID?: string;
+    readonly Blocked?: boolean;
+    readonly BlockedReason?: string;
 }
 
 /**
@@ -44,6 +53,26 @@ export interface InboundCommsMessage {
     readonly SenderAuthVerified?: boolean;
     /** Diagnostic summary of the inbound sender authentication result (e.g. SPF/DKIM/DMARC). */
     readonly SenderAuthDetail?: string | null;
+    /** All SMTP delivery recipients (`envelope.to`) normalized to bare emails. */
+    readonly DeliveryRecipients?: readonly string[];
+    /** RFC 5322 `To:` header recipients (preserved as message data even when routed on `envelope.to`). */
+    readonly ToRecipients?: readonly string[];
+    /** RFC 5322 `CC:` header recipients. */
+    readonly CCRecipients?: readonly string[];
+    /** Optional HTML body when the inbound transport delivered HTML alongside plain text. */
+    readonly HTMLBody?: string | null;
+    /** RFC 5322 `Message-ID` header value when supplied by the transport. */
+    readonly InternetMessageID?: string | null;
+    /** RFC 5322 `In-Reply-To` header value for thread reconstruction. */
+    readonly InReplyTo?: string | null;
+    /** Ordered RFC 5322 `References` message-ID chain. */
+    readonly References?: readonly string[];
+    /** Parsed RFC 5322 headers (lower-cased keys). */
+    readonly Headers?: Record<string, string | string[]>;
+    /** True when RFC 3834 bounce/auto-reply/bulk/self-loop suppression blocked waking or replying. */
+    readonly LoopSuppressed?: boolean;
+    /** Diagnostic reason when `LoopSuppressed` is true. */
+    readonly LoopSuppressionReason?: string | null;
     readonly RawMetadata?: Record<string, string | number | boolean | null>;
 }
 
@@ -75,6 +104,29 @@ const SMS_START_KEYWORDS = new Set(['start', 'yes', 'unstop']);
  * Matches single-keyword messages (case-insensitive, ignoring surrounding whitespace and
  * trailing punctuation) so ordinary sentences containing the word "stop" are NOT misclassified.
  */
+/**
+ * Returns true when an SMS body is specifically a bare single-word `"yes"` (ignoring whitespace
+ * and trailing punctuation). Used so `"yes"` is ONLY treated as a CTIA `START` opt-in keyword
+ * when the sender currently has an Active `User Unsubscribe` suppression row — preventing false
+ * resubscribe replies when a non-suppressed user replies `"yes"` to a challenge prompt.
+ */
+export function IsSmsYesKeyword(body: string | null | undefined): boolean {
+    if (!body) {
+        return false;
+    }
+    const trimmed = body.trim();
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (ch === '.' || ch === '!' || ch === '?') {
+            end--;
+        } else {
+            break;
+        }
+    }
+    return trimmed.slice(0, end).trim().toLowerCase() === 'yes';
+}
+
 export function ClassifySmsComplianceKeyword(body: string | null | undefined): SmsComplianceKeyword {
     if (!body) {
         return null;
@@ -172,6 +224,31 @@ export function ExtractTwilioMediaAttachments(
     return attachments;
 }
 
+/**
+ * Carrier-neutral MMS extraction for providers that normalize inbound media into `RawData.Media` as
+ * `{ Url, ContentType }` items (Telnyx, SignalWire, and any future BYO-carrier provider following that shape).
+ * Non-http(s) URLs and malformed items are skipped.
+ */
+export function ExtractNormalizedMediaAttachments(rawData: Record<string, unknown> | undefined): InboundCommsAttachment[] {
+    const media = rawData && typeof rawData === 'object' ? rawData['Media'] : undefined;
+    if (!Array.isArray(media)) {
+        return [];
+    }
+    const attachments: InboundCommsAttachment[] = [];
+    for (const item of media.slice(0, MAX_NORMALIZED_MEDIA_ITEMS)) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        const url = typeof record['Url'] === 'string' ? record['Url'].trim() : '';
+        if (!/^https?:\/\//i.test(url)) continue;
+        const contentType = typeof record['ContentType'] === 'string' && record['ContentType'].trim() ? record['ContentType'].trim() : 'application/octet-stream';
+        attachments.push({ Url: url, ContentType: contentType });
+    }
+    return attachments;
+}
+
+// Carrier MMS caps media per message (Twilio/SignalWire 10, Telnyx 10); a larger list is not a real MMS.
+const MAX_NORMALIZED_MEDIA_ITEMS = 10;
+
 function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; result: string }> {
     const trimmed = dkimRaw.trim().replace(/^\{|\}$/g, '').trim();
     if (!trimmed) {
@@ -214,7 +291,7 @@ function extractClausePropertyValue(clause: string, propName: string): string | 
 export function EvaluateInboundEmailSenderAuth(
     fromAddress: string,
     rawData?: Record<string, unknown>,
-    headers?: Record<string, string>
+    headers?: Record<string, string | string[]>
 ): { Verified: boolean; Detail: string } {
     const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
     const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1].toLowerCase() : '';
@@ -251,9 +328,11 @@ export function EvaluateInboundEmailSenderAuth(
     }
 
     // 2. Standard RFC 8601 Authentication-Results header (Microsoft Graph / Gmail / SMTP).
+    const rawAuthHdr = headers
+        ? Object.entries(headers).find(([k]) => k.toLowerCase() === 'authentication-results')?.[1]
+        : undefined;
     const authHeader =
-        (headers &&
-            Object.entries(headers).find(([k]) => k.toLowerCase() === 'authentication-results')?.[1]) ??
+        (Array.isArray(rawAuthHdr) ? rawAuthHdr[0] : rawAuthHdr) ??
         (rawData && typeof rawData['authenticationResults'] === 'string'
             ? rawData['authenticationResults']
             : rawData && typeof rawData['Authentication-Results'] === 'string'
@@ -322,5 +401,86 @@ export interface InboundCommsRouteResult {
 
 /** Callback registered by the host server to route normalized inbound messages into agent wakes. */
 export type InboundCommsRouterCallback = (
-    message: InboundCommsMessage
+    message: InboundCommsMessage,
+    provider?: IMetadataProvider
 ) => Promise<InboundCommsRouteResult>;
+
+/** Hex prefix length of the HMAC-SHA256 digest embedded in `X-MJ-Agent-Origin`. */
+const AGENT_ORIGIN_HMAC_HEX_LENGTH = 24; // 96-bit truncated HMAC tag compact enough for RFC 5322 headers while thwarting forgery
+
+/**
+ * Computes an HMAC-SHA256 signed `X-MJ-Agent-Origin` header value:
+ * `<agentId>:<threadHash>:<hmac24>`.
+ */
+export function ComputeAgentOriginHeaderValue(
+    agentId: string,
+    threadHash: string,
+    hmacSecret: string
+): string {
+    const cleanAgent = agentId.trim();
+    const cleanThread = threadHash.trim();
+    const tag = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${cleanAgent}:${cleanThread}`)
+        .digest('hex')
+        .slice(0, AGENT_ORIGIN_HMAC_HEX_LENGTH);
+    return `${cleanAgent}:${cleanThread}:${tag}`;
+}
+
+/**
+ * Verifies an HMAC-SHA256 signed `X-MJ-Agent-Origin` header value using constant-time comparison.
+ */
+export function VerifyAgentOriginHeaderValue(
+    headerValue: string | null | undefined,
+    hmacSecret: string
+): { Valid: boolean; AgentID: string | null; ThreadHash: string | null } {
+    if (!headerValue || !hmacSecret) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const parts = headerValue.trim().split(':');
+    if (parts.length !== 3) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const [agentId, threadHash, providedTag] = parts;
+    if (!agentId || !threadHash || providedTag.length !== AGENT_ORIGIN_HMAC_HEX_LENGTH) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    const expectedTag = crypto
+        .createHmac('sha256', hmacSecret)
+        .update(`${agentId}:${threadHash}`)
+        .digest('hex')
+        .slice(0, AGENT_ORIGIN_HMAC_HEX_LENGTH);
+    const bufA = Buffer.from(providedTag, 'utf8');
+    const bufB = Buffer.from(expectedTag, 'utf8');
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+        return { Valid: false, AgentID: null, ThreadHash: null };
+    }
+    return { Valid: true, AgentID: agentId, ThreadHash: threadHash };
+}
+
+/**
+ * Builds complete outbound RFC 5322 + RFC 3834 email headers for an agent reply or decline,
+ * including an HMAC-signed `X-MJ-Agent-Origin` stamp for multi-agent loop detection.
+ */
+export function BuildSignedAgentOutboundEmailHeaders(params: {
+    MessageID?: string;
+    InReplyTo?: string;
+    References?: readonly string[];
+    AutoSubmitted?: 'auto-replied' | 'auto-generated';
+    AgentID: string;
+    ThreadHash: string;
+    HmacSecret: string;
+}): Record<string, string> {
+    const originHeader = ComputeAgentOriginHeaderValue(
+        params.AgentID,
+        params.ThreadHash,
+        params.HmacSecret
+    );
+    return BuildAgentOutboundEmailHeaders({
+        MessageID: params.MessageID,
+        InReplyTo: params.InReplyTo,
+        References: params.References,
+        AutoSubmitted: params.AutoSubmitted,
+        AgentOriginHeader: originHeader,
+    });
+}

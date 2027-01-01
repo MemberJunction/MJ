@@ -47,7 +47,18 @@ import { SqlEquals, BuildPrimaryKeyForLoad } from '@memberjunction/record-graph'
 // Record change utilities
 // ---------------------------------------------------------------------------
 
-import { BaseEntity, IMetadataProvider, Metadata, RunView, UserInfo, LogError } from '@memberjunction/core';
+import {
+    BaseEntity,
+    EntityInfo,
+    GetAlwaysHiddenSnapshotFields,
+    IMetadataProvider,
+    Metadata,
+    RunView,
+    UserInfo,
+    LogError,
+} from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import type { MJRecordChangeEntity } from '@memberjunction/core-entities';
 
 /**
  * Load a FullRecordJSON snapshot from a RecordChange entry.
@@ -81,7 +92,74 @@ export async function LoadRecordChangeSnapshot(
         return null;
     }
 
-    const jsonStr = result.Results[0]['FullRecordJSON'] as string;
+    return parseSnapshotJSON(recordChangeId, result.Results[0]['FullRecordJSON'] as string | null);
+}
+
+/**
+ * Load a FullRecordJSON snapshot for a restore, keeping encrypted field values in their stored
+ * encrypted form so the restore can decrypt and write them back.
+ *
+ * {@link LoadRecordChangeSnapshot} returns the snapshot as a caller would read it, which replaces
+ * an encrypted field's stored value with the placeholder unless the field allows sending encrypted
+ * values. A restore runs on the server and never returns field values to the caller, so it reads
+ * the row as an entity object (which the read projection leaves as stored) and then removes, itself,
+ * the fields the caller may not read and the fields that are never part of a snapshot. A field the
+ * snapshot omits keeps its current value on restore, exactly as with the projected read.
+ */
+export async function LoadRecordChangeSnapshotForRestore(
+    recordChangeId: string,
+    entityInfo: EntityInfo,
+    contextUser: UserInfo
+): Promise<Record<string, unknown> | null> {
+    const rv = new RunView();
+    const result = await rv.RunView<MJRecordChangeEntity>({
+        EntityName: ENTITY_RECORD_CHANGES,
+        ExtraFilter: SqlEquals('ID', recordChangeId),
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'entity_object',
+    }, contextUser);
+
+    if (!result.Success || result.Results.length === 0) {
+        LogError(`VersionHistory: RecordChange '${recordChangeId}' not found`);
+        return null;
+    }
+    const row = result.Results[0];
+    if (!UUIDsEqual(row.EntityID, entityInfo.ID)) {
+        LogError(`VersionHistory: RecordChange '${recordChangeId}' does not belong to entity '${entityInfo.Name}'`);
+        return null;
+    }
+
+    const snapshot = parseSnapshotJSON(recordChangeId, row.FullRecordJSON);
+    return snapshot ? RemoveUnreadableSnapshotFields(snapshot, entityInfo, contextUser) : null;
+}
+
+/**
+ * Remove from a snapshot the fields `contextUser` may not read on `entityInfo` and the fields that
+ * are never part of a snapshot. Matching is case-insensitive on field name and code name.
+ */
+export function RemoveUnreadableSnapshotFields(
+    snapshot: Record<string, unknown>,
+    entityInfo: EntityInfo,
+    contextUser: UserInfo
+): Record<string, unknown> {
+    const denied = entityInfo.EffectiveReadFieldSecurityApplies
+        ? entityInfo.GetEffectiveDeniedReadFields(contextUser)
+        : new Set<string>();
+    const hidden = GetAlwaysHiddenSnapshotFields(entityInfo.Name);
+    if (denied.size === 0 && hidden.size === 0) return snapshot;
+
+    const kept: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(snapshot)) {
+        const keyLower = key.trim().toLowerCase();
+        if (denied.has(keyLower) || hidden.has(keyLower)) continue;
+        kept[key] = value;
+    }
+    return kept;
+}
+
+/** Parse a FullRecordJSON string, logging and returning null when it is empty or not valid JSON. */
+function parseSnapshotJSON(recordChangeId: string, jsonStr: string | null): Record<string, unknown> | null {
     if (!jsonStr) {
         LogError(`VersionHistory: RecordChange '${recordChangeId}' has null FullRecordJSON`);
         return null;

@@ -20,19 +20,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import {
+    BuildCoreEntityIdLookupByName,
+    BuildCoreGrantDriftCheckQueryParts,
+    BuildCoreHierarchyDriftCheckQueryParts,
+    BuildDeclarativeGrantDriftCheckQueryParts,
+    BuildDeclarativeHierarchySpec,
+    BuildDeclarativePoliciesExpectedGrantSelectSql,
     BuildFieldRecordUuidAndKeyExpr,
     BuildSourceRecordKeyExprSql,
     CompileConditionRulesSql,
     CompileEffectiveParentSql,
     CompileSafePrincipalUuidExprSql,
     CompileVisibilityTierSql,
+    CORE_GRANT_SOURCE_REQUIRED_TABLES,
     DetectCrossEntityParentInheritCycles,
+    PG_RECORD_ACCESS_DRIFT_HELPER_NAME,
     RECORD_ACCESS_KEY_MAX_LENGTH,
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
     RECORD_ACCESS_TRIGGER_POLICY_KINDS,
+    ResolveCoreGrantSourceSpecs,
+    ResolveCoreHierarchyClosureSpecs,
+    SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME,
     ValidateEntityAccessPolicyMetadata,
     ValidateEntityFieldHierarchyConfig,
     ValidateSqlIdentifierOrThrow,
+    type DeclarativeGrantSourceSpec,
+    type DeclarativeHierarchyClosureSpec,
     type EntityAccessPolicyInput,
     type ValidatedEntityAccessPolicy,
     type ValidatedHierarchyClosureConfig,
@@ -40,6 +53,7 @@ import {
 import { IsValidUUID, NormalizeUUID, ordinalCompare, UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import { MjCoreSchema } from '../Config/config';
+import { ApplyDDLAtomically } from './atomicDDL';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Trigger compiler format salt bumped whenever emitted trigger SQL structure changes. */
@@ -57,6 +71,12 @@ export const RLS_POLICY_TRIGGER_HASH_PREFIX = '@mj-rls-policy-hash:';
 
 /** Marker prefix embedded inside generated `MaintainClosure` trigger objects for warm-twice drift checks. */
 export const RLS_CLOSURE_TRIGGER_HASH_PREFIX = '@mj-rls-closure-hash:';
+
+/** Marker prefix embedded inside the generated count-only drift probe DB helper for warm-twice drift checks. */
+export const RLS_DRIFT_PROBE_HELPER_HASH_PREFIX = '@mj-rls-drift-probe-hash:';
+
+/** Format salt for the count-only drift probe DB helper DDL. */
+const DRIFT_PROBE_HELPER_FORMAT_VERSION = '1.0.0';
 
 /** SQL Server allows up to 128-character object identifiers. */
 const MAX_SQLSERVER_IDENTIFIER_LENGTH = 128;
@@ -80,6 +100,14 @@ export interface CompiledTriggerArtifact {
     readonly HasContainmentClosureSync?: boolean;
 }
 
+export interface CompiledDriftProbeHelperArtifact {
+    readonly ObjectName: string;
+    readonly SchemaName: string;
+    readonly RuleHash: string;
+    readonly DDL: string;
+    readonly SourceCount: number;
+}
+
 export interface CompiledDeclarativeRecordAccessPlan {
     readonly Platform: DatabasePlatform;
     readonly ClosureTriggers: readonly CompiledTriggerArtifact[];
@@ -87,6 +115,7 @@ export interface CompiledDeclarativeRecordAccessPlan {
     readonly ContainmentEntityIDs: readonly string[];
     readonly UnbackfilledRecordGrantCandidateEntities: readonly string[];
     readonly ValidationErrors: readonly string[];
+    readonly DriftProbeHelper?: CompiledDriftProbeHelperArtifact | null;
 }
 
 export interface DeclarativeTriggerApplyResult {
@@ -98,6 +127,8 @@ export interface DeclarativeTriggerApplyResult {
     readonly FilesWritten: readonly string[];
     readonly Warnings: readonly string[];
     readonly Errors: readonly string[];
+    readonly DriftProbeHelperApplied?: boolean;
+    readonly DriftProbeHelperSkippedUnchanged?: boolean;
 }
 
 export interface ExistingDeclarativeTriggerInfo {
@@ -1398,6 +1429,7 @@ export function CompileDeclarativeRecordAccessPlan(options: {
 
     // 1. Validate & compile MaintainClosure hierarchy triggers (reject duplicate (EntityID, Scope))
     const seenHierarchyKeys = new Set<string>();
+    const validatedHierarchies: ValidatedHierarchyClosureConfig[] = [];
     for (const entity of options.Entities) {
         if (entity.VirtualEntity) {
             continue;
@@ -1419,6 +1451,7 @@ export function CompileDeclarativeRecordAccessPlan(options: {
                 continue;
             }
             seenHierarchyKeys.add(hierKey);
+            validatedHierarchies.push(hRes.Resolved);
             const artifact = CompileHierarchyClosureTriggerDDL(hRes.Resolved, options.Platform, {
                 CoreSchema: coreSchema,
                 BypassRoleName: bypassRole,
@@ -1489,6 +1522,21 @@ export function CompileDeclarativeRecordAccessPlan(options: {
     closureTriggers.sort((a, b) => ordinalCompare(a.Key, b.Key));
     policyTriggers.sort((a, b) => ordinalCompare(a.Key, b.Key));
 
+    const hasRecordAccessGrantsEntity = options.Entities.some(
+        (e) => !e.VirtualEntity && e.Name.trim().toLowerCase() === 'mj: record access grants'
+    );
+    const driftProbeHelper =
+        validationErrors.length === 0 && hasRecordAccessGrantsEntity
+            ? CompileRecordAccessDriftProbeHelperDDL({
+                  Entities: options.Entities,
+                  ValidatedPolicies: allValidatedPolicies,
+                  ValidatedHierarchies: validatedHierarchies,
+                  Platform: options.Platform,
+                  CoreSchema: coreSchema,
+                  BypassRoleName: bypassRole,
+              })
+            : null;
+
     return {
         Platform: options.Platform,
         ClosureTriggers: closureTriggers,
@@ -1496,7 +1544,395 @@ export function CompileDeclarativeRecordAccessPlan(options: {
         ContainmentEntityIDs: [...containmentIds].sort(),
         UnbackfilledRecordGrantCandidateEntities: unbackfilled,
         ValidationErrors: validationErrors,
+        ...(driftProbeHelper ? { DriftProbeHelper: driftProbeHelper } : {}),
     };
+}
+
+/** Extracts the embedded `@mj-rls-drift-probe-hash:` hex digest from a drift probe helper definition. */
+export function ExtractDriftProbeHelperHash(definition: string | null | undefined): string | null {
+    if (!definition) {
+        return null;
+    }
+    const match = /@mj-rls-drift-probe-hash:\s*([a-f0-9]{16,64})/i.exec(definition);
+    return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Compiles a count-only `SECURITY DEFINER` function (PostgreSQL, owned by `bypassRole`) or
+ * `WITH EXECUTE AS N'mj_rls_trigger_exec'` stored procedure (SQL Server) that returns aggregate
+ * RecordAccessGrant and RecordHierarchyClosure drift counts/checksums without exposing row data
+ * or granting direct table `SELECT` to `cdp_*` roles.
+ */
+export function CompileRecordAccessDriftProbeHelperDDL(options: {
+    readonly Entities: readonly EntityInfo[];
+    readonly ValidatedPolicies: readonly ValidatedEntityAccessPolicy[];
+    readonly ValidatedHierarchies: readonly ValidatedHierarchyClosureConfig[];
+    readonly Platform: DatabasePlatform;
+    readonly CoreSchema?: string;
+    readonly BypassRoleName?: string;
+}): CompiledDriftProbeHelperArtifact | null {
+    const p: 'sqlserver' | 'postgresql' = options.Platform === 'postgresql' ? 'postgresql' : 'sqlserver';
+    const coreSchema = ValidateSqlIdentifierOrThrow(options.CoreSchema?.trim() || MjCoreSchema() || '__mj', 'CoreSchema');
+    const bypassRoleRaw = ValidateSqlIdentifierOrThrow(options.BypassRoleName?.trim() || 'mj_rls_bypass', 'BypassRoleName');
+
+    const physicalTables = new Set<string>();
+    for (const entity of options.Entities) {
+        if (!entity.VirtualEntity && entity.SchemaName && entity.BaseTable) {
+            physicalTables.add(`${entity.SchemaName.trim().toLowerCase()}.${entity.BaseTable.trim().toLowerCase()}`);
+        }
+    }
+    const hasCoreTable = (tableName: string): boolean =>
+        physicalTables.has(`${coreSchema.toLowerCase()}.${tableName.toLowerCase()}`);
+
+    const entityIdsByName = BuildCoreEntityIdLookupByName(options.Entities);
+    const resolvedCoreGrantSpecs = ResolveCoreGrantSourceSpecs(options.Entities);
+    const activeCoreGrantSpecs = resolvedCoreGrantSpecs.filter((spec) =>
+        (CORE_GRANT_SOURCE_REQUIRED_TABLES[spec.SourceId] ?? []).every(hasCoreTable)
+    );
+
+    // Build deduplicated declarative grant specs identical to RecordAccessEngine.buildDeclarativeGrantSourceSpecs
+    const coreFixedGrantSourceKeys = new Set(
+        resolvedCoreGrantSpecs
+            .filter((cs) => cs.FixedTargetEntityID !== null)
+            .map((cs) => `${NormalizeUUID(cs.FixedTargetEntityID!)}|${NormalizeUUID(cs.SourceEntityID)}|${cs.SourceKind}`)
+    );
+    const triggerPolicies = options.ValidatedPolicies.filter((vp) => RECORD_ACCESS_TRIGGER_POLICY_KINDS.has(vp.Policy.PolicyKind));
+    const groupedPolicies = new Map<string, ValidatedEntityAccessPolicy[]>();
+    for (const vp of triggerPolicies) {
+        const key = `${NormalizeUUID(vp.SourceEntity.ID)}|${vp.SourceKind}|${NormalizeUUID(vp.TargetEntity.ID)}`;
+        let list = groupedPolicies.get(key);
+        if (!list) {
+            list = [];
+            groupedPolicies.set(key, list);
+        }
+        list.push(vp);
+    }
+
+    const declarativeGrantSpecs: Array<{ Spec: DeclarativeGrantSourceSpec; SourceSchema: string; SourceTable: string }> = [];
+    for (const key of [...groupedPolicies.keys()].sort(ordinalCompare)) {
+        const policies = groupedPolicies.get(key)!;
+        const first = policies[0];
+        const overlapKey = `${NormalizeUUID(first.TargetEntity.ID)}|${NormalizeUUID(first.SourceEntity.ID)}|${first.SourceKind}`;
+        if (coreFixedGrantSourceKeys.has(overlapKey)) {
+            continue;
+        }
+        const expectedSql = BuildDeclarativePoliciesExpectedGrantSelectSql(p, coreSchema, policies);
+        declarativeGrantSpecs.push({
+            Spec: {
+                DisplayName: `Policy[${first.SourceEntity.Name} -> ${first.TargetEntity.Name}:${first.SourceKind}]`,
+                SourceEntityID: first.SourceEntity.ID,
+                SourceKind: first.SourceKind,
+                FixedTargetEntityID: first.TargetEntity.ID,
+                FixedTargetEntityName: first.TargetEntity.Name,
+                ExpectedSelectSql: expectedSql,
+            },
+            SourceSchema: ValidateSqlIdentifierOrThrow(first.SourceEntity.SchemaName, 'SourceEntity.SchemaName'),
+            SourceTable: ValidateSqlIdentifierOrThrow(first.SourceEntity.BaseTable, 'SourceEntity.BaseTable'),
+        });
+    }
+
+    // Collect Core + declarative hierarchy closure specs deduplicated identically to RecordAccessEngine
+    const hierarchySpecsMap = new Map<string, DeclarativeHierarchyClosureSpec>();
+    for (const coreSpec of ResolveCoreHierarchyClosureSpecs(options.Entities)) {
+        if (!hasCoreTable(coreSpec.TableName)) {
+            continue;
+        }
+        const key = `${NormalizeUUID(coreSpec.EntityID)}|${coreSpec.ParentColumn.toLowerCase()}|${coreSpec.InheritanceScope}`;
+        hierarchySpecsMap.set(key, coreSpec);
+    }
+    for (const vh of options.ValidatedHierarchies) {
+        const declSpec = BuildDeclarativeHierarchySpec(vh, p);
+        const key = `${NormalizeUUID(declSpec.EntityID)}|${declSpec.ParentColumn.toLowerCase()}|${declSpec.InheritanceScope}`;
+        hierarchySpecsMap.set(key, declSpec);
+    }
+    const hierarchySpecs = [...hierarchySpecsMap.entries()]
+        .sort(([a], [b]) => ordinalCompare(a, b))
+        .map(([, spec]) => spec);
+
+    if (activeCoreGrantSpecs.length === 0 && declarativeGrantSpecs.length === 0 && hierarchySpecs.length === 0) {
+        return null;
+    }
+
+    // Collect explicit referenced tables so only the privileged helper principal receives SELECT (never cdp_* or PUBLIC)
+    const referencedTablesMap = new Map<string, { Schema: string; Table: string }>();
+    const addReferencedTable = (schema: string, table: string): void => {
+        const safeSchema = ValidateSqlIdentifierOrThrow(schema, 'ReferencedTable.Schema');
+        const safeTable = ValidateSqlIdentifierOrThrow(table, 'ReferencedTable.Table');
+        const key = `${safeSchema.toLowerCase()}.${safeTable.toLowerCase()}`;
+        if (!referencedTablesMap.has(key)) {
+            referencedTablesMap.set(key, { Schema: safeSchema, Table: safeTable });
+        }
+    };
+    addReferencedTable(coreSchema, 'RecordAccessGrant');
+    addReferencedTable(coreSchema, 'RecordHierarchyClosure');
+    for (const spec of activeCoreGrantSpecs) {
+        for (const tblName of CORE_GRANT_SOURCE_REQUIRED_TABLES[spec.SourceId] ?? []) {
+            addReferencedTable(coreSchema, tblName);
+        }
+    }
+    for (const entry of declarativeGrantSpecs) {
+        addReferencedTable(entry.SourceSchema, entry.SourceTable);
+    }
+    for (const hSpec of hierarchySpecs) {
+        addReferencedTable(hSpec.SchemaName?.trim() || coreSchema, hSpec.TableName);
+    }
+    const referencedTables = [...referencedTablesMap.entries()]
+        .sort(([a], [b]) => ordinalCompare(a, b))
+        .map(([, val]) => val);
+    const referencedSchemas = [...new Set(referencedTables.map((t) => t.Schema))].sort(ordinalCompare);
+
+    const queryEntries: Array<{
+        SourceName: string;
+        TargetEntityName: string | null;
+        CteSql: string;
+        MetricsSelectExprsSql: string;
+        FromSql: string;
+    }> = [];
+    for (const spec of activeCoreGrantSpecs) {
+        const parts = BuildCoreGrantDriftCheckQueryParts(p, coreSchema, spec, null, entityIdsByName, {
+            InlineLiterals: true,
+        });
+        queryEntries.push({
+            SourceName: spec.DisplayName,
+            TargetEntityName: spec.FixedTargetEntityName,
+            CteSql: parts.CteSql,
+            MetricsSelectExprsSql: parts.MetricsSelectExprsSql,
+            FromSql: parts.FromSql,
+        });
+    }
+    for (const entry of declarativeGrantSpecs) {
+        const parts = BuildDeclarativeGrantDriftCheckQueryParts(p, coreSchema, entry.Spec, null, {
+            InlineLiterals: true,
+        });
+        queryEntries.push({
+            SourceName: entry.Spec.DisplayName,
+            TargetEntityName: entry.Spec.FixedTargetEntityName,
+            CteSql: parts.CteSql,
+            MetricsSelectExprsSql: parts.MetricsSelectExprsSql,
+            FromSql: parts.FromSql,
+        });
+    }
+    for (const hSpec of hierarchySpecs) {
+        const parts = BuildCoreHierarchyDriftCheckQueryParts(p, coreSchema, hSpec, {
+            InlineLiterals: true,
+        });
+        queryEntries.push({
+            SourceName: hSpec.SourceName,
+            TargetEntityName: hSpec.EntityName,
+            CteSql: parts.CteSql,
+            MetricsSelectExprsSql: parts.MetricsSelectExprsSql,
+            FromSql: parts.FromSql,
+        });
+    }
+
+    const hashPayload = JSON.stringify({
+        v: DRIFT_PROBE_HELPER_FORMAT_VERSION,
+        platform: p,
+        coreSchema,
+        bypassRole: p === 'postgresql' ? bypassRoleRaw : 'mj_rls_trigger_exec',
+        tables: referencedTables,
+        entries: queryEntries,
+    });
+    const ruleHash = createHash('sha256').update(hashPayload, 'utf8').digest('hex');
+
+    if (p === 'postgresql') {
+        const objectName = PG_RECORD_ACCESS_DRIFT_HELPER_NAME;
+        const schemaQ = qi(p, coreSchema);
+        const fnRef = qSchema(p, coreSchema, objectName);
+        const bypassQ = qi(p, bypassRoleRaw);
+        const bypassEsc = escSqlString(bypassRoleRaw);
+
+        const bodyStmts = queryEntries.map((entry) => {
+            const srcLit = `'${escSqlString(entry.SourceName)}'::text`;
+            const targetLit = entry.TargetEntityName ? `'${escSqlString(entry.TargetEntityName)}'::text` : 'NULL::text';
+            return (
+                `    RETURN QUERY\n` +
+                `    ${entry.CteSql}\n` +
+                `    SELECT ${srcLit}, ${targetLit}, ${entry.MetricsSelectExprsSql}\n` +
+                `    ${entry.FromSql};`
+            );
+        });
+
+        const schemaGrantLines = referencedSchemas.map((sch) => {
+            const schQ = qi(p, sch);
+            return `        EXECUTE 'GRANT USAGE ON SCHEMA ${escSqlString(schQ)} TO ${escSqlString(bypassQ)}';`;
+        });
+        const tableGrantLines = referencedTables.flatMap((t) => {
+            const tblQ = qSchema(p, t.Schema, t.Table);
+            return [
+                `        IF to_regclass('${escSqlString(tblQ)}') IS NOT NULL THEN`,
+                `            EXECUTE 'GRANT SELECT ON ${escSqlString(tblQ)} TO ${escSqlString(bypassQ)}';`,
+                `        END IF;`,
+            ];
+        });
+
+        const ddl = [
+            [
+                `CREATE OR REPLACE FUNCTION ${fnRef}()`,
+                `RETURNS TABLE (`,
+                `    "SourceName" TEXT,`,
+                `    "TargetEntityName" TEXT,`,
+                `    "ExpectedCount" BIGINT,`,
+                `    "ActualCount" BIGINT,`,
+                `    "MissingCount" BIGINT,`,
+                `    "OrphanedCount" BIGINT,`,
+                `    "StaleCount" BIGINT,`,
+                `    "ExpectedChecksum" TEXT,`,
+                `    "ActualChecksum" TEXT,`,
+                `    "ViolationCount" BIGINT`,
+                `)`,
+                `LANGUAGE plpgsql`,
+                `STABLE`,
+                `SECURITY DEFINER`,
+                `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
+                `AS $mj_rls_drift_fn$`,
+                `#variable_conflict use_column`,
+                `-- ${RLS_DRIFT_PROBE_HELPER_HASH_PREFIX} ${ruleHash}`,
+                `BEGIN`,
+                ...bodyStmts,
+                `END;`,
+                `$mj_rls_drift_fn$;`,
+            ].join('\n'),
+            `REVOKE ALL ON FUNCTION ${fnRef}() FROM PUBLIC;`,
+            [
+                `DO $mj_rls_drift_priv$`,
+                `DECLARE`,
+                `    v_role TEXT;`,
+                `    v_had_create BOOLEAN;`,
+                `BEGIN`,
+                `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${bypassEsc}') THEN`,
+                ...schemaGrantLines,
+                ...tableGrantLines,
+                `        IF pg_catalog.pg_has_role(current_user, '${bypassEsc}', 'MEMBER') THEN`,
+                `            SELECT pg_catalog.has_schema_privilege(r.oid, pg_catalog.to_regnamespace('${escSqlString(schemaQ)}'), 'CREATE')`,
+                `            INTO v_had_create`,
+                `            FROM pg_catalog.pg_roles r`,
+                `            WHERE r.rolname = '${bypassEsc}';`,
+                `            IF NOT COALESCE(v_had_create, FALSE) THEN`,
+                `                EXECUTE 'GRANT CREATE ON SCHEMA ${escSqlString(schemaQ)} TO ${escSqlString(bypassQ)}';`,
+                `            END IF;`,
+                `            EXECUTE 'ALTER FUNCTION ${escSqlString(fnRef)}() OWNER TO ${escSqlString(bypassQ)}';`,
+                `            IF NOT COALESCE(v_had_create, FALSE) THEN`,
+                `                EXECUTE 'REVOKE CREATE ON SCHEMA ${escSqlString(schemaQ)} FROM ${escSqlString(bypassQ)}';`,
+                `            END IF;`,
+                `        END IF;`,
+                `        EXECUTE 'GRANT EXECUTE ON FUNCTION ${escSqlString(fnRef)}() TO ${escSqlString(bypassQ)}';`,
+                `    END IF;`,
+                `    FOREACH v_role IN ARRAY ARRAY['cdp_UI', 'cdp_Developer', 'cdp_Integration']`,
+                `    LOOP`,
+                `        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN`,
+                `            EXECUTE format('GRANT EXECUTE ON FUNCTION ${escSqlString(fnRef)}() TO %I', v_role);`,
+                `        END IF;`,
+                `    END LOOP;`,
+                `END $mj_rls_drift_priv$;`,
+            ].join('\n'),
+        ].join('\n\n');
+
+        return {
+            ObjectName: objectName,
+            SchemaName: coreSchema,
+            RuleHash: ruleHash,
+            DDL: ddl,
+            SourceCount: queryEntries.length,
+        };
+    }
+
+    const objectName = SQLSERVER_RECORD_ACCESS_DRIFT_HELPER_NAME;
+    const procRef = qSchema(p, coreSchema, objectName);
+    const grantLines = referencedTables.map((t) => {
+        const tblRef = qSchema(p, t.Schema, t.Table);
+        return `    IF OBJECT_ID(N'${escSqlString(tblRef)}', N'U') IS NOT NULL GRANT SELECT ON ${tblRef} TO [mj_rls_trigger_exec];`;
+    });
+    const insertStmts = queryEntries.map((entry) => {
+        const srcLit = `N'${escSqlString(entry.SourceName)}'`;
+        const targetLit = entry.TargetEntityName
+            ? `N'${escSqlString(entry.TargetEntityName)}'`
+            : 'CAST(NULL AS NVARCHAR(255))';
+        return (
+            `    ${entry.CteSql}\n` +
+            `    INSERT INTO @Results ([SourceName], [TargetEntityName], [ExpectedCount], [ActualCount], [MissingCount], [OrphanedCount], [StaleCount], [ExpectedChecksum], [ActualChecksum], [ViolationCount])\n` +
+            `    SELECT ${srcLit}, ${targetLit}, ${entry.MetricsSelectExprsSql}\n` +
+            `    ${entry.FromSql};`
+        );
+    });
+
+    const ddl = [
+        [
+            `IF DATABASE_PRINCIPAL_ID(N'mj_rls_trigger_exec') IS NOT NULL`,
+            `BEGIN`,
+            ...grantLines,
+            `END;`,
+        ].join('\n'),
+        `SET ANSI_NULLS ON;`,
+        `SET QUOTED_IDENTIFIER ON;`,
+        [
+            `CREATE OR ALTER PROCEDURE ${procRef}`,
+            `WITH EXECUTE AS N'mj_rls_trigger_exec'`,
+            `AS`,
+            `-- ${RLS_DRIFT_PROBE_HELPER_HASH_PREFIX} ${ruleHash}`,
+            `BEGIN`,
+            `    SET NOCOUNT ON;`,
+            `    DECLARE @Results TABLE (`,
+            `        [SourceName] NVARCHAR(255) NOT NULL,`,
+            `        [TargetEntityName] NVARCHAR(255) NULL,`,
+            `        [ExpectedCount] BIGINT NOT NULL,`,
+            `        [ActualCount] BIGINT NOT NULL,`,
+            `        [MissingCount] BIGINT NOT NULL,`,
+            `        [OrphanedCount] BIGINT NOT NULL,`,
+            `        [StaleCount] BIGINT NOT NULL,`,
+            `        [ExpectedChecksum] NVARCHAR(64) NOT NULL,`,
+            `        [ActualChecksum] NVARCHAR(64) NOT NULL,`,
+            `        [ViolationCount] BIGINT NOT NULL`,
+            `    );`,
+            ...insertStmts,
+            `    SELECT [SourceName], [TargetEntityName], [ExpectedCount], [ActualCount], [MissingCount], [OrphanedCount], [StaleCount], [ExpectedChecksum], [ActualChecksum], [ViolationCount] FROM @Results;`,
+            `END;`,
+        ].join('\n'),
+        [
+            `REVOKE EXECUTE ON ${procRef} FROM [public];`,
+            `IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NOT NULL GRANT EXECUTE ON ${procRef} TO [cdp_UI];`,
+            `IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NOT NULL GRANT EXECUTE ON ${procRef} TO [cdp_Developer];`,
+            `IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL GRANT EXECUTE ON ${procRef} TO [cdp_Integration];`,
+        ].join('\n'),
+    ].join('\nGO\n');
+
+    return {
+        ObjectName: objectName,
+        SchemaName: coreSchema,
+        RuleHash: ruleHash,
+        DDL: ddl,
+        SourceCount: queryEntries.length,
+    };
+}
+
+async function loadLiveDriftProbeHelperHash(
+    conn: CodeGenConnection,
+    platform: DatabasePlatform,
+    coreSchema: string,
+    objectName: string
+): Promise<string | null> {
+    const safeSchema = escSqlString(coreSchema);
+    const safeObj = escSqlString(objectName);
+    if (platform === 'sqlserver') {
+        const res = await conn.query(
+            `SELECT m.definition AS helper_src ` +
+                `FROM sys.procedures p ` +
+                `INNER JOIN sys.schemas s ON s.schema_id = p.schema_id ` +
+                `INNER JOIN sys.sql_modules m ON m.object_id = p.object_id ` +
+                `WHERE s.name = N'${safeSchema}' AND p.name = N'${safeObj}'`
+        );
+        const row = (res.recordset ?? [])[0] as { helper_src?: string | null } | undefined;
+        return ExtractDriftProbeHelperHash(row?.helper_src);
+    }
+    const res = await conn.query(
+        `SELECT p.prosrc AS helper_src ` +
+            `FROM pg_catalog.pg_proc p ` +
+            `INNER JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace ` +
+            `WHERE n.nspname = '${safeSchema}' AND p.proname = '${safeObj}' ` +
+            `  AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''`
+    );
+    const row = (res.recordset ?? [])[0] as { helper_src?: string | null } | undefined;
+    return ExtractDriftProbeHelperHash(row?.helper_src);
 }
 
 /** Loads active & live declarative trigger hashes from SQL Server or PostgreSQL for warm-twice idempotency. */
@@ -1652,6 +2088,8 @@ export async function ReconcileDeclarativeRecordAccess(options: {
     const containmentSynced: string[] = [];
     const filesWritten: string[] = [];
     const errors: string[] = [];
+    let driftProbeHelperApplied = false;
+    let driftProbeHelperSkippedUnchanged = false;
 
     let liveState: LiveTriggerCatalogState | null = null;
     if (options.Conn) {
@@ -1665,7 +2103,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             if (liveHash === artifact.RuleHash) {
                 triggersSkippedUnchanged.push(artifact.TriggerName);
             } else {
-                const applied = await executeBatchAtomically(options.Conn, artifact.DDL, options.Platform);
+                const applied = await ApplyDDLAtomically(options.Conn, artifact.DDL, options.Platform, {
+                    Label: `trigger '${artifact.TriggerName}'`,
+                });
                 if (!applied.Applied) {
                     errors.push(
                         `Failed applying ${artifact.ArtifactKind} trigger '${artifact.TriggerName}' on '${artifact.EntityName}': ${applied.ErrorMessage ?? 'unknown error'}`
@@ -1706,7 +2146,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
                 continue;
             }
             const dropSql = buildDropDeclarativeTriggerSql(info, options.Platform);
-            const dropped = await executeBatchAtomically(options.Conn, dropSql, options.Platform);
+            const dropped = await ApplyDDLAtomically(options.Conn, dropSql, options.Platform, {
+                Label: `the drop of trigger '${info.BaseName}'`,
+            });
             if (!dropped.Applied) {
                 errors.push(
                     `Failed dropping obsolete declarative trigger '${info.BaseName}' on '${info.SchemaName}.${info.TableName}': ${dropped.ErrorMessage ?? 'unknown error'}`
@@ -1748,6 +2190,50 @@ export async function ReconcileDeclarativeRecordAccess(options: {
         }
     }
 
+    // Reconcile the count-only RecordAccess drift probe helper (SECURITY DEFINER on PG / EXECUTE AS on SQL Server)
+    if (plan.DriftProbeHelper) {
+        const helper = plan.DriftProbeHelper;
+        if (options.Conn) {
+            const liveHelperHash = await loadLiveDriftProbeHelperHash(
+                options.Conn,
+                options.Platform,
+                helper.SchemaName,
+                helper.ObjectName
+            );
+            if (liveHelperHash === helper.RuleHash) {
+                driftProbeHelperSkippedUnchanged = true;
+            } else {
+                const applied = await ApplyDDLAtomically(options.Conn, helper.DDL, options.Platform, {
+                    Label: `drift probe helper '${helper.ObjectName}'`,
+                });
+                if (!applied.Applied) {
+                    errors.push(
+                        `Failed applying RecordAccess drift probe helper '${helper.SchemaName}.${helper.ObjectName}': ${applied.ErrorMessage ?? 'unknown error'}`
+                    );
+                } else {
+                    driftProbeHelperApplied = true;
+                }
+            }
+        }
+        if (options.SqlOutputDir) {
+            const schemaDir = path.join(options.SqlOutputDir, helper.SchemaName);
+            fs.mkdirSync(schemaDir, { recursive: true });
+            const outPath = path.join(schemaDir, `_rls_drift_probe.${helper.ObjectName}.sql`);
+            let existingContent: string | null = null;
+            try {
+                existingContent = fs.readFileSync(outPath, 'utf8');
+            } catch (err: unknown) {
+                if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                    throw err;
+                }
+            }
+            if (existingContent !== helper.DDL) {
+                fs.writeFileSync(outPath, helper.DDL, 'utf8');
+                filesWritten.push(outPath);
+            }
+        }
+    }
+
     return {
         Success: errors.length === 0,
         TriggersApplied: triggersApplied,
@@ -1757,6 +2243,12 @@ export async function ReconcileDeclarativeRecordAccess(options: {
         FilesWritten: filesWritten,
         Warnings: warnings,
         Errors: errors,
+        ...(plan.DriftProbeHelper
+            ? {
+                  DriftProbeHelperApplied: driftProbeHelperApplied,
+                  DriftProbeHelperSkippedUnchanged: driftProbeHelperSkippedUnchanged,
+              }
+            : {}),
     };
 }
 
@@ -1783,42 +2275,4 @@ function buildDropDeclarativeTriggerSql(
         ...triggerNames.map((tgName) => `DROP TRIGGER IF EXISTS ${qi(platform, tgName)} ON ${tblRef};`),
         `DROP FUNCTION IF EXISTS ${fnRef}();`,
     ].join('\n');
-}
-
-async function executeBatchAtomically(
-    conn: CodeGenConnection,
-    ddl: string,
-    platform: DatabasePlatform
-): Promise<{ Applied: boolean; ErrorMessage?: string }> {
-    const batches = platform === 'sqlserver'
-        ? ddl.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter((b) => b.length > 0)
-        : [ddl];
-
-    if (typeof conn.beginTransaction === 'function') {
-        const tx = await conn.beginTransaction();
-        try {
-            for (const batch of batches) {
-                await tx.query(batch);
-            }
-            await tx.commit();
-            return { Applied: true };
-        } catch (err) {
-            const errorMessage = err instanceof Error ? err.message : String(err);
-            try {
-                await tx.rollback();
-            } catch {
-                // ignore rollback failure
-            }
-            return { Applied: false, ErrorMessage: errorMessage };
-        }
-    }
-
-    try {
-        for (const batch of batches) {
-            await conn.query(batch);
-        }
-        return { Applied: true };
-    } catch (err) {
-        return { Applied: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
-    }
 }

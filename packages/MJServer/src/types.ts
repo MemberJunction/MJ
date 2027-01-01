@@ -1,4 +1,4 @@
-import { AggregateExpression, CompositeKey, DatabaseProviderBase, RunViewParameters, UserInfo, ViewPropertyValues } from '@memberjunction/core';
+import { AggregateExpression, CompositeKey, DatabaseProviderBase, type RemoteOpPrincipalClass, RunViewParameters, UserInfo, ViewPropertyValues } from '@memberjunction/core';
 import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { GraphQLSchema } from 'graphql';
 import sql from 'mssql';
@@ -65,6 +65,8 @@ export type UserPayload = {
    * view and query resolvers pass it on as `RunViewParams.TimeZone` / `RunQueryParams.TimeZone`.
    */
   TimeZone?: string;
+  /** Canonical principal authentication class stamped by MJServer auth middleware. */
+  AuthMethod?: RemoteOpPrincipalClass;
 };
 
 /**

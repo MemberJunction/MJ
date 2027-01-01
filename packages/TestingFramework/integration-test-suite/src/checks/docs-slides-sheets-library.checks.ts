@@ -109,6 +109,16 @@ import {
 } from './fls-client.checks';
 import { CloseWireSession } from './wire-sessions';
 import { AssertGuestMediaDenied, CheckGuestMediaOverGraphQL } from './guest-media-client';
+import {
+    BuildFictionalIcfDiagramDocument,
+    RunDiagramFormatsRoundTripCheck,
+    RunDiagramFrozenProjectionSecurityCheck,
+    RunDiagramSixPeersTwoPodsRelayCheck,
+    RunDiagramToolLibraryContractCheck,
+    RunLiveDiagramTwoPeerWebSocketConvergence,
+    RunWorkflowDecorativePaletteAndEquivalenceCheck,
+} from './diagram-collaboration';
+import { ExportDiagramToJson } from '@memberjunction/diagram-core';
 
 // Ensure side-effect @RegisterClass registrations are active when this bundle is imported
 LoadArtifactPermissionDelegates();
@@ -2102,6 +2112,43 @@ async function checkDsl13OfficeRoundTripAndRemoteOps(ctx: IntegrationCheckContex
     Assert(odtBack.Markdown.includes('ODF Title'), 'DSL13 ODT round-trip must preserve title');
 }
 
+async function checkDsl14DiagramPillarAndWorkflowCollaboration(ctx: IntegrationCheckContext): Promise<void> {
+    // 1. Verify Diagram and Workflow artifact types & parent-chain hierarchy in live metadata
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const typeRes = await rv.RunView<{
+        ID: string;
+        Name: string;
+        ParentID: string | null;
+        DriverClass: string | null;
+        ToolLibraryClass: string | null;
+    }>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name IN ('JSON','Diagram','Workflow')",
+            Fields: ['ID', 'Name', 'ParentID', 'DriverClass', 'ToolLibraryClass'],
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success, `DSL14 artifact type lookup failed: ${typeRes.ErrorMessage}`);
+    const byName = new Map((typeRes.Results ?? []).map((row) => [row.Name, row]));
+    const jsonType = byName.get('JSON');
+    const diagramType = byName.get('Diagram');
+    const workflowType = byName.get('Workflow');
+    Assert(!!jsonType && !!diagramType && !!workflowType, 'DSL14 requires JSON, Diagram, and Workflow artifact types');
+    Assert(UUIDsEqual(diagramType!.ParentID ?? '', jsonType!.ID), 'DSL14: Diagram ParentID must point to JSON');
+    Assert(UUIDsEqual(workflowType!.ParentID ?? '', diagramType!.ID), 'DSL14: Workflow ParentID must point to Diagram');
+    AssertEqual(diagramType!.DriverClass, 'DiagramArtifactViewerPlugin', 'DSL14: Diagram DriverClass');
+    AssertEqual(diagramType!.ToolLibraryClass, 'DiagramToolLibrary', 'DSL14: Diagram ToolLibraryClass');
+
+    // 2. Run DiagramToolLibrary, formats round-trips, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette checks
+    await RunDiagramToolLibraryContractCheck();
+    RunDiagramFormatsRoundTripCheck();
+    RunDiagramFrozenProjectionSecurityCheck();
+    await RunDiagramSixPeersTwoPodsRelayCheck();
+    RunWorkflowDecorativePaletteAndEquivalenceCheck();
+}
+
 export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library.DSL1',
@@ -2171,6 +2218,11 @@ export const DocsSlidesSheetsLibraryChecks: NamedCheck[] = [
         Id: 'docs-slides-sheets-library.DSL13',
         Name: 'DSL13: Office/ODF lossless round-trip adapters and 4 Office/Library Remote Operation metadata rows',
         Fn: checkDsl13OfficeRoundTripAndRemoteOps,
+    },
+    {
+        Id: 'docs-slides-sheets-library.DSL14',
+        Name: 'DSL14: Diagram pillar metadata, DiagramToolLibrary, multi-format import/export, frozen FLS masking, 6-peer/2-pod relay, and Workflow decorative palette',
+        Fn: checkDsl14DiagramPillarAndWorkflowCollaboration,
     },
 ];
 
@@ -3600,6 +3652,18 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         v1.UserID = ctx.User.ID;
         v1.ContentMode = 'Text';
         v1.Content = '# Baseline v1';
+        v1.Configuration = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'it171-dslc7-sugg-1',
+                    Domain: 'document',
+                    ArtifactID: tempArt.ID,
+                    OriginalSlice: 'Baseline v1',
+                    ProposedReplacement: 'Reviewed v1',
+                    Status: 'Pending',
+                },
+            ],
+        });
         Assert(await v1.Save(), 'Failed saving v1 for CommitArtifactInlineEdit');
 
         // Read-only grantee cannot CommitArtifactInlineEdit or RestoreArtifactVersion
@@ -3645,6 +3709,84 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         )) as { RestoreArtifactVersion?: { Success: boolean; VersionNumber?: number; ErrorMessage?: string | null } } | null;
         Assert(restoreRes?.RestoreArtifactVersion?.Success === true, `Owner RestoreArtifactVersion failed: ${restoreRes?.RestoreArtifactVersion?.ErrorMessage ?? ''}`);
         AssertEqual(restoreRes?.RestoreArtifactVersion?.VersionNumber, 3, 'RestoreArtifactVersion must append VersionNumber 3 with v1 content');
+
+        // ProposeArtifactSuggestion: unshared user is refused; authorized owner proposes successfully
+        const deniedPropose = (await granteeProvider.ExecuteGQL(
+            `mutation ProposeSugg($artifactId: String!, $proposedReplacement: String!, $originalSlice: String) {
+                ProposeArtifactSuggestion(artifactId: $artifactId, proposedReplacement: $proposedReplacement, originalSlice: $originalSlice) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, originalSlice: 'Baseline v1', proposedReplacement: 'Unauthorized proposal' },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedPropose?.ProposeArtifactSuggestion?.Success, false, 'Unshared user must be refused ProposeArtifactSuggestion');
+
+        const ownerPropose = (await ownerProvider.ExecuteGQL(
+            `mutation ProposeSugg(
+                $artifactId: String!
+                $suggestionId: String
+                $originalSlice: String
+                $proposedReplacement: String!
+                $rationale: String
+            ) {
+                ProposeArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    originalSlice: $originalSlice
+                    proposedReplacement: $proposedReplacement
+                    rationale: $rationale
+                ) {
+                    Success SuggestionID ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-proposed-1',
+                originalSlice: 'Baseline v1',
+                proposedReplacement: 'Proposed v1',
+                rationale: 'IT171 propose wire check',
+            },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean; SuggestionID?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerPropose?.ProposeArtifactSuggestion?.Success === true,
+            `Owner ProposeArtifactSuggestion failed: ${ownerPropose?.ProposeArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerPropose?.ProposeArtifactSuggestion?.SuggestionID, 'it171-dslc7-proposed-1', 'ProposeArtifactSuggestion must return SuggestionID');
+
+        // ReviewArtifactSuggestion: read-only grantee is refused; authorized owner succeeds
+        const deniedReview = (await granteeProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, suggestionId: 'it171-dslc7-sugg-1', decision: 'accept' },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedReview?.ReviewArtifactSuggestion?.Success, false, 'Unshared/non-editor must be refused ReviewArtifactSuggestion');
+
+        const ownerReview = (await ownerProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!, $reviewComment: String) {
+                ReviewArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    decision: $decision
+                    reviewComment: $reviewComment
+                ) {
+                    Success Status ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-sugg-1',
+                decision: 'reject',
+                reviewComment: 'IT171 wire check',
+            },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean; Status?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerReview?.ReviewArtifactSuggestion?.Success === true,
+            `Owner ReviewArtifactSuggestion failed: ${ownerReview?.ReviewArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerReview?.ReviewArtifactSuggestion?.Status, 'Rejected', 'ReviewArtifactSuggestion reject must return Status=Rejected');
     } finally {
         if (tempArt?.IsSaved) {
             const verList = await rv.RunView<{ ID: string }>(
@@ -3805,14 +3947,19 @@ async function checkDslc8WebSocketMetaAndLockRejection(ctx: IntegrationCheckCont
 
 // ─── DSLC9: API-key scope enforcement (artifact:read / artifact:edit / artifact:share) ──
 
+/**
+ * Mints a user API key for `ownerUserId` carrying only `scopePaths`. The key owner must be an
+ * ordinary user: user API keys cannot belong to the built-in system account.
+ */
 async function mintScopedOwnerKey(
     ctx: IntegrationCheckContext,
     tracker: MintedUserKeyIds,
+    ownerUserId: string,
     scopePaths: string[],
     label: string,
 ): Promise<string> {
     const engine = GetAPIKeyEngine();
-    const created = await engine.CreateAPIKey({ UserId: ctx.User.ID, Label: label }, ctx.User);
+    const created = await engine.CreateAPIKey({ UserId: ownerUserId, Label: label }, ctx.User);
     Assert(created.Success && Boolean(created.RawKey) && Boolean(created.APIKeyId), `CreateAPIKey(${label}) failed: ${created.Error ?? ''}`);
     tracker.CreatedKeyIds.push(created.APIKeyId!);
 
@@ -3833,76 +3980,135 @@ async function mintScopedOwnerKey(
     return created.RawKey!;
 }
 
+/** An artifact and its first version owned by the DSL client fixture's grantee, for DSLC9. */
+interface GranteeOwnedArtifact {
+    Doc: MJArtifactEntity;
+    Version: MJArtifactVersionEntity;
+}
+
+/**
+ * Creates an artifact owned by the fixture's grantee (an ordinary user), so DSLC9 can mint keys for
+ * the artifact's owner. Ownership is what makes the scope refusals meaningful: the owner could read,
+ * edit and share the artifact if the key's scopes allowed it.
+ */
+async function createGranteeOwnedArtifact(ctx: IntegrationCheckContext, fx: DslClientFixture): Promise<GranteeOwnedArtifact> {
+    const provider = fx.OwnerProvider!;
+    const typesRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+        { EntityName: 'MJ: Artifact Types', ExtraFilter: "Name = 'Markdown Document'", Fields: ['ID'], ResultType: 'simple' },
+        ctx.User,
+    );
+    Assert(typesRes.Success && typesRes.Results.length > 0, 'Markdown Document artifact type not found over GraphQL wire');
+    const name = `__IT171_ScopeDoc_${Date.now()}_${Math.random().toString(36).slice(2, 7)} (mj-integration-test — safe to delete)`;
+
+    const doc = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+    doc.NewRecord();
+    doc.Name = name;
+    doc.TypeID = typesRes.Results[0].ID;
+    doc.UserID = fx.GranteeUserID!;
+    doc.Visibility = 'Always';
+    Assert(await doc.Save(), `Failed to create grantee-owned artifact: ${doc.LatestResult?.CompleteMessage ?? ''}`);
+
+    const version = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
+    version.NewRecord();
+    version.ArtifactID = doc.ID;
+    version.VersionNumber = 1;
+    version.Name = name;
+    version.UserID = fx.GranteeUserID!;
+    version.ContentMode = 'Text';
+    version.Content = '# IT171 Scope Document\n\nOwner baseline content.';
+    if (!(await version.Save())) {
+        await doc.Delete();
+        Assert(false, `Failed to create grantee-owned artifact version: ${version.LatestResult?.CompleteMessage ?? ''}`);
+    }
+    return { Doc: doc, Version: version };
+}
+
+/** Removes the artifact created by {@link createGranteeOwnedArtifact}, version first. */
+async function deleteGranteeOwnedArtifact(artifact: GranteeOwnedArtifact | undefined): Promise<void> {
+    if (!artifact) return;
+    for (const ent of [artifact.Version, artifact.Doc]) {
+        if (ent.IsSaved) {
+            await ent.Delete();
+        }
+    }
+}
+
+/** DSLC9 key A: the owner's key without `artifact:read` is refused the permissions query. */
+async function assertDslc9KeyWithoutArtifactScopes(provider: GraphQLDataProvider, artifactId: string): Promise<void> {
+    const deniedReadPermsErr = await executeGqlExpectingError(
+        provider,
+        `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead } }`,
+        { artifactId },
+    );
+    Assert(
+        deniedReadPermsErr.length > 0,
+        'Owner API key missing artifact:read scope must be refused ResolveArtifactUserPermissions',
+    );
+}
+
+/** DSLC9 key B: the owner's key with only `artifact:read` can read, but is refused edit and share. */
+async function assertDslc9ReadOnlyArtifactKey(
+    ctx: IntegrationCheckContext,
+    provider: GraphQLDataProvider,
+    artifact: GranteeOwnedArtifact,
+): Promise<void> {
+    const allowedPermsRes = (await provider.ExecuteGQL(
+        `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead CanEdit CanShare } }`,
+        { artifactId: artifact.Doc.ID },
+    )) as { ResolveArtifactUserPermissions?: { CanRead: boolean; CanEdit: boolean } } | null;
+    AssertEqual(
+        allowedPermsRes?.ResolveArtifactUserPermissions?.CanRead,
+        true,
+        'Owner API key WITH artifact:read must resolve ResolveArtifactUserPermissions',
+    );
+
+    const deniedEditErr = await executeGqlExpectingError(
+        provider,
+        `mutation CommitEdit($artifactId: String!, $content: String!) {
+            CommitArtifactInlineEdit(artifactId: $artifactId, content: $content) { Success }
+        }`,
+        { artifactId: artifact.Doc.ID, content: '# Scope Denied Edit' },
+    );
+    Assert(deniedEditErr.length > 0, 'Owner API key missing artifact:edit scope must be refused CommitArtifactInlineEdit');
+
+    const deniedShareOp = await new ArtifactCreateGuestShareLinkOperation().Execute(
+        { ArtifactID: artifact.Doc.ID, VersionID: artifact.Version.ID, ExpiresInHours: 1, Label: 'Scope Denied Share' },
+        { provider, user: ctx.User },
+    );
+    AssertEqual(deniedShareOp.Success, false, 'Owner API key missing artifact:share scope must be refused Artifact.CreateGuestShareLink');
+}
+
 async function checkDslc9ArtifactApiKeyScopeEnforcement(ctx: IntegrationCheckContext): Promise<void> {
     const fx = requireDslClientFixture();
     const tempTracker: MintedUserKeyIds = { CreatedKeyIds: [], CreatedScopeRuleIds: [] };
+    let artifact: GranteeOwnedArtifact | undefined;
     let noArtifactReadProvider: GraphQLDataProvider | undefined;
     let readOnlyScopeProvider: GraphQLDataProvider | undefined;
+    const baseScopes = ['user:read', 'dataset:read', 'entity:read', 'view:run'];
 
     try {
-        // Key A: standard entity/view/dataset/user read only (NO artifact:read, NO artifact:edit, NO artifact:share)
-        const keyNoArtifact = await mintScopedOwnerKey(
-            ctx,
-            tempTracker,
-            ['user:read', 'dataset:read', 'entity:read', 'view:run'],
-            'IT171 Owner Key Without Artifact Scopes',
-        );
-        noArtifactReadProvider = (await BuildUserKeyProviderWithRetry(keyNoArtifact)) as GraphQLDataProvider;
+        artifact = await createGranteeOwnedArtifact(ctx, fx);
 
-        const deniedReadPermsErr = await executeGqlExpectingError(
-            noArtifactReadProvider,
-            `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead } }`,
-            { artifactId: fx.ParentDocID! },
-        );
-        Assert(
-            deniedReadPermsErr.length > 0,
-            'Owner API key missing artifact:read scope must be refused ResolveArtifactUserPermissions',
-        );
+        // Key A: standard entity/view/dataset/user read only (NO artifact:read, NO artifact:edit, NO artifact:share)
+        const keyNoArtifact = await mintScopedOwnerKey(ctx, tempTracker, fx.GranteeUserID!, baseScopes, 'IT171 Owner Key Without Artifact Scopes');
+        noArtifactReadProvider = (await BuildUserKeyProviderWithRetry(keyNoArtifact)) as GraphQLDataProvider;
+        await assertDslc9KeyWithoutArtifactScopes(noArtifactReadProvider, artifact.Doc.ID);
 
         // Key B: adds artifact:read, but omits artifact:edit and artifact:share
         const keyReadOnly = await mintScopedOwnerKey(
             ctx,
             tempTracker,
-            ['user:read', 'dataset:read', 'entity:read', 'view:run', 'artifact:read'],
+            fx.GranteeUserID!,
+            [...baseScopes, 'artifact:read'],
             'IT171 Owner Key Read-Only Artifact Scope',
         );
         readOnlyScopeProvider = (await BuildUserKeyProviderWithRetry(keyReadOnly)) as GraphQLDataProvider;
-
-        const allowedPermsRes = (await readOnlyScopeProvider.ExecuteGQL(
-            `query Perms($artifactId: String!) { ResolveArtifactUserPermissions(artifactId: $artifactId) { CanRead CanEdit CanShare } }`,
-            { artifactId: fx.ParentDocID! },
-        )) as { ResolveArtifactUserPermissions?: { CanRead: boolean; CanEdit: boolean } } | null;
-        AssertEqual(
-            allowedPermsRes?.ResolveArtifactUserPermissions?.CanRead,
-            true,
-            'Owner API key WITH artifact:read must resolve ResolveArtifactUserPermissions',
-        );
-
-        const deniedEditErr = await executeGqlExpectingError(
-            readOnlyScopeProvider,
-            `mutation CommitEdit($artifactId: String!, $content: String!) {
-                CommitArtifactInlineEdit(artifactId: $artifactId, content: $content) { Success }
-            }`,
-            { artifactId: fx.ParentDocID!, content: '# Scope Denied Edit' },
-        );
-        Assert(
-            deniedEditErr.length > 0,
-            'Owner API key missing artifact:edit scope must be refused CommitArtifactInlineEdit',
-        );
-
-        const deniedShareOp = await new ArtifactCreateGuestShareLinkOperation().Execute(
-            { ArtifactID: fx.ParentDocID!, VersionID: fx.ParentVerID!, ExpiresInHours: 1, Label: 'Scope Denied Share' },
-            { provider: readOnlyScopeProvider, user: ctx.User },
-        );
-        AssertEqual(
-            deniedShareOp.Success,
-            false,
-            'Owner API key missing artifact:share scope must be refused Artifact.CreateGuestShareLink',
-        );
+        await assertDslc9ReadOnlyArtifactKey(ctx, readOnlyScopeProvider, artifact);
     } finally {
         if (noArtifactReadProvider) CloseWireSession(noArtifactReadProvider);
         if (readOnlyScopeProvider) CloseWireSession(readOnlyScopeProvider);
         await DeleteMintedUserKeys(ctx, tempTracker);
+        await deleteGranteeOwnedArtifact(artifact);
     }
 }
 
@@ -4888,6 +5094,157 @@ async function checkDslc15InvokeAgentInCommentThreadAndA19(ctx: IntegrationCheck
     }
 }
 
+async function checkDslc17DiagramLeafRoomReadOnlyAndGuestGate(ctx: IntegrationCheckContext): Promise<void> {
+    const fx = requireDslClientFixture();
+    const ownerProvider = fx.OwnerProvider!;
+    const granteeProvider = fx.GranteeProvider!;
+
+    // 1. Resolve Diagram artifact type ID
+    const typeRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Artifact Types',
+            ExtraFilter: "Name='Diagram'",
+            Fields: ['ID'],
+            ResultType: 'simple',
+        },
+        ctx.User,
+    );
+    Assert(typeRes.Success && (typeRes.Results ?? []).length > 0, 'DSLC17 requires Diagram artifact type in metadata');
+    const diagramTypeId = typeRes.Results![0].ID;
+
+    let diagramArtifact: MJArtifactEntity | null = null;
+    let diagramVersion: MJArtifactVersionEntity | null = null;
+    let diagramPerm: MJArtifactPermissionEntity | null = null;
+
+    try {
+        diagramArtifact = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', ctx.User);
+        diagramArtifact.NewRecord();
+        diagramArtifact.Name = `IT-DSLC17 ICF Diagram ${randomUUID().slice(0, 8)}`;
+        diagramArtifact.TypeID = diagramTypeId;
+        diagramArtifact.UserID = ctx.User.ID;
+        Assert(await diagramArtifact.Save(), `DSLC17 diagram artifact save failed: ${diagramArtifact.LatestResult?.CompleteMessage}`);
+
+        diagramVersion = await ctx.Provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
+        diagramVersion.NewRecord();
+        diagramVersion.ArtifactID = diagramArtifact.ID;
+        diagramVersion.VersionNumber = 1;
+        diagramVersion.Name = diagramArtifact.Name;
+        diagramVersion.ContentMode = 'Text';
+        diagramVersion.MimeType = 'application/vnd.mj.diagram+json';
+        diagramVersion.Content = ExportDiagramToJson(BuildFictionalIcfDiagramDocument());
+        diagramVersion.UserID = ctx.User.ID;
+        Assert(await diagramVersion.Save(), `DSLC17 diagram version save failed: ${diagramVersion.LatestResult?.CompleteMessage}`);
+
+        diagramPerm = await ctx.Provider.GetEntityObject<MJArtifactPermissionEntity>('MJ: Artifact Permissions', ctx.User);
+        diagramPerm.NewRecord();
+        diagramPerm.ArtifactID = diagramArtifact.ID;
+        diagramPerm.UserID = fx.GranteeUserID!;
+        diagramPerm.CanRead = true;
+        diagramPerm.CanEdit = false;
+        diagramPerm.CanShare = false;
+        Assert(await diagramPerm.Save(), `DSLC17 diagram permission save failed: ${diagramPerm.LatestResult?.CompleteMessage}`);
+
+        // 2. Restricted reader mints a read-only collaboration ticket for the Diagram leaf room
+        const MINT_TICKET = `
+            mutation MintArtifactCollaborationTicket($artifactId: String!) {
+                MintArtifactCollaborationTicket(artifactId: $artifactId) {
+                    Success ErrorMessage Ticket WsPath CanRead CanEdit
+                }
+            }
+        `;
+        const ticketRes = (await granteeProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID })) as {
+            MintArtifactCollaborationTicket?: {
+                Success: boolean;
+                ErrorMessage?: string | null;
+                Ticket?: string | null;
+                WsPath?: string | null;
+                CanRead: boolean;
+                CanEdit: boolean;
+            };
+        } | null;
+        const minted = ticketRes?.MintArtifactCollaborationTicket;
+        Assert(minted?.Success === true && Boolean(minted.Ticket), `DSLC17 ticket mint failed: ${minted?.ErrorMessage ?? ''}`);
+        AssertEqual(minted!.CanRead, true, 'DSLC17 restricted reader CanRead');
+        AssertEqual(minted!.CanEdit, false, 'DSLC17 restricted reader CanEdit');
+
+        // 3. Upgrade WebSocket to /collaboration/yjs and confirm write attempt on diagram room is rejected
+        const clientCfg = LoadClientConfig();
+        const httpUrl = new URL(clientCfg.Url);
+        const wsScheme = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+        const rawPath = minted!.WsPath && minted!.WsPath.startsWith('/') ? minted!.WsPath : '/collaboration/yjs';
+        const wsUrl = `${wsScheme}//${httpUrl.host}${rawPath}?ticket=${encodeURIComponent(minted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+
+        const rejected = await new Promise<boolean>((resolve, reject) => {
+            const socket = new WebSocket(wsUrl);
+            socket.binaryType = 'arraybuffer';
+            const timer = setTimeout(() => {
+                try { socket.close(); } catch { /* ignore */ }
+                reject(new Error(`DSLC17 timed out waiting for readonly-rejected on diagram room (${wsUrl})`));
+            }, 10_000);
+            socket.addEventListener('open', () => {
+                socket.send(new Uint8Array([0x00, 0x02, 0x00]));
+            });
+            socket.addEventListener('message', (event: MessageEvent) => {
+                const payload = typeof event.data === 'string'
+                    ? event.data
+                    : event.data instanceof ArrayBuffer
+                      ? new TextDecoder().decode(new Uint8Array(event.data))
+                      : '';
+                if (payload.includes('readonly-rejected')) {
+                    clearTimeout(timer);
+                    socket.close();
+                    resolve(true);
+                }
+            });
+            socket.addEventListener('error', () => {
+                clearTimeout(timer);
+                reject(new Error(`DSLC17 WebSocket error connecting to ${wsUrl}`));
+            });
+        });
+        Assert(rejected, 'DSLC17: read-only peer write on Diagram leaf room must emit readonly-rejected');
+
+        // 4. Owner attempting to guest-share a Diagram artifact must be refused (guest access stays closed per §2.2)
+        const guestOp = new ArtifactCreateGuestShareLinkOperation();
+        const guestRes = await guestOp.Execute(
+            { ArtifactID: diagramArtifact.ID, ExpiresInHours: 1 },
+            { provider: ownerProvider },
+        );
+        Assert(!guestRes.Success, 'DSLC17: Guest sharing must remain closed for Diagram artifacts');
+
+        // 5. Promote grantee to CanEdit=true and verify real two-peer WebSocket CRDT convergence on live MJAPI (PR1-M08 F-4)
+        diagramPerm.CanEdit = true;
+        Assert(await diagramPerm.Save(), `DSLC17 promoting grantee CanEdit failed: ${diagramPerm.LatestResult?.CompleteMessage}`);
+
+        const [ownerTicketRes, editorTicketRes] = (await Promise.all([
+            ownerProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+            granteeProvider.ExecuteGQL(MINT_TICKET, { artifactId: diagramArtifact.ID }),
+        ])) as Array<{
+            MintArtifactCollaborationTicket?: {
+                Success: boolean;
+                ErrorMessage?: string | null;
+                Ticket?: string | null;
+                WsPath?: string | null;
+                CanRead: boolean;
+                CanEdit: boolean;
+            };
+        } | null>;
+        const ownerMinted = ownerTicketRes?.MintArtifactCollaborationTicket;
+        const editorMinted = editorTicketRes?.MintArtifactCollaborationTicket;
+        Assert(ownerMinted?.Success === true && Boolean(ownerMinted.Ticket) && ownerMinted.CanEdit, `DSLC17 owner edit ticket failed: ${ownerMinted?.ErrorMessage ?? ''}`);
+        Assert(editorMinted?.Success === true && Boolean(editorMinted.Ticket) && editorMinted.CanEdit, `DSLC17 grantee edit ticket failed: ${editorMinted?.ErrorMessage ?? ''}`);
+
+        const ownerPath = ownerMinted!.WsPath && ownerMinted!.WsPath.startsWith('/') ? ownerMinted!.WsPath : '/collaboration/yjs';
+        const editorPath = editorMinted!.WsPath && editorMinted!.WsPath.startsWith('/') ? editorMinted!.WsPath : '/collaboration/yjs';
+        const ownerWsUrl = `${wsScheme}//${httpUrl.host}${ownerPath}?ticket=${encodeURIComponent(ownerMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        const editorWsUrl = `${wsScheme}//${httpUrl.host}${editorPath}?ticket=${encodeURIComponent(editorMinted!.Ticket!)}&artifactId=${encodeURIComponent(diagramArtifact.ID)}`;
+        await RunLiveDiagramTwoPeerWebSocketConvergence(ownerWsUrl, editorWsUrl);
+    } finally {
+        if (diagramPerm?.IsSaved) await diagramPerm.Delete();
+        if (diagramVersion?.IsSaved) await diagramVersion.Delete();
+        if (diagramArtifact?.IsSaved) await diagramArtifact.Delete();
+    }
+}
+
 export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
     {
         Id: 'docs-slides-sheets-library-client.DSLC1',
@@ -4969,6 +5326,12 @@ export const DocsSlidesSheetsLibraryClientChecks: NamedCheck[] = [
         Name: 'DSLC16: MintGuestMediaAccessToken grants one published file and stops on invite revocation',
         RequiresMutation: true,
         Fn: CheckGuestMediaOverGraphQL,
+    },
+    {
+        Id: 'docs-slides-sheets-library-client.DSLC17',
+        Name: 'DSLC17: Diagram leaf room WebSocket read-only rejection, two-peer live CRDT convergence, and closed guest-share gate over GraphQL',
+        RequiresMutation: true,
+        Fn: checkDslc17DiagramLeafRoomReadOnlyAndGuestGate,
     },
 ];
 

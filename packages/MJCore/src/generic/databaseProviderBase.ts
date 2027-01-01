@@ -15,14 +15,20 @@ import { ApplyCallerSafeWriteFailure } from "./constraintViolationMessages";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString, ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, IsEncryptedSentinel } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
-import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
-import { WellKnownUserSource } from "./wellKnownUserSource";
+import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { WellKnownUserSource } from "./wellKnownUserSource";
+import {
+    EncryptedFieldNamesIncludingInherited,
+    IsRecordChangeValueEmptyOrMasked,
+    MaskEncryptedFieldsInRecordSnapshot,
+} from "./recordChangeEncryptedFields";
+import { EntityRecordNameLookup } from "./entityRecordNameLookup";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -1045,14 +1051,15 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (!oldData || !newData) return null;
 
         const changes: Record<string, FieldChange> = {};
+        const encryptedNames = EncryptedFieldNamesIncludingInherited(entityInfo);
         for (const key in newData) {
             const f = entityInfo.FieldByName(key);
             if (!f) continue; // skip if field not found in entity info
 
             const bDiff = this.isFieldDifferent(f, oldData[key], newData[key]);
             if (bDiff) {
-                if (f.Encrypt) {
-                    // An encrypted field is recorded as changed, never with its clear text.
+                if (f.Encrypt || encryptedNames.has(f.Name.trim().toLowerCase())) {
+                    // An encrypted field (own or IS-A inherited) is recorded as changed, never with its clear text.
                     changes[key] = { field: key, oldValue: this.maskEncryptedValue(oldData[key]), newValue: this.maskEncryptedValue(newData[key]) };
                     continue;
                 }
@@ -1071,9 +1078,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return changes;
     }
 
-    /** The value an encrypted field carries in a Record Change: the sentinel (null and undefined pass through). */
+    /** The value an encrypted field carries in a Record Change: the sentinel (null, undefined and '' pass through). */
     private maskEncryptedValue(value: unknown): unknown {
-        return value === null || value === undefined ? value : ENCRYPTED_SENTINEL;
+        return IsRecordChangeValueEmptyOrMasked(value) ? value : ENCRYPTED_SENTINEL;
     }
 
     /**
@@ -1082,18 +1089,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * Ciphertext stays so that a restore from the snapshot gives the value back.
      */
     protected MaskEncryptedFieldsInSnapshot(data: Record<string, unknown> | null, entityInfo: EntityInfo): Record<string, unknown> | null {
-        const encrypted = entityInfo.EncryptedFields;
-        if (!data || encrypted.length === 0) return data;
-        const masked = { ...data };
-        for (const f of encrypted) {
-            if (f.Name in masked && !this.isCiphertext(masked[f.Name])) masked[f.Name] = this.maskEncryptedValue(masked[f.Name]);
-        }
-        return masked;
-    }
-
-    /** True for a value in the stored encrypted format (the sentinel is not ciphertext). */
-    private isCiphertext(value: unknown): boolean {
-        return typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER) && !IsEncryptedSentinel(value);
+        return MaskEncryptedFieldsInRecordSnapshot(data, entityInfo);
     }
 
     /** The diff entry for a binary field: its size, never its base64 (null and undefined pass through). */
@@ -1715,8 +1711,22 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             // Validate up front. Reporting "no dependencies" for an entity we cannot resolve would be
             // indistinguishable, to a caller about to delete a record, from "this record is safe to
             // delete" - the same failure mode as skipping the soft-link query altogether.
-            if (!this.EntityByName(entityName)) {
+            const sourceEntity = this.EntityByName(entityName);
+            if (!sourceEntity) {
                 throw new Error(`Entity ${entityName} not found in metadata`);
+            }
+
+            if (resolvedUser && !WellKnownUserSource.Instance.IsSystemUser(resolvedUser)) {
+                if (typeof sourceEntity.CheckPermissions === 'function' && !sourceEntity.CheckPermissions(resolvedUser, EntityPermissionType.Read, false)) {
+                    throw new Error(`User does not have Read permission on entity ${entityName}`);
+                }
+                const sourceRecord = await this.GetEntityObject(entityName, resolvedUser);
+                if (sourceRecord && typeof sourceRecord.InnerLoad === 'function') {
+                    const sourceVisible = await sourceRecord.InnerLoad(compositeKey);
+                    if (!sourceVisible) {
+                        return recordDependencies;
+                    }
+                }
             }
 
             const linkType = resolvedOptions?.LinkType ?? 'both';
@@ -2364,81 +2374,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
-     * Builds the query that reads a record's name fields by its primary key.
-     *
-     * Key columns are written from the entity's metadata and key values are bound as parameters,
-     * so nothing the caller supplies reaches the SQL text. When a user is given, their effective
-     * read row filter (role RLS and API-key row filters) is ANDed in. A caller that gives no user
-     * is trusted server code, as for a single-record Load.
-     *
-     * @param entityName The entity name
-     * @param compositeKey The record's primary key
-     * @param contextUser The acting user, whose read row filter applies
-     * @returns The SQL and its parameter values, or null if the entity has no name field or the
-     * key does not name the entity's primary key fields
-     */
-    protected BuildEntityRecordNameSQL(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): { SQL: string; Parameters: unknown[] } | null {
-        const e = this.EntityByName(entityName);
-        if (!e) throw new Error('Entity ' + entityName + ' not found');
-
-        const nameFields = this.RecordNameFieldsOf(e);
-        if (nameFields.length === 0) {
-            LogError('Entity ' + entityName + ' does not have a NameField, returning null');
-            return null;
-        }
-
-        const keyFields = this.RecordNameKeyFieldsOf(e, compositeKey);
-        if (!keyFields) {
-            return null;
-        }
-
-        const conditions = keyFields.map((f, i) => this.QuoteIdentifier(f.Name) + '=' + this.BuildParameterPlaceholder(i));
-        const rawRowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
-        const rowFilter = rawRowFilter
-            ? this.RewriteRowFilterForTargetRelation(rawRowFilter, e, e.BaseView, e.SchemaName, contextUser)
-            : '';
-        if (rowFilter) {
-            conditions.push('(' + rowFilter + ')');
-        }
-
-        // SELECT all name fields so InternalGetEntityRecordName can concatenate them
-        const selectFields = nameFields.map(f => this.QuoteIdentifier(f.Name)).join(', ');
-        return {
-            SQL: 'SELECT ' + selectFields + ' FROM ' + this.QuoteSchemaAndView(e.SchemaName, e.BaseView) + ' WHERE ' + conditions.join(' AND '),
-            Parameters: compositeKey.KeyValuePairs.map(kv => kv.Value),
-        };
-    }
-
-    /**
-     * The primary key field each pair of a record-name key names, in key order. Names match
-     * case-insensitively. Null, after logging, when the key is empty or names a field that is not
-     * one of the entity's primary keys.
-     */
-    protected RecordNameKeyFieldsOf(entity: EntityInfo, compositeKey: CompositeKey): EntityFieldInfo[] | null {
-        const pairs = compositeKey?.KeyValuePairs ?? [];
-        if (pairs.length === 0) {
-            LogError(`Record name lookup on ${entity.Name}: the key names no fields`);
-            return null;
-        }
-        const keyFields: EntityFieldInfo[] = [];
-        for (const pair of pairs) {
-            const name = String(pair.FieldName ?? '').trim().toLowerCase();
-            const field = entity.PrimaryKeys.find(pk => pk.Name.trim().toLowerCase() === name);
-            if (!field) {
-                LogError(`Record name lookup on ${entity.Name}: ${JSON.stringify(pair.FieldName)} is not a primary key field`);
-                return null;
-            }
-            keyFields.push(field);
-        }
-        return keyFields;
-    }
-
-    /**
      * The fields a record's display name is built from, in order: every `IsNameField` field by
      * `Sequence` (so FirstName + LastName gives "Elizabeth Rodriguez"), else the entity's single
      * `NameField`. Empty when the entity has neither.
      */
-    protected RecordNameFieldsOf(entity: EntityInfo): EntityFieldInfo[] {
+    public RecordNameFieldsOf(entity: EntityInfo): EntityFieldInfo[] {
         const nameFields = entity.Fields
             .filter(f => f.IsNameField)
             .sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999));
@@ -2450,108 +2390,73 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Whether a user may see this entity's record names: every field the name is built from must
-     * be readable to them. On an entity with field-level security on, a missing user may not,
-     * because there is nobody to check against.
+     * be readable to them, under field-level security or because the field is a hidden
+     * declared column (`GetEffectiveDeniedReadFields`). No part of a name is ever shown alone. On an entity where either
+     * applies, a missing user may not, because there is nobody to check against.
      */
-    protected CanUserReadRecordName(entity: EntityInfo, contextUser?: UserInfo): boolean {
-        if (!entity.FieldLevelSecurityApplies) {
+    public CanUserReadRecordName(entity: EntityInfo, contextUser?: UserInfo): boolean {
+        if (!entity.EffectiveReadFieldSecurityApplies) {
             return true;
         }
         if (!contextUser) {
             return false;
         }
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = entity.GetEffectiveDeniedReadFields(contextUser);
         return this.RecordNameFieldsOf(entity).every(f => !denied.has(f.Name.trim().toLowerCase()));
     }
 
     /**
-     * Retrieves the display name for a single entity record.
-     * Uses BuildEntityRecordNameSQL for dialect-neutral SQL generation, which limits the lookup to
-     * rows the acting user's read row filter allows.
-     *
-     * Answers with an empty string, without querying, when field-level security withholds any of
-     * the name fields from the acting user — the same answer as a record that does not exist, so
-     * the lookup cannot be used to tell the two apart.
+     * Largest number of key values bound into one record-name query. SQL Server refuses a
+     * statement with more than 2100 parameters; 1000 stays well clear of that on every engine and
+     * still answers a typical grid page in one query. A composite key binds one value per column,
+     * so a chunk holds `floor(1000 / key columns)` records.
+     */
+    public static readonly MaxRecordNameLookupParameters = 1000;
+
+    /**
+     * Whether this database compares text keys case-insensitively, ignoring trailing spaces, so
+     * record-name rows are matched back to their inputs the same way. True for SQL Server's default
+     * collation; false elsewhere (PostgreSQL compares text exactly). Override for a different collation.
+     */
+    public get RecordNameKeysCaseInsensitive(): boolean {
+        return this.PlatformKey === 'sqlserver';
+    }
+
+    /**
+     * Retrieves the display name for a single entity record, through the set-based
+     * {@link InternalGetEntityRecordNames}. An empty string when there is no name to show: a
+     * missing record, one the user may not see, a withheld name, or an invalid key.
+     * @throws When the lookup failed.
      */
     protected async InternalGetEntityRecordName(
         entityName: string,
         compositeKey: CompositeKey,
         contextUser?: UserInfo,
     ): Promise<string> {
-        try {
-            const entity = this.EntityByName(entityName);
-            if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
-                return '';
-            }
-            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
-                if (!contextUser) {
-                    return '';
-                }
-                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
-                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
-                    if (!keyFields) {
-                        return '';
-                    }
-                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
-                        const col = this.QuoteIdentifier(keyFields[idx].Name);
-                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
-                    }).join(' AND ');
-                    const visRes = await this.RunView<Record<string, unknown>>(
-                        {
-                            EntityName: entity.Name,
-                            ExtraFilter: pkFilter,
-                            Fields: keyFields.map(f => f.Name),
-                            MaxRows: 1,
-                            SkipTotalRowCount: true,
-                            ResultType: 'simple',
-                        },
-                        contextUser,
-                    );
-                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
-                        return '';
-                    }
-                }
-            }
-            const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
-            if (query) {
-                const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
-                if (data && data.length === 1) {
-                    // Concatenate all returned fields with spaces (supports multi-name entities)
-                    const values = Object.values(data[0])
-                        .filter(v => v != null && String(v).trim() !== '')
-                        .map(v => String(v));
-                    return values.join(' ');
-                } else {
-                    LogError('Entity ' + entityName + ' record ' + compositeKey.ToString() + ' not found');
-                    return '';
-                }
-            }
-            return '';
-        } catch (e) {
-            LogError(e);
-            return '';
+        const [result] = await this.InternalGetEntityRecordNames([{ EntityName: entityName, CompositeKey: compositeKey }], contextUser);
+        if (EntityRecordNameResult.IsLookupFailure(result)) {
+            throw EntityRecordNameResult.LookupFailureError(entityName);
         }
+        return result?.Success ? result.RecordName ?? '' : '';
     }
 
     /**
-     * Retrieves display names for multiple entity records.
+     * Retrieves display names for many records with one query per entity per chunk of
+     * {@link MaxRecordNameLookupParameters} key values (see {@link EntityRecordNameLookup}).
+     *
+     * `Success` is true only when the record has a name. A missing record, one the user's row
+     * filter or read hooks hide, a name withheld by field security, an invalid key and an unknown
+     * entity all answer `Success: false` with the same not-found status, so the lookup cannot be
+     * used to probe for records. A lookup that failed (its query threw) answers
+     * `Status === EntityRecordNameResult.ErrorStatus` for exactly the inputs of that entity.
+     * Results are in input order.
      */
     protected async InternalGetEntityRecordNames(
         info: EntityRecordNameInput[],
         contextUser?: UserInfo,
     ): Promise<EntityRecordNameResult[]> {
-        const results: EntityRecordNameResult[] = [];
-        for (const item of info) {
-            const name = await this.InternalGetEntityRecordName(item.EntityName, item.CompositeKey, contextUser);
-            results.push({
-                EntityName: item.EntityName,
-                CompositeKey: item.CompositeKey,
-                RecordName: name,
-                Success: name ? true : false,
-                Status: name ? 'Success' : 'Error',
-            });
-        }
-        return results;
+        const lookup = new EntityRecordNameLookup(this, contextUser, DatabaseProviderBase.MaxRecordNameLookupParameters, this.RecordNameKeysCaseInsensitive);
+        return lookup.Run(info ?? []);
     }
 
     /**************************************************************************/
@@ -3400,6 +3305,19 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     ): Promise<boolean>;
 
     /**
+     * Public wrapper around {@link CheckRecordRLS} for trusted server-side policy
+     * checks that must evaluate application-level Update or Delete row-level security
+     * on the same path used by `BaseEntity.Save()` and `BaseEntity.Delete()`.
+     */
+    public async VerifyRecordRLS(
+        entity: BaseEntity,
+        user: UserInfo,
+        type: EntityPermissionType
+    ): Promise<boolean> {
+        return this.CheckRecordRLS(entity, user, type);
+    }
+
+    /**
      * Public wrapper around {@link CheckCreateRLS} for trusted server-side engines
      * that must evaluate application-level Create row-level security before performing
      * a controlled persistence write outside `BaseEntity.Save()`.
@@ -4038,6 +3956,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (!e || !e.AllowRecordMerge)
             throw new Error(`Entity ${request.EntityName} does not allow record merging, check the AllowRecordMerge property in the entity metadata`);
 
+        await this.assertMergeAuthority(e, request, contextUser);
+
         const isISAHierarchy = Boolean(e.ParentID || e.ChildEntities.length > 0);
         const rootEntity = isISAHierarchy ? this.resolveISARootEntity(e) : e;
 
@@ -4053,6 +3973,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 loserSubtypesMap.set(loserKey.Values(), subtypes);
             }
             this.validateISAMerge(rootEntity, request, survivorSubtypes, loserSubtypesMap);
+            this.assertISASubtypeMergePermissions(survivorSubtypes, loserSubtypesMap, contextUser);
         }
 
         // The field map is client input applied to the surviving record: a caller with any field
@@ -4188,7 +4109,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 if (loserLeaves.length > 0) {
                     for (const leafEntity of loserLeaves) {
                         const leafToDelete: BaseEntity = await this.GetEntityObject(leafEntity.Name, contextUser);
-                        await leafToDelete.InnerLoad(pksToDelete);
+                        if (!(await leafToDelete.InnerLoad(pksToDelete))) {
+                            newRecStatus.Message = `Error loading IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
+                            throw new Error(newRecStatus.Message);
+                        }
                         if (!(await leafToDelete.Delete())) {
                             newRecStatus.Message = `Error deleting IS-A subtype record ${pksToDelete.ToString()} for entity ${leafEntity.Name}`;
                             throw new Error(newRecStatus.Message);
@@ -4206,7 +4130,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     newRecStatus.Success = true;
                 } else {
                     const recordToDelete: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
-                    await recordToDelete.InnerLoad(pksToDelete);
+                    if (!(await recordToDelete.InnerLoad(pksToDelete))) {
+                        newRecStatus.Message = `Error loading record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
+                        throw new Error(newRecStatus.Message);
+                    }
                     if (!(await recordToDelete.Delete())) {
                         newRecStatus.Message = `Error deleting record ${pksToDelete.ToString()} for entity ${rootEntity.Name}`;
                         throw new Error(newRecStatus.Message);
@@ -4426,8 +4353,23 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 continue;
             }
 
+            if (contextUser && !WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                const canUpdate = depEntity && typeof depEntity.CheckPermissions === 'function'
+                    ? depEntity.CheckPermissions(contextUser, EntityPermissionType.Update, false)
+                    : Boolean(depEntity);
+                if (!canUpdate) {
+                    recStatus.Success = false;
+                    recStatus.Message = 'Cannot merge records because one or more dependent records cannot be updated by the current user';
+                    throw new Error(recStatus.Message);
+                }
+            }
+
             const relatedEntity: BaseEntity = await this.GetEntityObject(dependency.RelatedEntityName, contextUser);
-            await relatedEntity.InnerLoad(dependency.PrimaryKey);
+            if (!(await relatedEntity.InnerLoad(dependency.PrimaryKey))) {
+                recStatus.Success = false;
+                recStatus.Message = 'Cannot merge records because one or more dependent records cannot be updated by the current user';
+                throw new Error(recStatus.Message);
+            }
 
             // Prevent self-cycle when the survivor itself has a self-referencing FK pointing to the loser
             // (e.g., Organization.ParentID on survivor pointing to loser): clear the FK instead of
@@ -4442,6 +4384,65 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 recStatus.Success = false;
                 recStatus.Message = `Error updating dependency record ${dependency.PrimaryKey.ToString()} for entity ${dependency.RelatedEntityName} to point to surviving record ${survivorKey.ToString()}`;
                 throw new Error(recStatus.Message);
+            }
+        }
+    }
+
+    /**
+     * Verifies caller permissions and row-level visibility for the survivor and every loser record
+     * before IS-A subtype probing or merge logging begins.
+     */
+    private async assertMergeAuthority(
+        entity: EntityInfo,
+        request: RecordMergeRequest,
+        contextUser?: UserInfo,
+    ): Promise<void> {
+        if (!contextUser || WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            return;
+        }
+        if (typeof entity.CheckPermissions === 'function') {
+            const canRead = entity.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+            const canUpdate = entity.CheckPermissions(contextUser, EntityPermissionType.Update, false);
+            const canDelete = entity.CheckPermissions(contextUser, EntityPermissionType.Delete, false);
+            if (!canRead || !canUpdate || !canDelete) {
+                throw new Error(`User does not have Read, Update, and Delete permissions to merge records in ${entity.Name}`);
+            }
+        }
+        const survivor = await this.GetEntityObject(entity.Name, contextUser);
+        if (!(await survivor.InnerLoad(request.SurvivingRecordCompositeKey))) {
+            throw new Error('Record does not exist or you do not have access to merge it');
+        }
+        for (const loserKey of request.RecordsToMerge) {
+            const loser = await this.GetEntityObject(entity.Name, contextUser);
+            if (!(await loser.InnerLoad(loserKey))) {
+                throw new Error('Record does not exist or you do not have access to merge it');
+            }
+        }
+    }
+
+    /**
+     * Verifies caller Update and Delete permissions on every discovered IS-A subtype involved in a merge.
+     */
+    private assertISASubtypeMergePermissions(
+        survivorSubtypes: EntityInfo[],
+        loserSubtypesMap: Map<string, EntityInfo[]>,
+        contextUser?: UserInfo,
+    ): void {
+        if (!contextUser || WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+            return;
+        }
+        const checked = new Set<string>();
+        const allSubtypes = [...survivorSubtypes, ...Array.from(loserSubtypesMap.values()).flat()];
+        for (const sub of allSubtypes) {
+            const key = sub.Name.toLowerCase();
+            if (checked.has(key)) continue;
+            checked.add(key);
+            if (typeof sub.CheckPermissions === 'function') {
+                const canUpdate = sub.CheckPermissions(contextUser, EntityPermissionType.Update, false);
+                const canDelete = sub.CheckPermissions(contextUser, EntityPermissionType.Delete, false);
+                if (!canUpdate || !canDelete) {
+                    throw new Error(`User does not have Update and Delete permissions on IS-A subtype ${sub.Name}`);
+                }
             }
         }
     }

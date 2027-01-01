@@ -133,6 +133,8 @@ function parseInboundWebhookPayload(body: unknown): RawInboundMailboxMessage | n
         messageID,
         toAddress,
         fromAddress,
+        // Webhook authorization authenticates delivery only.
+        senderAuthentication: { Verified: false },
         subject,
         bodyPreview: readStringField(rec, 'bodyPreview'),
         receivedAtISO: readStringField(rec, 'receivedAtISO'),
@@ -216,6 +218,8 @@ function extractGraphEmbeddedMessage(
         messageID: (readStringField(candidate, 'messageID') ?? readStringField(candidate, 'id') ?? fallbackMessageId ?? '').trim(),
         toAddress,
         fromAddress,
+        // Webhook authorization authenticates delivery only.
+        senderAuthentication: { Verified: false },
         subject: readStringField(candidate, 'subject') ?? '',
         bodyPreview: readStringField(candidate, 'bodyPreview'),
         receivedAtISO:
@@ -331,6 +335,8 @@ export function NormalizeGmailPubSubPayload(body: unknown): GmailPubSubNormalize
               ).trim(),
               toAddress: emailAddress,
               fromAddress,
+              // Webhook authorization authenticates delivery only.
+              senderAuthentication: { Verified: false },
               subject: readStringField(decoded, 'subject') ?? '',
               bodyPreview: readStringField(decoded, 'bodyPreview'),
               receivedAtISO:

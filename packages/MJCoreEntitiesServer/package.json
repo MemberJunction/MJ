@@ -31,6 +31,7 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "devDependencies": {
+    "@memberjunction/encryption": "6.3.0-edge.8",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.9.3"
   },
@@ -45,8 +46,10 @@
     "@memberjunction/ai-vectordb": "6.3.0-edge.8",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.8",
     "@memberjunction/aiengine": "6.3.0-edge.8",
+    "@memberjunction/artifacts-core": "6.3.0-edge.8",
     "@memberjunction/core": "6.3.0-edge.8",
     "@memberjunction/core-entities": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.8",
     "@memberjunction/predictive-studio-core": "6.3.0-edge.8",
     "@memberjunction/doc-utils": "6.3.0-edge.8",
     "@memberjunction/feature-pipelines": "6.3.0-edge.8",
@@ -65,6 +68,7 @@
     "@memberjunction/communication-engine": "6.3.0-edge.8",
     "@memberjunction/communication-types": "6.3.0-edge.8",
     "@memberjunction/templates": "6.3.0-edge.8",
+    "@memberjunction/workflow-studio-core": "6.3.0-edge.8",
     "nunjucks": "3.2.4",
     "rxjs": "~7.8.1",
     "zod": "^3.25.0"

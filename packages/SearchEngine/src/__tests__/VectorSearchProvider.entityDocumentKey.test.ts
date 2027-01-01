@@ -192,10 +192,15 @@ describe('VectorSearchProvider — indexes keyed by Entity Document (#4911)', ()
         const results = await search.Search('find the summarizer', 10, undefined, contextUser);
 
         expect(vectorDB.queries.map(q => q.id).sort()).toEqual([AGENTS_DOC, ACTIONS_DOC].sort());
-        expect(results.map(r => [r.EntityName, r.RecordID, r.Score])).toEqual([
-            ['MJ: Actions', 'action-1', 0.93],
-            ['MJ: AI Agents', 'agent-1', 0.81],
+        // Model is gte-small (baseline 0.78), so raw cosine 0.93 -> (0.93-0.78)/0.22 and 0.81 -> (0.81-0.78)/0.22.
+        expect(results.map(r => [r.EntityName, r.RecordID])).toEqual([
+            ['MJ: Actions', 'action-1'],
+            ['MJ: AI Agents', 'agent-1'],
         ]);
+        expect(results[0].Score).toBeCloseTo((0.93 - 0.78) / 0.22, 6);
+        expect(results[0].ScoreBreakdown.VectorRaw).toBe(0.93);
+        expect(results[1].Score).toBeCloseTo((0.81 - 0.78) / 0.22, 6);
+        expect(results[1].ScoreBreakdown.VectorRaw).toBe(0.81);
         expect(entityDocumentLookups()).toBe(0);
     });
 

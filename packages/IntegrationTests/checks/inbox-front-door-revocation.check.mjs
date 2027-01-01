@@ -231,10 +231,10 @@ export async function runInboxFrontDoorLiveCheck() {
         const defaultConceptTypeId = conceptTypeRes.Results[0].ID;
 
         const resolverRes = await rv.RunView(
-            { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: '', MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: "DriverClass = 'DeterministicT0'", MaxRows: 1, ResultType: 'simple' },
             sysUser,
         );
-        assert.ok(resolverRes.Success && resolverRes.Results.length >= 1, 'At least one MJ: Inbox Entity Resolver must be seeded');
+        assert.ok(resolverRes.Success && resolverRes.Results.length >= 1, 'DeterministicT0 MJ: Inbox Entity Resolver must be seeded');
         const defaultResolverId = resolverRes.Results[0].ID;
 
         const existingAgentRes = await rv.RunView(
@@ -262,7 +262,16 @@ export async function runInboxFrontDoorLiveCheck() {
             u.Type = type;
             u.IsActive = true;
             assert.ok(await u.Save(), `Failed to create test user ${email}: ${u.LatestResult?.CompleteMessage}`);
-            cleanup.push(async () => { await u.Delete(); });
+            cleanup.push(async () => {
+                if (await u.Delete()) return;
+                // Record Changes and other history keep a user from being deleted, so deactivate instead.
+                // The save is refused for the last active Owner besides the system user, which is fine here.
+                const leftover = await provider.GetEntityObject('MJ: Users', sysUser);
+                if (await leftover.Load(u.ID)) {
+                    leftover.IsActive = false;
+                    await leftover.Save();
+                }
+            });
 
             for (const roleId of roleIds) {
                 const ur = await provider.GetEntityObject('MJ: User Roles', sysUser);
@@ -276,7 +285,8 @@ export async function runInboxFrontDoorLiveCheck() {
 
         const aliceRow = await createTestUser('Alice', `FrontDoor_${suffix}`, `alice.fd.${suffix}@meridian.example`, 'User', [uiRoleId]);
         const bobRow = await createTestUser('Bob', `Owner_${suffix}`, `bob.owner.${suffix}@meridian.example`, 'Owner', [uiRoleId, devRoleId]);
-        const elenaRow = await createTestUser('Elena', `Sender_${suffix}`, `elena.sender.${suffix}@meridian.example`, 'User', [uiRoleId]);
+        // Elena's mail domain differs from Alice's: an account's own domain counts as internal, and Elena must be external
+        const elenaRow = await createTestUser('Elena', `Sender_${suffix}`, `elena.sender.${suffix}@northstar-partner.example`, 'User', [uiRoleId]);
 
         await UserCache.Instance.Refresh(provider);
         const alice = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, aliceRow.ID));
@@ -458,6 +468,28 @@ export async function runInboxFrontDoorLiveCheck() {
             if (await p.Load(agentPolicy.ID)) await p.Delete();
         });
 
+        // The authorized agent can read the concept; an agent Alice never authorized cannot, by query or by Load.
+        const readConceptAsAgent = (agentId, agentName) =>
+            AgentExecutionContext.Instance.Run({ AgentID: agentId, AgentName: agentName }, async () => {
+                const byQuery = await rv.RunView(
+                    { EntityName: 'MJ: Graph Concepts', ExtraFilter: `ID = '${EscapeSQLString(personalConcept.ID)}'`, ResultType: 'simple', BypassCache: true },
+                    alice,
+                );
+                const c = await provider.GetEntityObject('MJ: Graph Concepts', alice);
+                return { QueryRows: byQuery.Results.length, Loaded: await c.Load(personalConcept.ID) };
+            });
+        assert.deepEqual(
+            await readConceptAsAgent(testAgentId, 'ReadOnly Bound Agent'),
+            { QueryRows: 1, Loaded: true },
+            'ReadOnly agent authorized by Alice MUST be able to read her Personal Graph Concept',
+        );
+        const isNotBoundError = (err) => err?.ErrorCode === 'AGENT_PERSONAL_GRAPH_NOT_BOUND';
+        await assert.rejects(
+            () => readConceptAsAgent(unboundAgentId, 'Unbound Test Agent'),
+            isNotBoundError,
+            'Unbound agent MUST NOT read a Personal Graph Concept',
+        );
+
         await assert.rejects(
             () =>
                 AgentExecutionContext.Instance.Run({ AgentID: testAgentId, AgentName: 'ReadOnly Bound Agent' }, async () => {
@@ -569,14 +601,27 @@ export async function runInboxFrontDoorLiveCheck() {
         // Auto-provision Alice's personal Inbox account through the real InboxService flow
         const discovered = await svc.ListChannels(provider, alice);
         assert.ok(discovered.Accounts.length > 0, 'InboxService.ListChannels must auto-provision Alice native account');
-        const acct = discovered.Accounts[0];
+        const nativeAcct = discovered.Accounts[0];
+
+        // Threads on the native MJ Collaboration account are visible only when they point at a conversation the user can read.
+        const createConversation = async (ownerUser, name) => {
+            const conv = await provider.GetEntityObject('MJ: Conversations', ownerUser);
+            conv.Name = name;
+            conv.UserID = ownerUser.ID;
+            assert.ok(await conv.Save(), `Conversation save failed: ${conv.LatestResult?.CompleteMessage}`);
+            cleanup.push(async () => {
+                const c = await provider.GetEntityObject('MJ: Conversations', ownerUser);
+                if (await c.Load(conv.ID)) await c.Delete();
+            });
+            return conv.ID;
+        };
 
         const createThread = async (ownerUser, accountId, subject, priority, needsReply, opts = {}) => {
             const writeUser = opts.writeUser ?? ownerUser;
             const t = await provider.GetEntityObject('MJ: Inbox Threads', writeUser);
             t.OwnerUserID = ownerUser.ID;
             t.AccountID = accountId;
-            t.ProviderThreadID = `thr-it-${randomUUID()}`;
+            t.ProviderThreadID = opts.providerThreadId ?? `thr-it-${randomUUID()}`;
             t.Subject = subject;
             t.Snippet = opts.snippet ?? 'Are we still on?';
             t.Status = opts.status ?? 'Open';
@@ -600,13 +645,90 @@ export async function runInboxFrontDoorLiveCheck() {
             return t;
         };
 
-        const urgentThread = await createThread(alice, acct.ID, `Urgent Board Renewal ${suffix}`, 'Urgent', true, { isExternal: false });
-        const normalThread = await createThread(alice, acct.ID, `Casual FYI ${suffix}`, 'Low', false);
+        const nativeUrgentThread = await createThread(alice, nativeAcct.ID, `Urgent Collaboration Thread ${suffix}`, 'Urgent', true, {
+            isExternal: false,
+            providerThreadId: await createConversation(alice, `Urgent Collaboration ${suffix}`),
+        });
+        const nativeNormalThread = await createThread(alice, nativeAcct.ID, `Casual Collaboration Thread ${suffix}`, 'Low', false, {
+            providerThreadId: await createConversation(alice, `Casual Collaboration ${suffix}`),
+        });
+        // Matches the view's filter, but has no conversation behind it, so it must stay hidden.
+        const nativeOrphanThread = await createThread(alice, nativeAcct.ID, `Orphan Collaboration Thread ${suffix}`, 'Urgent', true, { isExternal: false });
 
+        const nativeListRes = await svc.ListThreads(provider, alice, { Limit: 25 });
+        const nativeListedIds = nativeListRes.Threads.map((t) => t.ID);
+        assert.ok(
+            nativeListedIds.some((id) => UUIDsEqual(id, nativeNormalThread.ID)),
+            'Low priority conversation thread must be listed without the custom view, so the view below is what filters it',
+        );
         const viewListRes = await svc.ListThreads(provider, alice, { UserViewID: customSave.View.ID });
         assert.equal(viewListRes.Threads.length, 1, 'Custom MJ: User View must filter strictly to Urgent + NeedsReply thread');
-        assert.ok(UUIDsEqual(viewListRes.Threads[0].ID, urgentThread.ID));
+        assert.ok(UUIDsEqual(viewListRes.Threads[0].ID, nativeUrgentThread.ID));
+        assert.equal(
+            nativeListedIds.some((id) => UUIDsEqual(id, nativeOrphanThread.ID)),
+            false,
+            'Collaboration thread without a readable conversation MUST stay hidden',
+        );
         results.checksPassed.push('mj_user_views_standard_and_custom_inbox_views');
+
+        // The email part below indexes message text, which the native account's NoCache policy forbids, so it runs on
+        // accounts of the LocalJsonMultiSource channel (EncryptedBodyCache), with mailboxes in a temporary folder.
+        const localChannelRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Channel Types',
+                ExtraFilter: "DriverClass = 'LocalJsonMultiSource'",
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            sysUser,
+        );
+        assert.ok(
+            localChannelRes.Success && localChannelRes.Results.length > 0,
+            'LocalJsonMultiSource channel type required for production SyncAccount check (R2-H15)',
+        );
+        const localChannelEnt = await provider.GetEntityObject('MJ: Inbox Channel Types', sysUser);
+        assert.ok(await localChannelEnt.Load(localChannelRes.Results[0].ID));
+        const origLocalChannelActive = Boolean(localChannelEnt.IsActive);
+        if (!origLocalChannelActive) {
+            localChannelEnt.IsActive = true;
+            assert.ok(await localChannelEnt.Save(), 'Failed activating LocalJsonMultiSource channel type for live test');
+            cleanup.push(async () => {
+                const ch = await provider.GetEntityObject('MJ: Inbox Channel Types', sysUser);
+                if (await ch.Load(localChannelRes.Results[0].ID)) {
+                    ch.IsActive = origLocalChannelActive;
+                    await ch.Save();
+                }
+            });
+        }
+        const mockCommDir = fs.mkdtempSync(path.join(os.tmpdir(), `mj-inbox-r2h15-${suffix}-`));
+        const prevMockCommDir = process.env.MJ_MOCK_COMM_DIR;
+        process.env.MJ_MOCK_COMM_DIR = mockCommDir;
+        cleanup.push(async () => {
+            if (prevMockCommDir === undefined) delete process.env.MJ_MOCK_COMM_DIR;
+            else process.env.MJ_MOCK_COMM_DIR = prevMockCommDir;
+            try { fs.rmSync(mockCommDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        });
+        const createLocalAccount = async (ownerUser, scope, label, address, syncPolicyJson = null) => {
+            const a = await provider.GetEntityObject('MJ: Inbox Accounts', sysUser);
+            a.ChannelTypeID = localChannelRes.Results[0].ID;
+            a.OwnerUserID = ownerUser.ID;
+            a.AccountScope = scope;
+            a.DisplayLabel = label;
+            a.AddressOrHandle = address;
+            if (syncPolicyJson) a.SyncPolicyJSON = syncPolicyJson;
+            a.HealthStatus = 'Healthy';
+            a.IsActive = true;
+            assert.ok(await a.Save(), `${scope} account save failed: ${a.LatestResult?.CompleteMessage}`);
+            cleanup.push(async () => {
+                const del = await provider.GetEntityObject('MJ: Inbox Accounts', sysUser);
+                if (await del.Load(a.ID)) await del.Delete();
+            });
+            return a;
+        };
+        const acct = await createLocalAccount(alice, 'Personal', `Alice Mail ${suffix}`, `alice-mail-${suffix}@meridian.example`);
+        const urgentThread = await createThread(alice, acct.ID, `Urgent Board Renewal ${suffix}`, 'Urgent', true, { isExternal: false });
+        const normalThread = await createThread(alice, acct.ID, `Casual FYI ${suffix}`, 'Low', false);
 
         // =========================================================================
         // CHECK 3: One-Line Email Resolution + True Two-Principal Live Revocation Killer (R1-H22)
@@ -741,20 +863,13 @@ export async function runInboxFrontDoorLiveCheck() {
         });
 
         // --- Supporting Source 2: Real Org Shared Inbox Account + Thread + Message carrying sentinelFact ---
-        const sharedAcct = await provider.GetEntityObject('MJ: Inbox Accounts', sysUser);
-        sharedAcct.ChannelTypeID = acct.ChannelTypeID;
-        sharedAcct.OwnerUserID = bob.ID;
-        sharedAcct.AccountScope = 'Org Shared';
-        sharedAcct.DisplayLabel = `Deal Desk Shared ${suffix}`;
-        sharedAcct.AddressOrHandle = `deal-desk-${suffix}@meridian.example`;
-        sharedAcct.SyncPolicyJSON = JSON.stringify({ AuthorizedUserIDs: [alice.ID] });
-        sharedAcct.HealthStatus = 'Healthy';
-        sharedAcct.IsActive = true;
-        assert.ok(await sharedAcct.Save(), `Org Shared account save failed: ${sharedAcct.LatestResult?.CompleteMessage}`);
-        cleanup.push(async () => {
-            const a = await provider.GetEntityObject('MJ: Inbox Accounts', sysUser);
-            if (await a.Load(sharedAcct.ID)) await a.Delete();
-        });
+        const sharedAcct = await createLocalAccount(
+            bob,
+            'Org Shared',
+            `Deal Desk Shared ${suffix}`,
+            `deal-desk-${suffix}@meridian.example`,
+            JSON.stringify({ AuthorizedUserIDs: [alice.ID] }),
+        );
 
         const sharedThread = await createThread(bob, sharedAcct.ID, `Deal Desk Briefing ${sentinelFact}`, 'High', false, {
             snippet: `Internal brief: ${sentinelFact}`,
@@ -897,23 +1012,50 @@ export async function runInboxFrontDoorLiveCheck() {
                 (_, i) => `Clause ${i + 1}: ` + 'Detailed shared deal desk annex terms. '.repeat(12),
             ).join('\n\n') + `\n\nFinal Addendum: ${semanticOnlySentinel}`;
         assert.ok(longSharedAttachmentText.length > 9500, 'Attachment fixture must exceed 9,500 chars (R2-H5)');
-        let missingSourceThrew = false;
-        try {
-            await semSvc.IndexAttachment(provider, bob, {
-                AttachmentID: sharedAttachmentId,
-                MessageID: sharedMsg.ID,
-                ThreadID: sharedThread.ID,
-                AccountID: sharedAcct.ID,
-                OwnerUserID: '',
-                FileName: 'deal-desk-annex.pdf',
-                ExtractedText: longSharedAttachmentText,
-            });
-        } catch {
-            missingSourceThrew = true;
-        }
-        assert.equal(missingSourceThrew, true, 'IndexAttachment MUST fail closed when ContentSourceID is omitted (R2-H5)');
+        await assert.rejects(
+            () =>
+                semSvc.IndexAttachment(provider, bob, {
+                    AttachmentID: sharedAttachmentId,
+                    MessageID: sharedMsg.ID,
+                    ThreadID: sharedThread.ID,
+                    AccountID: sharedAcct.ID,
+                    OwnerUserID: '',
+                    FileName: 'deal-desk-annex.pdf',
+                    ExtractedText: longSharedAttachmentText,
+                }),
+            /ContentSourceID/,
+            'IndexAttachment MUST fail closed when ContentSourceID is omitted (R2-H5)',
+        );
+        assert.equal(vecDb.records.size, 0, 'Refused IndexAttachment MUST NOT write any vector (R2-H5)');
 
         semSvc.Configure({ VectorDB: vecDb, Embedder: tokenEmbedder, ContentSourceID: inboxContentSource.ID });
+
+        // The same call for the native NoCache account is skipped, and nothing may be stored for it: no vector, no content item.
+        const countContentItems = async () => {
+            const res = await rv.RunView(
+                { EntityName: 'MJ: Content Items', ExtraFilter: `ContentSourceID = '${inboxContentSource.ID}'`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+                sysUser,
+            );
+            assert.ok(res.Success, `Content item count failed: ${res.ErrorMessage}`);
+            return res.Results.length;
+        };
+        const noCacheAtt = await semSvc.IndexAttachment(provider, alice, {
+            AttachmentID: `att-native-${suffix}`,
+            MessageID: randomUUID(),
+            ThreadID: nativeUrgentThread.ID,
+            AccountID: nativeAcct.ID,
+            OwnerUserID: alice.ID,
+            FileName: 'native-annex.pdf',
+            ExtractedText: longSharedAttachmentText,
+        });
+        assert.equal(noCacheAtt.Indexed, false, 'NoCache account attachment MUST NOT be indexed');
+        assert.equal(noCacheAtt.RedactionModeID, 'NoCacheBlocked', 'NoCache account attachment must be skipped because of its cache policy');
+        assert.equal(noCacheAtt.SegmentCount, 0);
+        assert.deepEqual(noCacheAtt.VectorIDs, []);
+        assert.equal(noCacheAtt.ContentItemID, null);
+        assert.equal(vecDb.records.size, 0, 'NoCache account attachment MUST NOT write any vector');
+        assert.equal(await countContentItems(), 0, 'NoCache account attachment MUST NOT persist a content item');
+
         const idxPersonal = await semSvc.IndexMessage(provider, alice, msg);
         assert.equal(idxPersonal.Indexed, true);
         const idxShared = await semSvc.IndexMessage(provider, bob, sharedMsg);
@@ -1441,42 +1583,6 @@ export async function runInboxFrontDoorLiveCheck() {
         // 4. R2-H15: Production SyncAccount Ingestion + Fresh Independent Worker
         //    Recovery + Live V202612280605 Migration Execution on PG & SQL Server
         // =========================================================================
-        const localChannelRes = await rv.RunView(
-            {
-                EntityName: 'MJ: Inbox Channel Types',
-                ExtraFilter: "DriverClass = 'LocalJsonMultiSource'",
-                Fields: ['ID'],
-                MaxRows: 1,
-                ResultType: 'simple',
-            },
-            sysUser,
-        );
-        assert.ok(
-            localChannelRes.Success && localChannelRes.Results.length > 0,
-            'LocalJsonMultiSource channel type required for production SyncAccount check (R2-H15)',
-        );
-        const localChannelEnt = await provider.GetEntityObject('MJ: Inbox Channel Types', sysUser);
-        assert.ok(await localChannelEnt.Load(localChannelRes.Results[0].ID));
-        const origLocalChannelActive = Boolean(localChannelEnt.IsActive);
-        if (!origLocalChannelActive) {
-            localChannelEnt.IsActive = true;
-            assert.ok(await localChannelEnt.Save(), 'Failed activating LocalJsonMultiSource channel type for live test');
-            cleanup.push(async () => {
-                const ch = await provider.GetEntityObject('MJ: Inbox Channel Types', sysUser);
-                if (await ch.Load(localChannelRes.Results[0].ID)) {
-                    ch.IsActive = origLocalChannelActive;
-                    await ch.Save();
-                }
-            });
-        }
-        const mockCommDir = fs.mkdtempSync(path.join(os.tmpdir(), `mj-inbox-r2h15-${suffix}-`));
-        const prevMockCommDir = process.env.MJ_MOCK_COMM_DIR;
-        process.env.MJ_MOCK_COMM_DIR = mockCommDir;
-        cleanup.push(async () => {
-            if (prevMockCommDir === undefined) delete process.env.MJ_MOCK_COMM_DIR;
-            else process.env.MJ_MOCK_COMM_DIR = prevMockCommDir;
-            try { fs.rmSync(mockCommDir, { recursive: true, force: true }); } catch { /* ignore */ }
-        });
 
         const ingestMailbox = `alice-ingest-${suffix}@meridian.example`;
         const ingestProviderMsgId = `prod-ingest-msg-${suffix}`;
@@ -1533,6 +1639,7 @@ export async function runInboxFrontDoorLiveCheck() {
 
         class ParentSharedFileVectorDB extends VectorDBBase {
             constructor(apiKey) { super(apiKey || 'it-file-vector-db'); }
+            get RequiresAPIKey() { return false; }
             readStore() {
                 try {
                     const p = JSON.parse(fs.readFileSync(tempVecStoreFile, 'utf8'));
@@ -1598,13 +1705,33 @@ export async function runInboxFrontDoorLiveCheck() {
         const testEmbModel = await provider.GetEntityObject('MJ: AI Models', sysUser);
         testEmbModel.Name = `IT Deterministic Embedding ${suffix}`;
         testEmbModel.AIModelTypeID = embTypeRes.Results[0].ID;
-        testEmbModel.DriverClass = 'IntegrationDeterministicEmbedding';
-        testEmbModel.APIName = 'it-det-embed-v1';
         testEmbModel.IsActive = true;
         assert.ok(await testEmbModel.Save(), `Failed saving temporary MJ: AI Models row: ${testEmbModel.LatestResult?.CompleteMessage}`);
         cleanup.push(async () => {
             const m = await provider.GetEntityObject('MJ: AI Models', sysUser);
             if (await m.Load(testEmbModel.ID)) await m.Delete();
+        });
+        // The driver and API name of a model come from its inference vendor row
+        const [vendorRes, vendorTypeRes] = await rv.RunViews(
+            [
+                { EntityName: 'MJ: AI Vendors', ExtraFilter: "Name = 'LocalEmbeddings'", Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+                { EntityName: 'MJ: AI Vendor Type Definitions', ExtraFilter: "Name = 'Inference Provider'", Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+            ],
+            sysUser,
+        );
+        assert.ok(vendorRes.Success && vendorRes.Results.length > 0, 'LocalEmbeddings AI Vendor must be seeded');
+        assert.ok(vendorTypeRes.Success && vendorTypeRes.Results.length > 0, 'Inference Provider vendor type must be seeded');
+        const testEmbVendor = await provider.GetEntityObject('MJ: AI Model Vendors', sysUser);
+        testEmbVendor.ModelID = testEmbModel.ID;
+        testEmbVendor.VendorID = vendorRes.Results[0].ID;
+        testEmbVendor.TypeID = vendorTypeRes.Results[0].ID;
+        testEmbVendor.DriverClass = 'IntegrationDeterministicEmbedding';
+        testEmbVendor.APIName = 'it-det-embed-v1';
+        testEmbVendor.Status = 'Active';
+        assert.ok(await testEmbVendor.Save(), `Failed saving temporary MJ: AI Model Vendors row: ${testEmbVendor.LatestResult?.CompleteMessage}`);
+        cleanup.push(async () => {
+            const v = await provider.GetEntityObject('MJ: AI Model Vendors', sysUser);
+            if (await v.Load(testEmbVendor.ID)) await v.Delete();
         });
 
         const prevVdbEnv = process.env.MJ_INBOX_VECTOR_DB_CLASS_KEY;

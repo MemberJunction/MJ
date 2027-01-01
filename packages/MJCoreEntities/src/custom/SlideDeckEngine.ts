@@ -115,11 +115,12 @@ function createDefaultMJSlideDeckHostAdapter(): SlideDeckHostAdapter {
                 user as UserInfo,
                 provider as IMetadataProvider,
             ),
-        ProjectFrozenSnapshotForViewer: (spec, viewerUser, provider) =>
+        ProjectFrozenSnapshotForViewer: (spec, viewerUser, provider, hostArtifactId) =>
             DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
                 spec,
                 viewerUser as UserInfo | null | undefined,
                 provider as IMetadataProvider | null | undefined,
+                hostArtifactId,
             ),
     };
 }

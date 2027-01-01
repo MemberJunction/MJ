@@ -164,9 +164,29 @@
               </div>
             }
           </div>
-          <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-lightbulb" class="scope-hint-spacing">
-            <span>Tip: Use wildcards like <code>entities:*</code> for broad access within a category</span>
-          </mj-alert>
+          <div class="form-section">
+            <label class="form-label" [class.required]="!IsOwner">Resource Name</label>
+            <input class="mj-input form-input"
+              list="api-key-resource-entities"
+              [(ngModel)]="ResourcePattern"
+              [placeholder]="IsOwner ? 'Optional exact entity name (defaults to *)' : 'Exact entity name (required, e.g., Contacts)'" />
+            <datalist id="api-key-resource-entities">
+              @for (entityName of AvailableEntities; track entityName) {
+                <option [value]="entityName"></option>
+              }
+            </datalist>
+            <div class="form-hint">
+              {{IsOwner ? 'Leave blank for wildcard access or enter an exact entity name.' : 'Required: enter the exact entity name this key may access (wildcards are not permitted).'}}
+            </div>
+          </div>
+          @if (Error) {
+            <mj-alert Variant="error">{{Error}}</mj-alert>
+          }
+          @if (IsOwner) {
+            <mj-alert Variant="info" Size="sm" Icon="fa-solid fa-lightbulb" class="scope-hint-spacing">
+              <span>Tip: Use wildcards like <code>entities:*</code> for broad access within a category</span>
+            </mj-alert>
+          }
         }
         <!-- No Scopes Warning -->
         @if (!IsLoadingScopes && ScopeCategories.length > 0 && getSelectedScopeCount() === 0) {

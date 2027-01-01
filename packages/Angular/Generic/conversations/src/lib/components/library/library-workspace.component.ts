@@ -1,17 +1,21 @@
 import {
+  AfterViewInit,
   ChangeDetectorRef,
   Component,
   DestroyRef,
   DoCheck,
+  ElementRef,
   EventEmitter,
   Input,
   OnDestroy,
   OnInit,
   Output,
+  QueryList,
   ViewChild,
+  ViewChildren,
   inject,
 } from '@angular/core';
-import { Subject } from 'rxjs';
+import { Subject, Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { CompositeKey, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import {
@@ -39,6 +43,7 @@ import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/g
 import {
   ArtifactIconService,
   ArtifactViewerPanelComponent,
+  type ArtifactNavigationAnchor,
   type ArtifactVersionSavedEvent,
   type NavigationRequest,
 } from '@memberjunction/ng-artifacts';
@@ -56,9 +61,16 @@ import {
   CreatedLibraryArtifactResult,
   LibraryCreationService,
   LibraryStarterKind,
+  LossyConversionConfirmationError,
   RemoteDriveConflictError,
   SynthesizeArtifactFromSourcesResult,
+  type LibraryConversionDiagnostic,
 } from '../../services/library-creation.service';
+
+/** Viewer navigation anchor forwarded from Library deep links (`?pageId=...&elementId=...`). */
+export type LibraryViewerNavigationAnchor = ArtifactNavigationAnchor & {
+  PageID?: string;
+};
 import { LibraryCreateDialogTab } from './library-create-dialog.component';
 import {
   LibraryBreadcrumbSegment,
@@ -89,6 +101,7 @@ import {
   ARTIFACT_PERMISSION_SUMMARY_FIELDS,
   AssertRunViewsSucceeded,
   LoadLibraryFirstPage,
+  LoadArtifactVersionConfigurations,
   BuildScopedArtifactVersionQueries,
   ChunkIds,
   UniqueIds,
@@ -142,6 +155,8 @@ export interface LibraryExternalRouteParams {
   artifactId?: string | null;
   version?: string | number | null;
   canvas?: string | boolean | null;
+  pageId?: string | null;
+  elementId?: string | null;
   q?: string | null;
 }
 
@@ -151,7 +166,7 @@ export interface LibraryExternalRouteParams {
   templateUrl: './library-workspace.component.html',
   styleUrls: ['./library-workspace.component.css'],
 })
-export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, DoCheck, OnDestroy {
+export class LibraryWorkspaceComponent extends BaseAngularComponent implements OnInit, AfterViewInit, DoCheck, OnDestroy {
   @Input() CurrentUser!: UserInfo;
   @Input() EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
   @Input() InitialMode: LibrarySurfaceMode | null = null;
@@ -179,6 +194,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public DriveFolderPrefix = '';
   public ActiveArtifactId: string | null = null;
   public ActiveVersionNumber: number | undefined = undefined;
+  public ActivePageId: string | null = null;
+  public ActiveElementId: string | null = null;
   public IsFullCanvasOpen = false;
   public FullCanvasOriginMode: LibrarySurfaceMode = 'hub';
 
@@ -242,6 +259,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   @ViewChild('fullCanvasViewerPanel') public FullCanvasViewerPanel?: ArtifactViewerPanelComponent;
   @ViewChild('splitViewerPanel') public SplitViewerPanel?: ArtifactViewerPanelComponent;
+  @ViewChildren('libraryItemCard') private cardElements?: QueryList<ElementRef<HTMLElement>>;
 
   // Frozen-only External Guest Share Link state (§6.3)
   public IsDriveSyncing = false;
@@ -267,6 +285,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         { text: 'Documents', value: 'documents', icon: 'fa-solid fa-file-lines' },
         { text: 'Spreadsheets', value: 'spreadsheets', icon: 'fa-solid fa-table-cells' },
         { text: 'Presentations', value: 'presentations', icon: 'fa-solid fa-person-chalkboard' },
+        { text: 'Diagrams', value: 'diagrams', icon: 'fa-solid fa-shapes' },
         { text: 'Interactive', value: 'interactive', icon: 'fa-solid fa-bolt' },
         { text: 'Queries', value: 'queries', icon: 'fa-solid fa-database' },
         { text: 'Files & Media', value: 'files', icon: 'fa-solid fa-file' },
@@ -299,7 +318,51 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private allDirectSharedArtIds: string[] = [];
   private cachedWorkspaceRecords: ScopedWorkspaceRecords | null = null;
   private reloadGeneration = 0;
+  private cachedNavigationAnchorKey = '';
+  private cachedNavigationAnchor: LibraryViewerNavigationAnchor | null = null;
+  private cachedFilteredItemsKey = '';
+  private cachedFilteredItemsSource: LibraryItemSummary[] | null = null;
+  private cachedFilteredItems: LibraryItemSummary[] = [];
+  private cachedFilteredColsQuery = '';
+  private cachedFilteredColsSource: LibraryCollectionNode[] | null = null;
+  private cachedFilteredCols: LibraryCollectionNode[] = [];
+  private cardElementsSub: Subscription | null = null;
+  private cardIntersectionObserver: IntersectionObserver | null = null;
+  private observedCardElements = new Map<Element, string>();
+  private hydratedPreviewVersionIds = new Set<string>();
+  private inFlightPreviewVersionIds = new Set<string>();
+  private pendingPreviewVersionIds = new Set<string>();
+  private lazyHydratedPosterItemIds = new Set<string>();
+  private versionConfigCache = new Map<string, string | null>();
+  private previewHydrationScheduled = false;
+  private lastWorkspaceScopeKey: string | null = null;
+  private hasInitializedWorkspace = false;
   private isDestroyed = false;
+
+  /**
+   * Builds a stable `NavigationAnchor` forwarded to `<mj-artifact-viewer-panel>` whenever
+   * a `pageId` or `elementId` deep-link anchor is active on the currently open artifact.
+   */
+  public get ActiveNavigationAnchor(): LibraryViewerNavigationAnchor | null {
+    if (!this.ActiveArtifactId || (!this.ActivePageId && !this.ActiveElementId)) {
+      this.cachedNavigationAnchorKey = '';
+      this.cachedNavigationAnchor = null;
+      return null;
+    }
+    const key = `${NormalizeUUID(this.ActiveArtifactId)}|${this.ActivePageId ?? ''}|${this.ActiveElementId ?? ''}`;
+    if (key !== this.cachedNavigationAnchorKey) {
+      this.cachedNavigationAnchorKey = key;
+      const anchor: LibraryViewerNavigationAnchor = {};
+      if (this.ActivePageId) {
+        anchor.PageID = this.ActivePageId;
+      }
+      if (this.ActiveElementId) {
+        anchor.ElementID = this.ActiveElementId;
+      }
+      this.cachedNavigationAnchor = anchor;
+    }
+    return this.cachedNavigationAnchor;
+  }
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly iconService = inject(ArtifactIconService);
@@ -332,6 +395,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.applyRouteParamsInternal(this.pendingExternalParams);
       this.pendingExternalParams = null;
     }
+    this.hasInitializedWorkspace = true;
     queueMicrotask(() => {
       if (!this.isDestroyed) {
         void this.loadWorkspaceData(true);
@@ -339,11 +403,27 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     });
   }
 
+  public ngAfterViewInit(): void {
+    this.initCardIntersectionObserver();
+    this.observeRenderedCards();
+    if (this.cardElements) {
+      this.cardElementsSub = this.cardElements.changes.subscribe(() => {
+        this.observeRenderedCards();
+      });
+    }
+  }
+
   public ngOnDestroy(): void {
     this.isDestroyed = true;
     this.reloadGeneration = this.reloadGeneration + 1;
     this.IsLoadingMore = false;
     this.IsStreamingSharedPermissions = false;
+    this.cardElementsSub?.unsubscribe();
+    this.cardElementsSub = null;
+    this.cardIntersectionObserver?.disconnect();
+    this.cardIntersectionObserver = null;
+    this.observedCardElements?.clear();
+    this.pendingPreviewVersionIds?.clear();
     this.RefreshViewerSubject.complete();
   }
 
@@ -356,7 +436,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public get EffectiveUser(): UserInfo {
-    return this.CurrentUser ?? this.ProviderToUse.CurrentUser;
+    return this.CurrentUser ?? this.ProviderToUse?.CurrentUser;
   }
 
   public get HasMoreArtifacts(): boolean {
@@ -579,11 +659,23 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     return this.SelectedCollectionNode?.Children ?? [];
   }
 
+  /** O(1) selection check used inside card/table `@for` loops (avoids O(N^2) `ActiveItem` scans). */
+  public IsItemSelected(itemId: string): boolean {
+    return Boolean(this.ActiveArtifactId && UUIDsEqual(this.ActiveArtifactId, itemId));
+  }
+
   public get FilteredItems(): LibraryItemSummary[] {
+    const scope = this.UnifiedScope;
+    const selCol = scope === 'collection' ? (this.SelectedCollectionId ?? '') : '';
+    const searchQuery = this.SearchQuery ?? '';
+    const cacheKey = `${scope}|${selCol}|${this.CategoryFilter}|${this.OwnershipFilter}|${searchQuery}`;
+    if (this.cachedFilteredItemsSource === this.AllItems && this.cachedFilteredItemsKey === cacheKey) {
+      return this.cachedFilteredItems;
+    }
+
     let items = this.AllItems;
 
     // Scope by unified scope (preserved across Grid / List / Split layouts)
-    const scope = this.UnifiedScope;
     if (scope === 'shared') {
       items = items.filter((i) => i.IsSharedWithMe);
     } else if (scope === 'starred') {
@@ -608,7 +700,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     // Search query
-    const q = this.SearchQuery.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     if (q) {
       items = items.filter(
         (i) =>
@@ -619,15 +711,30 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       );
     }
 
+    this.cachedFilteredItemsSource = this.AllItems;
+    this.cachedFilteredItemsKey = cacheKey;
+    this.cachedFilteredItems = items;
     return items;
   }
 
   public get FilteredCollections(): LibraryCollectionNode[] {
-    const q = this.SearchQuery.trim().toLowerCase();
-    if (!q) return this.FlatCollections;
-    return this.FlatCollections.filter(
-      (c) => c.Name.toLowerCase().includes(q) || c.Description.toLowerCase().includes(q),
-    );
+    const searchQuery = this.SearchQuery ?? '';
+    if (
+      this.cachedFilteredColsSource === this.FlatCollections &&
+      this.cachedFilteredColsQuery === searchQuery
+    ) {
+      return this.cachedFilteredCols;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    const result = !q
+      ? this.FlatCollections
+      : this.FlatCollections.filter(
+          (c) => c.Name.toLowerCase().includes(q) || c.Description.toLowerCase().includes(q),
+        );
+    this.cachedFilteredColsSource = this.FlatCollections;
+    this.cachedFilteredColsQuery = searchQuery;
+    this.cachedFilteredCols = result;
+    return result;
   }
 
   public get NavigatorHeaderTitle(): string {
@@ -671,6 +778,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // ===========================================================================
 
   public ApplyExternalRouteState(params: LibraryExternalRouteParams): void {
+    this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey());
     if (this.IsLoading && this.AllItems.length === 0 && !this.isDestroyed) {
       this.pendingExternalParams = params;
       this.applyRouteParamsInternal(params);
@@ -923,6 +1031,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.DriveFolderPrefix = folderPrefix;
     this.SelectedCollectionId = null;
     this.ActiveArtifactId = null;
+    this.ActivePageId = null;
+    this.ActiveElementId = null;
     this.IsFullCanvasOpen = false;
     if (this.SurfaceMode === 'hub') {
       this.HubTab = 'drives';
@@ -948,10 +1058,29 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public OpenArtifactStudio(
     artifactId: string,
-    options?: { fullCanvas?: boolean; versionNumber?: number; forceNavigatorSplit?: boolean },
+    options?: {
+      fullCanvas?: boolean;
+      versionNumber?: number;
+      forceNavigatorSplit?: boolean;
+      pageId?: string | null;
+      elementId?: string | null;
+    },
   ): void {
+    this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey());
+    const isSameArtifact = UUIDsEqual(this.ActiveArtifactId, artifactId);
     this.ActiveArtifactId = artifactId;
     this.ActiveVersionNumber = options?.versionNumber;
+    if (!isSameArtifact) {
+      this.ActivePageId = options?.pageId?.trim() || null;
+      this.ActiveElementId = options?.elementId?.trim() || null;
+    } else {
+      if (options?.pageId !== undefined) {
+        this.ActivePageId = options.pageId?.trim() || null;
+      }
+      if (options?.elementId !== undefined) {
+        this.ActiveElementId = options.elementId?.trim() || null;
+      }
+    }
     this.offPageActiveItem = null;
 
     const openInFullCanvas = options?.forceNavigatorSplit
@@ -985,6 +1114,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (this.FullCanvasOriginMode === 'hub') {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.ActivePageId = null;
+      this.ActiveElementId = null;
       this.offPageActiveItem = null;
     }
     this.SurfaceMode = this.FullCanvasOriginMode;
@@ -1009,6 +1140,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public CloseSplitStudio(): void {
     this.ActiveArtifactId = null;
     this.ActiveVersionNumber = undefined;
+    this.ActivePageId = null;
+    this.ActiveElementId = null;
     this.IsFullCanvasOpen = false;
     this.SurfaceMode = 'hub';
     this.saveSettingSafe(SETTING_SURFACE_MODE, 'hub');
@@ -1053,13 +1186,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.FilterPanelValues = values;
     const rawCat = values['category'];
     const rawOwn = values['ownership'];
+    const allowedCategories = new Set(
+      (this.FilterFields.find((f) => f.key === 'category')?.chipOptions ?? []).map((opt) => String(opt.value)),
+    );
+    const allowedOwnerships = new Set(
+      (this.FilterFields.find((f) => f.key === 'ownership')?.chipOptions ?? []).map((opt) => String(opt.value)),
+    );
     const cat: LibraryCategoryFilter =
-      typeof rawCat === 'string' &&
-      ['all', 'documents', 'spreadsheets', 'presentations', 'interactive', 'queries', 'files'].includes(rawCat)
+      typeof rawCat === 'string' && allowedCategories.has(rawCat)
         ? (rawCat as LibraryCategoryFilter)
         : 'all';
     const own: LibraryOwnershipFilter =
-      typeof rawOwn === 'string' && ['all', 'owned', 'shared', 'starred'].includes(rawOwn)
+      typeof rawOwn === 'string' && allowedOwnerships.has(rawOwn)
         ? (rawOwn as LibraryOwnershipFilter)
         : 'all';
     this.CategoryFilter = cat;
@@ -1091,7 +1229,21 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // ===========================================================================
 
   public OpenCreateBlankDialog(kind: LibraryStarterKind = 'document'): void {
+    if (kind === 'video_production' || kind === 'audio_production' || kind === 'image_production') {
+      this.OpenCreateMediaDialog(kind);
+      return;
+    }
     this.CreateDialogTab = 'blank';
+    this.CreateDialogStarter = kind;
+    this.DefaultSynthesisArtifactIds = [];
+    this.IsCreateDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OpenCreateMediaDialog(
+    kind: 'video_production' | 'audio_production' | 'image_production' = 'video_production',
+  ): void {
+    this.CreateDialogTab = 'media';
     this.CreateDialogStarter = kind;
     this.DefaultSynthesisArtifactIds = [];
     this.IsCreateDialogOpen = true;
@@ -1178,7 +1330,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.StarredArtifactIds.add(norm);
       item.IsStarred = true;
     }
-    this.saveSettingSafe(SETTING_STARRED_IDS, JSON.stringify(Array.from(this.StarredArtifactIds)));
+      this.cachedFilteredItemsSource = null;
+      this.saveSettingSafe(SETTING_STARRED_IDS, JSON.stringify(Array.from(this.StarredArtifactIds)));
     this.cdr.detectChanges();
   }
 
@@ -1541,10 +1694,15 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             Provider: provider,
             StorageClientOverride: storageOverride,
           });
+          const pushLosses = pushed.Losses ?? [];
+          const pushWarnings = pushed.Warnings ?? [];
+          const pushNote = this.formatConversionDiagnosticSummary(pushWarnings, pushLosses);
           this.notifications.CreateSimpleNotification(
-            `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath})`,
-            'success',
-            3500,
+            pushNote
+              ? `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath}) — ${pushNote}`
+              : `Pushed v${pushed.VersionNumber} to Connected Drive (${pushed.ObjectPath})`,
+            pushLosses.length > 0 ? 'warning' : 'success',
+            pushLosses.length > 0 ? 5500 : 3500,
           );
           this.RefreshViewerSubject.next({
             artifactId: pushed.ArtifactID,
@@ -1568,10 +1726,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
                 Provider: provider,
                 StorageClientOverride: storageOverride,
               });
+              const forcedNote = this.formatConversionDiagnosticSummary(forced.Warnings, forced.Losses);
               this.notifications.CreateSimpleNotification(
-                `Overwrote remote Connected Drive copy (${forced.ObjectPath})`,
-                'success',
-                3500,
+                forcedNote
+                  ? `Overwrote remote Connected Drive copy (${forced.ObjectPath}) — ${forcedNote}`
+                  : `Overwrote remote Connected Drive copy (${forced.ObjectPath})`,
+                (forced.Losses?.length ?? 0) > 0 ? 'warning' : 'success',
+                (forced.Losses?.length ?? 0) > 0 ? 5500 : 3500,
               );
               this.RefreshViewerSubject.next({
                 artifactId: forced.ArtifactID,
@@ -1585,18 +1746,50 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         return;
       }
 
-      const pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
-        ArtifactID: event.artifactId,
-        VersionID: event.versionId ?? null,
-        CurrentUser: user,
-        Provider: provider,
-        StorageClientOverride: storageOverride,
-      });
+      let pulled;
+      try {
+        pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
+          ArtifactID: event.artifactId,
+          VersionID: event.versionId ?? null,
+          CurrentUser: user,
+          Provider: provider,
+          StorageClientOverride: storageOverride,
+        });
+      } catch (err) {
+        if (err instanceof LossyConversionConfirmationError) {
+          const lossList = err.Losses.slice(0, 3)
+            .map((l) => `• ${l.Message}`)
+            .join('\n');
+          const confirmed = await this.confirmService.Confirm({
+            title: 'Lossy Diagram Conversion',
+            message: `${err.message}${lossList ? `\n\n${lossList}` : ''}`,
+            confirmText: 'Replace with Conversion',
+            cancelText: 'Cancel',
+            type: 'warning',
+          });
+          if (!confirmed) {
+            return;
+          }
+          pulled = await this.creationService.PullLatestFromConnectedDriveAsNewVersion({
+            ArtifactID: event.artifactId,
+            VersionID: event.versionId ?? null,
+            AcceptLosses: true,
+            CurrentUser: user,
+            Provider: provider,
+            StorageClientOverride: storageOverride,
+          });
+        } else {
+          throw err;
+        }
+      }
       this.ActiveVersionNumber = pulled.NewVersionNumber;
+      const pullNote = this.formatConversionDiagnosticSummary(pulled.Warnings, pulled.Losses);
       this.notifications.CreateSimpleNotification(
-        `Pulled Connected Drive update as v${pulled.NewVersionNumber} (comparing v${pulled.PreviousVersionNumber} vs v${pulled.NewVersionNumber})`,
-        'success',
-        4000,
+        pullNote
+          ? `Pulled Connected Drive update as v${pulled.NewVersionNumber} — ${pullNote}`
+          : `Pulled Connected Drive update as v${pulled.NewVersionNumber} (comparing v${pulled.PreviousVersionNumber} vs v${pulled.NewVersionNumber})`,
+        (pulled.Losses?.length ?? 0) > 0 ? 'warning' : 'success',
+        (pulled.Losses?.length ?? 0) > 0 ? 5500 : 4000,
       );
       await this.ReloadWorkspaceData();
       this.RefreshViewerSubject.next({
@@ -1617,6 +1810,20 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.IsDriveSyncing = false;
       this.cdr.detectChanges();
     }
+  }
+
+  private formatConversionDiagnosticSummary(
+    warnings?: readonly LibraryConversionDiagnostic[],
+    losses?: readonly LibraryConversionDiagnostic[],
+  ): string {
+    const lossCount = losses?.length ?? 0;
+    const warnCount = warnings?.length ?? 0;
+    if (lossCount === 0 && warnCount === 0) return '';
+    const parts: string[] = [];
+    if (lossCount > 0) parts.push(`${lossCount} loss(es)`);
+    if (warnCount > 0) parts.push(`${warnCount} warning(s)`);
+    const sample = (losses?.[0] ?? warnings?.[0])?.Message;
+    return sample ? `${parts.join(', ')}: ${sample}` : parts.join(', ');
   }
 
   public OnViewerNavigateToLink(event: {
@@ -1660,6 +1867,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   private async loadWorkspaceData(initialOpen: boolean): Promise<void> {
+    const requestScope = this.getPosterScopeKey();
+    const priorScope = this.lastWorkspaceScopeKey ?? this.lastPosterScopeKey ?? null;
+    if (priorScope !== null && priorScope !== requestScope) {
+      // Scope changed before ngDoCheck ran: purge old principal items/dialogs synchronously
+      // without scheduling a duplicate microtask reload since we are loading right now.
+      this.invalidateWorkspaceForScopeChange(requestScope, false);
+    }
     const generation = ++this.reloadGeneration;
     const user = this.EffectiveUser;
     if (!user) {
@@ -1677,18 +1891,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     try {
       const md = this.ProviderToUse;
-      const viewerId = md.CurrentUser?.ID;
-      const tenantId = md.CurrentUser?.TenantContext?.TenantID;
-      const userId = user.ID;
       const environmentId = this.EffectiveEnvironmentId;
       const pageSize = this.ArtifactPageSize;
-      const stillCurrent = () => !this.isReloadStale(generation) && this.ProviderToUse === md
-        && UUIDsEqual(userId, this.EffectiveUser?.ID) && UUIDsEqual(environmentId, this.EffectiveEnvironmentId)
-        && (!viewerId || UUIDsEqual(viewerId, md.CurrentUser?.ID)) && tenantId === md.CurrentUser?.TenantContext?.TenantID;
-
-      await ArtifactMetadataEngine.Instance.Config(false, user, md);
-      if (!stillCurrent()) return;
-      const artifactTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
+      const stillCurrent = () => !this.isReloadStale(generation, requestScope);
 
       const rv = RunView.FromMetadataProvider(md);
       const firstPage = async () => {
@@ -1696,8 +1901,21 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         if (!stillCurrent()) return null;
         return warm ?? LoadLibraryFirstPage(rv, user, environmentId, pageSize);
       };
-      const [initial, drives] = await Promise.all([firstPage(), this.loadConnectedDrives(user)]);
+      if (!initialOpen) {
+        this.hydratedPreviewVersionIds?.clear();
+        this.inFlightPreviewVersionIds?.clear();
+        this.pendingPreviewVersionIds?.clear();
+        this.lazyHydratedPosterItemIds?.clear();
+        this.versionConfigCache?.clear();
+        this.resetCardIntersectionObserver();
+      }
+      const [, initial, drives] = await Promise.all([
+        ArtifactMetadataEngine.Instance.Config(false, user, md),
+        firstPage(),
+        this.loadConnectedDrives(user),
+      ]);
       if (!initial || !stillCurrent()) return;
+      const artifactTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
 
       const grants = this.collectionGrants(initial.Scoped, user);
       const readableIds = await this.resolveAdditionalReadAccess(initial.Scoped, user, grants);
@@ -1712,7 +1930,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.allDirectSharedArtIds = initial.AllDirectSharedArtIds;
       this.LoadedArtifactCount = initial.Scoped.Artifacts.length;
       this.TotalArtifactCount = initial.TotalArtifactCount;
-      this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.Scoped }, grants);
+      this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.Scoped }, grants, requestScope);
 
       if (this.pendingExternalParams) {
         const pending = this.pendingExternalParams;
@@ -1742,6 +1960,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           user,
           artifactTypes,
           generation,
+          requestScope,
           remainingPermOffsets: initial.RemainingPermOffsets,
           ownedTotal: initial.OwnedTotal,
           ownedArtNormIds: initial.OwnedArtNormIds,
@@ -1749,7 +1968,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         });
       }
 
-      await this.loadSharingEntries(rv, user, generation);
+      await this.loadSharingEntries(rv, user, generation, requestScope);
     } catch (err) {
       if (!this.isReloadStale(generation)) {
         this.LoadError = err instanceof Error ? err.message : 'Failed to load Library items.';
@@ -1772,6 +1991,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * version rows without re-querying all collections or truncating large libraries.
    */
   public async LoadMoreArtifacts(): Promise<void> {
+    const requestScope = this.getPosterScopeKey();
+    if (this.invalidateWorkspaceIfScopeChanged(requestScope)) {
+      return;
+    }
     if (!this.CanLoadMore) {
       return;
     }
@@ -1824,7 +2047,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       }
 
       const pageBatch = await rv.RunViews(pageQueries, user);
-      if (this.isReloadStale(generation)) {
+      if (this.isReloadStale(generation, requestScope)) {
         return;
       }
       AssertRunViewsSucceeded(pageBatch);
@@ -1855,7 +2078,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       if (newArtIds.length > 0) {
         const verQueries = BuildScopedArtifactVersionQueries(newArtIds);
         const verBatch = await rv.RunViews(verQueries, user);
-        if (this.isReloadStale(generation)) {
+        if (this.isReloadStale(generation, requestScope)) {
           return;
         }
         AssertRunViewsSucceeded(verBatch);
@@ -1914,24 +2137,28 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         this.TotalArtifactCount = this.LoadedArtifactCount;
       }
 
-      this.hydrateWorkspaceViewModels({
-        user,
-        artifactTypes: ArtifactMetadataEngine.Instance.ArtifactTypes,
-        Artifacts: mergedArtifacts,
-        Versions: mergedVersions,
-        Collections: prev.Collections,
-        CollectionLinks: prev.CollectionLinks,
-        ArtifactPerms: prev.ArtifactPerms,
-        CollectionPerms: prev.CollectionPerms,
-      });
+      this.hydrateWorkspaceViewModels(
+        {
+          user,
+          artifactTypes: ArtifactMetadataEngine.Instance.ArtifactTypes,
+          Artifacts: mergedArtifacts,
+          Versions: mergedVersions,
+          Collections: prev.Collections,
+          CollectionLinks: prev.CollectionLinks,
+          ArtifactPerms: prev.ArtifactPerms,
+          CollectionPerms: prev.CollectionPerms,
+        },
+        undefined,
+        requestScope,
+      );
     } catch (err) {
-      if (!this.isReloadStale(generation)) {
+      if (!this.isReloadStale(generation, requestScope)) {
         const msg = err instanceof Error ? err.message : 'Failed to load additional Library items.';
         this.LoadMoreError = msg;
         this.notifications.CreateSimpleNotification(msg, 'error', 4000);
       }
     } finally {
-      if (!this.isReloadStale(generation)) {
+      if (!this.isReloadStale(generation, requestScope)) {
         this.IsLoadingMore = false;
         this.emitWorkspaceState();
         this.notifyViewCheck();
@@ -1939,8 +2166,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
-  private isReloadStale(generation: number): boolean {
-    return Boolean(this.isDestroyed) || generation !== this.reloadGeneration;
+  private isReloadStale(generation: number, expectedScope?: string): boolean {
+    if (Boolean(this.isDestroyed) || generation !== this.reloadGeneration) {
+      return true;
+    }
+    if (expectedScope !== undefined) {
+      const currentScope = this.getPosterScopeKey();
+      if (currentScope !== expectedScope) {
+        this.invalidateWorkspaceIfScopeChanged(currentScope);
+        return true;
+      }
+    }
+    return false;
   }
 
   private toShareDate(primary: Date | string | null | undefined, fallback?: Date | string | null): Date {
@@ -2012,7 +2249,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * Loads both `Shared with Me` conversations (including explicitly shared `ParentID` side threads)
    * and `Shared by Me` permissions across conversations and artifacts.
    */
-  private async loadSharingEntries(rv: RunView, user: UserInfo, generation: number): Promise<void> {
+  private async loadSharingEntries(
+    rv: RunView,
+    user: UserInfo,
+    generation: number,
+    requestScope = this.getPosterScopeKey(),
+  ): Promise<void> {
     const safeUserId = EscapeSQLString(user.ID);
     const safeEnvId = EscapeSQLString(this.EffectiveEnvironmentId);
     const safeConvTypeId = EscapeSQLString(CONVERSATIONS_RESOURCE_TYPE_ID);
@@ -2040,6 +2282,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             ],
             OrderBy: '__mj_CreatedAt DESC',
             IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
           },
           {
@@ -2060,6 +2303,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             ],
             OrderBy: '__mj_CreatedAt DESC',
             IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
           },
           {
@@ -2068,6 +2312,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             Fields: ARTIFACT_PERMISSION_SUMMARY_FIELDS,
             OrderBy: '__mj_CreatedAt DESC',
             IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
           },
           {
@@ -2075,13 +2320,14 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             ExtraFilter: `UserID='${safeUserId}' AND (IsArchived IS NULL OR IsArchived=0)`,
             Fields: ['ID', 'Name', 'Description', 'UserID', 'User', 'ParentID', '__mj_UpdatedAt'],
             IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
           },
         ],
         user,
       );
 
-      if (this.isReloadStale(generation) || !Array.isArray(results)) {
+      if (this.isReloadStale(generation, requestScope) || !Array.isArray(results)) {
         return;
       }
 
@@ -2099,46 +2345,52 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         ownedConvByNormId.set(NormalizeUUID(conv.ID), conv);
       }
 
-      // Also check permissions on owned conversations (covers grants where SharedByUserID was omitted)
+      // Also check permissions on owned conversations (covers grants where SharedByUserID was omitted),
+      // chunked through RunViews so large conversation histories stay safely within SQL IN limits.
       let convOutAllPerms = [...convOutByGrantorPerms];
       if (ownedConversations.length > 0) {
-        const ownedConvIdFilter = SqlUuidInList(ownedConversations.map((c) => c.ID));
-        const extraPermRes = await rv.RunView<ConversationShareSummaryRow>(
-          {
-            EntityName: 'MJ: Resource Permissions',
-            ExtraFilter: `ResourceTypeID='${safeConvTypeId}' AND Status='Approved' AND ResourceRecordID IN (${ownedConvIdFilter})`,
-            Fields: [
-              'ID',
-              'ResourceRecordID',
-              'Type',
-              'RoleID',
-              'UserID',
-              'PermissionLevel',
-              'SharedByUserID',
-              'SharedByUser',
-              'User',
-              'Role',
-              '__mj_CreatedAt',
-            ],
-            OrderBy: '__mj_CreatedAt DESC',
-            IgnoreMaxRows: true,
-            ResultType: 'simple',
-          },
-          user,
-        );
-        if (extraPermRes?.Success && Array.isArray(extraPermRes.Results)) {
-          const seenPermIds = new Set(convOutAllPerms.map((p) => NormalizeUUID(p.ID)));
-          for (const row of extraPermRes.Results) {
-            const key = NormalizeUUID(row.ID);
-            if (!seenPermIds.has(key)) {
-              seenPermIds.add(key);
-              convOutAllPerms.push(row);
+        const ownedConvPermQueries: RunViewParams[] = ChunkIds(
+          ownedConversations.map((c) => c.ID),
+        ).map((chunk) => ({
+          EntityName: 'MJ: Resource Permissions',
+          ExtraFilter: `ResourceTypeID='${safeConvTypeId}' AND Status='Approved' AND ResourceRecordID IN (${SqlUuidInList(chunk)})`,
+          Fields: [
+            'ID',
+            'ResourceRecordID',
+            'Type',
+            'RoleID',
+            'UserID',
+            'PermissionLevel',
+            'SharedByUserID',
+            'SharedByUser',
+            'User',
+            'Role',
+            '__mj_CreatedAt',
+          ],
+          OrderBy: '__mj_CreatedAt DESC',
+          IgnoreMaxRows: true,
+          SkipTotalRowCount: true,
+          ResultType: 'simple',
+        }));
+        const extraPermResults =
+          ownedConvPermQueries.length === 1 && typeof rv.RunView === 'function'
+            ? [await rv.RunView<ConversationShareSummaryRow>(ownedConvPermQueries[0], user)]
+            : await rv.RunViews(ownedConvPermQueries, user);
+        const seenPermIds = new Set(convOutAllPerms.map((p) => NormalizeUUID(p.ID)));
+        for (const extraPermRes of extraPermResults) {
+          if (extraPermRes?.Success && Array.isArray(extraPermRes.Results)) {
+            for (const row of extraPermRes.Results as ConversationShareSummaryRow[]) {
+              const key = NormalizeUUID(row.ID);
+              if (!seenPermIds.has(key)) {
+                seenPermIds.add(key);
+                convOutAllPerms.push(row);
+              }
             }
           }
         }
       }
 
-      if (this.isReloadStale(generation)) {
+      if (this.isReloadStale(generation, requestScope)) {
         return;
       }
 
@@ -2172,7 +2424,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         artQueryIndices.push(hydrateQueries.length);
         hydrateQueries.push({
           EntityName: 'MJ: Artifacts',
-          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${SqlUuidInList(chunk)})`,
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND (Visibility IS NULL OR Visibility <> 'System Only') AND ID IN (${SqlUuidInList(chunk)})`,
           Fields: ['ID', 'Name', 'Description', 'TypeID', 'Type', 'UserID', 'User', '__mj_UpdatedAt'],
           IgnoreMaxRows: true,
           ResultType: 'simple',
@@ -2181,7 +2433,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
       const hydrateResults =
         hydrateQueries.length > 0 ? await rv.RunViews(hydrateQueries, user) : [];
-      if (this.isReloadStale(generation)) {
+      if (this.isReloadStale(generation, requestScope)) {
         return;
       }
 
@@ -2325,6 +2577,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     user: UserInfo;
     artifactTypes: MJArtifactTypeEntity[];
     generation: number;
+    requestScope: string;
     remainingPermOffsets: ReadonlyArray<number>;
     ownedTotal: number;
     ownedArtNormIds: Set<string>;
@@ -2335,6 +2588,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       user,
       artifactTypes,
       generation,
+      requestScope,
       remainingPermOffsets,
       ownedTotal,
       ownedArtNormIds,
@@ -2355,7 +2609,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         windowIdx < remainingPermOffsets.length;
         windowIdx += PERMISSION_PAGE_BATCH_SIZE
       ) {
-        if (this.isReloadStale(generation)) {
+        if (this.isReloadStale(generation, requestScope)) {
           return;
         }
 
@@ -2375,7 +2629,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }));
 
         const permBatchResults = await rv.RunViews(permBatchQueries, user);
-        if (this.isReloadStale(generation)) {
+        if (this.isReloadStale(generation, requestScope)) {
           return;
         }
         AssertRunViewsSucceeded(permBatchResults);
@@ -2435,7 +2689,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             }),
           );
           const envCheckResults = await rv.RunViews(envCheckQueries, user);
-          if (this.isReloadStale(generation)) {
+          if (this.isReloadStale(generation, requestScope)) {
             return;
           }
           AssertRunViewsSucceeded(envCheckResults);
@@ -2487,7 +2741,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             }
 
             const hydrateBatch = await rv.RunViews(hydrateQueries, user);
-            if (this.isReloadStale(generation)) {
+            if (this.isReloadStale(generation, requestScope)) {
               return;
             }
             AssertRunViewsSucceeded(hydrateBatch);
@@ -2532,7 +2786,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
 
         const latestCached = this.cachedWorkspaceRecords;
-        if (!latestCached || this.isReloadStale(generation)) {
+        if (!latestCached || this.isReloadStale(generation, requestScope)) {
           return;
         }
 
@@ -2582,23 +2836,27 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         );
 
         if (hydratedNewArtifacts.length > 0 || latestTouchesLoadedArtifact) {
-          this.hydrateWorkspaceViewModels({
-            user,
-            artifactTypes,
-            Artifacts: updatedArtifacts,
-            Versions: updatedVersions,
-            Collections: latestCached.Collections,
-            CollectionLinks: latestCached.CollectionLinks,
-            ArtifactPerms: latestMergedPerms,
-            CollectionPerms: latestCached.CollectionPerms,
-          });
+          this.hydrateWorkspaceViewModels(
+            {
+              user,
+              artifactTypes,
+              Artifacts: updatedArtifacts,
+              Versions: updatedVersions,
+              Collections: latestCached.Collections,
+              CollectionLinks: latestCached.CollectionLinks,
+              ArtifactPerms: latestMergedPerms,
+              CollectionPerms: latestCached.CollectionPerms,
+            },
+            undefined,
+            requestScope,
+          );
         }
 
         this.emitWorkspaceState();
         this.notifyViewCheck();
       }
     } catch (err) {
-      if (!this.isReloadStale(generation)) {
+      if (!this.isReloadStale(generation, requestScope)) {
         const msg =
           err instanceof Error ? err.message : 'Failed to load shared Library permissions.';
         this.LoadMoreError = msg;
@@ -2684,7 +2942,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private hydrateWorkspaceViewModels(
     data: ScopedWorkspaceRecords & { user: UserInfo; artifactTypes: MJArtifactTypeEntity[] },
     effectiveColGrants = this.collectionGrants(data, data.user),
+    expectedScope?: string,
   ): void {
+    const currentScope = this.getPosterScopeKey();
+    if (expectedScope !== undefined && currentScope !== expectedScope) {
+      this.invalidateWorkspaceIfScopeChanged(currentScope);
+      return;
+    }
     const typeById = new Map<string, MJArtifactTypeEntity>();
     for (const t of data.artifactTypes) {
       typeById.set(NormalizeUUID(t.ID), t);
@@ -2814,7 +3078,20 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         .map((cid) => readableColById.get(cid))
         .filter((c): c is MJCollectionEntity => !!c);
 
-      const parsedConfig = ParseArtifactVersionConfiguration(latest?.Configuration);
+      const latestNormId = latest?.ID ? NormalizeUUID(latest.ID) : null;
+      const configScopePrefix = this.getPosterScopeKey();
+      const cachedConfigKey = latestNormId ? `${configScopePrefix}:${latestNormId}` : null;
+      let effectiveConfig: string | null | undefined = latest?.Configuration;
+      if (effectiveConfig !== undefined && latestNormId && cachedConfigKey) {
+        this.hydratedPreviewVersionIds ??= new Set<string>();
+        this.versionConfigCache ??= new Map<string, string | null>();
+        this.hydratedPreviewVersionIds.add(latestNormId);
+        this.versionConfigCache.set(cachedConfigKey, effectiveConfig ?? null);
+      } else if (cachedConfigKey && this.versionConfigCache?.has(cachedConfigKey)) {
+        effectiveConfig = this.versionConfigCache.get(cachedConfigKey) ?? null;
+      }
+
+      const parsedConfig = ParseArtifactVersionConfiguration(effectiveConfig);
       const allTypes = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
       const thumbPolicy = ResolveArtifactTypeThumbnailPolicy(
         typeEntity ?? typeName,
@@ -2822,7 +3099,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         driverClass,
       );
       const allowPreview = thumbPolicy.Enabled && thumbPolicy.Mode === 'Rendered';
-      const posterFileId = GetPosterFileIdFromConfig(latest?.Configuration);
+      const posterFileId = GetPosterFileIdFromConfig(effectiveConfig);
       const cachedPosterUrl = this.getFreshCachedPosterUrl(posterFileId);
 
       items.push({
@@ -2862,9 +3139,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       });
     }
 
-      this.AllItems = items;
+    this.AllItems = items;
     if (this.ShowCardThumbnails) {
-      void this.resolvePosterThumbnailsForItems(items);
+      this.scheduleCardPreviewAndPosterHydration(items);
     }
     this.syncArtifactSharedWithMeEntries(data.ArtifactPerms);
 
@@ -2922,6 +3199,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     this.CollectionTree = roots;
     this.FlatCollections = Array.from(nodesByNormId.values());
+    const hydratedScope = expectedScope ?? this.getPosterScopeKey();
+    this.lastWorkspaceScopeKey = hydratedScope;
+    this.lastPosterScopeKey = hydratedScope;
 
     if (this.SelectedCollectionId) {
       this.expandAncestorsOf(this.SelectedCollectionId);
@@ -2942,6 +3222,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     if (driverClass === 'SlideDeckArtifactViewerPlugin' || lowerName.includes('presentation')) {
       return { Category: 'presentations', Badge: 'MJ Slides' };
+    }
+    if (driverClass === 'DiagramArtifactViewerPlugin' || lowerName === 'diagram') {
+      return { Category: 'diagrams', Badge: 'MJ Diagram' };
+    }
+    if (driverClass === 'WorkflowArtifactViewerPlugin' || lowerName === 'workflow') {
+      return { Category: 'diagrams', Badge: 'Workflow' };
     }
     if (
       driverClass === 'ComponentArtifactViewerPlugin' ||
@@ -3069,6 +3355,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         parsedVer !== undefined && Number.isFinite(parsedVer) && parsedVer > 0
           ? Math.floor(parsedVer)
           : undefined;
+      this.ActivePageId = params.pageId?.trim() || null;
+      this.ActiveElementId = params.elementId?.trim() || null;
       this.IsFullCanvasOpen =
         params.canvas === '1' || params.canvas === 'true' || params.canvas === true || this.SurfaceMode === 'hub';
       if (!this.AllItems.some((i) => UUIDsEqual(i.Id, params.artifactId!))) {
@@ -3077,6 +3365,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     } else {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.ActivePageId = null;
+      this.ActiveElementId = null;
       this.offPageActiveItem = null;
       this.IsFullCanvasOpen = false;
       const explicitHub = params.mode === 'hub';
@@ -3131,6 +3421,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   private static readonly POSTER_URL_EXPIRY_MARGIN_MS = 60_000; // re-mint signed poster URLs 60s before token expiry
   private static readonly MAX_CONCURRENT_POSTER_MINTS = 6; // bounded concurrency to avoid request storms on large libraries
+  private static readonly INITIAL_LAZY_PREVIEW_BATCH_SIZE = 24; // initial viewport batch when IntersectionObserver is unavailable
   private static nextProviderScopeId = 1;
   private static readonly providerScopeIds = new WeakMap<object, number>();
 
@@ -3209,8 +3500,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.EffectiveUser.TenantContext.TenantID.trim().length > 0
         ? this.EffectiveUser.TenantContext.TenantID.trim().toLowerCase()
         : 'default-tenant';
-    // R11-H10: Include tenant identity alongside provider + user ID so tenant switches purge cached posters.
-    return `${providerScope}:${effectiveUserTag}:${effectiveTenantTag}:${providerUserTag}:${providerTenantTag}`;
+    const envTag = this.EffectiveEnvironmentId ? NormalizeUUID(this.EffectiveEnvironmentId) : 'default-env';
+    // R11-H10 / H3: Include tenant and environment identity alongside provider + user ID so principal/env switches purge cached previews and posters.
+    return `${providerScope}:${effectiveUserTag}:${effectiveTenantTag}:${providerUserTag}:${providerTenantTag}:${envTag}`;
   }
 
   private getPosterCacheKey(fileId: string): string {
@@ -3243,9 +3535,335 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.ShowCardThumbnails = !this.ShowCardThumbnails;
     this.saveSettingSafe(SETTING_SHOW_CARD_THUMBNAILS, this.ShowCardThumbnails ? 'true' : 'false');
     if (this.ShowCardThumbnails) {
-      void this.resolvePosterThumbnailsForItems(this.AllItems);
+      this.resetCardIntersectionObserver();
+      this.scheduleCardPreviewAndPosterHydration(this.AllItems);
+    } else {
+      this.resetCardIntersectionObserver();
+      this.pendingPreviewVersionIds?.clear();
     }
     this.cdr.detectChanges();
+  }
+
+  private resetCardIntersectionObserver(): void {
+    if (this.cardIntersectionObserver) {
+      this.cardIntersectionObserver.disconnect();
+      this.cardIntersectionObserver = null;
+    }
+    this.observedCardElements?.clear();
+  }
+
+  private initCardIntersectionObserver(): void {
+    if (typeof IntersectionObserver !== 'function' || this.cardIntersectionObserver || this.isDestroyed) {
+      return;
+    }
+    this.cardIntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        if (this.isDestroyed || !this.ShowCardThumbnails) {
+          return;
+        }
+        const newlyVisibleItems: LibraryItemSummary[] = [];
+        const itemsByNormId = IndexByUUID(this.AllItems, (i) => i.Id);
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            continue;
+          }
+          const artifactId = this.observedCardElements.get(entry.target);
+          this.cardIntersectionObserver?.unobserve(entry.target);
+          this.observedCardElements.delete(entry.target);
+          if (!artifactId) {
+            continue;
+          }
+          const item = itemsByNormId.Get(artifactId);
+          if (item) {
+            newlyVisibleItems.push(item);
+          }
+        }
+        if (newlyVisibleItems.length > 0) {
+          this.enqueueLazyPreviewHydrationForItems(newlyVisibleItems);
+        }
+      },
+      { rootMargin: '200px 0px', threshold: 0 },
+    );
+  }
+
+  private observeRenderedCards(): void {
+    if (this.isDestroyed || !this.ShowCardThumbnails || !this.cardElements) {
+      return;
+    }
+    if (this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey())) {
+      return;
+    }
+    const refs = this.cardElements.toArray();
+    if (refs.length === 0) {
+      this.resetCardIntersectionObserver();
+      return;
+    }
+    const hasRealLayout = refs.some((ref) => {
+      const rect = ref.nativeElement.getBoundingClientRect?.();
+      return Boolean(rect && (rect.width > 0 || rect.height > 0));
+    });
+    const itemsByNormId = IndexByUUID(this.AllItems, (i) => i.Id);
+
+    // Always attach IntersectionObserver when supported (including initially hidden tabs) so
+    // remaining cards hydrate cleanly once laid out and scrolled into view.
+    if (typeof IntersectionObserver === 'function') {
+      if (!this.cardIntersectionObserver) {
+        this.initCardIntersectionObserver();
+      }
+      if (this.cardIntersectionObserver) {
+        const liveElements = new Set<Element>();
+        for (const ref of refs) {
+          const el = ref.nativeElement;
+          const artifactId = el.getAttribute('data-artifact-id');
+          if (!artifactId) {
+            continue;
+          }
+          liveElements.add(el);
+          if (this.observedCardElements.has(el)) {
+            continue;
+          }
+          const item = itemsByNormId.Get(artifactId);
+          if (!item) {
+            continue;
+          }
+          const normVer = item.LatestVersionId ? NormalizeUUID(item.LatestVersionId) : null;
+          const needsConfig = Boolean(
+            normVer &&
+              !this.hydratedPreviewVersionIds?.has(normVer) &&
+              !this.inFlightPreviewVersionIds?.has(normVer),
+          );
+          const needsPoster = Boolean(item.PosterFileId?.trim() && !item.PosterUrl);
+          if (needsConfig || needsPoster) {
+            this.observedCardElements.set(el, artifactId);
+            this.cardIntersectionObserver.observe(el);
+          }
+        }
+        for (const existing of Array.from(this.observedCardElements.keys())) {
+          if (!liveElements.has(existing)) {
+            this.cardIntersectionObserver.unobserve(existing);
+            this.observedCardElements.delete(existing);
+          }
+        }
+      }
+    }
+
+    // In headless/JSDOM test environments with zero layout boxes, IntersectionObserver stubs
+    // never emit intersecting entries — hydrate the initial visible slice directly while keeping
+    // the observer armed for real browsers where a hidden tab later becomes visible.
+    if (typeof IntersectionObserver !== 'function' || !hasRealLayout) {
+      const renderedItems: LibraryItemSummary[] = [];
+      for (const ref of refs) {
+        const artifactId = ref.nativeElement.getAttribute('data-artifact-id');
+        const item = artifactId ? itemsByNormId.Get(artifactId) : undefined;
+        if (item) {
+          renderedItems.push(item);
+        }
+      }
+      const posterItems = renderedItems.filter((item) => Boolean(item.PosterFileId?.trim()));
+      if (posterItems.length > 0) {
+        void this.resolvePosterThumbnailsForItems(posterItems);
+      }
+      this.enqueueLazyPreviewHydrationForItems(
+        renderedItems.slice(0, LibraryWorkspaceComponent.INITIAL_LAZY_PREVIEW_BATCH_SIZE),
+        true,
+      );
+    }
+  }
+
+  private scheduleCardPreviewAndPosterHydration(items: ReadonlyArray<LibraryItemSummary>): void {
+    if (this.isDestroyed || !this.ShowCardThumbnails) {
+      return;
+    }
+    const refs = this.cardElements?.toArray() ?? [];
+    const hasRealLayout =
+      typeof IntersectionObserver === 'function' &&
+      refs.some((ref) => {
+        const rect = ref.nativeElement.getBoundingClientRect?.();
+        return Boolean(rect && (rect.width > 0 || rect.height > 0));
+      });
+    // When running in a real browser DOM with active layout, defer Configuration + poster
+    // hydration to IntersectionObserver on rendered cards.
+    if (hasRealLayout) {
+      this.observeRenderedCards();
+      return;
+    }
+    if (typeof IntersectionObserver === 'function' && this.cardElements && refs.length === 0) {
+      // Wait for notifyViewCheck() to render card elements so cardElements.changes runs observeRenderedCards().
+      return;
+    }
+    // Non-DOM / JSDOM fallback: hydrate inline posters immediately and fetch Configuration only
+    // for the initial viewport slice (never all 200 items eagerly).
+    const posterItems = items.filter((item) => Boolean(item.PosterFileId?.trim()));
+    if (posterItems.length > 0) {
+      void this.resolvePosterThumbnailsForItems(posterItems);
+    }
+    const initialViewportSlice = items.slice(0, LibraryWorkspaceComponent.INITIAL_LAZY_PREVIEW_BATCH_SIZE);
+    this.enqueueLazyPreviewHydrationForItems(initialViewportSlice, true);
+  }
+
+  private enqueueLazyPreviewHydrationForItems(
+    items: ReadonlyArray<LibraryItemSummary>,
+    skipPosterMintIfAlreadyScheduled = false,
+  ): void {
+    if (this.isDestroyed || !this.ShowCardThumbnails) {
+      return;
+    }
+    if (this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey())) {
+      return;
+    }
+    this.hydratedPreviewVersionIds ??= new Set<string>();
+    this.inFlightPreviewVersionIds ??= new Set<string>();
+    this.pendingPreviewVersionIds ??= new Set<string>();
+
+    const posterItemsToMint: LibraryItemSummary[] = [];
+    for (const item of items) {
+      const latestVerId = item.LatestVersionId?.trim();
+      const normVer = latestVerId ? NormalizeUUID(latestVerId) : null;
+      if (
+        latestVerId &&
+        normVer &&
+        !this.hydratedPreviewVersionIds.has(normVer) &&
+        !this.inFlightPreviewVersionIds.has(normVer)
+      ) {
+        this.pendingPreviewVersionIds.add(latestVerId);
+      } else if (!skipPosterMintIfAlreadyScheduled && item.PosterFileId?.trim() && !item.PosterUrl) {
+        posterItemsToMint.push(item);
+      }
+    }
+
+    if (posterItemsToMint.length > 0) {
+      void this.resolvePosterThumbnailsForItems(posterItemsToMint);
+    }
+    if (this.pendingPreviewVersionIds.size > 0 && !this.previewHydrationScheduled) {
+      this.previewHydrationScheduled = true;
+      queueMicrotask(() => {
+        this.previewHydrationScheduled = false;
+        void this.flushPendingPreviewHydrations();
+      });
+    }
+  }
+
+  private async flushPendingPreviewHydrations(): Promise<void> {
+    if (this.isDestroyed || !this.ShowCardThumbnails || !this.pendingPreviewVersionIds?.size) {
+      return;
+    }
+    const user = this.EffectiveUser;
+    const md = this.ProviderToUse;
+    if (!user || !md) {
+      this.pendingPreviewVersionIds.clear();
+      return;
+    }
+    const scopeKey = this.getPosterScopeKey();
+    if (this.invalidateWorkspaceIfScopeChanged(scopeKey)) {
+      return;
+    }
+    if (this.lastWorkspaceScopeKey == null) {
+      this.lastWorkspaceScopeKey = scopeKey;
+    }
+    const generation = this.reloadGeneration;
+    const batchVersionIds = Array.from(this.pendingPreviewVersionIds);
+    this.pendingPreviewVersionIds.clear();
+
+    this.hydratedPreviewVersionIds ??= new Set<string>();
+    this.inFlightPreviewVersionIds ??= new Set<string>();
+    this.lazyHydratedPosterItemIds ??= new Set<string>();
+    this.versionConfigCache ??= new Map<string, string | null>();
+    const toFetch = batchVersionIds.filter((id) => {
+      const norm = NormalizeUUID(id);
+      return !this.hydratedPreviewVersionIds.has(norm) && !this.inFlightPreviewVersionIds.has(norm);
+    });
+    if (toFetch.length === 0) {
+      return;
+    }
+    const fetchedNorms = toFetch.map((id) => NormalizeUUID(id));
+    for (const norm of fetchedNorms) {
+      this.inFlightPreviewVersionIds.add(norm);
+    }
+
+    try {
+      const rv = RunView.FromMetadataProvider(md);
+      const configsByNormVer = await LoadArtifactVersionConfigurations(rv, user, toFetch);
+      if (this.isReloadStale(generation) || this.getPosterScopeKey() !== scopeKey) {
+        return;
+      }
+
+      const allTypes = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+      const typeById = IndexByUUID(allTypes, (t) => t.ID);
+      const newlyDiscoveredPosterItems: LibraryItemSummary[] = [];
+      let changed = false;
+
+      for (const [normVer, rawConfig] of configsByNormVer.entries()) {
+        this.hydratedPreviewVersionIds.add(normVer);
+        this.versionConfigCache.set(`${scopeKey}:${normVer}`, rawConfig ?? null);
+      }
+
+      const nextItems = this.AllItems.map((item) => {
+        const verId = item.LatestVersionId?.trim();
+        if (!verId) {
+          return item;
+        }
+        const normVer = NormalizeUUID(verId);
+        if (!configsByNormVer.has(normVer)) {
+          return item;
+        }
+        const rawConfig = configsByNormVer.get(normVer) ?? null;
+        if (!rawConfig) {
+          return item;
+        }
+
+        const parsedConfig = ParseArtifactVersionConfiguration(rawConfig);
+        const typeEntity = typeById.Get(item.TypeId) ?? item.TypeName;
+        const thumbPolicy = ResolveArtifactTypeThumbnailPolicy(typeEntity, allTypes, item.DriverClass);
+        const allowPreview = thumbPolicy.Enabled && thumbPolicy.Mode === 'Rendered';
+        const nextSnapshot = allowPreview ? parsedConfig?.previewSnapshot ?? item.PreviewSnapshot ?? null : null;
+        const nextThumb = allowPreview ? parsedConfig?.thumbnailDataUrl ?? item.ThumbnailDataUrl ?? null : null;
+        const discoveredPosterId = GetPosterFileIdFromConfig(rawConfig);
+        const nextPosterFileId = discoveredPosterId ?? item.PosterFileId ?? null;
+        const nextPosterUrl = this.getFreshCachedPosterUrl(nextPosterFileId) ?? item.PosterUrl ?? null;
+
+        if (discoveredPosterId && !item.PosterFileId) {
+          this.lazyHydratedPosterItemIds.add(NormalizeUUID(item.Id));
+        }
+
+        if (
+          nextSnapshot !== item.PreviewSnapshot ||
+          nextThumb !== item.ThumbnailDataUrl ||
+          nextPosterFileId !== item.PosterFileId ||
+          nextPosterUrl !== item.PosterUrl
+        ) {
+          changed = true;
+          const updated: LibraryItemSummary = {
+            ...item,
+            PreviewSnapshot: nextSnapshot,
+            ThumbnailDataUrl: nextThumb,
+            PosterFileId: nextPosterFileId,
+            PosterUrl: nextPosterUrl,
+            ThumbnailPolicyMode: thumbPolicy.Mode,
+          };
+          if (nextPosterFileId && !nextPosterUrl) {
+            newlyDiscoveredPosterItems.push(updated);
+          }
+          return updated;
+        }
+        return item;
+      });
+
+      if (changed) {
+        this.AllItems = nextItems;
+        this.notifyViewCheck();
+      }
+      if (newlyDiscoveredPosterItems.length > 0 && this.ShowCardThumbnails) {
+        void this.resolvePosterThumbnailsForItems(newlyDiscoveredPosterItems);
+      }
+    } catch {
+      // Non-fatal: cards retain clean icon/category wireframes if lazy preview fetch fails
+    } finally {
+      if (!this.isReloadStale(generation) && this.getPosterScopeKey() === scopeKey) {
+        for (const norm of fetchedNorms) {
+          this.inFlightPreviewVersionIds.delete(norm);
+        }
+      }
+    }
   }
 
   /** Falls back cleanly to the card's preview/icon when a poster image fails to load (M8). */
@@ -3283,71 +3901,124 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
    * stale signed poster URLs are purged from cards immediately on change detection (R7-M2).
    */
   public ngDoCheck(): void {
-    if (this.isDestroyed || this.lastPosterScopeKey === null) {
+    if (this.isDestroyed) {
+      return;
+    }
+    const trackedScope = this.lastWorkspaceScopeKey ?? this.lastPosterScopeKey ?? null;
+    if (trackedScope === null) {
       return;
     }
     const currentScope = this.getPosterScopeKey();
-    if (currentScope !== this.lastPosterScopeKey) {
-      this.handlePosterScopeChange(currentScope);
+    if (currentScope !== trackedScope) {
+      this.invalidateWorkspaceForScopeChange(currentScope);
     }
   }
 
-  private clearStalePosters(): void {
+  /**
+   * Synchronously purges all principal/provider/environment-bound workspace state when the active
+   * scope changes so a previous user's items, previews, collections, shares, selection, or caches
+   * can never remain visible or be re-used under a different principal or environment (H3).
+   */
+  private invalidateWorkspaceForScopeChange(nextScope: string, scheduleReload = true): void {
     if (this.isDestroyed) {
       return;
     }
-    this.failedPosterKeys.clear();
-    const hadAnyPosterUrl = this.AllItems.some((item) => Boolean(item.PosterUrl));
-    if (hadAnyPosterUrl) {
-      this.AllItems = this.AllItems.map((item) =>
-        item.PosterUrl ? { ...item, PosterUrl: null } : item,
-      );
-      this.cdr.markForCheck();
+    this.reloadGeneration++;
+    this.offPageArtifactRequestSeq++;
+    this.IsLoadingMore = false;
+    this.IsStreamingSharedPermissions = false;
+    this.IsDriveSyncing = false;
+    this.DraggingItemId = null;
+    this.DragOverCollectionId = null;
+    this.DriveFolderPrefix = '';
+    this.IsCreateDialogOpen = false;
+    this.DefaultSynthesisArtifactIds = [];
+    this.IsExportDriveDialogOpen = false;
+    this.ExportingItem = null;
+    this.ExportingVersionNumber = null;
+    this.IsCollectionFormOpen = false;
+    this.EditingCollectionEntity = undefined;
+    this.ParentCollectionForNew = undefined;
+    this.IsCollectionShareOpen = false;
+    this.SharingCollectionEntity = null;
+    this.SharingCollectionPerm = null;
+    this.IsArtifactShareOpen = false;
+    this.SharingArtifactEntity = null;
+    this.IsSaveToCollectionOpen = false;
+    this.SaveToCollectionArtifact = null;
+    this.SaveToCollectionExcludedIds = [];
+    this.IsTransferDialogOpen = false;
+    this.AllItems = [];
+    this.FlatCollections = [];
+    this.CollectionTree = [];
+    this.SharedWithMeEntries = [];
+    this.SharedByMeEntries = [];
+    this.ConnectedDrives = [];
+    this.cachedWorkspaceRecords = null;
+    this.ActiveArtifactId = null;
+    this.ActiveVersionNumber = undefined;
+    this.IsFullCanvasOpen = false;
+    this.ActivePageId = null;
+    this.ActiveElementId = null;
+    this.offPageActiveItem = null;
+    this.SelectedCollectionId = null;
+    this.SelectedDriveId = null;
+    this.LoadedArtifactCount = 0;
+    this.TotalArtifactCount = 0;
+    this.ownedArtifactOffset = 0;
+    this.directSharedArtifactOffset = 0;
+    this.allDirectSharedArtIds = [];
+    this.StarredArtifactIds?.clear();
+    this.collectionPermByColId?.clear();
+    this.collectionLinksByCollectionAndVersion?.clear();
+    this.collectionLinksByCollectionAndArtifact?.clear();
+    this.engineReadableArtifactIds?.clear();
+    this.posterUrlCache?.clear();
+    this.failedPosterKeys?.clear();
+    this.versionConfigCache?.clear();
+    this.hydratedPreviewVersionIds?.clear();
+    this.inFlightPreviewVersionIds?.clear();
+    this.pendingPreviewVersionIds?.clear();
+    this.lazyHydratedPosterItemIds?.clear();
+    this.cachedFilteredItemsSource = null;
+    this.cachedFilteredItemsKey = '';
+    this.cachedFilteredItems = [];
+    this.cachedFilteredColsSource = null;
+    this.cachedFilteredColsQuery = '';
+    this.cachedFilteredCols = [];
+    this.resetCardIntersectionObserver();
+    this.lastPosterScopeKey = nextScope;
+    this.lastWorkspaceScopeKey = nextScope;
+    this.cdr?.markForCheck();
+
+    if (scheduleReload && this.hasInitializedWorkspace && this.posterRefreshScheduledScope !== nextScope) {
+      this.posterRefreshScheduledScope = nextScope;
+      queueMicrotask(() => {
+        if (this.isDestroyed || this.getPosterScopeKey() !== nextScope) {
+          if (this.posterRefreshScheduledScope === nextScope) {
+            this.posterRefreshScheduledScope = null;
+          }
+          return;
+        }
+        void this.loadWorkspaceData(false).finally(() => {
+          if (this.posterRefreshScheduledScope === nextScope) {
+            this.posterRefreshScheduledScope = null;
+          }
+        });
+      });
     }
   }
 
-  private handlePosterScopeChange(currentScope: string): void {
-    if (this.isDestroyed) {
-      return;
-    }
-    if (this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope) {
-      this.clearStalePosters();
-    }
-    this.lastPosterScopeKey = currentScope;
-    if (this.ShowCardThumbnails && this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
-      void this.resolvePosterThumbnailsForItems(this.AllItems);
-    }
-  }
-
-  private clearStalePostersIfScopeChanged(currentScope: string): boolean {
+  private invalidateWorkspaceIfScopeChanged(currentScope: string): boolean {
     if (this.isDestroyed) {
       return false;
     }
-    const scopeChanged = this.lastPosterScopeKey !== null && this.lastPosterScopeKey !== currentScope;
-    if (scopeChanged) {
-      this.clearStalePosters();
+    const priorScope = this.lastWorkspaceScopeKey ?? this.lastPosterScopeKey ?? null;
+    if (priorScope !== null && priorScope !== currentScope) {
+      this.invalidateWorkspaceForScopeChange(currentScope);
+      return true;
     }
-    this.lastPosterScopeKey = currentScope;
-    return scopeChanged;
-  }
-
-  private scheduleSinglePosterRefreshForScope(currentScope: string): void {
-    if (this.isDestroyed || !this.ShowCardThumbnails) {
-      return;
-    }
-    if (this.posterRefreshScheduledScope === currentScope) {
-      return;
-    }
-    if (!this.AllItems.some((item) => Boolean(item.PosterFileId?.trim()))) {
-      return;
-    }
-    this.posterRefreshScheduledScope = currentScope;
-    this.lastPosterScopeKey = currentScope;
-    void this.resolvePosterThumbnailsForItems(this.AllItems).finally(() => {
-      if (this.posterRefreshScheduledScope === currentScope) {
-        this.posterRefreshScheduledScope = null;
-      }
-    });
+    return false;
   }
 
   private async resolvePosterThumbnailsForItems(items: ReadonlyArray<LibraryItemSummary>): Promise<void> {
@@ -3356,10 +4027,16 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     const scopeKey = this.getPosterScopeKey();
-    const scopeChanged = this.clearStalePostersIfScopeChanged(scopeKey);
-    // R9-M13: If a targeted single-card update (e.g. OnViewerVersionSaved) observes a new principal
-    // before ngDoCheck(), clearing all cards' posters requires refreshing ALL cards, not just `items`.
-    const effectiveItems = scopeChanged ? this.AllItems : items;
+    if (this.invalidateWorkspaceIfScopeChanged(scopeKey)) {
+      return;
+    }
+    if (this.lastPosterScopeKey == null) {
+      this.lastPosterScopeKey = scopeKey;
+    }
+    if (this.lastWorkspaceScopeKey == null) {
+      this.lastWorkspaceScopeKey = scopeKey;
+    }
+    const effectiveItems = items;
     const provider = this.ProviderToUse;
     const pendingEntries: Array<{ fileId: string; cacheKey: string }> = [];
     const awaitedExisting: Promise<void>[] = [];
@@ -3455,12 +4132,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     // overlapping disjoint batches like a viewer save for another card must NOT cancel each other).
     const currentScopeKey = this.getPosterScopeKey();
     if (currentScopeKey !== scopeKey || !this.ShowCardThumbnails) {
-      if (currentScopeKey !== scopeKey && this.lastPosterScopeKey !== currentScopeKey) {
-        // Clear stale posters immediately AND deduplicate replacement scheduling to AT MOST ONE
-        // refresh per scope transition; once transitioned (`lastPosterScopeKey === currentScopeKey`),
-        // late obsolete workers must NOT clear or re-trigger the new scope's posters (R8-M4, R9-M14, R10-M15).
-        this.clearStalePosters();
-        this.scheduleSinglePosterRefreshForScope(currentScopeKey);
+      if (currentScopeKey !== scopeKey) {
+        // Invalidate the prior principal's workspace once on scope transition; once transitioned,
+        // late obsolete workers must NOT clear or re-trigger the new scope's workspace/posters (R8-M4, R10-M15, H3).
+        this.invalidateWorkspaceIfScopeChanged(currentScopeKey);
       }
       return;
     }
@@ -3581,6 +4256,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   private async hydrateActiveArtifactIfMissing(artifactId: string): Promise<void> {
+    const requestScope = this.getPosterScopeKey();
+    if (this.invalidateWorkspaceIfScopeChanged(requestScope)) {
+      return;
+    }
     const targetId = artifactId.trim();
     const user = this.EffectiveUser;
     if (!targetId || !user) return;
@@ -3590,6 +4269,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     const reqSeq = ++this.offPageArtifactRequestSeq;
+    if (this.lastWorkspaceScopeKey == null) {
+      this.lastWorkspaceScopeKey = requestScope;
+    }
     const md = this.ProviderToUse;
     try {
       const [perms, artifact, verRes] = await Promise.all([
@@ -3616,6 +4298,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           user,
         ),
       ]);
+
+      const currentScope = this.getPosterScopeKey();
+      if (currentScope !== requestScope) {
+        this.invalidateWorkspaceIfScopeChanged(currentScope);
+        return;
+      }
 
       if (
         this.isDestroyed ||
@@ -3698,6 +4386,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   private emitWorkspaceState(): void {
+    this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey());
     const activeItem = this.ActiveItem;
     const selectedCol = this.SelectedCollectionNode;
     const selectedDrive = this.SelectedDrive;
@@ -3714,6 +4403,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       ActiveArtifactId: this.ActiveArtifactId,
       ActiveArtifactName: activeItem?.Name ?? null,
       ActiveVersionNumber: this.ActiveVersionNumber ?? activeItem?.LatestVersionNumber ?? null,
+      ActivePageId: this.ActiveArtifactId ? this.ActivePageId : null,
+      ActiveElementId: this.ActiveArtifactId ? this.ActiveElementId : null,
       IsFullCanvasOpen: this.IsFullCanvasOpen,
       SearchQuery: this.SearchQuery,
       CategoryFilter: this.CategoryFilter,

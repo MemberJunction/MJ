@@ -261,7 +261,7 @@ describe('GenericDatabaseProvider Query Pipeline', () => {
             const query = makeQueryInfo({ ID: 'abc-123', Name: 'My Query' });
             provider.setMockQueries([query]);
 
-            const result = provider.testFindAndValidateQuery({ QueryID: 'abc-123' });
+            const result = provider.testFindAndValidateQuery({ QueryID: 'abc-123' }, mockUser);
             expect(result.ID).toBe('abc-123');
             expect(result.Name).toBe('My Query');
         });
@@ -270,7 +270,7 @@ describe('GenericDatabaseProvider Query Pipeline', () => {
             const query = makeQueryInfo({ ID: 'abc-123', Name: 'My Query' });
             provider.setMockQueries([query]);
 
-            const result = provider.testFindAndValidateQuery({ QueryName: 'My Query' });
+            const result = provider.testFindAndValidateQuery({ QueryName: 'My Query' }, mockUser);
             expect(result.Name).toBe('My Query');
         });
 
@@ -724,17 +724,21 @@ SELECT * FROM Users WHERE Status = {{ status | sqlString }} AND Name = {{ name |
             expect(result.Results).toHaveLength(0);
         });
 
-        it('should return error result when ExecuteSQL throws', async () => {
+        it.each([
+            new Error('Connection failed'),
+            Object.assign(new Error('Connection failed'), { code: 'POOL_CLOSED' }),
+            new Error("Parameter 'Region' is set by the server; a caller value for it is refused"),
+        ])('redacts ExecuteSQL failures including errors resembling policy refusals (%#)', async error => {
             const query = makeQueryInfo({ ID: 'q-1', SQL: 'SELECT 1' });
             provider.setMockQueries([query]);
 
             // Override ExecuteSQL to throw
-            vi.spyOn(provider, 'ExecuteSQL').mockRejectedValue(new Error('Connection failed'));
+            vi.spyOn(provider, 'ExecuteSQL').mockRejectedValue(error);
 
             const result = await provider.testInternalRunQuery({ QueryID: 'q-1' }, mockUser);
 
             expect(result.Success).toBe(false);
-            expect(result.ErrorMessage).toContain('Connection failed');
+            expect(result.ErrorMessage).toBe('The query failed. Details are in the server log.');
         });
 
         it('should produce valid SQL when composition CTEs have comments with apostrophes and paging is applied', async () => {
@@ -1497,7 +1501,7 @@ describe('GenericDatabaseProvider — RequireApproved (#4789 A17)', () => {
         const refused = await run(true);
         expect(refused.Success).toBe(false);
         expect(refused.ErrorMessage).toContain("The approval of query 'Chapter Members' (ID: q-approved) cannot be verified");
-        expect(refused.ErrorMessage).toContain('connection lost');
+        expect(refused.ErrorMessage).not.toContain('connection lost');
         expect(refused.ErrorMessage).not.toContain('definition changed');
     });
 

@@ -108,9 +108,23 @@ export async function TryOpenInboxSearchResult(params: {
     }
 
     const appId = resolveInboxAppId(params.AppManager);
+    let canceled = false;
+    const cancelSub = params.Navigation.BeforeNavigate$?.subscribe(event => {
+        if (event.Cancel) {
+            canceled = true;
+        }
+    });
     try {
-        return await params.Navigation.SwitchToApp(appId, 'Inbox', { thread: threadId });
+        const switched = await params.Navigation.SwitchToApp(appId, 'Inbox', {
+            view: null,
+            schedView: null,
+            channel: null,
+            thread: threadId,
+        });
+        return switched || canceled;
     } catch {
         return false;
+    } finally {
+        cancelSub?.unsubscribe();
     }
 }

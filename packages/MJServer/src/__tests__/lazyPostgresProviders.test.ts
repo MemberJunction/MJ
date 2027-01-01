@@ -32,11 +32,33 @@ vi.mock('../config.js', () => ({
     mj_core_schema: '__mj',
 }));
 
+import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
+import { ServerPoolVerification } from '../services/PoolVerification.js';
 import { TryBuildLazyPostgresProviders } from '../context.js';
 import { PostgreSQLReadOnlyPool } from '../postgresqlPoolSettings.js';
 import { GetReadOnlyProvider, GetReadWriteProvider } from '../util.js';
 import { configInfo } from '../config.js';
 import { ResolveOriginSessionId } from '../requestSessionContext.js';
+
+// Substitute only the database probe. The service still checks pool identity,
+// purpose and rollout configuration when the lazy providers consume the report.
+class ReadPoolProbe extends PostgreSQLDataProvider {
+    public constructor(pool: object) {
+        super();
+        this.BindVerificationPool(pool);
+    }
+
+    public override async VerifyRLSEnforcementRuntimeHealth() {
+        const report = {
+            Status: 'healthy', Mode: this.RLSEnforcementRolloutConfig.Mode, ActivePolicyCount: 0,
+            MissingEntities: [], UnexpectedPolicyTables: [], DriftedEntities: [],
+            LoginName: 'reader', LoginExempt: false, UnstampedProbeRan: true,
+            UnstampedProbePassed: true, UnstampedProbeStatus: 'passed', Errors: [], Warnings: [],
+        } as const;
+        this._lastRLSEnforcementHealthReport = report;
+        return report;
+    }
+}
 
 describe('TryBuildLazyPostgresProviders', () => {
     let previousGlobalProvider: DatabaseProviderBase;
@@ -57,7 +79,7 @@ describe('TryBuildLazyPostgresProviders', () => {
         expect(materialized).toHaveLength(0);
     });
 
-    it('defers provider instantiation until accessed and separates Read-Only vs Adhoc-Read-Only', () => {
+    it('defers provider instantiation until accessed and separates Read-Only vs Adhoc-Read-Only', async () => {
         const fakeRwPool = { kind: 'rw' } as unknown as import('pg').Pool;
         const fakeRoPool = { kind: 'ro' } as unknown as import('pg').Pool;
         const fakeAdhocPool = { kind: 'adhoc' } as unknown as import('pg').Pool;
@@ -86,6 +108,13 @@ describe('TryBuildLazyPostgresProviders', () => {
             expect(providers!.map((p) => p.type)).toEqual(['Read-Write', 'Read-Only', 'Adhoc-Read-Only']);
             // Zero providers materialized before a resolver accesses one
             expect(materialized).toHaveLength(0);
+
+            expect(() => GetReadOnlyProvider(providers!, { allowFallbackToReadWrite: true }))
+                .toThrow('Database pool requires independent verification');
+            await Promise.all([
+                ServerPoolVerification.Verify({ Pool: fakeRoPool, Provider: new ReadPoolProbe(fakeRoPool), Purpose: 'ReadOnly' }),
+                ServerPoolVerification.Verify({ Pool: fakeAdhocPool, Provider: new ReadPoolProbe(fakeAdhocPool), Purpose: 'AdhocReadOnly' }),
+            ]);
 
             // Accessing application Read-Only materializes ONLY the Read-Only provider
             const roProvider = GetReadOnlyProvider(providers!, { allowFallbackToReadWrite: true });

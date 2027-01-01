@@ -6,6 +6,7 @@
 export * from './types/inbox-models.js';
 export * from './events/inbox-events.js';
 export * from './engines/stream-state.engine.js';
+export * from './engines/multi-select.engine.js';
 export * from './engines/compose-reply.engine.js';
 export * from './engines/governance-settings.engine.js';
 export * from './engines/redaction-preflight.engine.js';
@@ -15,6 +16,7 @@ export * from './engines/record-preview-adapter.engine.js';
 export * from './engines/keyboard-shortcuts.engine.js';
 export * from './engines/connected-records.engine.js';
 export * from './engines/attachment-preview.engine.js';
+export * from './engines/media-attachment-cache.engine.js';
 export * from './engines/outbound-attachments.engine.js';
 export * from './engines/markdown-preview.engine.js';
 export * from './engines/spreadsheet-preview.engine.js';
@@ -31,3 +33,6 @@ export * from './engines/user-view-smart-filter.engine.js';
 export * from './engines/semantic-mention-feedback.engine.js';
 export * from './engines/semantic-mention-decoration.engine.js';
 export * from './engines/semantic-mention-ranges.engine.js';
+// Backwards-compatible calendar re-exports (canonical source is @memberjunction/calendar-core).
+export * from '@memberjunction/calendar-core';
+export * from './engines/agent-inbox-provenance.engine.js';

@@ -1,4 +1,11 @@
 import { IMetadataProvider, UserInfo } from "@memberjunction/core";
+import type {
+    AmbiguousMatchPolicy,
+    ContactEmailHistoryEntityFields,
+    CrossOrgMovePolicy,
+    FieldMergePolicy,
+    MultipleActiveEmployerPolicy,
+} from "../sync/apollo-sync.types.js";
 
 export type ProcessPersonRecordGroupParams = {
     Records: Record<string, any>[];
@@ -138,6 +145,22 @@ export type ContactEntityFields = {
     LinkedInField?: string;
     TwitterField?: string;
     ProfilePictureURLField?: string;
+    /** Optional column storing Apollo's stable person ID for cross-org identity resolution. */
+    ApolloPersonIDField?: string;
+    /** Optional email history entity for preserving previous work emails on employer moves. */
+    PreviousEmailEntity?: ContactEmailHistoryEntityFields;
+    /** Optional merge policy for scalar contact fields (default: `'OverwriteNonEmpty'`). */
+    FieldMergePolicy?: FieldMergePolicy;
+    /** Optional policy for name-only candidate collisions (default: `'HoldForReview'`). */
+    AmbiguousNamePolicy?: AmbiguousMatchPolicy;
+    /** Optional policy when an existing contact belongs to a different account (defaults to `'Move'` when mover fields are configured, `'Skip'` for legacy mappings). */
+    CrossOrgPolicy?: CrossOrgMovePolicy;
+    /** Optional policy when an existing contact holds multiple concurrent active employers (default: `'NeedsReview'`). */
+    MultipleActiveEmployerPolicy?: MultipleActiveEmployerPolicy;
+    /** When true, allows matching/moving contacts whose current email domain differs from the account domain. */
+    AllowCrossDomainEmails?: boolean;
+    /** Optional delta-gating window in days: skip paid bulk_match for Apollo IDs already enriched within this window with unchanged org and title. */
+    RefreshMatchedDays?: number;
 };
 
 export type ContactEducationHistoryEntityFields = {
@@ -183,6 +206,8 @@ export type AccountEntityFields = {
     FacebookField?: string;
     TwitterField?: string;
     AddressField?: string;
+    /** Optional merge policy for organization metadata fields (default: `'OverwriteNonEmpty'` for legacy callers; set `'FillEmptyOnly'` to preserve manual overrides). */
+    FieldMergePolicy?: FieldMergePolicy;
 }
 
 export type ProcessSingleDomainParams = {

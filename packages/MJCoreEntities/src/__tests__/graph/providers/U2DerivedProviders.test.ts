@@ -225,6 +225,11 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
                     { ID: pendingSkillId, Name: 'Draft Skill', Status: 'Pending', CanonApprovedAt: null, CanonApprovedByUserID: null },
                 ]);
             }
+            if (params.EntityName === 'MJ: AI Skill Permissions') {
+                return ok([
+                    { ID: 'sp-active', SkillID: activeSkillId, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                ]);
+            }
             if (params.EntityName === 'MJ: Actions') {
                 return ok([
                     { ID: approvedActionId, Name: 'Approve Order', Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved', CodeApprovedAt: null, CodeApprovedByUserID: null },
@@ -270,6 +275,11 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
                     { ID: activeFlowAgentId, Name: 'Order Fulfillment Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
                     { ID: loopAgentId, Name: 'General Chat Loop', TypeID: loopTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
                     { ID: disabledFlowId, Name: 'Retired Flow', TypeID: flowTypeId, Status: 'Disabled', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Agent Permissions') {
+                return ok([
+                    { ID: 'ap-active', AgentID: activeFlowAgentId, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
                 ]);
             }
             if (params.EntityName === 'MJ: Actions') {
@@ -425,7 +435,8 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
             }
             if (params.EntityName === 'MJ: AI Agent Permissions') {
                 return ok([
-                    { ID: 'ap-1', AgentID: aclDeniedAgentId, UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                    { ID: 'ap-open', AgentID: openAgentId, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                    { ID: 'ap-1', AgentID: aclDeniedAgentId, Type: 'User', UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
                 ]);
             }
             if (params.EntityName === 'MJ: AI Skill Actions') {
@@ -442,7 +453,8 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
             }
             if (params.EntityName === 'MJ: AI Skill Permissions') {
                 return ok([
-                    { ID: 'sp-1', SkillID: aclDeniedSkillId, UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                    { ID: 'sp-open', SkillID: openSkillId, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                    { ID: 'sp-1', SkillID: aclDeniedSkillId, Type: 'User', UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
                 ]);
             }
             if (params.EntityName === 'MJ: Actions') {

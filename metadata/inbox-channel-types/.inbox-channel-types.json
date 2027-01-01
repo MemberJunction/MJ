@@ -26,7 +26,8 @@
         "MaxCacheDays": 180,
         "DeletionSemantics": "ProbeConfirmed",
         "ExternalAudienceAware": true,
-        "SupportsProviderSearch": true
+        "SupportsProviderSearch": true,
+        "SupportsSnoozeFolderMirror": true
       },
       "Icon": "fa-solid fa-envelope",
       "BrandToken": "--mj-inbox-channel-outlook",
@@ -38,8 +39,8 @@
       "ID": "2DBE890C-D677-4B0A-932A-80651EA6A669"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:46.297Z",
-      "checksum": "7e2723966308abcbde11e43fe4103e79f956a23527551435cfca680e8a610c8d"
+      "lastModified": "2026-12-29T23:41:15.640Z",
+      "checksum": "24ecec6997b06b0a7b52e1a80af47f7c5d2a605de42587e8382b362755073cc1"
     }
   },
   {
@@ -71,7 +72,8 @@
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": true,
         "SupportsSourceTags": true,
-        "SupportsSourceCorrelationMetadata": false
+        "SupportsSourceCorrelationMetadata": false,
+        "SupportsSnoozeFolderMirror": true
       },
       "Icon": "fa-solid fa-envelope",
       "BrandToken": "--mj-inbox-channel-gmail",
@@ -83,8 +85,8 @@
       "ID": "C260BFB6-136E-483A-AB12-48CEDFC22B3F"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:46.315Z",
-      "checksum": "b9d6ef12f7386c57297f1ed9e05e434282de082e8ef0a386c78d801c1e322a5b"
+      "lastModified": "2026-12-29T23:41:15.660Z",
+      "checksum": "fa3d3efb0962733632e44568669073515ec23fdf209772a55779800b129ba2ba"
     }
   },
   {
@@ -116,7 +118,8 @@
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": true,
-        "SupportsReactions": true
+        "SupportsReactions": true,
+        "SupportsSnoozeFolderMirror": false
       },
       "Icon": "fa-solid fa-comments",
       "BrandToken": "--mj-inbox-channel-teams",
@@ -128,8 +131,8 @@
       "ID": "3719E1D3-EAC8-4D2A-8CB9-39402A31A119"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:46.328Z",
-      "checksum": "fe0e1822a8f91ce6524873402115a359581a679918ea4df0677f789441672ef5"
+      "lastModified": "2026-12-29T23:41:15.668Z",
+      "checksum": "01c79e02040f24af919ee427951f2d8e2413ff2457d8b1b7b2eb0ce76097cf7c"
     }
   },
   {
@@ -161,7 +164,8 @@
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": true,
-        "SupportsReactions": true
+        "SupportsReactions": true,
+        "SupportsSnoozeFolderMirror": false
       },
       "Icon": "fa-solid fa-users",
       "BrandToken": "--mj-brand-primary",
@@ -173,8 +177,8 @@
       "ID": "93979ACB-FC63-4752-B0D1-AD6F7D168D34"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:46.348Z",
-      "checksum": "ea84cba988cb506fa90b0e139629299125dae3b03ee066f60a24e4c9607cbf07"
+      "lastModified": "2026-12-29T23:41:15.676Z",
+      "checksum": "6e4188c9437c5b66627c35656471451b00574938c9ec3bda4dcc4116e290e057"
     }
   },
   {
@@ -204,7 +208,8 @@
         "MaxCacheDays": 180,
         "DeletionSemantics": "ProbeConfirmed",
         "ExternalAudienceAware": true,
-        "SupportsProviderSearch": true
+        "SupportsProviderSearch": true,
+        "SupportsSnoozeFolderMirror": false
       },
       "Icon": "fa-solid fa-inbox",
       "BrandToken": "--mj-inbox-channel-shared",
@@ -216,8 +221,8 @@
       "ID": "7AC96437-FC3A-4E71-BB4D-4BD54705E3D5"
     },
     "sync": {
-      "lastModified": "2026-12-25T01:21:27.592Z",
-      "checksum": "f48d7d4184ff2cb5ed06e54533e70cb47a888906f427b7a0f027a48a4f93e0f8"
+      "lastModified": "2026-12-29T23:41:15.683Z",
+      "checksum": "08a16201bafdbd3416fca2ee8af964e6e51c4bfee89101f8debcfc0ee79aeadc"
     }
   },
   {
@@ -243,25 +248,72 @@
         "SupportsSharedMailbox": true,
         "EditableMessages": true,
         "PushTransport": "Native",
-        "CachePolicy": "NoCache",
-        "MaxCacheDays": 0,
+        "CachePolicy": "EncryptedBodyCache",
+        "MaxCacheDays": 90,
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": true,
-        "SupportsReactions": true
+        "SupportsReactions": true,
+        "SupportsSnoozeFolderMirror": true
       },
       "Icon": "fa-solid fa-database",
       "BrandToken": "--mj-text-secondary",
-      "DefaultRetentionDays": 0,
-      "MaxCacheDays": 0,
+      "DefaultRetentionDays": 90,
+      "MaxCacheDays": 90,
       "IsActive": false
     },
     "primaryKey": {
       "ID": "875090E4-1967-4288-8771-2B341C1E7A20"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:46.373Z",
-      "checksum": "2ffadf0fefa71684995c7e0ba7269753ebfea2b3e86982391fca92023a4189bf"
+      "lastModified": "2026-12-30T14:16:59.277Z",
+      "checksum": "d088cb2837b3491626288b9df12b97828fcfb21ae05c155d7128fdc5d6200f2c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SendGridMail",
+      "DisplayName": "SendGrid Mail",
+      "Description": "Dedicated agent email channel powered by SendGrid Inbound Parse webhooks and SendGrid outbound API delivery with permanent retention and RFC 5322 threading.",
+      "DriverClass": "SendGridMail",
+      "Category": "First Party",
+      "AuthMode": "API Key",
+      "UserConnectedAccountTypeID": null,
+      "CapabilitiesJSON": {
+        "Shape": "Mail",
+        "SupportsRichHtml": true,
+        "SupportsThreads": true,
+        "ReadState": {
+          "Granularity": "Message",
+          "Bidirectional": false
+        },
+        "SupportsDraftSync": false,
+        "SupportsAttachments": true,
+        "SupportsOutboundAttachments": true,
+        "MaxAttachmentSizeBytes": 26214400,
+        "SupportsCalendar": false,
+        "SupportsSharedMailbox": true,
+        "EditableMessages": false,
+        "PushTransport": "Webhook",
+        "CachePolicy": "NoCache",
+        "MaxCacheDays": 0,
+        "DeletionSemantics": "NativeSoftDelete",
+        "ExternalAudienceAware": true,
+        "SupportsProviderSearch": false,
+        "SupportsSnoozeFolderMirror": false
+      },
+      "Icon": "fa-solid fa-envelope-open-text",
+      "BrandToken": "--mj-inbox-channel-sendgrid",
+      "DefaultRetentionDays": 0,
+      "MaxCacheDays": 0,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "58FA89AF-1601-4648-B1DF-2F49D4C6A3BE"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:57.371Z",
+      "checksum": "af100a6730c8376ce28216d24a5f7fdb5671bad5d778e94027a7d489f1775e42"
     }
   }
 ]

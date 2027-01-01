@@ -21,6 +21,7 @@ vi.mock('@memberjunction/open-app-engine', () => ({
     InstallApp: (...args: unknown[]) => installAppMock(...args),
     InstallAppPackages: (...args: unknown[]) => installAppMock(...args),
     UpgradeApp: (...args: unknown[]) => upgradeAppMock(...args),
+    UpgradeAppPackages: (...args: unknown[]) => upgradeAppMock(...args),
     RemoveApp: (...args: unknown[]) => removeAppMock(...args),
     EnableApp: (...args: unknown[]) => enableAppMock(...args),
     DisableApp: (...args: unknown[]) => disableAppMock(...args),

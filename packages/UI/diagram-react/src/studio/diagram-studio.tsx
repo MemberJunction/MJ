@@ -2,12 +2,12 @@
  * L2R React 19 Diagram Studio shell composing L1R components and L2R hooks.
  * Accepts injected resolvers and emits controlled intents — zero Router or singleton coupling.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     DiagramIdsEqual,
     type ApplyErdSchemaRefresh,
     type DiagramDocument,
-    type DiagramOperation,
+    type ErdLiveDiagramOperation,
     type ErdMetadataSnapshot,
     type ProjectedLiveNodeIdentity,
 } from '@memberjunction/diagram-core';
@@ -37,10 +37,11 @@ export interface MJDiagramStudioProps {
     Schemas?: readonly SchemaPickerGroup[];
     ErdMetadataResolver?: ErdMetadataSnapshotResolver | null;
     LiveBindingResolver?: LiveDiagramBindingResolver | null;
-    OnOperationRequested?: (op: DiagramOperation, snapshot?: ErdMetadataSnapshot | null) => void;
+    OnOperationRequested?: (op: ErdLiveDiagramOperation, snapshot?: ErdMetadataSnapshot | null) => void;
     OnAddEntitiesRequested?: (entityIds: readonly string[]) => void;
     OnOpenRecordRequested?: (entityName: string, recordId: string) => void;
     OnExportRequested?: (format: 'svg' | 'mermaid' | 'json') => void;
+    OnShowGridChangeRequested?: (showGrid: boolean) => void;
 }
 
 /** Full L2R React 19 Studio surface with Editable ERD + Live Data Binding parity. */
@@ -57,6 +58,27 @@ export function MJDiagramStudio(props: MJDiagramStudioProps) {
     const [paused, setPaused] = useState(false);
     const [selectedRenderNodeId, setSelectedRenderNodeId] = useState<string | null>(null);
     const [livePickerOpen, setLivePickerOpen] = useState(false);
+    const [localShowGridOverride, setLocalShowGridOverride] = useState<boolean | null>(null);
+
+    const canPersistGrid = !props.ReadOnly && Boolean(props.OnShowGridChangeRequested);
+
+    useEffect(() => {
+        setLocalShowGridOverride(null);
+    }, [props.Document.ID, props.Document.ShowGrid, canPersistGrid]);
+
+    const effectiveShowGrid = canPersistGrid
+        ? (props.Document.ShowGrid ?? true)
+        : (localShowGridOverride ?? (props.Document.ShowGrid ?? true));
+
+    const handleToggleGrid = (): void => {
+        const nextShowGrid = !effectiveShowGrid;
+        if (canPersistGrid) {
+            props.OnShowGridChangeRequested!(nextShowGrid);
+        } else {
+            const docDefault = props.Document.ShowGrid ?? true;
+            setLocalShowGridOverride(nextShowGrid === docDefault ? null : nextShowGrid);
+        }
+    };
 
     const hasLiveBindings = useMemo(
         () =>
@@ -191,6 +213,17 @@ export function MJDiagramStudio(props: MJDiagramStudioProps) {
                             </button>
                         </>
                     ) : null}
+                    <button
+                        type="button"
+                        className={`mj-btn${effectiveShowGrid ? ' mj-btn--selected' : ''}`}
+                        aria-pressed={effectiveShowGrid}
+                        aria-label="Grid"
+                        title={effectiveShowGrid ? 'Hide grid' : 'Show grid'}
+                        data-testid="react-studio-grid-toggle"
+                        onClick={handleToggleGrid}
+                    >
+                        Grid
+                    </button>
                     <button type="button" className="mj-btn" onClick={() => canvasRef.current?.FitToView()}>
                         Fit View
                     </button>
@@ -250,6 +283,7 @@ export function MJDiagramStudio(props: MJDiagramStudioProps) {
                         ShowToolbar={false}
                         ShowPalette={false}
                         ShowMinimap={true}
+                        ShowGrid={canPersistGrid ? undefined : (localShowGridOverride ?? undefined)}
                         OnElementActivated={(args) => {
                             if (args.Kind !== 'node') return;
                             if (liveState.ProjectedNodeIdentityByRenderNodeId.has(args.ElementID)) {

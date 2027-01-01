@@ -9,7 +9,153 @@
       "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": false,
-      "IconClass": "fa-solid fa-user-check"
+      "IconClass": "fa-solid fa-user-check",
+      "TypeConfiguration": {
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "a517560d-f76f-4d82-815c-7788b16e113c": {
+              "Position": {
+                "X": 252,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 284,
+                "Height": 96
+              },
+              "GroupID": "policy-evaluation",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "b0d79d07-2ed9-49d1-b926-12c0a2820a2d": {
+              "Position": {
+                "X": 444,
+                "Y": 448
+              },
+              "Size": {
+                "Width": 268,
+                "Height": 92
+              },
+              "GroupID": "profile-and-welcome",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "c91a0368-518e-442f-a3a1-f6442db04ad7": {
+              "Position": {
+                "X": 256,
+                "Y": 668
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "profile-and-welcome",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "bc67b67d-0c03-4c43-b16d-e48845eeaf50": {
+              "Position": {
+                "X": 256,
+                "Y": 940
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 92
+              },
+              "GroupID": "finalize-onboarding",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "d2275274-2919-4b43-88dc-b55cba54b862": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Needs Profile Link"
+            },
+            "20a45031-a7cc-42d6-b2ee-cd04d162af05": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Already Linked"
+            },
+            "e8d3f44f-1116-411e-b792-6f89c2aea550": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "end",
+              "Label": "Profile Linked"
+            },
+            "cf2390cc-a4fe-4fca-af81-93b3c1f04765": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Welcome Sent"
+            }
+          },
+          "GroupsByID": {
+            "policy-evaluation": {
+              "ID": "policy-evaluation",
+              "Kind": "group",
+              "Label": "1. Policy Evaluation",
+              "Position": {
+                "X": 96,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 660,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "profile-and-welcome": {
+              "ID": "profile-and-welcome",
+              "Kind": "group",
+              "Label": "2. Profile Link & Welcome",
+              "Position": {
+                "X": 96,
+                "Y": 392
+              },
+              "Size": {
+                "Width": 660,
+                "Height": 404
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "finalize-onboarding": {
+              "ID": "finalize-onboarding",
+              "Kind": "group",
+              "Label": "3. Finalization",
+              "Position": {
+                "X": 96,
+                "Y": 884
+              },
+              "Size": {
+                "Width": 660,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "authn-boundary-note": {
+              "ID": "authn-boundary-note",
+              "Kind": "callout",
+              "Text": "Runs after NewUserBase commits MJ: Users. AuthN checks, invite domain gates, and atomic role creation stay compiled.",
+              "Position": {
+                "X": 820,
+                "Y": 100
+              },
+              "Size": {
+                "Width": 316,
+                "Height": 128
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "policy-evaluation"
+              },
+              "Tone": "info"
+            }
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [],
@@ -34,10 +180,10 @@
               "IsExternalDomain": "IsExternalDomain"
             },
             "Status": "Active",
-            "PositionX": 60,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 252,
+            "PositionY": 104,
+            "Width": 284,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "A517560D-F76F-4D82-815C-7788B16E113C"
@@ -79,8 +225,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.725Z",
-            "checksum": "61a54ebb01ac4ac90021362764fcac15b6234e6ad835392c60912ab6670b67bb"
+            "lastModified": "2027-01-01T03:22:50.240Z",
+            "checksum": "22fef12a89907a909ff0247fa3434d83549cf475ffab6455dbba69dcca9ddac2"
           }
         },
         {
@@ -105,10 +251,10 @@
               "ProfileLinked": "ProfileLinked"
             },
             "Status": "Active",
-            "PositionX": 350,
-            "PositionY": 40,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 444,
+            "PositionY": 448,
+            "Width": 268,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "B0D79D07-2ED9-49D1-B926-12C0A2820A2D"
@@ -134,8 +280,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.741Z",
-            "checksum": "c207a18d3ace22357b56522043349c098f5b3d70b23ae89c1b4836f47b972bef"
+            "lastModified": "2027-01-01T03:22:50.245Z",
+            "checksum": "cd17dc36ecb063c08b777507a2553033348e27da1223334e3c9af03c6d3aa931"
           }
         },
         {
@@ -158,10 +304,10 @@
               "WelcomeSent": "WelcomeSent"
             },
             "Status": "Active",
-            "PositionX": 640,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 668,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "C91A0368-518E-442F-A3A1-F6442DB04AD7"
@@ -187,8 +333,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.757Z",
-            "checksum": "00e35b0a11acd26acd73036e4bc6f47f218624de339cb5d791669cf99f8f3de7"
+            "lastModified": "2027-01-01T03:22:50.249Z",
+            "checksum": "4383939e0000a5c0eac8737b9ffaf40ecac950d6b398c9ae036367bd2e86dba5"
           }
         },
         {
@@ -211,17 +357,34 @@
               "OverallSuccess": "OverallSuccess"
             },
             "Status": "Active",
-            "PositionX": 930,
-            "PositionY": 120,
-            "Width": 230,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 940,
+            "Width": 276,
+            "Height": 92
           },
           "primaryKey": {
             "ID": "BC67B67D-0C03-4C43-B16D-E48845EEAF50"
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:16.772Z",
-            "checksum": "b0da7490eafafcd1e7f79736dd08a2383bba3410a3a7c44dbdc298885783e299"
+            "lastModified": "2027-01-01T03:22:50.253Z",
+            "checksum": "321bc811843a37c91da81bf93c4e68d86de6bb2cba0b26333b4501823552c491"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "83843939-D445-4ED7-A1D3-D8E1B270AB66"
           }
         }
       ]
@@ -230,8 +393,8 @@
       "ID": "9083EF00-FB83-49AB-B80B-9C7D9F459BD7"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:16.704Z",
-      "checksum": "f86cdeb8ebcd2136b09eb7418548caa41e889bfcbef226281e4e9232a9be6202"
+      "lastModified": "2027-01-01T03:22:50.233Z",
+      "checksum": "606531bb58a4cc49c2b331edea1096b1b193188ca173406954b33ab5fed4e00b"
     }
   }
 ]

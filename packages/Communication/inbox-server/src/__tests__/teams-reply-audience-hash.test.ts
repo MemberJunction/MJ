@@ -339,7 +339,10 @@ function createTestProvider(
       RollbackEntityTransaction?: () => Promise<void>;
     };
   Object.defineProperty(providerDouble, 'Entities', { value: [], writable: true });
-  providerDouble.EntityByName = () => undefined;
+  providerDouble.EntityByName = (name: string) =>
+    name.trim().toLowerCase() === 'mj: conversations'
+      ? ({ ID: '00000000-0000-4000-8000-00000000c001', Name: 'MJ: Conversations', FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: false } as unknown as ReturnType<IMetadataProvider['EntityByName']>)
+      : undefined;
   providerDouble.RunView = executeRunView as IRunViewProvider['RunView'];
   providerDouble.RunViews = (async (paramsList: RunViewParams[]) => {
     options?.OnRunViews?.(paramsList);
@@ -475,7 +478,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const tables: Record<string, TestRow[]> = {
       'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
       'MJ: Inbox Channel Types': [
-        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -674,7 +677,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const tables: Record<string, TestRow[]> = {
       'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
       'MJ: Inbox Channel Types': [
-        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -775,7 +778,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         }),
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -980,7 +983,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         }),
       ],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1160,7 +1163,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           IsActive: true,
         },
       ],
-      'MJ: Conversations': [{ ID: convId, UserID: USER_ID, Name: 'Launch Room', IsArchived: false }],
+      'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ApplicationScope: 'Global', ApplicationID: null, Name: 'Launch Room', IsArchived: false }],
       'MJ: Resource Permissions': [
         {
           ID: '92000000-0000-4000-8000-000000000001',
@@ -1220,7 +1223,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OutboxState: 'None',
         },
       ],
-      'MJ: Conversation Details': [],
+      'MJ: Conversation Details': [
+        { ID: 'cd-ai-1', ConversationID: convId, Role: 'AI', UserID: null, Message: 'Summary generated.', HiddenToUser: false, Status: 'Complete' },
+      ],
       'MJ: Inbox Entity Links': [],
     };
     const batchedRunViews: Array<ReadonlyArray<RunViewParams>> = [];
@@ -1303,7 +1308,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     expect(implicitSend.Success).toBe(true);
     expect(implicitSend.OutboxState).toBe('Sent');
-    expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(1);
+    expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'cd-ai-1')).toHaveLength(1);
 
     // R2-M1 + R3-H2: Owner explicitly adds Carol via UpdateDraft -> if a new external guest is added to
     // MJ: Resource Permissions BEFORE SendDraft, SendDraft MUST reject with TOCTOU mismatch!
@@ -1363,7 +1368,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     expect(blockedByNewMember.Success).toBe(false);
     expect(blockedByNewMember.ErrorMessage).toMatch(/TOCTOU|Audience changed/i);
-    expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(1);
+    expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'cd-ai-1')).toHaveLength(1);
 
     // Remove the guest again so conversation matches UpdateDraft's hash -> SendDraft omitting options.Recipients
     // MUST preserve Carol and succeed!
@@ -1377,7 +1382,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     expect(sentExplicitDraft.Success).toBe(true);
     expect(sentExplicitDraft.OutboxState).toBe('Sent');
-    expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(2);
+    expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'cd-ai-1')).toHaveLength(2);
     // Carol was granted Approved conversation permission on dispatch!
     expect(
       getTableRows(tables, 'MJ: Resource Permissions').some((p) => UUIDsEqual(String(p.UserID ?? ''), carolId)),
@@ -1392,7 +1397,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const tables: Record<string, TestRow[]> = {
       'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
       'MJ: Inbox Channel Types': [
-        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1607,7 +1612,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const tables: Record<string, TestRow[]> = {
       'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
       'MJ: Inbox Channel Types': [
-        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1697,7 +1702,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const tables: Record<string, TestRow[]> = {
         'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
         'MJ: Inbox Channel Types': [
-          { ID: s.channelId, Name: s.label, DriverClass: s.driverClass, IsActive: true },
+          { ID: s.channelId, Name: s.label, DriverClass: s.driverClass, CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -1817,7 +1822,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const tables: Record<string, TestRow[]> = {
       'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0 })],
       'MJ: Inbox Channel Types': [
-        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true },
+        { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -1956,7 +1961,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const tables: Record<string, TestRow[]> = {
         'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0, RequireExternalSendConfirm: true })],
         'MJ: Inbox Channel Types': [
-          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -2096,7 +2101,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const tables: Record<string, TestRow[]> = {
         'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 0, RequireExternalSendConfirm: true })],
         'MJ: Inbox Channel Types': [
-          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          { ID: CH_TEAMS_ID, Name: 'TeamsDelegatedChat', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -2274,6 +2279,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           {
             ID: convId.toUpperCase(),
             UserID: USER_ID,
+            ApplicationScope: 'Global',
+            ApplicationID: null,
             ParentID: null,
             ProjectID: projId,
             AdditionalData: JSON.stringify({ inheritFolderAccess: true }),
@@ -2323,7 +2330,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: carolId, Name: 'Carol New', Email: 'carol@bluecypress.io', IsActive: true },
           { ID: lateJoinerId, Name: 'Late Joiner', Email: 'late@bluecypress.io', IsActive: true },
         ],
-        'MJ: Conversation Details': [],
+        'MJ: Conversation Details': [
+          { ID: 'cd-1', ConversationID: convId.toUpperCase(), Role: 'User', UserID: samId, Message: 'Ready', HiddenToUser: false, Status: 'Complete' },
+        ],
         'MJ: Inbox Entity Links': [],
       };
 
@@ -2400,7 +2409,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       });
       expect(blockedAtBoundary.Success).toBe(false);
       expect(blockedAtBoundary.ErrorMessage).toMatch(/AudienceHash/i);
-      expect(tables['MJ: Conversation Details']).toHaveLength(0);
+      expect(tables['MJ: Conversation Details'].filter((d) => d.ID !== 'cd-1')).toHaveLength(0);
       interceptSpy.mockRestore();
 
       // Re-preview including Late Joiner -> SendDraft now dispatches cleanly even with EntityMaxRows=1 on MJ: Users (R4-M1)!
@@ -2419,7 +2428,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       });
       expect(sentAfterRefresh.Success).toBe(true);
       expect(sentAfterRefresh.OutboxState).toBe('Sent');
-      expect(tables['MJ: Conversation Details']).toHaveLength(1);
+      expect(tables['MJ: Conversation Details'].filter((d) => d.ID !== 'cd-1')).toHaveLength(1);
 
       // R4-H5: Empty first permission page reporting TotalRowCount: 2 MUST fail closed!
       const origRunViews = provider.RunViews.bind(provider);
@@ -2453,7 +2462,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const tables: Record<string, TestRow[]> = {
         'MJ: Inbox Governance Policies': [makePolicyRow({ UndoWindowSeconds: 10, RequireExternalSendConfirm: false })],
         'MJ: Inbox Channel Types': [
-          { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true },
+          { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
         ],
         'MJ: Inbox Accounts': [
           {
@@ -2668,6 +2677,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               ID: CH_TEAMS_ID,
               Name: 'Microsoft Teams Chat',
               DriverClass: 'TeamsDelegatedChat',
+              CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}',
               IsActive: true,
             },
           ],
@@ -3135,6 +3145,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             {
               ID: convIdMixed,
               UserID: USER_ID,
+              ApplicationScope: 'Global',
+              ApplicationID: null,
               ParentID: null,
               ProjectID: projId,
               AdditionalData: JSON.stringify({ inheritFolderAccess: true }),
@@ -3170,7 +3182,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             { ID: carolId, Name: 'Carol New', Email: 'carol@bluecypress.io', IsActive: true },
             { ID: sneakyJoinerId, Name: 'Sneaky Joiner', Email: 'sneaky@bluecypress.io', IsActive: true },
           ],
-          'MJ: Conversation Details': [],
+          'MJ: Conversation Details': [
+            { ID: 'collab-r5-1', ConversationID: convIdMixed, Role: 'User', UserID: samId, Message: 'Kickoff', HiddenToUser: false, Status: 'Complete' },
+          ],
           'MJ: Inbox Entity Links': [],
         });
 
@@ -3211,7 +3225,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(r5h5Outcome.Success).toBe(false);
         expect(perms.some((p) => p.UserID === samId)).toBe(false);
-        expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(0);
+        expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'collab-r5-1')).toHaveLength(0);
         perms.push(removedSamPerm!);
 
         // R5-H8: UpdateDraft specifying only Sam when live audience expanded -> hashless SendDraft STILL rejected!
@@ -3262,7 +3276,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(r5h6AllocBlocked.Success).toBe(false);
         expect(r5h6AllocBlocked.OutboxState).toBe('Cancelled');
-        expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(0);
+        expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'collab-r5-1')).toHaveLength(0);
 
         // R5-H6 Case B: On a transactional provider, inject a reader DURING detail.Save() -> transaction rolls back BOTH perm & detail!
         const txTables = makeCollabTables();
@@ -3299,7 +3313,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(txBlocked.Success).toBe(false);
         expect(txBlocked.OutboxState).toBe('Cancelled');
-        expect(getTableRows(txTables, 'MJ: Conversation Details')).toHaveLength(0);
+        expect(getTableRows(txTables, 'MJ: Conversation Details').filter((d) => d.ID !== 'collab-r5-1')).toHaveLength(0);
 
         // R5-M3 clean SendDraft with Recipients: [] after refreshing preview (including sneaky joiner from tables)
         const refreshedWithCarol = await svc.PreviewAudience(csProvider, user, {
@@ -3316,7 +3330,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(sentM3.Success).toBe(true);
         expect(sentM3.OutboxState).toBe('Sent');
-        expect(getTableRows(tables, 'MJ: Conversation Details')).toHaveLength(1);
+        expect(getTableRows(tables, 'MJ: Conversation Details').filter((d) => d.ID !== 'collab-r5-1')).toHaveLength(1);
 
         // R5-H7: Missing row ID & excess rows (rows > TotalRowCount) fail closed!
         const corruptIdTables = makeCollabTables();
@@ -3416,7 +3430,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             }),
           ],
           'MJ: Inbox Channel Types': [
-            { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true },
+            { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true },
           ],
           'MJ: Inbox Accounts': [
             {
@@ -3547,7 +3561,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
 
       const teamsTables: Record<string, TestRow[]> = {
         'MJ: Inbox Governance Policies': [makePolicyRow({ ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io'], RequireExternalSendConfirm: true }) })],
-        'MJ: Inbox Channel Types': [{ ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true }],
+        'MJ: Inbox Channel Types': [{ ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
         'MJ: Inbox Accounts': [{ ID: ACCOUNT_TEAMS_ID, ChannelTypeID: CH_TEAMS_ID, OwnerUserID: USER_ID, AccountScope: 'Personal', DisplayLabel: 'Alex Teams', AddressOrHandle: 'alex@bluecypress.io', UserConnectedAccountID: 'uca-teams-r6', IsActive: true }],
         'MJ: Inbox Threads': [{ ID: threadId, AccountID: ACCOUNT_TEAMS_ID, OwnerUserID: USER_ID, ProviderThreadID: `teams-${chatId}`, Subject: 'R6 Teams', Status: 'Open', DeletionState: 'Active', IsExternalAudience: false, MessageCount: 1 }],
         'MJ: Inbox Messages': [{
@@ -3617,7 +3631,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: cOrigId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-1', Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'MJ', SenderName: 'Sam', SenderAddress: 'sam@bluecypress.io', RecipientsJSON: '[]', Subject: 'R6 Collab', BodyPlainText: 'Hi', ReceivedAt: new Date('2026-12-28T10:00:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:00:00Z'), IsDraft: false, OutboxState: 'None' },
           { ID: cDraftId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-draft', Direction: 'Outbound', MessageKind: 'Reply', SourceChannelKind: 'MJ', SenderName: 'Alex', SenderAddress: 'alex@bluecypress.io', RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }]), Subject: 'Re: R6 Collab', BodyPlainText: 'Draft', ReceivedAt: new Date('2026-12-28T10:05:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:05:00Z'), IsDraft: true, OutboxState: 'None' },
         ],
-        'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ParentID: null, ProjectID: null, Name: 'R6 Collab', IsArchived: false }],
+        'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ApplicationScope: 'Global', ApplicationID: null, ParentID: null, ProjectID: null, Name: 'R6 Collab', IsArchived: false }],
         'MJ: Resource Permissions': [
           { ID: 'rp-6-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, Type: 'User', UserID: samId, Status: 'Approved' },
           { ID: 'rp-6-2', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, Type: 'User', UserID: bobId, Status: 'Approved' },
@@ -3628,7 +3642,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: bobId, Name: 'Bob', Email: 'bob@bluecypress.io', IsActive: true },
           { ID: carolId, Name: 'Carol', Email: 'carol@bluecypress.io', IsActive: true },
         ],
-        'MJ: Conversation Details': [],
+        'MJ: Conversation Details': [
+          { ID: 'c-r6-1', ConversationID: convId, Role: 'User', UserID: samId, Message: 'Hi', HiddenToUser: false, Status: 'Complete' },
+        ],
         'MJ: Inbox Entity Links': [],
       });
 
@@ -3692,7 +3708,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         expect(blockedMut.Success).toBe(false);
         expect(blockedMut.OutboxState).toBe('Cancelled');
         expect(getTableRows(mutTables, 'MJ: Resource Permissions').some((p) => p.UserID === carolId)).toBe(false);
-        expect(getTableRows(mutTables, 'MJ: Conversation Details')).toHaveLength(0);
+        expect(getTableRows(mutTables, 'MJ: Conversation Details').filter((d) => d.ID !== 'c-r6-1')).toHaveLength(0);
       }
     } finally {
       tokenSpy.mockRestore();

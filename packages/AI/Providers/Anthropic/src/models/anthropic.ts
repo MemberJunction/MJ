@@ -33,6 +33,16 @@ export const ANTHROPIC_INTERLEAVED_THINKING_BETA = 'interleaved-thinking-2025-05
 /** Anthropic allows at most 4 cache_control breakpoints per request. */
 const MAX_CACHE_BREAKPOINTS = 4;
 
+/**
+ * Environment variable naming the Anthropic workspace requests are billed to. Only keys that are not
+ * scoped to a workspace need it: Anthropic rejects their requests with "This API key is not scoped to
+ * a workspace, so this request must include the anthropic-workspace-id header".
+ */
+export const ANTHROPIC_WORKSPACE_ID_ENV = 'ANTHROPIC_WORKSPACE_ID';
+
+/** The request header that names the workspace, for keys that are not scoped to one. */
+const WORKSPACE_ID_HEADER = 'anthropic-workspace-id';
+
 /** A minimal Anthropic text content block, optionally carrying an ephemeral cache breakpoint. */
 type AnthropicTextBlock = { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } };
 
@@ -107,15 +117,37 @@ export class AnthropicLLM extends BaseLLM {
 
     constructor(apiKey: string) {
         super(apiKey);
+        this._anthropic = this.createClient();
+    }
+
+    /** Rebuilds the SDK client, whose headers and transport are fixed when it is created. */
+    protected override OnAdditionalSettingsChanged(): void {
+        super.OnAdditionalSettingsChanged();
+        this._anthropic = this.createClient();
+    }
+
+    /** An SDK client for the current settings. It names the workspace on every request when one is set. */
+    private createClient(): Anthropic {
         const customFetch = this.CustomFetch;
         const anthropicFetch: NonNullable<ConstructorParameters<typeof Anthropic>[0]['fetch']> | undefined =
             customFetch
                 ? (url, init) => customFetch(url, init)
                 : undefined;
-        this._anthropic = new Anthropic({
-            apiKey,
+        const workspaceID = this.resolveWorkspaceID();
+        return new Anthropic({
+            apiKey: this.apiKey,
             ...(anthropicFetch ? { fetch: anthropicFetch } : {}),
+            ...(workspaceID ? { defaultHeaders: { [WORKSPACE_ID_HEADER]: workspaceID } } : {}),
         });
+    }
+
+    /** The `workspaceId` setting, else {@link ANTHROPIC_WORKSPACE_ID_ENV}; `undefined` when neither names one. */
+    private resolveWorkspaceID(): string | undefined {
+        const setting: unknown = this.AdditionalSettings?.workspaceId;
+        const configured = typeof setting === 'string' && setting.trim() !== ''
+            ? setting
+            : typeof process !== 'undefined' ? process.env[ANTHROPIC_WORKSPACE_ID_ENV] : undefined;
+        return configured?.trim() || undefined;
     }
 
     /**

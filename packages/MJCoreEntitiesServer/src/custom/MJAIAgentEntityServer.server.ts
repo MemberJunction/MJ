@@ -1,4 +1,10 @@
 import {
+    NormalizeBridgeIdentityValue,
+    RunWithAgentAddressIdentitySyncScope,
+    ValidateIdentityValueFormat,
+} from './MJAIBridgeAgentIdentityEntityServer.server.js';
+import {
+    AgentExecutionContext,
     AuthorizationEvaluator,
     AuthorizationInfo,
     BaseEntity,
@@ -11,6 +17,7 @@ import {
     IMetadataProvider,
     LogError,
     Metadata,
+    RunInEntityTransaction,
     RunView,
     UserInfo,
     ValidationErrorInfo,
@@ -23,6 +30,7 @@ import {
     FormatSaveTimeConstraintWarning,
     MJAIAgentCategoryEntity,
     MJAIAgentEntity,
+    MJAIBridgeAgentIdentityEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentTypeEntity,
 } from '@memberjunction/core-entities';
@@ -2237,6 +2245,30 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isCreate = !this.IsSaved;
+
+        // Server guard: executing agents can never directly mutate EmailAddress or PhoneNumber;
+        // only a human user's own save can assign or change agent communication addresses.
+        const emailField = this.GetFieldByName('EmailAddress');
+        const phoneField = this.GetFieldByName('PhoneNumber');
+        // Guard BOTH initial assignment on new records (!this.IsSaved, where EntityField.Dirty can be false)
+        // and modifications on existing records.
+        const hasNewEmail = !this.IsSaved && typeof this.EmailAddress === 'string' && this.EmailAddress.trim().length > 0;
+        const hasNewPhone = !this.IsSaved && typeof this.PhoneNumber === 'string' && this.PhoneNumber.trim().length > 0;
+        const addressModified = Boolean(hasNewEmail || hasNewPhone || emailField?.Dirty || phoneField?.Dirty);
+        const activeExecAgentId = AgentExecutionContext.Instance.GetCurrent()?.AgentID ?? null;
+        if (addressModified && activeExecAgentId) {
+            const err = new ValidationErrorInfo(
+                emailField?.Dirty ? 'EmailAddress' : 'PhoneNumber',
+                'Agents cannot modify EmailAddress or PhoneNumber directly; draft the proposal for human approval instead.',
+                this.ID,
+                ValidationErrorType.Failure
+            );
+            const saveResult = new BaseEntityResult(false, '', this.IsSaved ? 'update' : 'create');
+            saveResult.Errors = [err];
+            this.RegisterResultHistoryEntry(saveResult);
+            return false;
+        }
+
         let baseAgent: MJAIAgentEntity | null = null;
         let resolvedRootBaseId: string | null = null;
 
@@ -2309,10 +2341,46 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 this.IsPrimaryInstance = false;
             }
 
-            // Bidirectional v6.x sync between AIAgent.Configuration JSON and deprecated legacy columns
+            // Normalize canonical agent EmailAddress & PhoneNumber ONLY when the raw value passes format validation
+            // (preserving invalid raw inputs like '555/123-4567' so ValidateAsync rejects them cleanly instead of silently stripping).
+            if (typeof this.EmailAddress === 'string') {
+                const trimmedEmail = this.EmailAddress.trim();
+                if (trimmedEmail.length === 0) {
+                    this.EmailAddress = null;
+                } else if (!ValidateIdentityValueFormat('Email', trimmedEmail)) {
+                    this.EmailAddress = NormalizeBridgeIdentityValue('Email', trimmedEmail);
+                }
+            }
+            if (typeof this.PhoneNumber === 'string') {
+                const trimmedPhone = this.PhoneNumber.trim();
+                if (trimmedPhone.length === 0) {
+                    this.PhoneNumber = null;
+                } else if (!ValidateIdentityValueFormat('PhoneNumber', trimmedPhone)) {
+                    this.PhoneNumber = NormalizeBridgeIdentityValue('PhoneNumber', trimmedPhone);
+                }
+            }
+            const emailChanged = isCreate ? Boolean(this.EmailAddress) : (this.GetFieldByName('EmailAddress')?.Dirty ?? false);
+            const phoneChanged = isCreate ? Boolean(this.PhoneNumber) : (this.GetFieldByName('PhoneNumber')?.Dirty ?? false);
+            const statusChanged = this.GetFieldByName('Status')?.Dirty ?? false;
+
+                        // Bidirectional v6.x sync between AIAgent.Configuration JSON and deprecated legacy columns
             this.syncConfigurationWithLegacyColumns(isCreate, callerDirtyLegacyFields);
 
-            const saved = await super.Save(options);
+            const needsAddressIdentitySync = !options?.ReplayOnly && (emailChanged || phoneChanged || statusChanged);
+            let saved = false;
+            if (needsAddressIdentitySync) {
+                const md = this.ProviderToUse as unknown as IMetadataProvider;
+                saved = await RunInEntityTransaction(this.ProviderToUse, async () => {
+                    const ok = await super.Save(options);
+                    if (!ok) {
+                        return false;
+                    }
+                    await this.syncAgentContactIdentities(md, { emailChanged, phoneChanged, statusChanged });
+                    return true;
+                });
+            } else {
+                saved = await super.Save(options);
+            }
             if (!saved) {
                 return false;
             }
@@ -2380,12 +2448,80 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 return false;
             }
         }
+        const assignedEmail =
+            (this.GetFieldByName('EmailAddress')?.OldValue as string | null | undefined) ?? this.EmailAddress;
+        const assignedPhone =
+            (this.GetFieldByName('PhoneNumber')?.OldValue as string | null | undefined) ?? this.PhoneNumber;
+        if (!options?.ReplayOnly && (Boolean(assignedEmail?.trim()) || Boolean(assignedPhone?.trim()))) {
+            const err = new ValidationErrorInfo(
+                'EmailAddress',
+                'Agents with an assigned EmailAddress or PhoneNumber cannot be hard-deleted because addresses remain permanently reserved. Set Status = "Disabled" to retire the agent instead.',
+                this.ID,
+                ValidationErrorType.Failure
+            );
+            const deleteResult = new BaseEntityResult(false, err.Message, 'delete');
+            deleteResult.Errors = [err];
+            this.RegisterResultHistoryEntry(deleteResult);
+            return false;
+        }
         return super.Delete(options);
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
         if (!result.Success) return result;
+
+        // Validate canonical EmailAddress and PhoneNumber format & global uniqueness across all statuses
+        const emailDirty = !this.IsSaved || (this.GetFieldByName('EmailAddress')?.Dirty ?? false);
+        if (emailDirty && this.EmailAddress) {
+            const normEmail = NormalizeBridgeIdentityValue('Email', this.EmailAddress);
+            const fmtErr = ValidateIdentityValueFormat('Email', normEmail);
+            if (fmtErr) {
+                result.Errors.push(new ValidationErrorInfo('EmailAddress', fmtErr.Message, this.EmailAddress, ValidationErrorType.Failure));
+                result.Success = false;
+            } else {
+                const emailDup = await this.checkAgentContactFieldConflict('EmailAddress', normEmail);
+                if (emailDup !== 0) {
+                    result.Errors.push(new ValidationErrorInfo(
+                        'EmailAddress',
+                        emailDup < 0
+                            ? 'Unable to verify EmailAddress uniqueness; refusing save fail-closed.'
+                            : `EmailAddress '${normEmail}' is already assigned to another agent (including retired agents).`,
+                        normEmail,
+                        ValidationErrorType.Failure
+                    ));
+                    result.Success = false;
+                }
+            }
+        }
+
+        const phoneDirty = !this.IsSaved || (this.GetFieldByName('PhoneNumber')?.Dirty ?? false);
+        if (phoneDirty && this.PhoneNumber) {
+            const normPhone = NormalizeBridgeIdentityValue('PhoneNumber', this.PhoneNumber);
+            const fmtErr = ValidateIdentityValueFormat('PhoneNumber', normPhone);
+            if (fmtErr || !normPhone.startsWith('+') || normPhone.length < 8) {
+                result.Errors.push(new ValidationErrorInfo(
+                    'PhoneNumber',
+                    fmtErr?.Message ?? `PhoneNumber '${this.PhoneNumber}' must be in E.164 format (e.g. +15551234567).`,
+                    this.PhoneNumber,
+                    ValidationErrorType.Failure
+                ));
+                result.Success = false;
+            } else {
+                const phoneDup = await this.checkAgentContactFieldConflict('PhoneNumber', normPhone);
+                if (phoneDup !== 0) {
+                    result.Errors.push(new ValidationErrorInfo(
+                        'PhoneNumber',
+                        phoneDup < 0
+                            ? 'Unable to verify PhoneNumber uniqueness; refusing save fail-closed.'
+                            : `PhoneNumber '${normPhone}' is already assigned to another agent (including retired agents).`,
+                        normPhone,
+                        ValidationErrorType.Failure
+                    ));
+                    result.Success = false;
+                }
+            }
+        }
 
         // 0. Configuration JSON syntax & scalar-type validation (R2-2, R3-10, C-R1-7):
         //    - On create or when caller directly modified Configuration, validate the full Configuration JSON
@@ -3288,7 +3424,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             'CompactionTargetPercent', 'ConversationSummaryPromptID',
         ] as const;
         const PERMISSION_GUARD_FIELDS = [
-            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
+            'ID', 'AgentID', 'Type', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
         ] as const;
         const CATEGORY_GUARD_FIELDS = ['ID', 'ParentID', 'DefaultConfiguration'] as const;
         const TYPE_GUARD_FIELDS = [
@@ -3608,6 +3744,213 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         }
         return type.ConfigSchema ?? null;
     }
+
+    private async checkAgentContactFieldConflict(
+        fieldName: 'EmailAddress' | 'PhoneNumber',
+        normalizedValue: string
+    ): Promise<number> {
+        try {
+            const md = this.ProviderToUse as unknown as IMetadataProvider;
+            const rv = RunView.FromMetadataProvider(md);
+            const selfExclusion = this.IsSaved ? ` AND ID <> '${EscapeSQLString(this.ID)}'` : '';
+            const res = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: AI Agents',
+                    ExtraFilter: `LOWER(${fieldName})='${EscapeSQLString(normalizedValue.toLowerCase())}'${selfExclusion}`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                this.ContextCurrentUser
+            );
+            if (!res.Success) return -1;
+            return res.Results?.length ?? 0;
+        } catch {
+            return -1;
+        }
+    }
+
+    /**
+     * Synchronizes `AIAgent.EmailAddress` and `AIAgent.PhoneNumber` into `MJ: AI Bridge Agent Identities`
+     * inside an active entity transaction and trusted server scope so both tables stay strictly consistent.
+     */
+    private async syncAgentContactIdentities(
+        md: IMetadataProvider,
+        changeFlags: { emailChanged: boolean; phoneChanged: boolean; statusChanged: boolean }
+    ): Promise<void> {
+        await RunWithAgentAddressIdentitySyncScope(async () => {
+            const rv = RunView.FromMetadataProvider(md);
+            const existingRes = await rv.RunView<MJAIBridgeAgentIdentityEntity>(
+                {
+                    EntityName: 'MJ: AI Bridge Agent Identities',
+                    ExtraFilter: `AgentID='${EscapeSQLString(this.ID)}' AND IdentityType IN ('Email', 'PhoneNumber')`,
+                    ResultType: 'entity_object',
+                },
+                this.ContextCurrentUser
+            );
+            if (!existingRes.Success) {
+                throw new Error(`Failed loading bridge identities for agent '${this.ID}': ${existingRes.ErrorMessage ?? 'unknown'}`);
+            }
+            const existing = existingRes.Results ?? [];
+            const isActiveAgent = this.Status === 'Active';
+
+            // When an agent is disabled/retired, deactivate ALL contact bridge identities while keeping rows permanently reserved.
+            if (!isActiveAgent && changeFlags.statusChanged && !changeFlags.emailChanged && !changeFlags.phoneChanged) {
+                for (const row of existing) {
+                    if (row.IsActive) {
+                        row.IsActive = false;
+                        const ok = await row.Save();
+                        if (!ok) {
+                            throw new Error(`Failed deactivating bridge identity '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                        }
+                    }
+                }
+                return;
+            }
+
+            // Process ONLY the contact identity type(s) that actually changed (or all types when Status changed).
+            const targets: Array<{ IdentityType: 'Email' | 'PhoneNumber'; Value: string | null }> = [];
+            if (changeFlags.emailChanged || changeFlags.statusChanged) {
+                targets.push({ IdentityType: 'Email', Value: this.EmailAddress?.trim() || null });
+            }
+            if (changeFlags.phoneChanged || changeFlags.statusChanged) {
+                targets.push({ IdentityType: 'PhoneNumber', Value: this.PhoneNumber?.trim() || null });
+            }
+
+            for (const target of targets) {
+                const matchingRows = existing.filter((r) => r.IdentityType === target.IdentityType);
+                if (!target.Value) {
+                    // Only deactivate rows when that specific contact field was explicitly cleared (or agent was disabled).
+                    const shouldDeactivateAll =
+                        !isActiveAgent ||
+                        (target.IdentityType === 'Email' && changeFlags.emailChanged) ||
+                        (target.IdentityType === 'PhoneNumber' && changeFlags.phoneChanged);
+                    if (shouldDeactivateAll) {
+                        for (const row of matchingRows) {
+                            if (row.IsActive) {
+                                row.IsActive = false;
+                                const ok = await row.Save();
+                                if (!ok) {
+                                    throw new Error(`Failed deactivating bridge identity '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                const exactRow = matchingRows.find(
+                    (r) => NormalizeBridgeIdentityValue(target.IdentityType, r.IdentityValue) === target.Value
+                );
+
+                // Deactivate EVERY non-matching identity of the same type inside the transaction
+                // (preserving inactive rows permanently so previous addresses remain reserved).
+                for (const row of matchingRows) {
+                    if (exactRow && UUIDsEqual(row.ID, exactRow.ID)) {
+                        continue;
+                    }
+                    if (row.IsActive) {
+                        row.IsActive = false;
+                        const ok = await row.Save();
+                        if (!ok) {
+                            throw new Error(`Failed deactivating superseded bridge identity '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                        }
+                    }
+                }
+
+                if (exactRow) {
+                    if (exactRow.IsActive !== isActiveAgent || exactRow.IdentityValue !== target.Value) {
+                        exactRow.IdentityValue = target.Value;
+                        exactRow.IsActive = isActiveAgent;
+                        const ok = await exactRow.Save();
+                        if (!ok) {
+                            throw new Error(`Failed updating bridge identity '${exactRow.ID}': ${exactRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                        }
+                    }
+                } else {
+                    // Resolve bridge provider deterministically and fail-closed (throwing rolls back the transaction).
+                    const providerId = await this.resolveCanonicalBridgeProviderId(rv, target.IdentityType, matchingRows);
+                    const row = await md.GetEntityObject<MJAIBridgeAgentIdentityEntity>(
+                        'MJ: AI Bridge Agent Identities',
+                        this.ContextCurrentUser
+                    );
+                    row.NewRecord();
+                    row.AgentID = this.ID;
+                    row.ProviderID = providerId;
+                    row.IdentityType = target.IdentityType;
+                    row.IdentityValue = target.Value;
+                    row.DisplayName = this.Name ?? null;
+                    row.IsActive = isActiveAgent;
+                    const ok = await row.Save();
+                    if (!ok) {
+                        throw new Error(`Failed creating synced bridge identity for agent '${this.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * Deterministically resolves the `ProviderID` for a synchronized `Email` or `PhoneNumber` bridge identity.
+     * Reuses the agent's existing provider for that identity type if present; otherwise picks the canonical
+     * active provider for the matching bridge type (`Telephony` for `PhoneNumber`, `Meeting` for `Email`).
+     * Throws on database lookup failure, missing configuration, or ambiguous provider selection so the enclosing
+     * transaction rolls back atomically.
+     */
+    private async resolveCanonicalBridgeProviderId(
+        rv: RunView,
+        identityType: 'Email' | 'PhoneNumber',
+        existingSameTypeRows: ReadonlyArray<MJAIBridgeAgentIdentityEntity>
+    ): Promise<string> {
+        const expectedBridgeType = identityType === 'PhoneNumber' ? 'Telephony' : 'Meeting';
+        const preferredProviderName = identityType === 'PhoneNumber' ? 'Twilio' : 'Microsoft Teams';
+        const provRes = await rv.RunView<{ ID: string; Name: string; BridgeType: string }>(
+            {
+                EntityName: 'MJ: AI Bridge Providers',
+                ExtraFilter: `Status='Active' AND BridgeType='${expectedBridgeType}'`,
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'BridgeType'],
+                ResultType: 'simple',
+            },
+            this.ContextCurrentUser
+        );
+        if (!provRes.Success) {
+            throw new Error(
+                `Failed resolving active '${expectedBridgeType}' AI Bridge Provider for ${identityType} synchronization: ${provRes.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        const activeProviders = provRes.Results ?? [];
+        if (activeProviders.length === 0) {
+            throw new Error(
+                `No active '${expectedBridgeType}' AI Bridge Provider is configured; cannot synchronize agent ${identityType} identity.`
+            );
+        }
+
+        // Reuse the agent's historical provider ONLY if it is still active and matches expectedBridgeType.
+        const distinctExistingProviders = Array.from(
+            new Set(existingSameTypeRows.map((r) => r.ProviderID?.trim()).filter((id): id is string => Boolean(id)))
+        );
+        if (distinctExistingProviders.length === 1) {
+            const matchingActive = activeProviders.find((p) => UUIDsEqual(p.ID, distinctExistingProviders[0]));
+            if (matchingActive) {
+                return matchingActive.ID;
+            }
+        }
+
+        if (activeProviders.length === 1) {
+            return activeProviders[0].ID;
+        }
+        const preferred = activeProviders.find(
+            (p) => (p.Name ?? '').trim().toLowerCase() === preferredProviderName.toLowerCase()
+        );
+        if (preferred) {
+            return preferred.ID;
+        }
+        throw new Error(
+            `Ambiguous active '${expectedBridgeType}' AI Bridge Providers (${activeProviders.map((p) => p.Name).join(', ')}) and canonical default '${preferredProviderName}' was not found; cannot synchronize agent ${identityType} identity.`
+        );
+    }
+
 }
 
 /**

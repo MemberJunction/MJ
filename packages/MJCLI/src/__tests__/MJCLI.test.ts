@@ -3,6 +3,7 @@
  * Tests: config schema validation, getSkywayConfig.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as ConfigModule from '@memberjunction/config';
 
 // ---------------------------------------------------------------------------
 // Mocks - must be declared before imports
@@ -29,7 +30,9 @@ vi.mock('cosmiconfig', () => ({
   }),
 }));
 
-vi.mock('@memberjunction/config', () => ({
+vi.mock('@memberjunction/config', async (importOriginal) => ({
+  // The real strict parser, so config schemas built at import time parse as they do in production.
+  StrictBoolean: (await importOriginal<typeof ConfigModule>()).StrictBoolean,
   mergeConfigs: (defaults: Record<string, unknown>, overrides: Record<string, unknown>) => ({
     ...defaults,
     ...overrides,

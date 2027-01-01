@@ -30,6 +30,9 @@ vi.mock('@memberjunction/communication-types', async () => ({
   ...(await vi.importActual<{ ParseEmailAddressList: (headerValue: string | null | undefined) => string[] }>(
     '../../../../base-types/src/AddressUtils'
   )),
+  ...(await vi.importActual<Record<string, unknown>>(
+    '../../../../base-types/src/EmailHeaders'
+  )),
   BaseCommunicationProvider: class {
     getSupportedOperations() { return []; }
     GetSubscriptionCapabilities() { return undefined; }
@@ -418,6 +421,176 @@ describe('SendGridProvider Inbound Parse', () => {
         expect(typeof result.Success).toBe('boolean');
         expect(Array.isArray(result.Notifications)).toBe(true);
       }
+    });
+  });
+
+  describe('Basic Auth URL standardization & credential scrubbing', () => {
+    it('embeds mj:<secret> Basic Auth on outgoing SendGrid create and scrubs credentials from Result and errors', async () => {
+      const secret = 'sg-inbound-secret-999';
+      const fetchMock = vi.fn().mockResolvedValue(
+        fetchResponse({
+          ok: true,
+          status: 201,
+          text: JSON.stringify({
+            hostname: 'agents.icf-demo.org',
+            url: `https://mj:${secret}@api.icf-demo.org/comms/inbound/sendgrid/cred-1`,
+          }),
+        })
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await provider.CreateSubscription(
+        {
+          Identifier: 'agents.icf-demo.org',
+          NotificationUrl: 'https://api.icf-demo.org/comms/inbound/sendgrid/cred-1',
+          ChangeTypes: ['created'],
+          ClientState: '',
+        },
+        { apiKey: 'SG.key', inboundSharedSecret: secret }
+      );
+
+      expect(res.Success).toBe(true);
+      const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { url: string };
+      expect(sentBody.url).toBe(`https://mj:${secret}@api.icf-demo.org/comms/inbound/sendgrid/cred-1`);
+      expect((res.Result as Record<string, unknown>)['url']).toBe(
+        'https://api.icf-demo.org/comms/inbound/sendgrid/cred-1'
+      );
+      expect(JSON.stringify(res.Result)).not.toContain(secret);
+
+      // Error responses echoing the URL must also be scrubbed
+      fetchMock.mockResolvedValueOnce(
+        fetchResponse({
+          ok: false,
+          status: 400,
+          text: `duplicate url https://mj:${secret}@api.icf-demo.org/comms/inbound/sendgrid/cred-1`,
+        })
+      );
+      const errRes = await provider.CreateSubscription(
+        {
+          Identifier: 'agents.icf-demo.org',
+          NotificationUrl: 'https://api.icf-demo.org/comms/inbound/sendgrid/cred-1',
+          ChangeTypes: ['created'],
+          ClientState: '',
+        },
+        { apiKey: 'SG.key', inboundSharedSecret: secret }
+      );
+      expect(errRes.Success).toBe(false);
+      expect(errRes.ErrorMessage).not.toContain(secret);
+      expect(errRes.ErrorMessage).toContain('https://api.icf-demo.org/comms/inbound/sendgrid/cred-1');
+
+      // Mismatched URL userinfo fails closed before fetch
+      fetchMock.mockClear();
+      const mismatchRes = await provider.CreateSubscription(
+        {
+          Identifier: 'agents.icf-demo.org',
+          NotificationUrl: 'https://mj:wrong-secret@api.icf-demo.org/comms/inbound/sendgrid/cred-1',
+          ChangeTypes: ['created'],
+          ClientState: '',
+        },
+        { apiKey: 'SG.key', inboundSharedSecret: secret }
+      );
+      expect(mismatchRes.Success).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      vi.unstubAllGlobals();
+    });
+  });
+
+  describe('Binary-safe Buffer multipart, RFC 5322 headers, and multi-recipient envelope.to', () => {
+    it('round-trips non-UTF-8 binary PDF and PNG attachment bytes byte-for-byte via RawBodyBuffer', async () => {
+      const boundary = 'BinaryBoundary987';
+      // Genuine binary magic headers + invalid UTF-8 byte sequences (0x80, 0xFE, 0xFF, 0x00)
+      const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x00, 0xff, 0xfe, 0x80]);
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0xff, 0xfe, 0x99]);
+
+      const rawBuf = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nclient@morecheese.example\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="cc"\r\n\r\nassistant@agents.icf-demo.org, analyst@agents.icf-demo.org\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="envelope"\r\n\r\n{"from":"alex@icf-demo.org","to":["assistant@agents.icf-demo.org","analyst@agents.icf-demo.org"]}\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="subject"\r\n\r\nQ4 Briefing Pack\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nSee attached brief and chart.\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="html"\r\n\r\n<p>See attached brief and chart.</p>\r\n`, 'utf8'),
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="headers"\r\n\r\n` +
+          `Message-ID: <brief-101@icf-demo.org>\r\n` +
+          `In-Reply-To: <brief-100@icf-demo.org>\r\n` +
+          `References: <brief-099@icf-demo.org>\r\n` +
+          ` <brief-100@icf-demo.org>\r\n` +
+          `Auto-Submitted: no\r\n` +
+          `Authentication-Results: mx.sendgrid.net; dkim=pass header.d=icf-demo.org\r\n\r\n`,
+          'utf8'
+        ),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="brief.pdf"\r\nContent-Type: application/pdf\r\n\r\n`, 'utf8'),
+        pdfBytes,
+        Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="attachment2"; filename="chart.png"\r\nContent-Type: image/png\r\nContent-ID: <chart-cid-1>\r\n\r\n`, 'utf8'),
+        pngBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+      ]);
+
+      const res = await provider.ParseNotification({
+        Headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        QueryParams: {},
+        RawBody: '',
+        RawBodyBuffer: rawBuf,
+      });
+
+      expect(res.Success).toBe(true);
+      expect(res.Notifications).toHaveLength(1);
+      const n = res.Notifications[0];
+
+      // Multi-recipient envelope.to preserved while keeping To/CC headers intact
+      expect(n.Identifier).toBe('assistant@agents.icf-demo.org');
+      expect(n.DeliveryRecipients).toEqual(['assistant@agents.icf-demo.org', 'analyst@agents.icf-demo.org']);
+      expect(n.Message!.ToRecipients).toEqual(['client@morecheese.example']);
+      expect(n.Message!.CCRecipients).toEqual(['assistant@agents.icf-demo.org', 'analyst@agents.icf-demo.org']);
+
+      // RFC 5322 threading & headers extracted
+      expect(n.MessageIDs).toEqual(['<brief-101@icf-demo.org>']);
+      expect(n.Message!.InternetMessageID).toBe('<brief-101@icf-demo.org>');
+      expect(n.Message!.ExternalSystemRecordID).toBe('<brief-101@icf-demo.org>');
+      expect(n.Message!.InReplyTo).toBe('<brief-100@icf-demo.org>');
+      expect(n.Message!.References).toEqual(['<brief-099@icf-demo.org>', '<brief-100@icf-demo.org>']);
+      expect(n.Message!.HTMLBody).toBe('<p>See attached brief and chart.</p>');
+      expect(n.Message!.Headers?.['authentication-results']).toBe('mx.sendgrid.net; dkim=pass header.d=icf-demo.org');
+
+      // Binary attachments preserved byte-for-byte with zero UTF-8 corruption
+      expect(n.BinaryAttachments).toHaveLength(2);
+      expect(n.BinaryAttachments![0].FileName).toBe('brief.pdf');
+      expect(n.BinaryAttachments![0].ContentType).toBe('application/pdf');
+      expect(Buffer.from(n.BinaryAttachments![0].ContentBytes).equals(pdfBytes)).toBe(true);
+      expect(n.BinaryAttachments![1].FileName).toBe('chart.png');
+      expect(n.BinaryAttachments![1].ContentType).toBe('image/png');
+      expect(n.BinaryAttachments![1].ContentID).toBe('chart-cid-1');
+      expect(Buffer.from(n.BinaryAttachments![1].ContentBytes).equals(pngBytes)).toBe(true);
+    });
+
+    it('does not truncate binary attachments containing embedded boundary-like bytes or trailing CRLF', async () => {
+      const boundary = 'BndEdge42';
+      // Attachment bytes contain '--BndEdge42' mid-line, '--BndEdge42extra' at line start, AND trailing CRLF
+      const trickyBytes = Buffer.concat([
+        Buffer.from('PREFIX--BndEdge42SUFFIX\r\nABC\n--BndEdge42\r\nDEF\r\n--BndEdge42NOTADELIM\r\n', 'utf8'),
+        Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x0d, 0x0a]),
+      ]);
+      const rawBuf = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\nalex@icf-demo.org\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="to"\r\n\r\nassistant@agents.icf-demo.org\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\nSee payload\r\n`, 'utf8'),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="attachment1"; filename="tricky.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`, 'utf8'),
+        trickyBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+      ]);
+
+      const res = await provider.ParseNotification({
+        Headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        QueryParams: {},
+        RawBody: '',
+        RawBodyBuffer: rawBuf,
+      });
+
+      expect(res.Success).toBe(true);
+      expect(res.Notifications[0].BinaryAttachments).toHaveLength(1);
+      expect(Buffer.from(res.Notifications[0].BinaryAttachments![0].ContentBytes).equals(trickyBytes)).toBe(true);
     });
   });
 });

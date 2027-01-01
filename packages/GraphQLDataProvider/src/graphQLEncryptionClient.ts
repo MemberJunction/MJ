@@ -28,6 +28,8 @@ export interface CreateAPIKeyParams {
     ExpiresAt?: Date;
     /** Optional scope IDs to assign */
     ScopeIDs?: string[];
+    /** Optional exact resource name to apply to assigned scopes */
+    ResourcePattern?: string;
 }
 
 /**
@@ -134,7 +136,8 @@ export class GraphQLEncryptionClient {
                 Label: params.Label,
                 Description: params.Description,
                 ExpiresAt: params.ExpiresAt?.toISOString(),
-                ScopeIDs: params.ScopeIDs
+                ScopeIDs: params.ScopeIDs,
+                ...(params.ResourcePattern?.trim() ? { ResourcePattern: params.ResourcePattern.trim() } : {})
             }
         };
     }

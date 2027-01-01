@@ -186,6 +186,8 @@ export interface RunRecordProcessOptions {
      * bulk-update UX.
      */
     DryRun?: boolean;
+    /** Optional paused ProcessRunID to attach to rather than creating a new run header (RSP-2). */
+    ResumeProcessRunID?: string;
     /** Dry runs preview at most this many records when no scope or single record is given and the processor declares a default sample size. */
     DryRunSampleSize?: number;
     /** Explicit hard cap on records claimed/processed in this run (e.g. bounded queue drain per scheduled tick). */
@@ -224,6 +226,17 @@ export class RecordProcessExecutor {
 
     /** Runs an already-loaded Record Process. */
     public async Run(rp: MJRecordProcessEntity, options: RunRecordProcessOptions): Promise<ProcessRunResult> {
+        if (rp.Status !== undefined && rp.Status !== 'Active') {
+            throw new Error(
+                `Record Process '${rp.Name || rp.ID}' cannot run because its Status is '${rp.Status}'.`,
+            );
+        }
+        const triggeredBy = options.TriggeredBy ?? 'OnDemand';
+        if (triggeredBy === 'OnDemand' && rp.OnDemandEnabled === false) {
+            throw new Error(
+                `Record Process '${rp.Name || rp.ID}' is not enabled for on-demand execution (OnDemandEnabled is false).`,
+            );
+        }
         const provider = options.Provider ?? Metadata.Provider;
         const runtimeConfig = this.resolveRuntimeConfig(rp, provider);
         // `??`: false is a deliberate override of the Record Process's setting
@@ -232,15 +245,17 @@ export class RecordProcessExecutor {
         if (!lastRunAt && skipUnchanged && rp.WatermarkStrategy === 'UpdatedAt') {
             try {
                 const rv = RunView.FromMetadataProvider(provider);
-                const lastRunRes = await rv.RunView<{ StartedAt?: Date }>({
+                const lastRunRes = await rv.RunView<{ ID: string; StartTime?: Date }>({
                     EntityName: 'MJ: Process Runs',
+                    Fields: ['ID', 'StartTime'],
                     ExtraFilter: `RecordProcessID = '${EscapeSQLString(rp.ID)}' AND Status = 'Completed'`,
-                    OrderBy: 'StartedAt DESC',
+                    OrderBy: 'StartTime DESC, __mj_CreatedAt DESC, ID DESC',
                     MaxRows: 1,
                     SkipTotalRowCount: true,
+                    ResultType: 'simple',
                 }, options.ContextUser);
                 if (lastRunRes.Success && lastRunRes.Results && lastRunRes.Results.length > 0) {
-                    lastRunAt = lastRunRes.Results[0].StartedAt ?? null;
+                    lastRunAt = lastRunRes.Results[0].StartTime ?? null;
                 }
             } catch (err) {
                 LogError(`RecordProcessExecutor: failed to query last run for RecordProcess '${rp.ID}': ${err instanceof Error ? err.message : String(err)}`);
@@ -270,6 +285,7 @@ export class RecordProcessExecutor {
             ContextUser: options.ContextUser,
             Provider: provider,
             DryRun: options.DryRun,
+            ResumeProcessRunID: options.ResumeProcessRunID,
             MaxRecords: options.MaxRecords ?? this.DryRunMaxRecords(rp, options, processor),
             RecordProcessID: rp.ID,
             ScheduledJobRunID: options.ScheduledJobRunID,

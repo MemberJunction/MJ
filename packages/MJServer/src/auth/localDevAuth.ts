@@ -36,6 +36,8 @@ import {
   AuthProviderConfig,
   DatabaseProviderBase,
   IMetadataProvider,
+  IsAnonymousUserIdentity,
+  IsSystemUserIdentity,
   LogError,
   LogStatusEx,
   Metadata,
@@ -64,6 +66,7 @@ interface LocalDevJWTClaims extends Record<string, unknown> {
   aud: string;
   sub: string;
   email: string;
+  email_verified: boolean;
   given_name: string;
   family_name: string;
   name: string;
@@ -358,6 +361,8 @@ export async function ResolveLocalDevUser(
     (u) =>
       u.IsActive &&
       !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) &&
+      !IsSystemUserIdentity(u) &&
+      !IsAnonymousUserIdentity(u) &&
       u.Name?.trim().toLowerCase() !== 'system'
   );
 
@@ -432,6 +437,7 @@ export function MintLocalDevJwt(
     aud: LocalDevProvider.DEFAULT_AUDIENCE,
     sub: `local-dev|${user.ID}`,
     email: user.Email,
+    email_verified: true,
     given_name: firstName,
     family_name: lastName,
     name: fullName,
@@ -547,7 +553,7 @@ export function AttachLocalDevAuthRoutes(router: Router): void {
     }
 
     const users = (UserCache.Instance.Users ?? [])
-      .filter((u) => u.IsActive && !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) && u.Name?.trim().toLowerCase() !== 'system')
+      .filter((u) => u.IsActive && !UUIDsEqual(u.ID, UserCache.Instance.SYSTEM_USER_ID) && !IsSystemUserIdentity(u) && !IsAnonymousUserIdentity(u) && u.Name?.trim().toLowerCase() !== 'system')
       .map((u) => ({
         id: u.ID,
         email: u.Email,

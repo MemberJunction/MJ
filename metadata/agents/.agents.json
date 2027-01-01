@@ -129,6 +129,23 @@
             "deletedAt": "2026-09-22T18:53:11.565Z"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "01E3EA6A-922A-49A8-A958-0C783EA9549E"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -284,6 +301,23 @@
             "deletedAt": "2026-09-22T18:53:11.575Z"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "BDDC8227-8D83-4CA5-86E6-B347731CFEE9"
+          }
+        }
       ]
     },
     "primaryKey": {
@@ -301,6 +335,7 @@
       "Description": "Simple Agent Demo! This agent demonstrates the basic functionality of a flow agent, which follows a deterministic pathway",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",
+      "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": true,
       "IconClass": "fa-solid fa-diagram-project",
@@ -316,6 +351,150 @@
               "Get Stock Price",
               "Web Search"
             ]
+          }
+        },
+        "diagram": {
+          "SchemaVersion": 1,
+          "Direction": "TB",
+          "NodesByStepID": {
+            "54ca1c7e-28d4-4896-a9a2-85538d3ce301": {
+              "Position": {
+                "X": 256,
+                "Y": 104
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "market-lookup",
+              "Shape": "start-end",
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "5b5a74f8-33a6-48ed-a0af-0e31ce3c4ad2": {
+              "Position": {
+                "X": 96,
+                "Y": 380
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "price-branch",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "f28499a1-0b28-4ae5-b695-7f4b48c38c20": {
+              "Position": {
+                "X": 444,
+                "Y": 380
+              },
+              "Size": {
+                "Width": 248,
+                "Height": 92
+              },
+              "GroupID": "price-branch",
+              "Shape": "process",
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "dba4b3d9-19a3-4ece-9f35-bc1b127cd045": {
+              "Position": {
+                "X": 256,
+                "Y": 652
+              },
+              "Size": {
+                "Width": 276,
+                "Height": 96
+              },
+              "GroupID": "batch-loop",
+              "Shape": "subprocess",
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "EdgesByPathID": {
+            "519f2d7f-1876-48ab-be0a-8589035c9597": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Price > $500"
+            },
+            "85886739-869d-48c5-bf76-1af9a6f77afa": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "start",
+              "Label": "Price <= $500"
+            },
+            "65455ef3-583d-4a9a-9eb7-ab46b7b972cf": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Run ForEach"
+            },
+            "5cfeceb7-8ded-448b-9406-d8dbc7fcb52a": {
+              "Routing": "orthogonal",
+              "LabelPlacement": "center",
+              "Label": "Run ForEach"
+            }
+          },
+          "GroupsByID": {
+            "market-lookup": {
+              "ID": "market-lookup",
+              "Kind": "group",
+              "Label": "1. Market Lookup",
+              "Position": {
+                "X": 52,
+                "Y": 48
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-brand-primary)"
+            },
+            "price-branch": {
+              "ID": "price-branch",
+              "Kind": "group",
+              "Label": "2. Price-Based Branch",
+              "Position": {
+                "X": 52,
+                "Y": 324
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 184
+              },
+              "AccentToken": "var(--mj-status-info)"
+            },
+            "batch-loop": {
+              "ID": "batch-loop",
+              "Kind": "group",
+              "Label": "3. ForEach Iteration",
+              "Position": {
+                "X": 52,
+                "Y": 596
+              },
+              "Size": {
+                "Width": 684,
+                "Height": 188
+              },
+              "AccentToken": "var(--mj-status-success)"
+            }
+          },
+          "AnnotationsByID": {
+            "demo-branch-note": {
+              "ID": "demo-branch-note",
+              "Kind": "callout",
+              "Text": "Exclusive conditional split on payload.stockPrice; both branches converge into the 5-item ForEach demo.",
+              "Position": {
+                "X": 800,
+                "Y": 368
+              },
+              "Size": {
+                "Width": 308,
+                "Height": 116
+              },
+              "Anchor": {
+                "Kind": "group",
+                "ElementID": "price-branch"
+              },
+              "Tone": "info"
+            }
           }
         }
       }
@@ -347,17 +526,17 @@
               "Results": "loopResults[]"
             },
             "Status": "Active",
-            "PositionX": -1260,
-            "PositionY": 480,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 652,
+            "Width": 276,
+            "Height": 96
           },
           "primaryKey": {
             "ID": "DBA4B3D9-19A3-4ECE-9F35-BC1B127CD045"
           },
           "sync": {
-            "lastModified": "2026-09-21T02:45:36.744Z",
-            "checksum": "c2596673bd7cb83715702788b2acfac2bf8106b8aaeac93aae250d8d651ccebe"
+            "lastModified": "2027-01-01T03:22:49.650Z",
+            "checksum": "218fb88333f4a96aa1127433b5755a15dbab2fd0ec7ca75b567fd70d6dfeca89"
           }
         },
         {
@@ -376,10 +555,10 @@
               "currentConditions": "weatherConditions"
             },
             "Status": "Active",
-            "PositionX": -1620,
-            "PositionY": 100,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 96,
+            "PositionY": 380,
+            "Width": 248,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -405,8 +584,8 @@
             "ID": "5B5A74F8-33A6-48ED-A0AF-0E31CE3C4AD2"
           },
           "sync": {
-            "lastModified": "2026-06-26T21:32:06.347Z",
-            "checksum": "510f30665ffa69ee861120464309aed9f6a64202c330e32f9d4d2d66388b6993"
+            "lastModified": "2027-01-01T03:22:49.655Z",
+            "checksum": "4a07c92c23ceaf9c70148cf0a48fcf4c0ea0ee9bcfd9967f23ce5dd81266f4dd"
           }
         },
         {
@@ -424,10 +603,10 @@
               "Results": "webSearchResults"
             },
             "Status": "Active",
-            "PositionX": -860,
-            "PositionY": 220,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 444,
+            "PositionY": 380,
+            "Width": 248,
+            "Height": 92
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -453,8 +632,8 @@
             "ID": "F28499A1-0B28-4AE5-B695-7F4B48C38C20"
           },
           "sync": {
-            "lastModified": "2026-09-21T02:45:36.762Z",
-            "checksum": "ad2ba7437910d3ff4dfc54fd737ac668f9780270a9ff317396375d2fd6a9fedd"
+            "lastModified": "2027-01-01T03:22:49.660Z",
+            "checksum": "32fff38d5fda83315ea78e119ac9eb2bc7aa0b8a5ca14219d72b5001bafcb265"
           }
         },
         {
@@ -472,10 +651,10 @@
               "CurrentPrice": "stockPrice"
             },
             "Status": "Active",
-            "PositionX": -1200,
-            "PositionY": -240,
-            "Width": 200,
-            "Height": 80
+            "PositionX": 256,
+            "PositionY": 104,
+            "Width": 276,
+            "Height": 96
           },
           "relatedEntities": {
             "MJ: AI Agent Step Paths": [
@@ -515,8 +694,8 @@
             "ID": "54CA1C7E-28D4-4896-A9A2-85538D3CE301"
           },
           "sync": {
-            "lastModified": "2026-02-13T21:09:22.739Z",
-            "checksum": "55c08626d677128917299ddfc75f8fb167c39c49484037f1a6f2cd3b8678840e"
+            "lastModified": "2027-01-01T03:22:49.665Z",
+            "checksum": "c99f5108e251a7e3aefa1bad0a4473277851e37765c18a3eba99fb16e5680284"
           }
         }
       ],
@@ -605,14 +784,31 @@
             "deletedAt": "2026-09-22T18:53:11.585Z"
           }
         }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "4F0A5306-FA23-43B3-AE4E-CFD82F616E94"
+          }
+        }
       ]
     },
     "primaryKey": {
       "ID": "9B89A9E8-2BBB-46DE-A51A-A548FA9796C3"
     },
     "sync": {
-      "lastModified": "2026-09-21T02:45:36.672Z",
-      "checksum": "53f4531a581f93acc666ca4a07fcb18994c3b1da4b1c401ce56524fc0ee7050b"
+      "lastModified": "2027-01-01T03:22:49.631Z",
+      "checksum": "18c71df7227ab9ff5188c92fb74a8cc937323d6bd69e61ffa461b168982b04f7"
     }
   },
   {
@@ -800,6 +996,23 @@
                   "deletedAt": "2026-09-22T18:53:11.594Z"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "E9811286-E51F-4142-812D-818199BCC7FF"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -913,6 +1126,23 @@
                 "deleteRecord": {
                   "delete": true,
                   "deletedAt": "2026-09-22T18:53:11.603Z"
+                }
+              }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "66ADC8B1-F8E0-4B4B-AD2D-0D157BBCC873"
                 }
               }
             ]
@@ -1044,6 +1274,23 @@
                   "deletedAt": "2026-09-22T18:53:11.613Z"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "59D8B4A7-DB02-40B9-A49B-049890813380"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -1129,6 +1376,23 @@
                 "sync": {
                   "lastModified": "2026-02-13T21:09:23.074Z",
                   "checksum": "baef0905ca3345befd755db3f7ba6be9f5755b021c5109ab7efe585d11dcc43a"
+                }
+              }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "28E46847-A1B7-4652-AE3D-9355F86E2DF1"
                 }
               }
             ]
@@ -1226,6 +1490,23 @@
                   "checksum": "1f90922a580913f1d8fc0284796989b4113d5c08af5de4f3c990774d0d3e6669"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "D787D765-B125-4A50-B7A4-5A6FC84995F5"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -1234,6 +1515,23 @@
           "sync": {
             "lastModified": "2026-03-13T19:10:48.813Z",
             "checksum": "2125c292b075c291bb0d6004981aeca164a448bec01078ab6b1fdbd9be6052e8"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "65EC60F4-42FA-4E04-8EA6-78FE0B28D3F3"
           }
         }
       ]
@@ -1319,6 +1617,23 @@
           "sync": {
             "lastModified": "2026-08-07T23:58:28.055Z",
             "checksum": "f3909f82ad0c6241466dc00bd5bff922af9bef1e89f19e23934df7b853086294"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "62BD36D0-1A81-4A5C-BBCE-E5E01B83CA72"
           }
         }
       ]

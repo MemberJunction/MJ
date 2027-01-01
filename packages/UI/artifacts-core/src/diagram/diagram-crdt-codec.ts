@@ -27,8 +27,8 @@ import {
     type DiagramGroup,
     type DiagramLayer,
     type DiagramNode,
-    type DiagramOperation,
     type DiagramPage,
+    type ErdLiveDiagramOperation,
     type ErdMetadataSnapshot,
 } from '@memberjunction/diagram-core';
 
@@ -98,6 +98,7 @@ export function PopulateDiagramCrdt(
         if (parsed.Direction !== undefined) meta.set('Direction', parsed.Direction);
         if (parsed.DefaultRouting !== undefined) meta.set('DefaultRouting', parsed.DefaultRouting);
         if (parsed.GridSize !== undefined) meta.set('GridSize', parsed.GridSize);
+        if (parsed.ShowGrid !== undefined) meta.set('ShowGrid', parsed.ShowGrid);
         if (parsed.Preset !== undefined) meta.set('Preset', parsed.Preset);
         if (parsed.Theme !== undefined) meta.set('Theme', JSON.stringify(parsed.Theme));
         if (parsed.InitialViewport !== undefined) meta.set('InitialViewport', JSON.stringify(parsed.InitialViewport));
@@ -151,6 +152,11 @@ export function ReadDiagramFromCrdt(doc: Y.Doc): DiagramDocument | null {
         compareOrdinal(CanonicalDiagramKey(a.ID), CanonicalDiagramKey(b.ID)),
     );
 
+    const rawShowGrid = meta.get('ShowGrid');
+    if (rawShowGrid !== undefined && typeof rawShowGrid !== 'boolean') {
+        return null;
+    }
+
     const candidate: DiagramDocument = {
         SchemaVersion: typeof meta.get('SchemaVersion') === 'number' ? (meta.get('SchemaVersion') as number) : DIAGRAM_SCHEMA_VERSION,
         ID: id,
@@ -159,6 +165,7 @@ export function ReadDiagramFromCrdt(doc: Y.Doc): DiagramDocument | null {
         Direction: meta.get('Direction') === 'vertical' ? 'vertical' : 'horizontal',
         DefaultRouting: (meta.get('DefaultRouting') as DiagramDocument['DefaultRouting']) ?? 'orthogonal',
         GridSize: typeof meta.get('GridSize') === 'number' ? (meta.get('GridSize') as number) : undefined,
+        ...(typeof rawShowGrid === 'boolean' ? { ShowGrid: rawShowGrid } : {}),
         Preset: meta.get('Preset') as DiagramDocument['Preset'],
         Pages: pages.length > 0 ? pages : undefined,
         Layers: layers.length > 0 ? layers : undefined,
@@ -209,7 +216,7 @@ export function ValidateDiagramCrdt(doc: Y.Doc): { Valid: boolean; Errors: strin
  */
 export function ApplyDiagramOperationsToCrdt(
     doc: Y.Doc,
-    ops: readonly DiagramOperation[],
+    ops: readonly ErdLiveDiagramOperation[],
     liveMetadataSnapshot?: ErdMetadataSnapshot,
     origin = 'local',
     currentRevision?: string,
@@ -394,7 +401,7 @@ function parseOptionalJson<T>(raw: unknown): T | undefined {
 
 function applyAddErdEntitiesOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'AddErdEntities' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'AddErdEntities' }>,
 ): { Applied: boolean; ErrorMessage?: string; Document?: DiagramDocument } {
     const targetLayer = (doc.Layers ?? []).find(
         (l) => CanonicalDiagramKey(l.PageID) === CanonicalDiagramKey(op.PageID) && CanonicalDiagramKey(l.ID) === CanonicalDiagramKey(op.LayerID),
@@ -485,7 +492,7 @@ function applyAddErdEntitiesOp(
 
 function insertLiveEntityRecordOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'InsertLiveEntityRecord' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'InsertLiveEntityRecord' }>,
 ): DiagramDocument {
     const next: DiagramDocument = JSON.parse(JSON.stringify(doc)) as DiagramDocument;
     next.Nodes.push({
@@ -512,7 +519,7 @@ function insertLiveEntityRecordOp(
 
 function insertDynamicDataGroupOp(
     doc: DiagramDocument,
-    op: Extract<DiagramOperation, { Kind: 'InsertDynamicDataGroup' }>,
+    op: Extract<ErdLiveDiagramOperation, { Kind: 'InsertDynamicDataGroup' }>,
 ): DiagramDocument {
     const next: DiagramDocument = JSON.parse(JSON.stringify(doc)) as DiagramDocument;
     next.Groups.push({

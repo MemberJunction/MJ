@@ -184,6 +184,76 @@ describe('InstallAppPackages (package step, no database)', () => {
         expect(result.Success).toBe(false);
         expect(result.ErrorPhase).toBe('Packages');
     });
+
+    it('logs the override target file and pinned version and emits override warnings via callbacks', async () => {
+        const logs: string[] = [];
+        const warnings: Array<{ Phase: string; Message: string }> = [];
+        vi.mocked(AddAppPackages).mockReturnValue({
+            Success: true,
+            Added: ['@test/app-root-server'],
+            Removed: [],
+            HostOverrides: {
+                Changed: true,
+                HostVersion: '6.3.0-edge.6',
+                TargetFile: '/repo/pnpm-workspace.yaml',
+                PinnedPackages: ['@memberjunction/core', '@memberjunction/global'],
+                Warnings: ["Preserved existing non-exact override for '@memberjunction/server' ('link:../MJ/packages/MJServer') instead of pinning to 6.3.0-edge.6."],
+            },
+        });
+
+        const result = await InstallAppPackages(
+            { Source: ROOT },
+            {
+                ...packageContext,
+                Callbacks: {
+                    OnLog: (msg) => logs.push(msg),
+                    OnWarn: (phase, msg) => warnings.push({ Phase: phase, Message: msg }),
+                },
+            },
+        );
+
+        expect(result.Success).toBe(true);
+        expect(logs.some((m) => m.includes('pnpm-workspace.yaml') && m.includes('6.3.0-edge.6'))).toBe(true);
+        expect(warnings.some((w) => w.Phase === 'Packages' && w.Message.includes('@memberjunction/server') && w.Message.includes('link:../MJ/packages/MJServer'))).toBe(true);
+    });
+
+    it('logs npm update guidance with pinned packages when writing npm overrides', async () => {
+        const logs: string[] = [];
+        vi.mocked(AddAppPackages).mockReturnValue({
+            Success: true,
+            Added: ['@test/app-root-server'],
+            Removed: [],
+            HostOverrides: {
+                Changed: true,
+                HostVersion: '6.3.0-edge.6',
+                TargetFile: '/repo/package.json',
+                PackageManager: 'npm',
+                PinnedPackages: ['@memberjunction/core', '@memberjunction/global'],
+                Warnings: [],
+            },
+        });
+
+        const result = await InstallAppPackages(
+            { Source: ROOT },
+            {
+                ...packageContext,
+                PackageManager: 'npm',
+                Callbacks: {
+                    OnLog: (msg) => logs.push(msg),
+                },
+            },
+        );
+
+        expect(result.Success).toBe(true);
+        expect(
+            logs.some(
+                (m) =>
+                    m.includes('package.json') &&
+                    m.includes('6.3.0-edge.6') &&
+                    m.includes('npm update @memberjunction/core @memberjunction/global'),
+            ),
+        ).toBe(true);
+    });
 });
 
 describe('InstallApp install modes', () => {

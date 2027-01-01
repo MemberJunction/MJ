@@ -1,0 +1,219 @@
+[
+  {
+    "fields": {
+      "Name": "Build Record Digest",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Builds or refreshes a dated, cited Record Digest for a target entity record using an approved Record Digest Type.",
+      "DriverClass": "Build Record Digest",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=System&ParentID=null",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-lines"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target MJ entity name (e.g. MJ_BizApps_Common: People).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "2EC8A172-438B-49A1-AC41-4A9491151DB9"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.805Z",
+            "checksum": "6db8c9d36e025f60b8af9e6c47ededd2f9e48484e6a697a4dab9ae23146fa537"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Compact serialized primary key of the target record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "CD141E7D-3366-4273-B0D4-026D150C081A"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.816Z",
+            "checksum": "aaa41a79dfe77730acb4ac2a2860bb3a897f84b719908c54339bc4ce5e886ad0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DigestTypeKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Record Digest Type key or ID.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "02AADC46-06BC-4AB6-8159-B084B1719068"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.829Z",
+            "checksum": "673f2d7c0414e74ca7dca9cfbd3947d74fef8ea4624e2f7c5db79b69bfeb4c6e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ForceRefresh",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, forces recollection regardless of max age.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "495CAF65-DC5A-4B05-8DB1-4E779B4C128E"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.842Z",
+            "checksum": "50ae7a876d3e1b97c247515f963c57a575c54ee18ece885940de689fc64fb9ab"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxAgeSeconds",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional max acceptable age in seconds to reuse an existing ready digest.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "598868A0-2710-41A9-8907-73D619319777"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.856Z",
+            "checksum": "d0e8c081a02b41e1f91dbbe86b028713581459e9637a2e2dda5b978196694835"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordDigestID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Resulting RecordDigestID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9B0AFE78-D6BC-4FA5-A24F-D73FB190574A"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.868Z",
+            "checksum": "1be452b4f29635e20a54c78c7a53daef1fdcb377c6e87057f5d6f27ffd7e9cc3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactVersionID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Pinned ArtifactVersionID of the resulting MJ Doc.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4CCB184A-1105-4A49-A4CF-836C144E641C"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.881Z",
+            "checksum": "8f7a3cf794c64019933e87e1fc1d6f069de407578e80513982bd8b09b10f88b4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Terminal build status (Ready, Unchanged, Limited, Failed).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EC517ED4-F211-48E1-B171-8DF7D5AD3672"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.893Z",
+            "checksum": "4fc9b42de89618b99547cedfa345e3424f9a9a1739d1499fc33b01eb5a4841b4"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Record Digest built or reused successfully."
+          },
+          "primaryKey": {
+            "ID": "FBE5F0F5-81F2-4C0E-BC3D-500F27EEA746"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.900Z",
+            "checksum": "3c0070cac9fe95e83e72e65a04caa7f588d63fb9802574525cf4ceb22b4bbed1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks permission for the target record or digest type."
+          },
+          "primaryKey": {
+            "ID": "F6DAADF3-2B58-4C35-812A-28ED58ECD647"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.907Z",
+            "checksum": "19e51bd6cc005414f2b2cfbd4a5551231de9adf3eaa8741c93d65933fcdae150"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FAILED",
+            "IsSuccess": false,
+            "Description": "Digest generation failed."
+          },
+          "primaryKey": {
+            "ID": "3027DBEF-FDE4-4B26-ACB4-3DD00378D30A"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:45.914Z",
+            "checksum": "85f19d70691b04aee7f26f985d1f0380a5ffb686869955f37155bd334e8ca386"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "96CBD7CA-FF19-4534-B9DF-2EDF4763F490"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:45.790Z",
+      "checksum": "180c55ac60a34911015175253fcba8848efcde6154c35026820ef952835dab00"
+    }
+  }
+]
