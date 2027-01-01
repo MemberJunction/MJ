@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseEntity } from '../generic/baseEntity';
 import { CompositeKey } from '../generic/compositeKey';
 import { DatabaseProviderBase, type DeleteSQLResult, type SaveSQLResult } from '../generic/databaseProviderBase';
@@ -467,11 +467,14 @@ describe('DocumentNumberingEngine & SqlTableDocumentSequenceStore (3.3)', () => 
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         DocumentNumberingEngine.Instance.ClearProgrammaticPolicies();
         DocumentNumberingEngine.Instance.SetSequenceStore(new SqlTableDocumentSequenceStore());
     });
 
     it('exempts blank auto-numbered NOT NULL fields on unsaved records while still enforcing MaxLength, reserved-namespace collision, and post-create immutability', async () => {
+        // This policy has no dateSourceField, so the year in the number comes from the clock.
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-07-15T12:00:00Z') });
         const entityInfo = buildOrderEntityInfo({
             targetField: 'OrderNumber',
             pattern: '{PREFIX}-{YYYY}-{SEQ:4}',
