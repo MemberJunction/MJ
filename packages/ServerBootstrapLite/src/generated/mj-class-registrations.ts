@@ -1640,7 +1640,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (198 classes)
+// @memberjunction/core-entities-server (199 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1823,6 +1823,7 @@ import {
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -3887,6 +3888,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -4016,11 +4018,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
-    GetFormCompositionForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
@@ -4220,11 +4222,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
-    InboxApprovePendingBookingServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    InboxApprovePendingBookingServerOperation,
     InboxArchiveOrSnoozeServerOperation,
     InboxAttachToRecordServerOperation,
     InboxCancelUndoOutboxServerOperation,
@@ -4430,7 +4432,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1985;
+export const CLASS_REGISTRATIONS_COUNT = 1986;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

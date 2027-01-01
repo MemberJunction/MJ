@@ -52465,6 +52465,15 @@ export const MJScopedNotificationConfigSchema = /* @__PURE__ */ deferredEntitySc
     *   * Allow
     *   * Deny
         * * Description: The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row.`),
+    DesktopOS: z.union([z.literal('Allow'), z.literal('Deny')]).nullable().describe(`
+        * * Field Name: DesktopOS
+        * * Display Name: Desktop OS
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+        * * Description: The Desktop/Browser OS notification channel: Allow, Deny, or NULL to leave it to the next scoped config row.`),
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
@@ -60348,6 +60357,11 @@ export const MJUserNotificationPreferenceSchema = /* @__PURE__ */ deferredEntity
     *   * Low
     *   * Normal
         * * Description: Optional per-user priority override (Low, Normal, or High) for this notification type. NULL inherits the notification or type default priority.`),
+    DesktopOSEnabled: z.boolean().nullable().describe(`
+        * * Field Name: DesktopOSEnabled
+        * * Display Name: Desktop OS Enabled
+        * * SQL Data Type: bit
+        * * Description: User preference for Desktop and Browser OS notifications (NULL = inherit notification type default).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -60487,6 +60501,12 @@ export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
         * * Description: Optional explicit Brand Kit used when wrapping email notifications of this type. Resolution order: BrandKitID -> company default kit -> org default kit -> neutral fallback.`),
+    DefaultDesktopOS: z.boolean().describe(`
+        * * Field Name: DefaultDesktopOS
+        * * Display Name: Default Desktop OS
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether Desktop and Browser OS notifications (Electron banners, Browser alerts, and Browser Web Push) are enabled by default for this notification type.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name
@@ -60687,7 +60707,7 @@ export const MJUserPushDeviceSchema = /* @__PURE__ */ deferredEntitySchema(() =>
     DeviceToken: z.string().describe(`
         * * Field Name: DeviceToken
         * * Display Name: Device Token
-        * * SQL Data Type: nvarchar(400)
+        * * SQL Data Type: nvarchar(1000)
         * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).`),
     SubscriptionData: z.string().nullable().describe(`
         * * Field Name: SubscriptionData
@@ -60741,6 +60761,31 @@ export const MJUserPushDeviceSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    TokenHash: z.string().nullable().describe(`
+        * * Field Name: TokenHash
+        * * Display Name: Token Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of DeviceToken used to enforce per-user, per-provider token uniqueness across long Web Push endpoints.`),
+    NotificationPrivacyMode: z.union([z.literal('Full'), z.literal('Generic'), z.literal('TitleOnly')]).nullable().describe(`
+        * * Field Name: NotificationPrivacyMode
+        * * Display Name: Notification Privacy Mode
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Full
+    *   * Generic
+    *   * TitleOnly
+        * * Description: Optional per-device lock-screen and OS banner privacy override (Full, TitleOnly, or Generic). NULL inherits the user global privacy mode subject to the org minimum floor.`),
+    UserAgent: z.string().nullable().describe(`
+        * * Field Name: UserAgent
+        * * Display Name: User Agent
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional sanitized browser or runtime User-Agent summary displayed in the user Registered Devices settings list.`),
+    OSVersion: z.string().nullable().describe(`
+        * * Field Name: OSVersion
+        * * Display Name: OS Version
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional operating system name and version summary for device diagnostics (for example macOS 15.2 or iOS 18.1).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User

@@ -1962,7 +1962,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (198 classes)
+// @memberjunction/core-entities-server (199 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2145,6 +2145,7 @@ import {
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -4487,6 +4488,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
+    MJUserPushDeviceEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -4674,11 +4676,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DetectPIIAction,
     DirectoryExistsAction,
     DownloadSignedDocumentAction,
-    EnableAgentRhythmAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    EnableAgentRhythmAction,
     EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
     ExecuteAIPromptAction,
@@ -4878,11 +4880,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
     VerifyMyCommunicationCapabilitiesAction,
-    VoidSignatureRequestAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    VoidSignatureRequestAction,
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
@@ -5082,11 +5084,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
     PublishArtifactToPageServerOperation,
-    PublishPageAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
@@ -5136,7 +5138,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2227;
+export const CLASS_REGISTRATIONS_COUNT = 2228;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

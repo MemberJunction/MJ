@@ -98130,6 +98130,10 @@ export class MJScopedNotificationConfig_ {
     @MaxLength(20)
     Push?: string;
         
+    @Field({nullable: true, description: "The Desktop/Browser OS notification channel: Allow, Deny, or NULL to leave it to the next scoped config row."}) 
+    @MaxLength(20)
+    DesktopOS?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     NotificationType?: string;
@@ -98190,6 +98194,9 @@ export class CreateMJScopedNotificationConfigInput {
     @Field({ nullable: true })
     Push: string | null;
 
+    @Field({ nullable: true })
+    DesktopOS: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -98241,6 +98248,9 @@ export class UpdateMJScopedNotificationConfigInput {
 
     @Field({ nullable: true })
     Push?: string | null;
+
+    @Field({ nullable: true })
+    DesktopOS?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -113662,6 +113672,9 @@ export class MJUserNotificationPreference_ {
     @MaxLength(20)
     UserPriority?: string;
         
+    @Field(() => Boolean, {nullable: true, description: "User preference for Desktop and Browser OS notifications (NULL = inherit notification type default)."}) 
+    DesktopOSEnabled?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -113710,6 +113723,9 @@ export class CreateMJUserNotificationPreferenceInput {
     @Field({ nullable: true })
     UserPriority: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    DesktopOSEnabled: boolean | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -113749,6 +113765,9 @@ export class UpdateMJUserNotificationPreferenceInput {
 
     @Field({ nullable: true })
     UserPriority?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    DesktopOSEnabled?: boolean | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -113872,6 +113891,9 @@ export class MJUserNotificationType_ {
     @MaxLength(36)
     BrandKitID?: string;
         
+    @Field(() => Boolean, {nullable: true, description: "Whether Desktop and Browser OS notifications (Electron banners, Browser alerts, and Browser Web Push) are enabled by default for this notification type."}) 
+    DefaultDesktopOS?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     EmailTemplate?: string;
@@ -113954,6 +113976,9 @@ export class CreateMJUserNotificationTypeInput {
     @Field({ nullable: true })
     BrandKitID: string | null;
 
+    @Field(() => Boolean, { nullable: true })
+    DefaultDesktopOS?: boolean;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -114023,6 +114048,9 @@ export class UpdateMJUserNotificationTypeInput {
 
     @Field({ nullable: true })
     BrandKitID?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    DefaultDesktopOS?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -114347,7 +114375,7 @@ export class MJUserPushDevice_ {
     Provider?: string;
         
     @Field({nullable: true, description: "Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...])."}) 
-    @MaxLength(400)
+    @MaxLength(1000)
     DeviceToken?: string;
         
     @Field({nullable: true, description: "Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys)."}) 
@@ -114382,6 +114410,22 @@ export class MJUserPushDevice_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "SHA-256 hex digest of DeviceToken used to enforce per-user, per-provider token uniqueness across long Web Push endpoints."}) 
+    @MaxLength(64)
+    TokenHash?: string;
+        
+    @Field({nullable: true, description: "Optional per-device lock-screen and OS banner privacy override (Full, TitleOnly, or Generic). NULL inherits the user global privacy mode subject to the org minimum floor."}) 
+    @MaxLength(20)
+    NotificationPrivacyMode?: string;
+        
+    @Field({nullable: true, description: "Optional sanitized browser or runtime User-Agent summary displayed in the user Registered Devices settings list."}) 
+    @MaxLength(255)
+    UserAgent?: string;
+        
+    @Field({nullable: true, description: "Optional operating system name and version summary for device diagnostics (for example macOS 15.2 or iOS 18.1)."}) 
+    @MaxLength(100)
+    OSVersion?: string;
         
     @Field({nullable: true}) 
     @MaxLength(100)
@@ -114436,6 +114480,18 @@ export class CreateMJUserPushDeviceInput {
     @Field({ nullable: true })
     LastErrorAt: Date | null;
 
+    @Field({ nullable: true })
+    TokenHash: string | null;
+
+    @Field({ nullable: true })
+    NotificationPrivacyMode: string | null;
+
+    @Field({ nullable: true })
+    UserAgent: string | null;
+
+    @Field({ nullable: true })
+    OSVersion: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -114484,6 +114540,18 @@ export class UpdateMJUserPushDeviceInput {
 
     @Field({ nullable: true })
     LastErrorAt?: Date | null;
+
+    @Field({ nullable: true })
+    TokenHash?: string | null;
+
+    @Field({ nullable: true })
+    NotificationPrivacyMode?: string | null;
+
+    @Field({ nullable: true })
+    UserAgent?: string | null;
+
+    @Field({ nullable: true })
+    OSVersion?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

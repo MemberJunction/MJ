@@ -1,5 +1,6 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
+import type { NotificationPrivacyMode } from './delivery-preferences';
 import type { NotificationScope } from './scoped-notification-config-resolver';
 
 /**
@@ -117,16 +118,28 @@ export interface NotificationMessagingSender {
  * (consumed by Slice 1B real-time OS notification bridge).
  */
 export interface DesktopOSNotification {
-  /** Short notification heading. */
+  /** Privacy-projected short notification heading for OS banner display. */
   Title: string;
-  /** Notification body text. */
+  /** Privacy-projected notification body text for OS banner display. */
   Message: string;
   /** Name of the notification type, for example 'Agent Completion'. */
   TypeName: string;
+  /** Optional notification type UUID. */
+  NotificationTypeID?: string;
   /** Optional ID of the created in-app notification row when in-app also ran. */
   InAppNotificationID?: string;
-  /** Optional deduplication tag. */
+  /** Optional canonical Unified Inbox deep-link URL (`/app/inbox?notification=<id>` or full URL). */
+  InboxUrl?: string;
+  /** Optional deduplication tag (`mj-notif:<normalizedId>`). */
   Tag?: string;
+  /** Effective semantic priority (`Low`, `Normal`, `High`). */
+  Priority?: MJUserNotificationEntity['Priority'];
+  /** Whether this notification requires explicit user action (`Needs you`). */
+  NeedsAction?: boolean;
+  /** Effective privacy mode applied to `Title` and `Message` (Decision A4). */
+  PrivacyMode?: NotificationPrivacyMode;
+  /** True when the recipient has an active DesktopApp session connected (Decision A5). */
+  DesktopActive?: boolean;
   /** Optional source entity name for deep linking. */
   ResourceEntityName?: string;
   /** Optional resource type ID for deep linking. */
@@ -135,6 +148,24 @@ export interface DesktopOSNotification {
   ResourceRecordID?: string;
   /** Optional structured navigation context. */
   ResourceConfiguration?: Record<string, unknown>;
+}
+
+/**
+ * Per-notification delivery metadata recorded by `NotificationEngine` so real-time WebSocket
+ * bridges (`UserNotificationPushBridge`) can attach authoritative server-resolved OS delivery
+ * hints (`desktopOSEnabled`, `desktopActive`, `privacyMode`, privacy-projected OS text) without
+ * emitting duplicate WebSocket events.
+ */
+export interface NotificationDeliveryHints {
+  DesktopOSEnabled: boolean;
+  DesktopActive: boolean;
+  EffectivePriority: MJUserNotificationEntity['Priority'];
+  NeedsAction: boolean;
+  PrivacyMode: NotificationPrivacyMode;
+  OSTitle: string;
+  OSMessage: string | null;
+  InboxUrl?: string;
+  QuietHoursSuppressed?: boolean;
 }
 
 /**
@@ -167,6 +198,10 @@ export interface PushDispatchResult {
   LegacyFallbackAttempted: number;
   /** Non-fatal error messages captured during push delivery. */
   Errors: string[];
+  /** Optional suppression reason when push was suppressed by quiet hours, pause, or active desktop/browser. */
+  SuppressedReason?: 'quiet_hours' | 'paused' | 'active_desktop_browser';
+  /** True when a High/NeedsAction mobile push was deferred for the smart-suppression grace window. */
+  Deferred?: boolean;
 }
 
 /**

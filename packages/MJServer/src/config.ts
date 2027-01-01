@@ -254,6 +254,7 @@ const notificationsSchema = z.object({
   pushProvider: z.string().optional(),
   appBaseUrl: z.string().optional(),
   allowFallbackEmailWithoutTemplate: z.boolean().optional(),
+  minPrivacyMode: z.enum(['Full', 'TitleOnly', 'Generic']).optional(),
 }).passthrough();
 
 const scheduledJobsSchema = z.object({

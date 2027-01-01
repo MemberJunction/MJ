@@ -2526,6 +2526,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
   NotificationEngine.AppBaseUrl = configInfo.notifications?.appBaseUrl;
   NotificationEngine.AllowFallbackEmailWithoutTemplate = configInfo.notifications?.allowFallbackEmailWithoutTemplate;
+  NotificationEngine.MinPrivacyMode = configInfo.notifications?.minPrivacyMode;
   WarnIfAppBaseUrlMissingInProduction();
 
   // Wire multi-channel notification delivery for Metadata Override alerts and run the universal
@@ -3554,7 +3555,11 @@ export {
   DEFAULT_TOAST_PREVIEW_MAX_LENGTH,
   BuildNotificationToastPreview,
   BuildUserNotificationPushPayload,
+  BuildUserNotificationSyncPayload,
   PublishUserNotificationCreated,
+  PublishUserNotificationSynced,
+  PublishDesktopOSOnlyNotification,
+  CreateWebSocketDesktopOSDispatcher,
   RegisterUserNotificationPushBridge,
   type UserNotificationPushSource,
   type UserNotificationPushPayload,
