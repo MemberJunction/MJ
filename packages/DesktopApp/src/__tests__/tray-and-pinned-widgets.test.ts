@@ -142,4 +142,83 @@ describe('DesktopTrayController & PinnedDesktopWidgetsManager', () => {
         expect(await manager3.UnpinWidget('kpi-mrr-hud')).toBe(true);
         expect(manager3.ListPinnedWidgets()).toHaveLength(0);
     });
+
+    it('updates macOS Menu Bar title, Windows tray badge/tooltip, and resident toggle context menu items (PR 3)', () => {
+        const macTray = new FakeTrayHost();
+        const screen = new FakeScreenHost();
+        const factory = new FakeBrowserWindowFactory();
+        let keepRunning = true;
+        let launchAtLogin = false;
+        let paused = false;
+        let openedSettings = 0;
+
+        const macController = new DesktopTrayController({
+            TrayHost: macTray,
+            WindowFactory: factory,
+            ScreenHost: screen,
+            Platform: 'darwin',
+            AppName: 'MemberJunction',
+            KeepRunningInBackground: keepRunning,
+            LaunchAtLogin: launchAtLogin,
+            NotificationsPaused: paused,
+            OnToggleKeepRunningInBackground: (next) => {
+                keepRunning = next;
+            },
+            OnToggleLaunchAtLogin: (next) => {
+                launchAtLogin = next;
+            },
+            OnTogglePauseNotifications: (pause) => {
+                paused = pause;
+            },
+            OnOpenNotificationSettings: () => {
+                openedSettings += 1;
+            },
+        });
+        macController.Initialize();
+
+        macController.SetUnreadCount(5);
+        expect(macTray.Title).toBe('5');
+        expect(macTray.ToolTip).toBe('MemberJunction — 5 unread');
+        expect(macTray.UnreadBadgeCount).toBe(5);
+
+        macController.SetUnreadCount(142);
+        expect(macTray.Title).toBe('99+');
+
+        macController.SetUnreadCount(0);
+        expect(macTray.Title).toBe('');
+        expect(macTray.ToolTip).toBe('MemberJunction');
+
+        const launchItem = macTray.MenuItems.find((i) => i.Id === 'tray-launch-at-login');
+        expect(launchItem?.Checked).toBe(false);
+        launchItem?.OnClick?.();
+        expect(launchAtLogin).toBe(true);
+
+        const settingsItem = macTray.MenuItems.find((i) => i.Id === 'tray-open-notification-settings');
+        settingsItem?.OnClick?.();
+        expect(openedSettings).toBe(1);
+
+        macController.SetResidentMenuState({ LaunchAtLogin: true, NotificationsPaused: true });
+        expect(macTray.MenuItems.find((i) => i.Id === 'tray-launch-at-login')?.Checked).toBe(true);
+        expect(macTray.MenuItems.find((i) => i.Id === 'tray-toggle-pause-notifications')?.Label).toBe(
+            'Resume Notifications'
+        );
+
+        // Windows tray updates tooltip + badged icon without setting macOS menu-bar title
+        const winTray = new FakeTrayHost();
+        const winController = new DesktopTrayController({
+            TrayHost: winTray,
+            WindowFactory: factory,
+            ScreenHost: screen,
+            Platform: 'win32',
+            AppName: 'MemberJunction',
+        });
+        winController.Initialize();
+        winController.SetUnreadCount(3);
+        expect(winTray.Title).toBe('');
+        expect(winTray.ToolTip).toBe('MemberJunction — 3 unread');
+        expect(winTray.UnreadBadgeCount).toBe(3);
+
+        macController.Dispose();
+        winController.Dispose();
+    });
 });

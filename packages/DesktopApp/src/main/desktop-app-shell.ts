@@ -21,6 +21,7 @@ import {
 import type { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import type {
     DesktopPlatform,
+    DesktopStateStore,
     DisplayBounds,
     ElectronAppHost,
     ElectronApplicationMenuHost,
@@ -101,6 +102,24 @@ export interface DesktopNavigationState {
     AgentName?: string;
 }
 
+/** Persisted storage key for background-resident & Launch-at-Login desktop preferences (Decision A3). */
+export const DEFAULT_DESKTOP_RESIDENT_PREFS_KEY = 'mj-desktop-resident-prefs';
+
+/** Persisted background-resident & Launch-at-Login settings for `@memberjunction/desktop-app` (Decision A3). */
+export interface DesktopResidentSettings {
+    readonly KeepRunningInBackground: boolean;
+    readonly LaunchAtLogin: boolean;
+    readonly WindowsTrayNoticeShown: boolean;
+    readonly PausedUntilIso: string | null;
+}
+
+/** Partial update accepted by {@link DesktopAppShell.SetResidentSettings}. */
+export interface DesktopResidentSettingsPatch {
+    readonly KeepRunningInBackground?: boolean;
+    readonly LaunchAtLogin?: boolean;
+    readonly PausedUntilIso?: string | null;
+}
+
 /** Payload submitted from the Quick Summon spotlight overlay. */
 export interface QuickSummonSubmitPayload {
     readonly PromptText?: string;
@@ -112,6 +131,7 @@ export interface QuickSummonSubmitPayload {
     readonly RecordKey?: string;
     readonly AppSlug?: string;
     readonly InboxThreadKey?: string;
+    readonly NotificationId?: string;
     readonly WebPath?: string;
     readonly Route?: DesktopPrimaryRoute;
 }
@@ -193,7 +213,12 @@ export interface DesktopAppShellOptions {
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly MenuHost?: ElectronApplicationMenuHost;
     readonly WorkspaceRegistry?: WorkspaceRegistry;
+    readonly StateStore?: DesktopStateStore;
     readonly InitialWorkspace?: SavedWorkspaceEntry | null;
+    /** Default background-resident setting when closing the main window (Decision A3 default: `true` when tray is active). */
+    readonly KeepRunningInBackground?: boolean;
+    /** When `true` (`--launch-hidden` auto-start), create the main window hidden in the tray without stealing focus. */
+    readonly LaunchHidden?: boolean;
     readonly AppName?: string;
     /** Brand documentation / support URL opened by Help -> "<AppName> Documentation". */
     readonly DocsUrl?: string;
@@ -268,6 +293,16 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly mediaPermissionsManager?: DesktopMediaPermissionsManager;
     private readonly menuHost?: ElectronApplicationMenuHost;
     private readonly workspaceRegistry?: WorkspaceRegistry;
+    private readonly stateStore?: DesktopStateStore;
+    private readonly launchHidden: boolean;
+
+    private keepRunningInBackground: boolean;
+    private launchAtLogin = false;
+    private windowsTrayNoticeShown = false;
+    private isQuitting = false;
+    private awaitingInitialHiddenWake = false;
+    private pendingMaximizedOnShow = false;
+    private currentTaskbarBadgeCount = 0;
 
     private mainWindow: ElectronBrowserWindow | null = null;
     private mainWindowPartitionId: string | undefined;
@@ -312,6 +347,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.mediaPermissionsManager = options.MediaPermissionsManager;
         this.menuHost = options.MenuHost;
         this.workspaceRegistry = options.WorkspaceRegistry;
+        this.stateStore = options.StateStore;
+        this.launchHidden = options.LaunchHidden === true;
+        this.keepRunningInBackground = options.KeepRunningInBackground ?? false;
         this.activeWorkspace = options.InitialWorkspace ?? options.WorkspaceRegistry?.GetActive() ?? null;
         this.appName = options.AppName ?? 'MemberJunction';
         this.docsUrl = options.DocsUrl?.trim() || 'https://docs.memberjunction.org';
@@ -467,6 +505,10 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
         this.appUnsubscribers.push(
             this.appHost.On('activate', () => {
+                // Skip spurious macOS login-launch `activate` until the user explicitly wakes the window.
+                if (this.awaitingInitialHiddenWake) {
+                    return;
+                }
                 void this.EnsureMainWindow();
             }),
             this.appHost.On('second-instance', (payload) => {
@@ -476,14 +518,33 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                     void this.EnsureMainWindow();
                 }
             }),
+            this.appHost.On('before-quit', () => {
+                this.isQuitting = true;
+            }),
             this.appHost.On('will-quit', () => {
+                this.isQuitting = true;
                 this.Dispose();
             })
         );
 
+        await this.loadResidentSettings();
+
+        const loginItem = this.appHost.GetLoginItemSettings?.(
+            this.appHost.GetPlatform() === 'win32' ? { Args: ['--launch-hidden'] } : undefined
+        );
+        const shouldBootHidden =
+            this.launchHidden ||
+            (this.appHost.GetPlatform() === 'darwin' &&
+                (loginItem?.WasOpenedAtLogin === true || loginItem?.WasOpenedAsHidden === true));
+
         const restored = await this.updateAdapter?.RestorePendingWorkspaceSnapshot();
         if (!restored) {
-            await this.EnsureMainWindow();
+            if (shouldBootHidden) {
+                this.awaitingInitialHiddenWake = true;
+                await this.createMainWindowForTarget(this.resolveMainWindowTarget(), undefined, undefined, false);
+            } else {
+                await this.EnsureMainWindow();
+            }
         }
         if (this.disposed) {
             return;
@@ -492,6 +553,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.shortcutManager?.Register();
         this.deepLinkRouter?.Register();
         this.trayController?.Initialize();
+        this.SyncTrayResidentState();
         this.installNativeApplicationMenu();
         await this.pinnedWidgetsManager?.RestorePinnedWidgets();
 
@@ -499,6 +561,89 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             await this.authAdapter.IsAuthenticated();
         }
         this.initialized = true;
+    }
+
+    /** Returns `true` when closing the main window hides to the system tray instead of exiting. */
+    public get KeepRunningInBackground(): boolean {
+        return this.keepRunningInBackground;
+    }
+
+    /** Returns `true` when OS Launch-at-Login is enabled. */
+    public get LaunchAtLogin(): boolean {
+        return this.launchAtLogin;
+    }
+
+    /** Returns `true` once explicit app quit (`QuitApp`, `BeginQuitForUpdate`, `before-quit`, or OS shutdown) has started. */
+    public get IsQuitting(): boolean {
+        return this.isQuitting;
+    }
+
+    /** Marks the shell as quitting prior to `autoUpdater.QuitAndInstall()` so hide-to-tray never traps updates. */
+    public BeginQuitForUpdate(): void {
+        this.isQuitting = true;
+    }
+
+    /** Resets the quitting guard if `autoUpdater.QuitAndInstall()` throws before closing the app. */
+    public CancelQuitForUpdate(): void {
+        this.isQuitting = false;
+    }
+
+    /** Returns `true` when a native tray icon has been created and is active for background residency. */
+    public get HasActiveTray(): boolean {
+        return Boolean(this.trayController?.IsActive);
+    }
+
+    /** Returns current persisted resident & notification-pause settings. */
+    public GetResidentSettings(): DesktopResidentSettings {
+        return {
+            KeepRunningInBackground: this.keepRunningInBackground,
+            LaunchAtLogin: this.launchAtLogin,
+            WindowsTrayNoticeShown: this.windowsTrayNoticeShown,
+            PausedUntilIso: this.notificationManager?.PausedUntilIso ?? null,
+        };
+    }
+
+    /** Updates background-resident mode, Launch-at-Login (`app.setLoginItemSettings`), and/or pause window. */
+    public async SetResidentSettings(patch: DesktopResidentSettingsPatch): Promise<DesktopResidentSettings> {
+        if (typeof patch.KeepRunningInBackground === 'boolean') {
+            this.keepRunningInBackground = patch.KeepRunningInBackground;
+        }
+        if (typeof patch.LaunchAtLogin === 'boolean') {
+            this.launchAtLogin = patch.LaunchAtLogin;
+            this.appHost.SetLoginItemSettings?.({
+                OpenAtLogin: this.launchAtLogin,
+                OpenAsHidden: true,
+                Args: this.launchAtLogin ? ['--launch-hidden'] : [],
+            });
+        }
+        if (patch.PausedUntilIso !== undefined) {
+            this.notificationManager?.SetPausedUntil(patch.PausedUntilIso);
+        }
+        this.SyncTrayResidentState();
+        await this.persistResidentSettings();
+        return this.GetResidentSettings();
+    }
+
+    /** Re-syncs native tray context menu labels (e.g. after pause timer expiry). */
+    public SyncTrayResidentState(): void {
+        this.trayController?.SetResidentMenuState({
+            KeepRunningInBackground: this.keepRunningInBackground,
+            LaunchAtLogin: this.launchAtLogin,
+            NotificationsPaused: this.notificationManager?.IsPaused ?? false,
+        });
+    }
+
+    /** Updates Windows taskbar overlay badge on the main window (no-op on macOS/Linux). */
+    public UpdateTaskbarBadge(count: number): void {
+        const clamped = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+        this.currentTaskbarBadgeCount = clamped;
+        if (this.appHost.GetPlatform() === 'win32') {
+            const win = this.MainWindow;
+            win?.SetOverlayBadge?.(
+                clamped,
+                clamped > 0 ? `${clamped} unread notification${clamped === 1 ? '' : 's'}` : ''
+            );
+        }
     }
 
     /** Creates or focuses the primary MemberJunction Desktop window with custom titlebar style. */
@@ -514,9 +659,18 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      */
     public async CreateOrShowMainWindow(bounds?: DisplayBounds, initialHash?: string): Promise<ElectronBrowserWindow> {
         this.throwIfDisposed();
+        this.awaitingInitialHiddenWake = false;
         const existing = this.MainWindow;
         if (existing) {
+            if (existing.IsMinimized?.()) {
+                existing.Restore?.();
+            }
+            if (this.pendingMaximizedOnShow) {
+                this.pendingMaximizedOnShow = false;
+                existing.Maximize?.();
+            }
             existing.Show();
+            this.appHost.Focus?.({ Steal: true });
             existing.Focus();
             return this.mainWindowPending ?? existing;
         }
@@ -707,7 +861,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private async createMainWindowForTarget(
         target: ResolvedMainWindowTarget,
         bounds?: DisplayBounds,
-        initialHash?: string
+        initialHash?: string,
+        showOnReady: boolean = true
     ): Promise<ElectronBrowserWindow> {
         this.throwIfDisposed();
         const resolvedBounds = this.resolveMainWindowBounds(bounds, target.Workspace);
@@ -725,7 +880,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             Frame: false,
             ...this.buildExplorerWindowChrome(target.IsConnectedExplorer),
             ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
-            Show: true,
+            Show: showOnReady,
             WebPreferences: {
                 ...BuildPreloadWebPreferences(this.preloadScriptPath, additionalArgs),
                 ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
@@ -741,6 +896,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.handshakeFallbackActive = false;
         }
         const loaded = await this.loadMainWindow(win, loadUrl, target.IsConnectedExplorer);
+        if (!showOnReady) {
+            if (loaded === win && resolvedBounds.IsMaximized) {
+                this.pendingMaximizedOnShow = true;
+            }
+            return loaded;
+        }
         if (loaded === win && resolvedBounds.IsMaximized && !win.IsDestroyed()) {
             win.Maximize?.();
         }
@@ -819,6 +980,26 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         if (target.Workspace && this.workspaceRegistry) {
             this.attachWorkspaceBoundsTracking(win, target.Workspace.Id);
         }
+        win.OnBeforeClose?.((preventDefault) => {
+            if (!this.isQuitting && this.keepRunningInBackground && this.HasActiveTray) {
+                preventDefault();
+                win.Hide();
+                this.maybeNotifyWindowsBackgroundResidency();
+            }
+        });
+        // Windows emits `query-session-end` / `session-end` on BrowserWindow during OS logoff/shutdown (Opus P2-A).
+        win.On('query-session-end', () => {
+            this.isQuitting = true;
+        });
+        win.On('session-end', () => {
+            this.isQuitting = true;
+        });
+        if (this.currentTaskbarBadgeCount > 0 && this.appHost.GetPlatform() === 'win32') {
+            win.SetOverlayBadge?.(
+                this.currentTaskbarBadgeCount,
+                `${this.currentTaskbarBadgeCount} unread notification${this.currentTaskbarBadgeCount === 1 ? '' : 's'}`
+            );
+        }
         win.On('closed', () => {
             if (this.mainWindow === win) {
                 this.clearHandshakeTimer();
@@ -827,6 +1008,71 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 this.mainWindowOrigin = null;
             }
         });
+    }
+
+    private maybeNotifyWindowsBackgroundResidency(): void {
+        if (this.appHost.GetPlatform() !== 'win32' || this.windowsTrayNoticeShown || !this.notificationManager) {
+            return;
+        }
+        const result = this.notificationManager.ShowNotification({
+            Title: `${this.appName} is running in the background`,
+            Body: `${this.appName} stays in the system tray to deliver notifications. Right-click the tray icon to Quit.`,
+            Silent: true,
+        });
+        if (result.Delivered) {
+            this.windowsTrayNoticeShown = true;
+            void this.persistResidentSettings();
+        }
+    }
+
+    private async loadResidentSettings(): Promise<void> {
+        const loginItem = this.appHost.GetLoginItemSettings?.(
+            this.appHost.GetPlatform() === 'win32' ? { Args: ['--launch-hidden'] } : undefined
+        );
+        if (loginItem) {
+            this.launchAtLogin = loginItem.OpenAtLogin;
+        }
+        if (!this.stateStore) {
+            return;
+        }
+        try {
+            const serialized = await this.stateStore.ReadItem(DEFAULT_DESKTOP_RESIDENT_PREFS_KEY);
+            if (!serialized) {
+                return;
+            }
+            const raw = JSON.parse(serialized) as Partial<DesktopResidentSettings>;
+            if (!raw || typeof raw !== 'object') {
+                return;
+            }
+            if (typeof raw.KeepRunningInBackground === 'boolean') {
+                this.keepRunningInBackground = raw.KeepRunningInBackground;
+            }
+            if (typeof raw.LaunchAtLogin === 'boolean' && !loginItem) {
+                this.launchAtLogin = raw.LaunchAtLogin;
+            }
+            if (typeof raw.WindowsTrayNoticeShown === 'boolean') {
+                this.windowsTrayNoticeShown = raw.WindowsTrayNoticeShown;
+            }
+            if (typeof raw.PausedUntilIso === 'string') {
+                this.notificationManager?.SetPausedUntil(raw.PausedUntilIso);
+            }
+        } catch {
+            // Fall back to safe defaults if resident preferences file is unreadable.
+        }
+    }
+
+    private async persistResidentSettings(): Promise<void> {
+        if (!this.stateStore) {
+            return;
+        }
+        try {
+            await this.stateStore.WriteItem(
+                DEFAULT_DESKTOP_RESIDENT_PREFS_KEY,
+                JSON.stringify(this.GetResidentSettings())
+            );
+        } catch {
+            // Best-effort persistence; never crash window lifecycle on storage errors.
+        }
     }
 
     private attachWorkspaceBoundsTracking(win: ElectronBrowserWindow, workspaceId: string): void {
@@ -1250,6 +1496,18 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             });
             return;
         }
+        if (payload.NotificationId) {
+            await this.OpenInbox(payload.InboxThreadKey, payload.NotificationId);
+            return;
+        }
+        if (payload.WebPath?.startsWith('/app/inbox?')) {
+            await this.NavigateMain({
+                Route: payload.Route ?? 'explorer',
+                AppSlug: 'inbox',
+                WebPath: ValidateTearOffRelativePath(payload.WebPath),
+            });
+            return;
+        }
         if (payload.InboxThreadKey || payload.AppSlug === 'inbox' || payload.WebPath?.startsWith('/app/inbox')) {
             await this.OpenInbox(payload.InboxThreadKey);
             return;
@@ -1282,15 +1540,21 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         });
     }
 
-    /** Routes the focused main window to the Unified Inbox (optionally focused on a specific thread key). */
-    public async OpenInbox(threadKey?: string): Promise<void> {
+    /** Routes the focused main window to the Unified Inbox (optionally focused on a specific thread key or notification ID). */
+    public async OpenInbox(threadKey?: string, notificationId?: string): Promise<void> {
         this.HideQuickSummon();
         this.trayController?.HidePopover();
         const trimmedKey = typeof threadKey === 'string' && threadKey.trim().length > 0 ? threadKey.trim() : undefined;
+        const trimmedNotifId =
+            typeof notificationId === 'string' && notificationId.trim().length > 0 ? notificationId.trim() : undefined;
+        const basePath = trimmedKey ? `/app/inbox/${encodeURIComponent(trimmedKey)}` : '/app/inbox';
+        const webPath = trimmedNotifId
+            ? `${basePath}?notification=${encodeURIComponent(trimmedNotifId)}`
+            : basePath;
         await this.NavigateMain({
             Route: 'explorer',
             AppSlug: 'inbox',
-            WebPath: trimmedKey ? `/app/inbox/${encodeURIComponent(trimmedKey)}` : '/app/inbox',
+            WebPath: webPath,
             ...(trimmedKey ? { InboxThreadKey: trimmedKey } : {}),
         });
     }
@@ -1331,6 +1595,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /** Quits the desktop application cleanly (triggered from Tray Popover or native menu). */
     public QuitApp(): void {
+        this.isQuitting = true;
         this.appHost.Quit();
     }
 
@@ -1588,7 +1853,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 });
                 return;
             case 'inbox':
-                await this.OpenInbox(link.ThreadKey);
+                await this.OpenInbox(link.ThreadKey, link.NotificationId);
                 return;
             case 'auth':
                 // OAuth PKCE callbacks are exchanged exclusively in main-process KeychainAuthAdapter.
@@ -1684,6 +1949,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     public Dispose(): void {
         this.disposed = true;
         this.clearHandshakeTimer();
+        this.notificationManager?.Dispose();
         for (const unsub of this.appUnsubscribers) {
             unsub();
         }

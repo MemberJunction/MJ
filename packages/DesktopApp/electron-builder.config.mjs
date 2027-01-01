@@ -400,6 +400,8 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options =
         autoUpdateEnabled: publishTarget.autoUpdateEnabled,
     };
 
+    const resolvedAppId = resolveDesktopAppId(loadedBrand, options, env);
+
     return {
         schemaVersion: '1.0',
         slug,
@@ -420,6 +422,7 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null, options =
         identity: {
             urlScheme,
             associatedDomains,
+            desktopAppId: resolvedAppId,
         },
         themeFallback,
         logos,
@@ -596,6 +599,16 @@ export function ParseMacTargetArches(rawArch) {
     return parsed.length > 0 ? parsed : ['universal'];
 }
 
+function resolveDesktopAppId(loadedBrand = null, options = {}, env = {}) {
+    const brandDesktop = loadedBrand?.payload?.identity?.desktop ?? {};
+    return (
+        options.appId ??
+        env?.MJ_DESKTOP_APP_ID ??
+        brandDesktop.appId ??
+        DEFAULT_DESKTOP_APP_ID
+    ).trim();
+}
+
 /**
  * Constructs the complete `electron-builder` configuration object.
  * Exported as a pure factory so Slice 3A and unit tests can parameterize and validate every field.
@@ -606,12 +619,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
     const brandDesktop = brand?.identity?.desktop ?? {};
     const brandDesktopAssets = brand?.assets?.desktop ?? {};
 
-    const appId = (
-        options.appId ??
-        env.MJ_DESKTOP_APP_ID ??
-        brandDesktop.appId ??
-        DEFAULT_DESKTOP_APP_ID
-    ).trim();
+    const appId = resolveDesktopAppId(loadedBrand, options, env);
     const productName = (
         options.productName ??
         env.MJ_DESKTOP_PRODUCT_NAME ??
