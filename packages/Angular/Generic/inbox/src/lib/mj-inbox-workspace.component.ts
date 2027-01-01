@@ -41,6 +41,7 @@ import {
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
+  type InboxAccountModel,
   type InboxEntityLinkModel,
   type InboxStreamFilterState,
   type InboxViewKey,
@@ -264,6 +265,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ConnectAccountRequested = new EventEmitter<void>();
+  @Output() public readonly ReconnectAccountRequested = new EventEmitter<{
+    Account: InboxAccountModel;
+    MissingScopes: string[];
+  }>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
 
   public ngAfterViewInit(): void {
@@ -501,6 +506,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
           ? () => {
               cb.OnConnectAccountRequested?.();
               this.ConnectAccountRequested.emit();
+            }
+          : undefined,
+      OnReconnectAccountRequested:
+        cb.OnReconnectAccountRequested || this.ReconnectAccountRequested.observed
+          ? (account, missingScopes) => {
+              cb.OnReconnectAccountRequested?.(account, missingScopes);
+              this.ReconnectAccountRequested.emit({
+                Account: account,
+                MissingScopes: missingScopes ? [...missingScopes] : [],
+              });
             }
           : undefined,
       OnViewStateChanged: (e) => {

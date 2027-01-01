@@ -277,4 +277,77 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
         expect(savedBindings[0]).toMatchObject({ TargetEntityID: 'ent-apps', TargetRecordID: 'app-kh', IsEnabled: true });
         expect(savedBindings[1]).toMatchObject({ TargetEntityID: 'ent-agents', TargetRecordID: 'agent-cos-1', IsEnabled: true });
     });
+
+    it('ReconnectTarget auto-jumps directly to Step 2 Reconnect with matched account and missing OAuth scopes pre-selected', async () => {
+        const m365Type: ConnectDialogAccountTypeItem = {
+            ...makeM365Type(),
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Mail.ReadWrite', label: 'Outlook Email' },
+                { scope: 'Team.ReadBasic.All', label: 'Teams List' },
+                { scope: 'Channel.ReadBasic.All', label: 'Teams Channels' },
+                { scope: 'ChannelMessage.Read.All', label: 'Teams Channel Messages' },
+            ],
+        };
+        const existingAccount = {
+            ID: 'uca-amith-m365',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Amith Blue Cypress M365',
+            ExternalEmail: 'amith@bluecypress.io',
+            Status: 'Connected',
+            Scopes: 'User.Read Mail.ReadWrite',
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const clientStub = {
+            LoadConnectDialogCatalog: vi.fn(async () => ({
+                AccountTypes: [m365Type],
+                ConnectedAccounts: [existingAccount],
+                AccountBindings: [],
+                AgentTargets: [],
+                ApplicationTargets: [],
+                InboxChannelTypes: [],
+                InboxAccounts: [
+                    {
+                        ID: 'inbox-teams-ch-1',
+                        ChannelTypeID: TEAMS_CHANNEL_ID,
+                        UserConnectedAccountID: 'uca-amith-m365',
+                        DisplayLabel: 'Teams Channels',
+                        AddressOrHandle: 'amith@bluecypress.io',
+                        IsActive: true,
+                    },
+                ],
+            })),
+        } as unknown as ConnectedAccountsClientService;
+
+        const fixture = RenderComponentFixture(MJConnectAccountDialogComponent, {
+            imports: [MJConnectAccountDialogComponent],
+            providers: [{ provide: ConnectedAccountsClientService, useValue: clientStub }],
+            inputs: {
+                Controlled: false,
+                ReconnectTarget: {
+                    InboxAccountId: 'inbox-teams-ch-1',
+                    DriverClass: 'TeamsDelegatedChannels',
+                    EmailOrHandle: 'amith@bluecypress.io',
+                    RequiredScopes: [
+                        'Team.ReadBasic.All',
+                        'Channel.ReadBasic.All',
+                        'ChannelMessage.Read.All',
+                    ],
+                },
+                Visible: true,
+            },
+        });
+
+        await vi.waitFor(() => {
+            expect(fixture.componentInstance.Step).toBe('configure');
+        });
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.DialogTitle).toBe('Reconnect Microsoft 365');
+        expect(fixture.componentInstance.ExistingAccount?.ID).toBe('uca-amith-m365');
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Team.ReadBasic.All')).toBe(true);
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Channel.ReadBasic.All')).toBe(true);
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('ChannelMessage.Read.All')).toBe(true);
+    });
 });

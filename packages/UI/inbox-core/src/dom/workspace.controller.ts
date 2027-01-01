@@ -398,6 +398,8 @@ export interface InboxWorkspaceControllerCallbacks {
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /** Launch the shared L2 Connect Account OAuth dialog directly inside Unified Inbox. */
   OnConnectAccountRequested?: () => void;
+  /** Launch the targeted OAuth reconnect flow for a specific account & optional missing scopes. */
+  OnReconnectAccountRequested?: (account: InboxAccountModel, missingScopes?: readonly string[]) => void;
   /** Dismiss the zero-accounts Connect Email & Teams invitation banner (persisted via UserInfoEngine). */
   OnDismissConnectBanner?: () => void;
   /** Launch the Guided Tour Spotlight pointing to Connect Account inside Unified Inbox. */
@@ -2244,6 +2246,7 @@ export class MJInboxWorkspaceController {
       ChannelTypes: this.data.ChannelTypes,
       Accounts: this.data.Accounts,
       OnConnectAccount: this.callbacks.OnConnectAccountRequested,
+      OnReconnectAccount: this.callbacks.OnReconnectAccountRequested,
     });
     this.channelRegistryCtrl.Mount(channelsHost);
     root.appendChild(channelsHost);
@@ -2856,6 +2859,7 @@ export class MJInboxWorkspaceController {
         : undefined,
       OnOpenConnectedAccounts: this.callbacks.OnOpenConnectedAccountsRequested,
       OnConnectAccount: this.callbacks.OnConnectAccountRequested,
+      OnReconnectAccount: this.callbacks.OnReconnectAccountRequested,
       OnRegisterDownstreamPlugin: hostPluginHandler
         ? async (plugin) => {
             const res = await hostPluginHandler(plugin);

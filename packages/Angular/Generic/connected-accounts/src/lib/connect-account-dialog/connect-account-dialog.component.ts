@@ -39,6 +39,14 @@ import {
 } from '../connected-accounts-client.service';
 
 /** Active step in `<mj-connect-account-dialog>`. */
+/** Optional reconnect pre-selection target passed by hosts (e.g., Unified Inbox Missing Scopes CTA). */
+export interface ConnectDialogReconnectTarget {
+    InboxAccountId?: string | null;
+    DriverClass?: string | null;
+    EmailOrHandle?: string | null;
+    RequiredScopes?: readonly string[];
+}
+
 export type ConnectAccountDialogStep = 'select-type' | 'configure' | 'bind-agents';
 
 /** Option rendered in Step 1 of `<mj-connect-account-dialog>`. */
@@ -203,6 +211,7 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
     @Input() public CanManageOrgConnectors = false;
     @Input() public ShowOpenFullBindings = false;
     @Input() public PreferredCategories: readonly string[] = [];
+    @Input() public ReconnectTarget: ConnectDialogReconnectTarget | null = null;
     @Input() public IsBusy = false;
     @Input() public ErrorMessage: string | null = null;
 
@@ -712,6 +721,8 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
             this.inboxAccounts = catalog.InboxAccounts;
             if (this.step === 'bind-agents') {
                 this.rebuildPostConnectState();
+            } else if (this.ReconnectTarget && this.step === 'select-type') {
+                this.applyReconnectTarget(this.ReconnectTarget);
             }
         } catch (err) {
             if (seq === this.loadSequence) {
@@ -836,6 +847,77 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
             (this.selectedType.AuthFlow === 'OAuth2 PKCE' || this.selectedType.AuthFlow === 'OAuth2')
                 ? new Set(buildInitialOAuthScopes(this.selectedType, this.existingAccount))
                 : new Set<string>();
+    }
+
+    private applyReconnectTarget(target: ConnectDialogReconnectTarget): void {
+        let matchedAccount: MJUserConnectedAccountEntity | null = null;
+        let matchedType: ConnectDialogAccountTypeItem | null = null;
+
+        if (target.InboxAccountId) {
+            const inboxAcct = this.inboxAccounts.find((a) => UUIDsEqual(a.ID, target.InboxAccountId));
+            if (inboxAcct?.UserConnectedAccountID) {
+                matchedAccount =
+                    this.connectedAccounts.find((c) => UUIDsEqual(c.ID, inboxAcct.UserConnectedAccountID)) ?? null;
+            }
+        }
+
+        if (matchedAccount) {
+            matchedType =
+                this.accountTypes.find((t) => UUIDsEqual(t.TypeId, matchedAccount!.TypeID)) ?? null;
+        }
+
+        if (!matchedType && target.DriverClass) {
+            const driver = target.DriverClass.trim().toLowerCase();
+            const wantedCodes =
+                driver.includes('outlook') || driver.includes('teams')
+                    ? ['microsoft365', 'microsoft-teams', 'teams']
+                    : driver.includes('gmail')
+                      ? ['google', 'google-workspace', 'gmail']
+                      : driver.includes('slack')
+                        ? ['slack']
+                        : [];
+            if (wantedCodes.length > 0) {
+                matchedType =
+                    this.accountTypes.find((t) => wantedCodes.includes(t.Code.trim().toLowerCase())) ?? null;
+            }
+        }
+
+        if (!matchedType) {
+            return;
+        }
+
+        if (!matchedAccount) {
+            const emailLower = (target.EmailOrHandle ?? '').trim().toLowerCase();
+            const typeAccounts = this.connectedAccounts.filter((c) => UUIDsEqual(c.TypeID, matchedType!.TypeId));
+            matchedAccount =
+                (emailLower
+                    ? typeAccounts.find(
+                          (c) =>
+                              (c.ExternalEmail ?? '').trim().toLowerCase() === emailLower ||
+                              (c.Label ?? '').trim().toLowerCase().includes(emailLower),
+                      )
+                    : null) ??
+                typeAccounts[0] ??
+                null;
+        }
+
+        this.selectedType = matchedType;
+        this.existingAccount = matchedAccount;
+        this.initialLabel = matchedAccount?.Label ?? '';
+        this.step = 'configure';
+        this.resetStep2FormState();
+
+        if (target.RequiredScopes && target.RequiredScopes.length > 0) {
+            for (const reqScope of target.RequiredScopes) {
+                const reqNorm = reqScope.trim().toLowerCase();
+                if (!reqNorm) continue;
+                const matchedOption = matchedType.AvailableScopes.find(
+                    (s) => s.scope.trim().toLowerCase() === reqNorm,
+                );
+                this.SelectedOAuthScopes.add(matchedOption ? matchedOption.scope : reqScope.trim());
+            }
+        }
+        this.cdr.markForCheck();
     }
 
     private rebuildPostConnectState(): void {
