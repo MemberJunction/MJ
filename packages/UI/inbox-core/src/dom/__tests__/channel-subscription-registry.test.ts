@@ -650,4 +650,70 @@ describe('MJInboxChannelRegistryController — Master-Detail Connected Accounts 
     ctrl.Destroy();
     container.remove();
   });
+
+  it('Opus R2 M1: global Escape / Close() while modal is hidden after Connect/Reconnect (and detached folder flyout close) preserves unsaved drafts', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const onConnect = vi.fn();
+    const onClose = vi.fn();
+
+    const ctrl = new MJInboxChannelRegistryController({
+      IsOpen: true,
+      ChannelTypes: CHANNEL_TYPES,
+      Accounts: [SLACK_ACCOUNT, OUTLOOK_ACCOUNT],
+      OnConnectAccount: onConnect,
+      OnClose: onClose,
+      OnListDiscoverableChannels: vi.fn(async (accountID: string) => ({
+        Success: true,
+        AccountID: accountID,
+        Channels: [{ ID: 'C01ENG', Name: 'engineering', GroupID: 'W1', GroupName: 'Acme' }],
+        Subscription: SLACK_ACCOUNT.ChannelSubscription!,
+      })),
+      OnListAccountFolders: vi.fn(async () => ({
+        Success: true,
+        Folders: [{ ID: 'inbox', Name: 'Inbox', DisplayName: 'Inbox', IsSystemFolder: true }],
+        IncludedFolders: ['Inbox'],
+      })),
+      OnUpdateChannelSubscription: vi.fn(),
+    });
+
+    ctrl.Mount(container);
+    await flushMicrotasks();
+
+    // Edit Slack checkbox -> dirty draft created
+    const slackCb = container.querySelector('[data-testid="inbox-ch-checkbox-acct-slack-C01ENG"]') as HTMLInputElement;
+    slackCb.checked = false;
+    slackCb.dispatchEvent(new Event('change'));
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain(
+      'Unsaved changes on Slack Workspace',
+    );
+
+    // Click "+ Connect Account" -> hides modal while preserving drafts
+    (container.querySelector('[data-testid="inbox-channels-header-connect-btn"]') as HTMLButtonElement).click();
+    expect(onConnect).toHaveBeenCalledTimes(1);
+    expect(ctrl.GetIsOpen()).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Global workspace Escape calls ctrl.Close() while modal is closed -> MUST be a no-op!
+    ctrl.Close();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Opening and closing detached Outlook folder flyout MUST NOT wipe preserved Slack draft
+    const anchor = document.createElement('button');
+    document.body.appendChild(anchor);
+    ctrl.OpenFolders(OUTLOOK_ACCOUNT, anchor);
+    await flushMicrotasks();
+    ctrl.Close(true);
+    anchor.remove();
+
+    // Reopen modal -> Slack unsaved draft is STILL preserved!
+    ctrl.Open('active');
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="inbox-channels-footer-status"]')!.textContent).toContain(
+      'Unsaved changes on Slack Workspace',
+    );
+
+    ctrl.Destroy();
+    container.remove();
+  });
 });

@@ -7846,7 +7846,9 @@ export class MJInboxWorkspaceController {
         const hadOpenOverlay = this.hasOpenModal();
         this.contextMenuCtrl?.Close(true);
         this.composeModalCtrl?.Close();
-        this.channelRegistryCtrl?.Close();
+        if (this.channelRegistryCtrl?.GetIsOpen()) {
+          this.channelRegistryCtrl.Close();
+        }
         this.attachModalCtrl?.Close();
         if (this.attachmentPreviewModalCtrl?.GetIsOpen() && this.isAttachmentPreviewExpandedWidth) {
           this.toggleAttachmentPreviewWidth();

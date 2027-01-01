@@ -296,7 +296,12 @@ export class MJInboxChannelRegistryController {
     this.pendingDiscardConfirmation = false;
     this.activeMode = tab === 'register' && this.options.OnRegisterDownstreamPlugin ? 'register' : 'accounts';
     this.registerError = null;
-    // Invalidate cached discovery statuses on every open so post-reconnect scopes are always re-checked (Opus H3)
+    // Invalidate cached discovery statuses and bump any in-flight load sequence numbers on every open
+    // so post-reconnect scopes are always freshly discovered and stale pre-reconnect loads are dropped (Opus H3 + R2).
+    for (const key of this.loadingChannelsAccountIds) {
+      this.channelLoadSeqByAccountId.set(key, (this.channelLoadSeqByAccountId.get(key) ?? 0) + 1);
+    }
+    this.loadingChannelsAccountIds.clear();
     this.channelDiscoveryStatusByAccountId.clear();
     if (accountId) {
       const target = this.options.Accounts.find((a) => InboxIdsEqual(a.ID, accountId));
@@ -324,7 +329,10 @@ export class MJInboxChannelRegistryController {
 
   /**
    * Close the Connected Accounts modal.
+   * - No-op when neither the modal nor the detached folder flyout is open, so global Escape handlers
+   *   cannot wipe drafts preserved by `closePreservingDrafts()` (Opus R2 M1).
    * - Blocked while a footer save is in flight so remaining accounts are never skipped mid-save (Opus H1).
+   * - Detached folder flyout closes without discarding unrelated modal drafts.
    * - When unsaved edits exist and `force` is false, shows an inline confirmation in the sticky footer
    *   instead of silently discarding changes (Opus M1).
    */
@@ -333,7 +341,16 @@ export class MJInboxChannelRegistryController {
       return;
     }
     const isDetachedFlyout = Boolean(this.folderAnchor && this.openFoldersAccountId);
-    if (!force && !isDetachedFlyout && this.options.IsOpen && this.getDirtyAccounts().length > 0) {
+    if (!this.options.IsOpen && !isDetachedFlyout) {
+      return;
+    }
+    if (isDetachedFlyout) {
+      this.folderAnchor = null;
+      this.openFoldersAccountId = null;
+      this.Render();
+      return;
+    }
+    if (!force && this.getDirtyAccounts().length > 0) {
       this.pendingDiscardConfirmation = true;
       this.Render();
       return;
