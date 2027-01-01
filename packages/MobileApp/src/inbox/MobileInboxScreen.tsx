@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Pressable,
     RefreshControl,
@@ -9,13 +9,14 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { UUIDsEqual } from '@memberjunction/global';
+import type { InboxDensity } from '@memberjunction/inbox-core';
 import type {
     CalendarConflictCheckResult,
     CalendarEventModel,
     CalendarRsvpAction,
     CalendarSourceSummary,
-} from '@memberjunction/inbox-core/calendar';
-import { UseMobileCalendarStore } from '@/calendar/calendar-store';
+} from '@memberjunction/calendar-core';
+import { MobileCalendarStore, UseMobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileCalendarScreen } from '@/calendar/MobileCalendarScreen';
 import { Icons } from '@/components/Icon';
 import type {
@@ -47,8 +48,12 @@ import { MobileConnectedRecordsSheet } from '@/inbox/MobileConnectedRecordsSheet
 import { MobileInboxSwipeRow, type SwipeTrayMode } from '@/inbox/MobileInboxSwipeRow';
 import { MobileInboxThreadDetail } from '@/inbox/MobileInboxThreadDetail';
 import { MobileInboxTodayStrip } from '@/inbox/MobileInboxTodayStrip';
+import { MobileSchedulingScreen } from '@/scheduling/MobileSchedulingScreen';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { CreateMobileInboxStyles } from '@/inbox/mobile-inbox-screen.styles';
+
+/** Top-level surface mode inside the unified Mobile Inbox | Calendar | Scheduling switcher. */
+export type MobileInboxSurfaceMode = 'inbox' | 'calendar' | 'scheduling';
 
 /** Callback invoked when a triage action commits after the 10-second Undo window. */
 export type InboxTriageCommitHandler = (
@@ -60,6 +65,8 @@ export type InboxTriageCommitHandler = (
 export interface MobileInboxScreenProps {
     /** Optional deep-linked thread key (`/inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
+    /** Optional deep-linked notification ID (`/inbox?notificationId=<id>`), opening the notification immediately. */
+    readonly InitialNotificationId?: string | null;
     /** Optional injected threads for deterministic unit/component testing (bypasses live store). */
     readonly InitialThreads?: readonly InboxThreadItem[];
     /** Optional commit callback used alongside injected `InitialThreads`. */
@@ -78,17 +85,17 @@ export interface MobileInboxScreenProps {
     readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
     /** Whether to render a compact top header (true on standalone route, false inside hosted AppShell). */
     readonly ShowHeader?: boolean;
-    /** Optional calendar events powering the Option A Today Strip & integrated Calendar view. */
+    /** Optional calendar events powering the Today Strip & integrated Calendar view. */
     readonly CalendarEvents?: readonly CalendarEventModel[];
-    /** Optional calendar sources powering the integrated Option A Calendar view. */
+    /** Optional calendar sources powering the integrated Calendar view. */
     readonly CalendarSources?: readonly CalendarSourceSummary[];
     /** Optional deterministic clock override for Today Strip & Calendar views. */
     readonly CalendarFixedNow?: Date;
     /** Optional initial search text. */
     readonly InitialSearchQuery?: string;
-    /** Optional initial surface mode (`inbox` or `calendar`). */
-    readonly InitialActiveMode?: 'inbox' | 'calendar';
-    /** Optional row key to render with its Option A swipe tray revealed initially (for demos/tests). */
+    /** Optional initial surface mode (`inbox`, `calendar`, or `scheduling`). */
+    readonly InitialActiveMode?: MobileInboxSurfaceMode;
+    /** Optional row key to render with its swipe tray revealed initially (for demos/tests). */
     readonly InitialSwipeRowKey?: string | null;
     /** Swipe tray side for `InitialSwipeRowKey`. */
     readonly InitialSwipeRowMode?: SwipeTrayMode;
@@ -114,16 +121,29 @@ const FILTER_CHIPS: ReadonlyArray<{ readonly Key: InboxFilter; readonly Label: s
 
 const UNDO_TICK_INTERVAL_MS = 1000; // 1-second UI countdown tick for the 10-second Undo banner
 
+const SURFACE_TABS: ReadonlyArray<{
+    readonly Key: MobileInboxSurfaceMode;
+    readonly Label: string;
+}> = [
+    { Key: 'inbox', Label: 'Inbox' },
+    { Key: 'calendar', Label: 'Calendar' },
+    { Key: 'scheduling', Label: 'Scheduling' },
+];
+
 /**
- * Option A Mobile Unified Inbox & Integrated Today Calendar triage surface backed by
- * `MJInboxMobilePlugin`, {@link MobileInboxStore}, and shared L0 `@memberjunction/inbox-core/calendar`.
+ * Mobile Unified Inbox, Calendar & Scheduling workspace backed by `MJInboxMobilePlugin`,
+ * {@link MobileInboxStore}, {@link MobileCalendarStore}, {@link MobileSchedulingStore},
+ * and shared L0 engines (`@memberjunction/inbox-core` + `@memberjunction/calendar-core`).
  *
- * Features native swipe trays (Read/Snooze right, Star/Archive left), 10s Undo banner,
- * search + channel chips, collapsible Today/Up-Next calendar strip, pull-up Connected Records
- * sheet, embedded meeting invite RSVP, and Zero-Agent-Coupling (0px AI chrome by default).
+ * Exposes a single clean 3-way `Inbox | Calendar | Scheduling` switcher (zero redundant
+ * stacked strips), native swipe trays (Read/Snooze right, Star/Archive left), 10s Undo banner,
+ * search + channel/attachment/density controls persisted via `UserInfoEngine.Instance`,
+ * collapsible Today/Up-Next calendar strip, pull-up Connected Records sheet, embedded meeting
+ * invite RSVP, and Zero-Agent-Coupling (0px AI chrome by default).
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
+    InitialNotificationId = null,
     InitialThreads,
     OnCommitTriage,
     OnMarkRead,
@@ -137,7 +157,7 @@ export function MobileInboxScreen({
     CalendarSources,
     CalendarFixedNow,
     InitialSearchQuery = '',
-    InitialActiveMode = 'inbox',
+    InitialActiveMode,
     InitialSwipeRowKey = null,
     InitialSwipeRowMode = 'closed',
     OnOpenCalendar,
@@ -158,9 +178,14 @@ export function MobileInboxScreen({
             SelectedThreadKey: InitialThreadKey,
         }),
     );
-    const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
+    const [fixtureHasAttachmentsOnly, setFixtureHasAttachmentsOnly] = useState<boolean>(false);
+    const [fixtureDensity, setFixtureDensity] = useState<InboxDensity>('comfortable');
+    const [openThreadKey, setOpenThreadKey] = useState<string | null>(InitialNotificationId ?? null);
     const [searchQuery, setSearchQuery] = useState<string>(InitialSearchQuery);
-    const [activeMode, setActiveMode] = useState<'inbox' | 'calendar'>(InitialActiveMode);
+    const [activeMode, setActiveMode] = useState<MobileInboxSurfaceMode>(
+        InitialActiveMode ?? 'inbox',
+    );
+    const userSwitchedModeRef = useRef<boolean>(InitialActiveMode !== undefined);
     const [calendarFocusEventID, setCalendarFocusEventID] = useState<string | null>(null);
     const [sheetThreadKey, setSheetThreadKey] = useState<string | null>(null);
     const [sheetInitialRecordID, setSheetInitialRecordID] = useState<string | null>(null);
@@ -173,12 +198,49 @@ export function MobileInboxScreen({
         }
     }, [isFixtureMode, InitialThreadKey]);
 
+    // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source
+    // (including across cold starts before first Refresh), ensure the exact notification is
+    // loaded, and open its detail card immediately.
+    useEffect(() => {
+        if (!InitialNotificationId) {
+            return;
+        }
+        setActiveMode('inbox');
+        setOpenThreadKey(InitialNotificationId);
+        if (!isFixtureMode) {
+            void MobileInboxStore.Instance.EnsureThreadVisible(
+                InitialNotificationId,
+                undefined,
+                undefined,
+                { PreferredSource: 'notifications' },
+            );
+        }
+    }, [isFixtureMode, InitialNotificationId]);
+
+    // Sync persisted `ActiveView` & `SchedulingOpen` from `UserInfoEngine.Instance` when no explicit initial mode/deep-link was forced.
+    useEffect(() => {
+        if (isFixtureMode || userSwitchedModeRef.current || InitialThreadKey || InitialNotificationId) return;
+        if (storeSnapshot.SchedulingOpen) {
+            setActiveMode('scheduling');
+        } else if (storeSnapshot.ActiveView === 'calendar') {
+            setActiveMode('calendar');
+        }
+    }, [isFixtureMode, InitialThreadKey, InitialNotificationId, storeSnapshot.ActiveView, storeSnapshot.SchedulingOpen]);
+
+    // Clear in-memory CalendarWindowCache on unmount in live mode so user/screen teardown drops cached windows.
+    useEffect(() => {
+        if (isFixtureMode) return undefined;
+        return () => {
+            MobileCalendarStore.Instance.ClearWindowCache();
+        };
+    }, [isFixtureMode]);
+
     const state: InboxTriageState = isFixtureMode
         ? fixtureState
         : {
               ...storeSnapshot.State,
               AiExtensionEnabled: AiExtensionEnabled || storeSnapshot.State.AiExtensionEnabled,
-              SelectedThreadKey: InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
+              SelectedThreadKey: InitialNotificationId ?? InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
           };
 
     const commitFixturePending = useCallback(
@@ -225,11 +287,17 @@ export function MobileInboxScreen({
         };
     }, [state.PendingUndo, isFixtureMode, commitFixturePending]);
 
+    const hasAttachmentsOnly = isFixtureMode
+        ? fixtureHasAttachmentsOnly
+        : storeSnapshot.HasAttachmentsOnly;
+    const density: InboxDensity = isFixtureMode ? fixtureDensity : storeSnapshot.Density;
+
     const filterCounts = useMemo(() => ComputeInboxFilterCounts(state.Threads), [state.Threads]);
-    const visibleThreads = useMemo(
-        () => FilterInboxThreadsWithQuery(state.Threads, state.ActiveFilter, searchQuery),
-        [state.Threads, state.ActiveFilter, searchQuery],
-    );
+    const visibleThreads = useMemo(() => {
+        const filtered = FilterInboxThreadsWithQuery(state.Threads, state.ActiveFilter, searchQuery);
+        if (!hasAttachmentsOnly) return filtered;
+        return filtered.filter((t) => (t.Attachments?.length ?? 0) > 0);
+    }, [state.Threads, state.ActiveFilter, searchQuery, hasAttachmentsOnly]);
     const activeOpenThread = useMemo(() => {
         if (!openThreadKey) return null;
         return state.Threads.find((t) => UUIDsEqual(t.ThreadKey, openThreadKey)) ?? null;
@@ -397,6 +465,34 @@ export function MobileInboxScreen({
         [OnOpenEntityRecord],
     );
 
+    const handleSelectSurfaceMode = useCallback(
+        (mode: MobileInboxSurfaceMode) => {
+            userSwitchedModeRef.current = true;
+            setActiveMode(mode);
+            if (!isFixtureMode) {
+                MobileInboxStore.Instance.SetSurfaceMode(mode);
+            }
+        },
+        [isFixtureMode],
+    );
+
+    const handleToggleAttachmentsOnly = useCallback(() => {
+        if (isFixtureMode) {
+            setFixtureHasAttachmentsOnly((prev) => !prev);
+        } else {
+            MobileInboxStore.Instance.SetHasAttachmentsOnly(!storeSnapshot.HasAttachmentsOnly);
+        }
+    }, [isFixtureMode, storeSnapshot.HasAttachmentsOnly]);
+
+    const handleToggleDensity = useCallback(() => {
+        const next: InboxDensity = density === 'compact' ? 'comfortable' : 'compact';
+        if (isFixtureMode) {
+            setFixtureDensity(next);
+        } else {
+            MobileInboxStore.Instance.SetDensity(next);
+        }
+    }, [isFixtureMode, density]);
+
     const handleOpenCalendarSurface = useCallback(
         (dateKey?: string, eventID?: string) => {
             if (OnOpenCalendar) {
@@ -404,9 +500,9 @@ export function MobileInboxScreen({
                 return;
             }
             setCalendarFocusEventID(eventID ?? null);
-            setActiveMode('calendar');
+            handleSelectSurfaceMode('calendar');
         },
-        [OnOpenCalendar],
+        [OnOpenCalendar, handleSelectSurfaceMode],
     );
 
     const handleDismissMissingNotice = useCallback(() => {
@@ -415,35 +511,101 @@ export function MobileInboxScreen({
         }
     }, [isFixtureMode]);
 
-    if (activeMode === 'calendar' && hasCalendarCapability) {
+    const surfaceSwitcherBar = (
+        <View
+            style={styles.surfaceSwitcherWrap}
+            testID="inbox-surface-switcher"
+            accessibilityRole="tablist"
+        >
+            {SURFACE_TABS.map((tab) => {
+                const active = activeMode === tab.Key;
+                const badgeCount = tab.Key === 'inbox' ? filterCounts.unread : 0;
+                return (
+                    <Pressable
+                        key={tab.Key}
+                        testID={`inbox-surface-tab-${tab.Key}`}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => handleSelectSurfaceMode(tab.Key)}
+                        style={[
+                            styles.segmentedBtn,
+                            active && styles.segmentedBtnActive,
+                        ]}
+                    >
+                        {tab.Key === 'inbox' ? (
+                            <Icons.Inbox
+                                size={13}
+                                color={active ? Colors.brand : Colors.ink3}
+                            />
+                        ) : tab.Key === 'calendar' ? (
+                            <Icons.Calendar
+                                size={13}
+                                color={active ? Colors.brand : Colors.ink3}
+                            />
+                        ) : (
+                            <Icons.Clock
+                                size={13}
+                                color={active ? Colors.brand : Colors.ink3}
+                            />
+                        )}
+                        <Text
+                            style={[
+                                styles.segmentedLabel,
+                                active && styles.segmentedLabelActive,
+                            ]}
+                        >
+                            {tab.Label}
+                        </Text>
+                        {badgeCount > 0 ? (
+                            <View
+                                style={[
+                                    styles.segmentedBadge,
+                                    active && styles.segmentedBadgeActive,
+                                ]}
+                            >
+                                <Text
+                                    style={[
+                                        styles.segmentedBadgeText,
+                                        active && styles.segmentedBadgeTextActive,
+                                    ]}
+                                >
+                                    {badgeCount}
+                                </Text>
+                            </View>
+                        ) : null}
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+
+    if (activeMode === 'calendar') {
         return (
             <View style={styles.container} testID="mobile-inbox-calendar-mode">
-                <View style={styles.modeSwitchBar}>
-                    <Pressable
-                        testID="inbox-mode-back-to-inbox"
-                        accessibilityRole="button"
-                        onPress={() => setActiveMode('inbox')}
-                        style={styles.modeBackBtn}
-                    >
-                        <Icons.ChevronLeft size={16} color={Colors.brand} />
-                        <Text style={styles.modeBackText}>Inbox ({filterCounts.unread})</Text>
-                    </Pressable>
-                    <Text style={styles.modeTitle}>Calendar</Text>
-                    <View style={styles.modeSpacer} />
-                </View>
+                {surfaceSwitcherBar}
                 <MobileCalendarScreen
                     ShowHeader={false}
+                    ClearCacheOnUnmount={false}
                     InitialEventID={calendarFocusEventID}
                     InitialSources={CalendarSources}
                     InitialEvents={CalendarEvents}
                     FixedNow={CalendarFixedNow}
                     OnOpenThread={(threadId) => {
-                        setActiveMode('inbox');
+                        handleSelectSurfaceMode('inbox');
                         setOpenThreadKey(threadId);
                     }}
                     OnOpenRecord={handleOpenEntity}
                     OnJoinMeeting={OnJoinMeeting}
                 />
+            </View>
+        );
+    }
+
+    if (activeMode === 'scheduling') {
+        return (
+            <View style={styles.container} testID="mobile-inbox-scheduling-mode">
+                {surfaceSwitcherBar}
+                <MobileSchedulingScreen FixedNow={CalendarFixedNow} />
             </View>
         );
     }
@@ -490,120 +652,72 @@ export function MobileInboxScreen({
 
     return (
         <View style={styles.container} testID="mobile-inbox-screen">
-            {ShowHeader ? (
+            {surfaceSwitcherBar}
+
+            {ShowHeader || showSourceToggle ? (
                 <View style={styles.header}>
-                    <View>
-                        <Text style={styles.title}>{headerTitle}</Text>
+                    <View style={styles.headerTextCol}>
+                        {ShowHeader ? <Text style={styles.title}>{headerTitle}</Text> : null}
                         <Text style={styles.subtitle}>{subtitleCopy}</Text>
                     </View>
-                    {hasCalendarCapability ? (
-                        <Pressable
-                            testID="inbox-header-calendar-btn"
-                            accessibilityRole="button"
-                            accessibilityLabel="Open Calendar"
-                            onPress={() => handleOpenCalendarSurface()}
-                            style={styles.calendarPillBtn}
-                        >
-                            <Icons.Calendar size={14} color={Colors.brand} />
-                            <Text style={styles.calendarPillBtnText}>Calendar</Text>
-                        </Pressable>
+                    {showSourceToggle ? (
+                        <View style={styles.inlineSourceToggle} testID="inbox-source-toggle">
+                            <Pressable
+                                testID="inbox-source-inbox"
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: activeSource === 'inbox' }}
+                                onPress={() => handleSelectSource('inbox')}
+                                style={[
+                                    styles.inlineSourceBtn,
+                                    activeSource === 'inbox' && styles.inlineSourceBtnActive,
+                                ]}
+                            >
+                                <Text
+                                    style={[
+                                        styles.inlineSourceLabel,
+                                        activeSource === 'inbox' && styles.inlineSourceLabelActive,
+                                    ]}
+                                >
+                                    Inbox
+                                </Text>
+                                {storeSnapshot.UnifiedInboxUnreadCount > 0 ? (
+                                    <Text style={styles.inlineSourceCount}>
+                                        {storeSnapshot.UnifiedInboxUnreadCount}
+                                    </Text>
+                                ) : null}
+                            </Pressable>
+                            <Pressable
+                                testID="inbox-source-notifications"
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: activeSource === 'notifications' }}
+                                onPress={() => handleSelectSource('notifications')}
+                                style={[
+                                    styles.inlineSourceBtn,
+                                    activeSource === 'notifications' &&
+                                        styles.inlineSourceBtnActive,
+                                ]}
+                            >
+                                <Text
+                                    style={[
+                                        styles.inlineSourceLabel,
+                                        activeSource === 'notifications' &&
+                                            styles.inlineSourceLabelActive,
+                                    ]}
+                                >
+                                    Alerts
+                                </Text>
+                                {storeSnapshot.NotificationsUnreadCount > 0 ? (
+                                    <Text style={styles.inlineSourceCount}>
+                                        {storeSnapshot.NotificationsUnreadCount}
+                                    </Text>
+                                ) : null}
+                            </Pressable>
+                        </View>
                     ) : null}
                 </View>
-            ) : hasCalendarCapability ? (
-                <View style={styles.header}>
-                    <Text style={styles.subtitle}>{subtitleCopy}</Text>
-                    <Pressable
-                        testID="inbox-header-calendar-btn"
-                        accessibilityRole="button"
-                        accessibilityLabel="Open Calendar"
-                        onPress={() => handleOpenCalendarSurface()}
-                        style={styles.calendarPillBtn}
-                    >
-                        <Icons.Calendar size={14} color={Colors.brand} />
-                        <Text style={styles.calendarPillBtnText}>Calendar</Text>
-                    </Pressable>
-                </View>
             ) : null}
 
-            {showSourceToggle ? (
-                <View style={styles.segmentedWrap} testID="inbox-source-toggle">
-                    <Pressable
-                        testID="inbox-source-inbox"
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: activeSource === 'inbox' }}
-                        onPress={() => handleSelectSource('inbox')}
-                        style={[
-                            styles.segmentedBtn,
-                            activeSource === 'inbox' && styles.segmentedBtnActive,
-                        ]}
-                    >
-                        <Text
-                            style={[
-                                styles.segmentedLabel,
-                                activeSource === 'inbox' && styles.segmentedLabelActive,
-                            ]}
-                        >
-                            Inbox
-                        </Text>
-                        {storeSnapshot.UnifiedInboxUnreadCount > 0 ? (
-                            <View
-                                style={[
-                                    styles.segmentedBadge,
-                                    activeSource === 'inbox' && styles.segmentedBadgeActive,
-                                ]}
-                            >
-                                <Text
-                                    style={[
-                                        styles.segmentedBadgeText,
-                                        activeSource === 'inbox' && styles.segmentedBadgeTextActive,
-                                    ]}
-                                >
-                                    {storeSnapshot.UnifiedInboxUnreadCount}
-                                </Text>
-                            </View>
-                        ) : null}
-                    </Pressable>
-                    <Pressable
-                        testID="inbox-source-notifications"
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: activeSource === 'notifications' }}
-                        onPress={() => handleSelectSource('notifications')}
-                        style={[
-                            styles.segmentedBtn,
-                            activeSource === 'notifications' && styles.segmentedBtnActive,
-                        ]}
-                    >
-                        <Text
-                            style={[
-                                styles.segmentedLabel,
-                                activeSource === 'notifications' && styles.segmentedLabelActive,
-                            ]}
-                        >
-                            Notifications
-                        </Text>
-                        {storeSnapshot.NotificationsUnreadCount > 0 ? (
-                            <View
-                                style={[
-                                    styles.segmentedBadge,
-                                    activeSource === 'notifications' && styles.segmentedBadgeActive,
-                                ]}
-                            >
-                                <Text
-                                    style={[
-                                        styles.segmentedBadgeText,
-                                        activeSource === 'notifications' &&
-                                            styles.segmentedBadgeTextActive,
-                                    ]}
-                                >
-                                    {storeSnapshot.NotificationsUnreadCount}
-                                </Text>
-                            </View>
-                        ) : null}
-                    </Pressable>
-                </View>
-            ) : null}
-
-            {effectiveCalendarEvents.length > 0 ? (
+            {effectiveCalendarEvents.length > 0 && hasCalendarCapability ? (
                 <MobileInboxTodayStrip
                     Events={effectiveCalendarEvents}
                     FixedNow={CalendarFixedNow}
@@ -662,6 +776,42 @@ export function MobileInboxScreen({
                         </Pressable>
                     );
                 })}
+                <Pressable
+                    testID="inbox-filter-attachments"
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: hasAttachmentsOnly }}
+                    onPress={handleToggleAttachmentsOnly}
+                    style={[styles.filterChip, hasAttachmentsOnly && styles.filterChipActive]}
+                >
+                    <Icons.Paperclip
+                        size={12}
+                        color={hasAttachmentsOnly ? Colors.inverse : Colors.ink2}
+                    />
+                    <Text
+                        style={[
+                            styles.filterLabel,
+                            hasAttachmentsOnly && styles.filterLabelActive,
+                        ]}
+                    >
+                        Attachments
+                    </Text>
+                </Pressable>
+                <Pressable
+                    testID="inbox-density-toggle"
+                    accessibilityRole="button"
+                    accessibilityLabel={`Density: ${density}`}
+                    onPress={handleToggleDensity}
+                    style={[styles.filterChip, density === 'compact' && styles.filterChipActive]}
+                >
+                    <Text
+                        style={[
+                            styles.filterLabel,
+                            density === 'compact' && styles.filterLabelActive,
+                        ]}
+                    >
+                        {density === 'compact' ? 'Compact' : 'Comfortable'}
+                    </Text>
+                </Pressable>
             </ScrollView>
 
             {/* Zero-Agent-Coupling rule: 0px AI chrome rendered unless optional AI extension is enabled. */}
@@ -744,6 +894,7 @@ export function MobileInboxScreen({
                                 key={thread.ThreadKey}
                                 Thread={thread}
                                 IsSelected={isSelected}
+                                Compact={density === 'compact'}
                                 InitialSwipeMode={initialSwipe}
                                 OnOpenThread={setOpenThreadKey}
                                 OnToggleRead={handleToggleRead}

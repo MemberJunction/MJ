@@ -316,7 +316,29 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         for (const file of expected) {
             expect(covered.has(file), `missing coverage for ${file}`).toBe(true);
         }
-        expect(SYSTEM_ONLY_PROBES.length).toBeGreaterThanOrEqual(7);
+        expect(SYSTEM_ONLY_PROBES.length).toBeGreaterThanOrEqual(24);
+        for (const op of [
+            'RunRuntimeSchemaUpdate',
+            'RunRuntimeSchemaUpdateBatch',
+            'PreviewRuntimeSchemaUpdate',
+            'IntegrationStartSchemaRefresh',
+            'IntegrationRefreshConnectorSchema',
+            'IntegrationGenerateAction',
+            'IntegrationCreateConnection',
+            'IntegrationPromoteCustomColumns',
+            'IntegrationApplySchema',
+            'IntegrationApplySchemaBatch',
+            'IntegrationApplyAll',
+            'IntegrationStartSync',
+            'IntegrationEnqueueSync',
+            'IntegrationWriteRecord',
+            'IntegrationGetResourcePressure',
+            'IntegrationApplyAllBatch',
+            'IntegrationSchemaEvolution',
+        ]) {
+            expect(SYSTEM_ONLY_PROBES.some((p) => p.OperationField === op), `missing SYSTEM_ONLY_PROBES entry for ${op}`).toBe(true);
+            expect(GR_CLAIMS.authNegative, `missing GR_CLAIMS.authNegative entry for ${op}`).toContain(op);
+        }
         const victimProbes = BuildIdorProbesForVictims({
             ClientToolSessionID: '11111111-0000-4000-8000-000000000001',
             IdentityClaimID: '22222222-0000-4000-8000-000000000002',

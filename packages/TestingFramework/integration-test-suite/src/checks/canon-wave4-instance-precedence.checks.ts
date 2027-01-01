@@ -165,6 +165,7 @@ async function createBaseAndPersonalInstance(
     const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
     perm.NewRecord();
     perm.AgentID = baseAgent.ID;
+    perm.Type = 'User';
     perm.UserID = ownerUser.ID;
     perm.CanView = true;
     perm.CanRun = true;
@@ -593,6 +594,7 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 const bobBasePerm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
                 bobBasePerm.NewRecord();
                 bobBasePerm.AgentID = baseAgentEntity.ID;
+                bobBasePerm.Type = 'User';
                 bobBasePerm.UserID = bob.ID;
                 bobBasePerm.CanView = true;
                 bobBasePerm.CanRun = true;
@@ -603,6 +605,7 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                     const instPerm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
                     instPerm.NewRecord();
                     instPerm.AgentID = aliceInst.ID;
+                    instPerm.Type = 'User';
                     instPerm.UserID = caller.ID;
                     instPerm.CanView = true;
                     instPerm.CanRun = true;

@@ -6,10 +6,13 @@
     "DefaultEmail": false,
     "DefaultSMS": false,
     "AllowUserPreference": true,
-    "Icon": "fa-headset",
-    "Color": "#0076b6",
+    "Icon": "fa-solid fa-headset",
+    "Color": "#0284C7",
     "AutoExpireDays": 1,
-    "Priority": 50
+    "Priority": 50,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "93E93B27-D9C3-4445-9616-91B6C6B6A849"

@@ -2046,7 +2046,7 @@ export class CommunicationSendService {
     if (!canReadPublishedVersionPtr) {
       return {
         Projected: null,
-        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+        Cacheable: Boolean(brandKitsEntity?.EffectiveReadFieldSecurityApplies),
       };
     }
 
@@ -2088,7 +2088,7 @@ export class CommunicationSendService {
     if (!('CurrentPublishedVersionID' in projectedKit)) {
       return {
         Projected: null,
-        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+        Cacheable: Boolean(brandKitsEntity?.EffectiveReadFieldSecurityApplies),
       };
     }
     const rv = RunView.FromMetadataProvider(provider);
@@ -4673,8 +4673,8 @@ function isEntityFieldReadable(
   fieldName: string,
   contextUser: UserInfo,
 ): boolean {
-  if (entityInfo?.FieldLevelSecurityApplies) {
-    const denied = entityInfo.GetDeniedReadFields(contextUser);
+  if (entityInfo?.EffectiveReadFieldSecurityApplies) {
+    const denied = entityInfo.GetEffectiveDeniedReadFields(contextUser);
     if (denied.has(fieldName.trim().toLowerCase())) {
       return false;
     }
@@ -4755,10 +4755,10 @@ function buildSingleEntityFieldSecurityTag(
     return `${entityName}:deny`;
   }
   const rlsTag = doesRowVisibilityApply(provider, entityName, contextUser) ? 'rls' : 'exempt';
-  if (!entity.FieldLevelSecurityApplies) {
+  if (!entity.EffectiveReadFieldSecurityApplies) {
     return `${entityName}:R:${rlsTag}`;
   }
-  const denied = Array.from(entity.GetDeniedReadFields(contextUser))
+  const denied = Array.from(entity.GetEffectiveDeniedReadFields(contextUser))
     .map((f) => f.trim().toLowerCase())
     .sort()
     .join(',');
@@ -4878,6 +4878,7 @@ function projectAssetSnapshotItemForUser(
     {
       ID: true,
       FileID: true,
+      ExternalURL: true,
       Name: true,
       AssetType: true,
       IsPrimary: true,
@@ -4891,6 +4892,9 @@ function projectAssetSnapshotItemForUser(
   }
   if ('FileID' in allowedCols) {
     out.FileID = cleanItem.FileID;
+  }
+  if ('ExternalURL' in allowedCols && cleanItem.ExternalURL !== undefined) {
+    out.ExternalURL = cleanItem.ExternalURL;
   }
   if ('Name' in allowedCols) {
     out.Name = cleanItem.Name;
@@ -4928,6 +4932,9 @@ function projectLiveAssetForUser(
   if (isEntityFieldReadable(assetsEntity, asset, 'FileID', contextUser)) {
     rawCols['FileID'] = asset.FileID;
   }
+  if (isEntityFieldReadable(assetsEntity, asset, 'ExternalURL', contextUser)) {
+    rawCols['ExternalURL'] = asset.ExternalURL;
+  }
   if (isEntityFieldReadable(assetsEntity, asset, 'Name', contextUser)) {
     rawCols['Name'] = asset.Name;
   }
@@ -4955,8 +4962,11 @@ function projectLiveAssetForUser(
   if ('ID' in projected && typeof projected['ID'] === 'string') {
     out.AssetID = projected['ID'];
   }
-  if ('FileID' in projected && typeof projected['FileID'] === 'string') {
-    out.FileID = projected['FileID'];
+  if ('FileID' in projected) {
+    out.FileID = typeof projected['FileID'] === 'string' ? projected['FileID'] : null;
+  }
+  if ('ExternalURL' in projected && typeof projected['ExternalURL'] === 'string' && projected['ExternalURL'].trim().length > 0) {
+    out.ExternalURL = projected['ExternalURL'].trim();
   }
   if ('Name' in projected && typeof projected['Name'] === 'string') {
     out.Name = projected['Name'];
@@ -4976,6 +4986,9 @@ function projectLiveAssetForUser(
     if (typeof altText === 'string' && altText.trim().length > 0) {
       out.AltText = altText.trim();
     }
+  }
+  if (!out.PublicURL && out.ExternalURL) {
+    out.PublicURL = out.ExternalURL;
   }
   return out as IBrandKitAssetSnapshotItem;
 }

@@ -138,7 +138,9 @@ Never hardcode foreign key UUIDs. Use dynamic reference tokens:
 > **Important (`ArtifactCreationMode`)**: Valid values for `ArtifactCreationMode` are `"Never"`, `"Always"`, or `"System Only"` (never `"None"`).
 
 #### 2. Flow Agents (`@lookup:MJ: AI Agent Types.Name=Flow` — Deterministic Task Graphs)
-For non-interactive deterministic pipelines (`Flow` agents), steps are defined in `relatedEntities["MJ: AI Agent Steps"]` and connected via nested `relatedEntities["MJ: AI Agent Step Paths"]` on the origin step:
+A `Flow` agent is a graph of steps that runs with data. It cannot hold a conversation: someone starts it from the Workflows page, a schedule, a record trigger, or a parent agent. Always set `"InvocationMode": "Sub-Agent"` in its `fields`, which keeps it out of the chat agent picker and does not limit how it runs. If people should reach it from chat, put a `Loop` agent in front of it (below).
+
+Steps are defined in `relatedEntities["MJ: AI Agent Steps"]` and connected via nested `relatedEntities["MJ: AI Agent Step Paths"]` on the origin step:
 ```json
 "relatedEntities": {
   "MJ: AI Agent Prompts": [
@@ -205,8 +207,32 @@ For non-interactive deterministic pipelines (`Flow` agents), steps are defined i
   ]
 }
 ```
-* **Flow Prompt Step Nunjucks Context**: Every Flow `Prompt` step automatically receives `{{ payload }}` (and `{{ _CURRENT_PAYLOAD }}`), `{{ userMessage }}` (the user's input prompt), and `{{ flowContext }}` in its Nunjucks template context. Reference mapped action outputs as `{{ payload.accountsMarkdown }}` or `{{ payload.accounts | dump(2) }}`.
+* **Flow Inputs**: A Flow reads its inputs from the payload it is started with, never from a chat message. Decide the input fields first (e.g. `{"region": "West"}`), and reference them as `payload.region` in `ActionInputMapping` and path conditions. The exception is a record trigger: the record fields it maps arrive as run data, so read those as `data.email` in mappings and conditions, and as `{{ email }}` in a prompt.
+* **Flow Prompt Step Nunjucks Context**: Every Flow `Prompt` step receives `payload` (its inputs plus everything earlier steps mapped into it) and `flowContext`. Read a field with `{{ payload.accountsMarkdown }}`, or print a value whole as JSON with `{{ payload.accounts | safe }}` (`safe` keeps its quotes from being HTML-escaped). (`_CURRENT_PAYLOAD` is the older name for `payload` and works the same way.)
+* **Prompt-Bodied Loops**: A `ForEach` or `While` step whose body is a prompt runs only when the Flow is started from the Workflows page, a schedule or a record trigger. A Flow that a parent agent or the CLI runs must use an action or a sub-agent as the loop body.
 * **Flow Prompt Response Format**: If the final `Prompt` step produces a human-readable report, set `"ResponseFormat": "Markdown"`, `"OutputType": "string"`, `"ValidationBehavior": "None"` on the `MJ: AI Prompts` record; the Flow agent automatically returns the Markdown output as the run's final message.
+
+#### 3. A Loop Agent in Front of a Flow (When People Should Start It From Chat)
+The `Loop` agent does the talking: it asks for what is missing, runs the Flow as a sub-agent, and explains the result. Link the two on the `Loop` agent:
+```json
+"relatedEntities": {
+  "MJ: AI Agent Relationships": [
+    {
+      "fields": {
+        "AgentID": "@parent:ID",
+        "SubAgentID": "@lookup:MJ: AI Agents.Name=Account Report Flow?allowDefer",
+        "Status": "Active",
+        "SubAgentInputMapping": { "region": "region" },
+        "SubAgentOutputMapping": { "report": "report" }
+      },
+      "primaryKey": { "ID": "<UUID-1>" }
+    }
+  ]
+}
+```
+* `SubAgentInputMapping` copies fields from the `Loop` agent's payload into the Flow's (`{"*": "*"}` copies all of it), and `SubAgentOutputMapping` copies the Flow's results back.
+* In the `Loop` agent's prompt, name the inputs to collect, tell it to put them in the payload under those names, and then to call the Flow by name.
+* `?allowDefer` lets one push create both agents, whichever file comes first.
 
 ### E. File Naming & Directory Structure
 * **Agent definitions**: `metadata/agents/.<slug>-agent.json` (must start with `.` to match the `.*.json` pattern in `.mj-sync.json`).
@@ -268,7 +294,7 @@ These defaults prevent portability bugs and privilege escalation:
    - Entity schemas are portable across environments; record instances and IDs are not.
    - Prompts must resolve records dynamically via queries, lookup actions, or input parameters. Never write prompts like `"Find the member named John Doe (ID: 12345)"`.
 4. **Prefer `Loop` Agents by Default for Interactive Citizen Builder Scenarios:**
-   - Use a `Loop` agent (`@lookup:MJ: AI Agent Types.Name=Loop`) by default — `Loop` agents are interactive, conversational in MJExplorer and CLI, and can invoke bound `MJ: AI Agent Actions` as needed. Use a `Flow` agent (`@lookup:MJ: AI Agent Types.Name=Flow`) only when you want a fixed, non-interactive multi-step pipeline.
+   - Use a `Loop` agent (`@lookup:MJ: AI Agent Types.Name=Loop`) by default — `Loop` agents are interactive, conversational in MJExplorer and CLI, and can invoke bound `MJ: AI Agent Actions` as needed. Use a `Flow` agent (`@lookup:MJ: AI Agent Types.Name=Flow`) only when you want a fixed, non-interactive multi-step pipeline, and set `"InvocationMode": "Sub-Agent"` on it. When people should start that pipeline from chat, author both: the `Flow`, and a `Loop` agent in front of it.
 5. **Valid `ArtifactCreationMode` Values:**
    - Always use `"Never"`, `"Always"`, or `"System Only"` (never `"None"`).
 6. **AI Personas (`MJ: AI Agent Personas`):**
@@ -347,7 +373,7 @@ Determine:
 
 ### Step 5: Select the Execution Pattern
 - **Loop Agent (`Loop` — Recommended Default)**: Best for interactive Citizen Builder agents, conversational assistants, and tasks that dynamically invoke actions/queries or synthesize user-provided notes.
-- **Flow Agent (`Flow`)**: Best for non-interactive, fixed sequential pipelines ("Step 1: Run fixed query -> Step 2: Run synthesis prompt") where every run executes the exact same step graph.
+- **Flow Agent (`Flow`)**: Best for non-interactive, fixed sequential pipelines ("Step 1: Run fixed query -> Step 2: Run synthesis prompt") where every run executes the exact same step graph. It is started with a payload, not a chat message; for chat, add a `Loop` agent in front of it.
 - **Single Prompt**: Lightweight classification, summarization, or single-entity extraction.
 - **Orchestrator / Sub-Agent Tree**: Complex multi-domain tasks decomposed into specialist sub-agents (e.g., a triage agent dispatching to a risk agent and a billing agent).
 
@@ -378,8 +404,10 @@ Test the agent with representative test cases:
   docker compose exec -T mj mj ai agents run -a "<Agent Name>" -p "<Test Input>" --format json
   # Or pass a multi-line prompt file to avoid shell escaping issues:
   docker compose exec -T mj mj ai agents run -a "<Agent Name>" -f /work/prompt.txt --format json
+  # A Flow agent takes its inputs as a JSON payload instead of a prompt (or use --payload-file):
+  docker compose exec -T mj mj ai agents run -a "<Flow Name>" --payload '{"region":"West"}' --format json
   ```
-- **Interactive UI testing**: Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy during `mj agent init`) and invite the user to test in their browser at `http://localhost:<EXPLORER_PORT>` (Zero-Config Local Dev Auth is enabled by default on localhost).
+- **Interactive UI testing**: Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was busy during `mj agent init`) and invite the user to test in their browser at `http://localhost:<EXPLORER_PORT>` (Zero-Config Local Dev Auth is enabled by default on localhost). A `Loop` agent is in the chat agent picker; a `Flow` is run from the Workflows page.
 
 ### Step 10: Audit Execution Traces & Assert Behavior
 Inspect the run trace to verify internal execution paths and safety:
@@ -421,6 +449,7 @@ When operating in the container, use these native MemberJunction CLI commands (a
 | **List Available Actions** | `docker compose exec -T mj mj ai actions list --format json` |
 | **List Configured Agents** | `docker compose exec -T mj mj ai agents list --format json` |
 | **Execute Agent** | `docker compose exec -T mj mj ai agents run -a "<Name>" -p "<Prompt>" --format json` |
+| **Execute a Flow** | `docker compose exec -T mj mj ai agents run -a "<Flow Name>" --payload '<JSON>' --format json` |
 | **Audit Agent Run** | `docker compose exec -T mj mj ai audit agent-run <RunID> --format json` |
 | **Audit Agent Step** | `docker compose exec -T mj mj ai audit agent-run <RunID> --step <N> --detail full` |
 | **Audit Errors Only** | `docker compose exec -T mj mj ai audit agent-run <RunID> --errors` |

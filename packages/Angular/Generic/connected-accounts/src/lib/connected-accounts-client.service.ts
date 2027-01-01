@@ -1235,12 +1235,23 @@ export class ConnectedAccountsClientService {
             newAcct.DisplayLabel =
                 ch.DriverClass === 'TeamsDelegatedChat'
                     ? `${baseLabel} — Teams`
-                    : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
+                    : ch.DriverClass === 'TeamsDelegatedChannels'
+                      ? `${baseLabel} — Teams Channels`
+                      : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
             newAcct.AddressOrHandle = account.ExternalEmail?.trim() || currentUser.Email;
             if (ch.DriverClass === 'OutlookGraph') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
             } else if (ch.DriverClass === 'GmailOAuth') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
+            } else if (ch.DriverClass === 'TeamsDelegatedChannels' || ch.DriverClass === 'Slack') {
+                newAcct.SyncPolicyJSON = JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'all_except_suppressed',
+                        SuppressedChannelIDs: [],
+                        SelectedChannelIDs: [],
+                        FilterMode: 'all_messages',
+                    },
+                });
             }
             newAcct.HealthStatus = 'Healthy';
             newAcct.IsActive = ch.Enabled;

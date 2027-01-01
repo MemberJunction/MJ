@@ -18,12 +18,15 @@ import {
     Metadata,
     UserInfo,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
+    IsSystemUserIdentity,
     LogError,
     type APIKeyActingContext,
     type APIKeyRowFilterBinding,
     type RowLevelSecurityFilterInfo
 } from '@memberjunction/core';
 import {
+    MarkServerMintedCredential,
     MJAPIKeyEntity,
     MJAPIApplicationEntity,
     MJAPIKeyApplicationEntity,
@@ -32,11 +35,10 @@ import {
 } from '@memberjunction/core-entities';
 import { UUIDsEqual, MJGlobal, MJEvent, MJEventType, EscapeSQLString } from '@memberjunction/global';
 import { APIKeysEngineBase } from '@memberjunction/api-keys-base';
-import { ScopeEvaluator } from './ScopeEvaluator';
+import { ScopeEvaluator, type ScopeRequest } from './ScopeEvaluator';
 import { UsageLogger } from './UsageLogger';
 import { PatternMatcher } from './PatternMatcher';
 import {
-    AuthorizationRequest,
     AuthorizationResult,
     APIKeyEngineConfig,
     APIKeyGenerationConfig,
@@ -466,6 +468,13 @@ export class APIKeyEngine {
         provider?: IMetadataProvider
     ): Promise<CreateAPIKeyResult> {
         try {
+            if (IsSystemUserIdentity(params.UserId) || IsAnonymousUserIdentity(params.UserId)) {
+                return {
+                    Success: false,
+                    Error: 'User API keys cannot be created for built-in system or anonymous accounts'
+                };
+            }
+
             const { Raw, Hash } = this.GenerateAPIKey();
 
             const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -480,6 +489,7 @@ export class APIKeyEngine {
             apiKey.Status = 'Active';
             apiKey.CreatedByUserID = contextUser.ID;
 
+            MarkServerMintedCredential(apiKey);
             const success = await apiKey.Save();
 
             if (!success) {
@@ -561,6 +571,10 @@ export class APIKeyEngine {
 
         const apiKey = keyValidation.APIKey;
 
+        if (IsSystemUserIdentity(apiKey.UserID) || IsAnonymousUserIdentity(apiKey.UserID)) {
+            return { IsValid: false, Error: 'User API keys cannot authenticate as built-in system or anonymous accounts' };
+        }
+
         // 4. Check application binding (if ApplicationId or ApplicationName provided)
         if (options.ApplicationId || options.ApplicationName) {
             let appId = options.ApplicationId;
@@ -624,6 +638,11 @@ export class APIKeyEngine {
                 this._userValidationCache.delete(userCacheKey);
             }
             return { IsValid: false, Error: 'User account is inactive' };
+        }
+
+        if (IsSystemUserIdentity(userRecord.ID) || IsSystemUserIdentity(userRecord.Email) ||
+            IsAnonymousUserIdentity(userRecord.ID) || IsAnonymousUserIdentity(userRecord.Email)) {
+            return { IsValid: false, Error: 'User API keys cannot authenticate as built-in system or anonymous accounts' };
         }
 
         // 6. Update LastUsedAt (throttled per key to avoid a DB UPDATE on every request)
@@ -734,7 +753,7 @@ export class APIKeyEngine {
         apiKeyHash: string,
         applicationName: string,
         scopePath: string,
-        resource: string,
+        resource: ScopeRequest['Resource'],
         contextUser: UserInfo,
         requestContext?: {
             endpoint?: string;
@@ -814,7 +833,7 @@ export class APIKeyEngine {
         }
 
         // 4. Evaluate scopes
-        const request: AuthorizationRequest = {
+        const request: ScopeRequest = {
             APIKeyId: keyValidation.APIKey.ID,
             UserId: keyValidation.APIKey.UserID,
             ApplicationId: app.ID,
@@ -848,7 +867,7 @@ export class APIKeyEngine {
                         method,
                         statusCode,
                         responseTimeMs,
-                        resource,
+                        typeof resource === 'string' ? resource : resource.join(', '),
                         result.EvaluatedRules,
                         requestContext?.ipAddress || null,
                         requestContext?.userAgent || null,
@@ -864,7 +883,7 @@ export class APIKeyEngine {
                         method,
                         statusCode,
                         responseTimeMs,
-                        resource,
+                        typeof resource === 'string' ? resource : resource.join(', '),
                         result.EvaluatedRules,
                         result.Reason,
                         requestContext?.ipAddress || null,
@@ -902,7 +921,7 @@ export class APIKeyEngine {
      */
     private applyRowFilterAuthorization(
         result: AuthorizationResult,
-        request: AuthorizationRequest
+        request: ScopeRequest
     ): AuthorizationResult {
         // Computed over ALL of this key's scope rules — not just matched ones. A
         // filtered rule anywhere on the key is what makes full_access / raw-SQL
@@ -962,7 +981,7 @@ export class APIKeyEngine {
      */
     private resolveRowFilterBindings(
         result: AuthorizationResult,
-        request: AuthorizationRequest
+        request: ScopeRequest
     ): AuthorizationResult {
         const deny = (reason: string): AuthorizationResult => ({ ...result, Allowed: false, Reason: reason });
 
@@ -1210,7 +1229,7 @@ export class APIKeyEngine {
         apiKeyHash: string,
         applicationName: string,
         scopePath: string,
-        resource: string,
+        resource: ScopeRequest['Resource'],
         endpoint: string,
         method: string,
         operation: string | null,

@@ -2984,16 +2984,15 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(sinkOpts.join(' ')).not.toContain('CoreInboxSnapshot');
       attachModal.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
 
-      // 7. Connected Accounts & Channel Plugins modal uses calm copy in headers/subtitles (no @RegisterClass jargon)
+      // 7. Connected Accounts & Channels modal uses calm copy in headers/subtitles (no @RegisterClass jargon)
       ctrl.OpenChannelRegistry();
       const registryModal = host.querySelector<HTMLElement>('[data-testid="inbox-channel-registry-modal"]')!;
-      expect(registryModal.textContent).toContain('Manage your connected email, calendar, and messaging channels.');
+      expect(registryModal.textContent).toContain(
+        'Manage email, chat, and team channel sources synced into your Unified Inbox.',
+      );
       expect(registryModal.textContent).not.toContain('@RegisterClass');
       expect(registryModal.textContent).not.toContain('BaseInboxChannelProvider');
       expect(registryModal.textContent).not.toContain('Type-Table');
-      expect(registryModal.textContent).toContain('OutlookGraph');
-      expect(registryModal.textContent).toContain('LocalJsonMultiSource');
-      expect(registryModal.textContent).toContain('BizAppsCommunityForum');
     } finally {
       ctrl.Destroy();
       host.remove();
@@ -5744,27 +5743,29 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLElement>('[data-testid="inbox-splitter-nav"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavWidth: 248 }));
 
-      // 2. Active/Hidden toggle in Accounts & Plugins filters out hidden account threads immediately
+      // 2. Active/Hidden toggle in Connected Accounts modal filters out hidden account threads immediately
       expect(host.querySelector('[data-testid="inbox-thread-row-thr-demo-1"]')).not.toBeNull();
       ctrl.OpenChannelRegistry();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-account-row-acct-demo-hidden"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-toggle-acct-acct-demo-hidden"]')!.click();
       await flushMicrotasks();
       expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-demo-hidden', IsActive: false });
       expect(host.querySelector('[data-testid="inbox-thread-row-thr-demo-1"]')).toBeNull();
 
-      // 3. Outlook Folders picker loads folders and saves updated selection
+      // 3. Outlook Folders tab loads folders and saves updated selection via sticky modal footer
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-account-row-acct-1"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-folders-acct-acct-1"]')!.click();
       await flushMicrotasks();
       expect(listFoldersSpy).toHaveBeenCalledWith('acct-1');
       const archiveCb = host.querySelector<HTMLInputElement>('[data-testid="inbox-folder-checkbox-acct-1-Archive"]')!;
       archiveCb.checked = true;
       archiveCb.dispatchEvent(new Event('change'));
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-folders-acct-1"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-save-btn"]')!.click();
       await flushMicrotasks();
       expect(updatePolicySpy).toHaveBeenCalledWith(
         expect.objectContaining({ AccountID: 'acct-1', IncludedFolders: ['Inbox', 'Archive'], ResetCursor: true }),
       );
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-done-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-cancel-btn"]')!.click();
 
       // 4. 1-click AI Triage button renders collapsible AI triage strip (0px before clicked)
       expect(host.querySelector('[data-testid="inbox-thread-triage-strip"]')).toBeNull();

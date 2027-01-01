@@ -95,6 +95,7 @@ export * from './graph/GraphOverlayConfig';
 
 export * from './custom/PermissionProviders';
 export * from './custom/Permissions';
+export * from './custom/AgentRequests/agentRequestNotification';
 export * from './custom/FormScope/FormScopeRules';
 export * from './custom/FormScope/FormContributionRow';
 export * from './custom/FormScope/FormContributionClaims';
@@ -118,6 +119,7 @@ export * from './custom/office/OdfOpenDocumentAdapter';
 export * from './custom/office/PptxPatchAdapter';
 export * from './custom/office/XlsxCommentSyncAdapter';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
+export * from './custom/ServerMintedRecords';
 
 export * from './artifact-extraction/artifact-extract-rules';
 export * from './artifact-extraction/artifact-extractor';

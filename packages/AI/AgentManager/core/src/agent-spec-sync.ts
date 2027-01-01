@@ -21,12 +21,14 @@ import {
     AgentPromptSpec,
     AgentStep,
     AgentStepPath,
+    DefaultInvocationModeForAgentType,
     SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
 import type { MJAIPromptEntityExtended, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
 import { RemapWorkflowDiagramIdentifiers } from '@memberjunction/workflow-studio-core';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { ResolveAgentKind } from './agent-kind';
 import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
 import { BindOwnedPrompt, CheckPromptConfiguration, LoadOwnedPromptText, ReadOwnedPrompt, StepConfigurationForSpec } from './step-owned-prompts';
 
@@ -1086,7 +1088,12 @@ export class AgentSpecSync {
             agentEntity.OwnerUserID = this._contextUser.ID;
         }
 
-        agentEntity.InvocationMode = this.Spec.InvocationMode || 'Any';
+        if (this.Spec.InvocationMode) {
+            agentEntity.InvocationMode = this.Spec.InvocationMode;
+        } else if (!isUpdate) {
+            agentEntity.InvocationMode = DefaultInvocationModeForAgentType(ResolveAgentKind(this.Spec.TypeID));
+        }
+        // An update that names no mode keeps the stored one: it may be its author's deliberate choice.
 
         // Requirements and design documentation
         agentEntity.FunctionalRequirements = this.Spec.FunctionalRequirements || null;
@@ -1968,7 +1975,10 @@ export class AgentSpecSync {
             Isolation: partial.Isolation,
             DefaultArtifactTypeID: partial.DefaultArtifactTypeID,
             OwnerUserID: partial.OwnerUserID,
-            InvocationMode: partial.InvocationMode || 'Any',
+            // An existing agent keeps its stored mode when the spec names none (see saveAgentEntity).
+            InvocationMode: partial.InvocationMode || (isPersistedUUID(partial.ID)
+                ? undefined
+                : DefaultInvocationModeForAgentType(ResolveAgentKind(partial.TypeID))),
             FunctionalRequirements: partial.FunctionalRequirements,
             TechnicalDesign: partial.TechnicalDesign,
             Actions: partial.Actions || [],

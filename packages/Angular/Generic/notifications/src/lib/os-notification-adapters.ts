@@ -631,8 +631,29 @@ function resolveDesktopMjDeepLinkUrl(
     deepLink: OSNotificationDeepLink | undefined,
     data?: JsonObject
 ): string | undefined {
-    if (deepLink?.Url && isValidDesktopMjDeepLink(deepLink.Url)) {
-        return deepLink.Url.trim();
+    if (deepLink?.Url) {
+        const trimmedUrl = deepLink.Url.trim();
+        if (isValidDesktopMjDeepLink(trimmedUrl)) {
+            return trimmedUrl;
+        }
+        const openFromUrl = toDesktopOpenMjDeepLink(trimmedUrl);
+        if (openFromUrl) {
+            return openFromUrl;
+        }
+    }
+    if (deepLink?.Route) {
+        const openFromRoute = toDesktopOpenMjDeepLink(deepLink.Route.trim());
+        if (openFromRoute) {
+            return openFromRoute;
+        }
+    }
+    const notificationId =
+        readNotificationIdFromObject(deepLink?.Config) ?? readNotificationIdFromObject(data);
+    if (notificationId) {
+        const candidate = `mj://open/app/inbox?notification=${encodeURIComponent(notificationId)}`;
+        if (isValidDesktopMjDeepLink(candidate)) {
+            return candidate;
+        }
     }
     if (deepLink?.EntityName && deepLink.ResourceRecordId) {
         const candidate = `mj://record/${encodeURIComponent(deepLink.EntityName.trim())}/${encodeURIComponent(deepLink.ResourceRecordId.trim())}`;
@@ -650,6 +671,21 @@ function resolveDesktopMjDeepLinkUrl(
         }
     }
     return undefined;
+}
+
+function toDesktopOpenMjDeepLink(rawPath: string): string | undefined {
+    if (!rawPath.startsWith('/') || rawPath.startsWith('//')) {
+        return undefined;
+    }
+    const candidate = `mj://open${rawPath}`;
+    return isValidDesktopMjDeepLink(candidate) ? candidate : undefined;
+}
+
+function readNotificationIdFromObject(obj: JsonObject | undefined): string | undefined {
+    if (!obj) {
+        return undefined;
+    }
+    return readNonEmptyString(obj, 'notificationId') ?? readNonEmptyString(obj, 'NotificationID');
 }
 
 function isValidDesktopMjDeepLink(rawUrl: string): boolean {
@@ -681,6 +717,12 @@ function isValidDesktopMjDeepLink(rawUrl: string): boolean {
         } catch {
             return false;
         }
+    }
+    if (kind === 'inbox') {
+        return segments.length <= 1;
+    }
+    if (kind === 'open') {
+        return segments.length >= 1;
     }
     if (kind === 'record') {
         return segments.length === 2;

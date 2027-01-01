@@ -15,8 +15,9 @@ import { ConversationUtility, type MentionContent } from './conversation-utility
 import {
     FindMarkdownCodeRanges,
     IsIndexInCodeRange,
+    ScanWikiAppNavTokens,
     ScanWikiCitationTokens,
-} from './conversation-citation-scanner';
+} from '@memberjunction/global';
 
 export type MessageCitationKind = 'record' | 'url' | 'artifact';
 
@@ -122,29 +123,35 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
     const codeRanges = FindMarkdownCodeRanges(text);
     const candidates: CandidateOccurrence[] = [];
 
-    // 1. Scan wiki-style citations: [[EntityName|RecordID|DisplayName]] and [[EntityName|RecordID]]
-    const wikiMatches = ScanWikiCitationTokens(text, codeRanges);
-    for (const match of wikiMatches) {
-        candidates.push({
-            StartIndex: match.StartIndex,
-            EndIndex: match.EndIndex,
-            Syntax: 'wiki',
-            RawToken: match.RawToken,
-            Kind: 'record',
-            EntityName: match.EntityName,
-            RecordID: match.RecordID,
-            Keys: match.Keys,
-            DisplayName: match.DisplayName,
-            HasExplicitDisplayName: match.HasExplicitDisplayName,
-        });
-    }
+    // 0. Scan [[app:...]] tokens so any @{type:"record",...} nested inside a bracket app chip
+    //    label is never extracted as a phantom record citation (reverse nesting protection).
+    const wikiAppNavRanges = ScanWikiAppNavTokens(text, codeRanges).map(m => ({
+        Start: m.StartIndex,
+        End: m.EndIndex,
+    }));
 
-    // 2. Scan existing @{type:"record",...} special content tokens outside code blocks/spans
+    // 1. Scan @{...} special content tokens first so any [[...]] text embedded inside an app chip
+    //    label, form payload, or other structured token is never double-scanned as a phantom citation.
+    //    Uses an advancing cursor over the ordered `wikiAppNavRanges` so overlap checks stay O(N).
     const specialTokens = ConversationUtility.ParseSpecialContent(text);
+    const occupiedSpecialRanges: Array<{ Start: number; End: number }> = [];
+    let appNavCursor = 0;
     for (const token of specialTokens) {
-        if (token.mode !== 'mention') continue;
         if (IsIndexInCodeRange(token.startIndex, codeRanges)) continue;
+        while (appNavCursor < wikiAppNavRanges.length && wikiAppNavRanges[appNavCursor].End <= token.startIndex) {
+            appNavCursor++;
+        }
+        const containingAppNav = wikiAppNavRanges[appNavCursor];
+        if (
+            containingAppNav &&
+            token.startIndex >= containingAppNav.Start &&
+            token.endIndex <= containingAppNav.End
+        ) {
+            continue;
+        }
+        occupiedSpecialRanges.push({ Start: token.startIndex, End: token.endIndex });
 
+        if (token.mode !== 'mention') continue;
         const mention = token.content as MentionContent;
         if (mention.type !== 'record' || !mention.entityName?.trim()) continue;
 
@@ -166,6 +173,37 @@ export function ParseMessageCitations(text: string): ParsedCitationsResult {
             Keys: Object.keys(keys).length > 0 ? keys : undefined,
             DisplayName: displayName,
             HasExplicitDisplayName: hasExplicitDisplayName,
+        });
+    }
+
+    // 2. Scan wiki-style citations: [[EntityName|RecordID|DisplayName]] and [[EntityName|RecordID]]
+    //    skipping any range already enclosed in a structured @{...} token via an O(N) advancing cursor.
+    const wikiMatches = ScanWikiCitationTokens(text, codeRanges);
+    let specialCursor = 0;
+    for (const match of wikiMatches) {
+        while (specialCursor < occupiedSpecialRanges.length && occupiedSpecialRanges[specialCursor].End <= match.StartIndex) {
+            specialCursor++;
+        }
+        const overlappingSpecial = occupiedSpecialRanges[specialCursor];
+        if (
+            overlappingSpecial &&
+            match.StartIndex < overlappingSpecial.End &&
+            match.EndIndex > overlappingSpecial.Start
+        ) {
+            continue;
+        }
+
+        candidates.push({
+            StartIndex: match.StartIndex,
+            EndIndex: match.EndIndex,
+            Syntax: 'wiki',
+            RawToken: match.RawToken,
+            Kind: 'record',
+            EntityName: match.EntityName,
+            RecordID: match.RecordID,
+            Keys: match.Keys,
+            DisplayName: match.DisplayName,
+            HasExplicitDisplayName: match.HasExplicitDisplayName,
         });
     }
 

@@ -12,6 +12,7 @@
  * Every read runs on the caller's provider as the caller, past the RunView cache.
  */
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import type { MJFeaturePipelineVersionEntity, MJMLModelEntity, MJMLModelScoringBindingEntity } from '@memberjunction/core-entities';
 import { MJFeaturePipelineVersionEntityExtended } from '@memberjunction/feature-pipelines';
 import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
@@ -165,7 +166,7 @@ export class FeaturePinCheck {
 
   /** One read as the caller, past the RunView cache; a failed read throws (an infrastructure failure, not a refusal). */
   private static async read<T>(provider: IMetadataProvider, contextUser: UserInfo, entityName: string, filter: string, fields: string[]): Promise<T[]> {
-    const r = await RunView.FromMetadataProvider(provider).RunView<T>({ EntityName: entityName, ExtraFilter: filter, Fields: fields, ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true }, contextUser);
+    const r = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(provider).RunView<T>({ EntityName: entityName, ExtraFilter: filter, Fields: fields, ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true }, contextUser));
     if (!r.Success) throw new Error(`FeaturePinCheck: reading ${entityName} failed: ${r.ErrorMessage || 'unknown error'}`);
     return r.Results || [];
   }

@@ -16,13 +16,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { ResolveActionSideEffectLevel, type ActionSideEffectCandidate } from '@memberjunction/actions-base';
 import type { AgentActionSpec, AgentSpec, AgentStep, AgentStepPath, SubAgentSpec, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
 import { IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { FLOW_AGENT_TYPE_ID, LOOP_AGENT_TYPE_ID, ResolveAgentKind } from './agent-kind';
 import { IsLoopStep, ValidateFlowGraph, ValidateLoopStep } from './flow-step-validation';
-
-/** Well-known seeded Loop Agent Type ID in `MJ: AI Agent Types`. */
-export const LOOP_AGENT_TYPE_ID = 'F7926101-5099-4FA5-836A-479D9707C818';
-
-/** Well-known seeded Flow Agent Type ID in `MJ: AI Agent Types`. */
-export const FLOW_AGENT_TYPE_ID = '4F6A189B-C068-4736-9F23-3FF540B40FDD';
 
 /** Severity of a diagnostic finding on an {@link AgentSpec}. */
 export type AgentSpecDiagnosticSeverity = 'error' | 'warning' | 'info';
@@ -156,7 +151,7 @@ export function DiagnoseAgentSpec(
         }
     }
 
-    const agentKind = resolveAgentKind(spec.TypeID, options.AgentTypeName);
+    const agentKind = ResolveAgentKind(spec.TypeID, options.AgentTypeName);
     if (agentKind === 'Loop') {
         checkLoopContract(spec, findings);
     } else if (agentKind === 'Flow') {
@@ -404,19 +399,6 @@ function checkOptionalUuidField(
     }
 }
 
-function resolveAgentKind(
-    typeId: string | undefined,
-    explicitName: string | undefined,
-): 'Loop' | 'Flow' | 'Other' {
-    const label = (explicitName ?? '').toLowerCase();
-    if (label.includes('loop')) return 'Loop';
-    if (label.includes('flow')) return 'Flow';
-    if (!typeId) return 'Other';
-    if (UUIDsEqual(typeId, LOOP_AGENT_TYPE_ID)) return 'Loop';
-    if (UUIDsEqual(typeId, FLOW_AGENT_TYPE_ID)) return 'Flow';
-    return 'Other';
-}
-
 function checkLoopContract(spec: AgentSpec, findings: AgentSpecDiagnosticFinding[]): void {
     if (!spec.Prompts || spec.Prompts.length === 0) {
         findings.push({
@@ -439,6 +421,16 @@ function checkFlowContract(spec: AgentSpec, findings: AgentSpecDiagnosticFinding
             Path: 'Prompts',
             Message: 'Flow agents must have an empty Prompts array (agent-level prompts are forbidden on Flow agents).',
             Recommendation: 'Clear Prompts and move LLM reasoning into a Prompt step or Loop child sub-agent.',
+        });
+    }
+    if (spec.InvocationMode === 'Any' || spec.InvocationMode === 'Top-Level') {
+        findings.push({
+            Code: 'FLOW_OFFERED_IN_CHAT',
+            Severity: 'info',
+            Category: 'flow',
+            Path: 'InvocationMode',
+            Message: `InvocationMode "${spec.InvocationMode}" offers this Flow in the chat agent picker, but a Flow is run with data and cannot hold a conversation.`,
+            Recommendation: 'Set InvocationMode to "Sub-Agent". To let people reach the Flow from chat, add a Loop agent that uses it as a sub-agent.',
         });
     }
     const steps = spec.Steps ?? [];

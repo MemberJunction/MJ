@@ -19,7 +19,10 @@ import {
     CompositeKey,
     EntityInfo,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
+    IsOwnerOrSystemUser,
     KeyValuePair,
+    LoadRecordPassingReadHooks,
     Metadata,
     RunView,
     UserInfo,
@@ -367,6 +370,16 @@ export class RecordCloneOperationsHandler {
             throw new Error(`Entity '${input.EntityName}' not found.`);
         }
 
+        if (!IsOwnerOrSystemUser(contextUser)) {
+            if (!entity.GetUserPermisions(contextUser).CanRead) {
+                throw new Error('Record does not exist or you do not have access to it');
+            }
+            const sourceRecord = await md.GetEntityObject(entity.Name, contextUser);
+            const readable = await LoadRecordPassingReadHooks(sourceRecord, toCompositeKey(entity, input.Key), contextUser);
+            if (!readable) {
+                throw new Error('Record does not exist or you do not have access to it');
+            }
+        }
         const recordId = ToRecordKeyString(toCompositeKey(entity, input.Key));
         const direction = input.Direction ?? 'both';
         const rv = RunView.FromMetadataProvider(md);
@@ -387,6 +400,12 @@ export class RecordCloneOperationsHandler {
             return res.Success ? res.Results ?? [] : [];
         };
 
+        const canReadSide = (row: Record<string, unknown>, side: 'Source' | 'Target'): boolean => {
+            if (IsOwnerOrSystemUser(contextUser)) return true;
+            const targetEntity = md.EntityByID(String(row[`${side}EntityID`]));
+            return Boolean(targetEntity?.GetUserPermisions(contextUser).CanRead);
+        };
+
         const toItem = (row: Record<string, unknown>, side: 'Source' | 'Target'): RecordCloneLineageItem => ({
             RecordID: String(row[`${side}RecordID`]),
             EntityName: md.EntityByID(String(row[`${side}EntityID`]))?.Name ?? 'Unknown',
@@ -394,8 +413,8 @@ export class RecordCloneOperationsHandler {
             CloneLogID: cloneLogIdFromLinkMetadata(row.Metadata),
         });
 
-        const ancestors = direction === 'down' ? [] : (await load('Source')).map((row) => toItem(row, 'Target'));
-        const clones = direction === 'up' ? [] : (await load('Target')).map((row) => toItem(row, 'Source'));
+        const ancestors = direction === 'down' ? [] : (await load('Source')).filter((row) => canReadSide(row, 'Target')).map((row) => toItem(row, 'Target'));
+        const clones = direction === 'up' ? [] : (await load('Target')).filter((row) => canReadSide(row, 'Source')).map((row) => toItem(row, 'Source'));
 
         return { Ancestors: ancestors, Clones: clones, TotalClones: clones.length };
     }
@@ -452,6 +471,10 @@ export class RecordCloneExecuteServerOperation extends RecordCloneExecuteOperati
 
 @RegisterClass(BaseRemotableOperation, 'RecordClone.GetLineage')
 export class RecordCloneGetLineageServerOperation extends RecordCloneGetLineageOperation {
+    protected override async Authorize(_input: RecordCloneGetLineageInput, user: UserInfo): Promise<boolean> {
+        return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user));
+    }
+
     protected async InternalExecute(input: RecordCloneGetLineageInput, provider: IMetadataProvider, user: UserInfo): Promise<RecordCloneGetLineageOutput> {
         return new RecordCloneOperationsHandler(provider).GetLineage(input, user);
     }

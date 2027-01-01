@@ -52,6 +52,20 @@ const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
 ]);
 
 /**
+ * `@memberjunction/inbox-core` files MobileApp executes (`InboxUserSettings` parsing/serialization
+ * and meeting-invite normalization). Everything else under `dist/` (desktop spreadsheet/PDF/HTML
+ * preview engines pulling `xlsx`, `pdfjs-dist`, `record-preview-core`, `diagram-core`,
+ * `display-core`) is reached only via `dist/index.js` `export *` and is replaced with an empty
+ * ESM stub to protect the Hermes `< 15 MB` bundle budget (ADR-3).
+ */
+const INBOX_CORE_MOBILE_KEEP_FILES = new Set([
+  'index.js',
+  'calendar-entry.js',
+  'types/inbox-models.js',
+  'engines/meeting-invite.engine.js',
+]);
+
+/**
  * Server-only npm packages that must never enter MobileApp's direct or transitive
  * non-stubbed runtime dependency graph. Verified by `src/__tests__/bundle-diet.test.ts`.
  */
@@ -94,6 +108,18 @@ function IsUnusedViewingCoreDistFile(normalized) {
     return false;
   }
   return !VIEWING_CORE_MOBILE_KEEP_FILES.has(match[1]);
+}
+
+/**
+ * @param {string} normalized Posix absolute path.
+ * @returns {boolean} True when the file is an unused desktop-only inbox-core dist module.
+ */
+function IsUnusedInboxCoreDistFile(normalized) {
+  const match = normalized.match(/\/packages\/UI\/inbox-core\/dist\/(.+\.js)$/);
+  if (!match) {
+    return false;
+  }
+  return !INBOX_CORE_MOBILE_KEEP_FILES.has(match[1]);
 }
 
 function createManifestEntry(entry) {
@@ -295,6 +321,16 @@ const STUB_MANIFEST = Object.freeze([
     predicate: IsUnusedViewingCoreDistFile,
     rationale:
       'Keeps only the 5 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+  }),
+  createManifestEntry({
+    id: 'inbox-core-unused-desktop-exports',
+    stubFile: 'viewing-core-unused.mjs',
+    ownerPackage: '@memberjunction/inbox-core',
+    category: 'bundle-size-shim',
+    matchKind: 'custom',
+    predicate: IsUnusedInboxCoreDistFile,
+    rationale:
+      'Keeps inbox-models (InboxUserSettings) and meeting-invite engines while collapsing desktop preview engines (xlsx/pdfjs-dist/diagram-core/display-core) reached via `export *` to empty ESM.',
   }),
   createManifestEntry({
     id: 'acorn-node-modules',

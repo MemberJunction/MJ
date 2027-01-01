@@ -186,6 +186,32 @@
   box-shadow: var(--mj-focus-ring);
 }
 
+:host ::ng-deep .mention-badge.app {
+  padding: 2px 10px;
+  font-size: 12.5px;
+  gap: 5px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+  box-shadow: var(--mj-shadow-sm);
+  text-decoration: none;
+}
+
+:host ::ng-deep .mention-badge.app:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface));
+  border-color: var(--mj-brand-primary);
+}
+
+:host ::ng-deep .mention-badge.app:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+:host ::ng-deep .mention-badge.app .app-nav-launch-icon {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
 /* Skills: standard green fallback (AISkill.Color overrides via inline style) + sharp-cornered
    rectangle — the shape differentiates skills from the rounded agent/user/entity pills.
    Keep color + shape in sync with the composer chip (mention-editor's createMentionChip). */

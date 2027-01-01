@@ -9,7 +9,7 @@ import 'reflect-metadata';
  */
 import crypto from 'node:crypto';
 import { UUIDSet } from '@memberjunction/global';
-import type { UserInfo } from '@memberjunction/core';
+import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
 import {
     MJArtifactEntity,
@@ -65,35 +65,43 @@ interface LiveFixtureIds {
     EpochKeys: string[];
 }
 
-async function resolveLiveTargetAndRole(ctx: IntegrationCheckContext): Promise<{
+/**
+ * The first of the user's roles whose members may read `entity`, judged as the engine judges a
+ * digest's reader role. A user can also hold roles without that permission, in any order.
+ */
+export function ResolveReaderRoleID(user: UserInfo, entity: EntityInfo, provider: IMetadataProvider): string {
+    const readerRole = user.UserRoles.find((r) => {
+        const audience = RecordDigestSecurityService.BuildAudiencePrincipal(r.RoleID, provider);
+        return audience !== null && entity.GetUserPermisions(audience).CanRead;
+    });
+    if (!readerRole) {
+        const held = user.UserRoles.map((r) => r.Role).join(', ') || 'none';
+        throw new Error(`No role of test user '${user.Email}' may read '${entity.Name}' (roles held: ${held}). Give the user a role with read permission on it.`);
+    }
+    return readerRole.RoleID;
+}
+
+function resolveLiveTargetAndRole(ctx: IntegrationCheckContext): {
     EntityID: string;
     EntityName: string;
     RecordID: string;
     RoleID: string;
-}> {
-    const provider = ctx.Provider;
-    const entity = provider.Entities.find((e) => e.Name === 'MJ: Users');
-    Assert(Boolean(entity), 'MJ: Users entity must exist in metadata');
-
-    const rv = RunView.FromMetadataProvider(provider);
-    const rolesRes = await rv.RunView<{ ID: string; Name: string }>(
-        { EntityName: 'MJ: Roles', ResultType: 'simple', MaxRows: 5, OrderBy: 'Name ASC' },
-        ctx.User,
-    );
-    Assert(rolesRes.Success && rolesRes.Results.length > 0, 'At least one MJ: Roles row must exist');
-    const firstRoleId = ctx.User.UserRoles[0]?.RoleID ?? rolesRes.Results[0].ID;
-
+} {
+    const entity = ctx.Provider.EntityByName('MJ: Users');
+    if (!entity) {
+        throw new Error('MJ: Users entity must exist in metadata');
+    }
     return {
-        EntityID: entity!.ID,
-        EntityName: entity!.Name,
+        EntityID: entity.ID,
+        EntityName: entity.Name,
         RecordID: ctx.User.ID,
-        RoleID: firstRoleId,
+        RoleID: ResolveReaderRoleID(ctx.User, entity, ctx.Provider),
     };
 }
 
 async function createDigestTypeFixture(ctx: IntegrationCheckContext, suffix: string): Promise<LiveFixtureIds> {
     const provider = ctx.Provider;
-    const target = await resolveLiveTargetAndRole(ctx);
+    const target = resolveLiveTargetAndRole(ctx);
     const typeKey = `it262-icf-digest-${suffix}`;
     const sourceKey = `icf.synthetic-feed-${suffix}`;
 

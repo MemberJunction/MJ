@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
-import { ComputeDirectAIAgentPermissions } from '@memberjunction/core-entities';
+import { ComputeDirectAIAgentPermissions, type AIAgentPermissionAccessRow } from '@memberjunction/core-entities';
 import { UUIDSet } from '@memberjunction/global';
 import {
     AgentAccessNode,
@@ -10,24 +10,25 @@ import {
 } from './agent-access-summary.model';
 
 /**
- * The agent-level access summary must say what the runtime does. The 2×2 cases come from the
- * agent permissions guide; each is also checked against `ComputeDirectAIAgentPermissions`, the
- * per-user evaluator the runtime uses, for a user who is neither owner nor grantee.
+ * The agent-level access summary must say what the runtime does. Each case is also checked against
+ * `ComputeDirectAIAgentPermissions`, the per-user evaluator the runtime uses, for a signed-in user
+ * who is neither owner nor a named grantee.
  */
 
 const OWNER = 'aaaaaaaa-0000-0000-0000-000000000001';
 const STRANGER = { ID: 'aaaaaaaa-0000-0000-0000-000000000099', UserRoles: [] } as unknown as UserInfo;
 
 const node = (ID: string, BaseAgentID: string | null, Name: string | null = ID): AgentAccessNode => ({ ID, Name, BaseAgentID });
-const permRow = (AgentID: string) => ({ AgentID, UserID: OWNER, RoleID: undefined, CanView: true, CanRun: true, CanEdit: false, CanDelete: false });
+const permRow = (AgentID: string): AIAgentPermissionAccessRow => ({ AgentID, Type: 'User', UserID: OWNER, RoleID: undefined, CanView: true, CanRun: true, CanEdit: false, CanDelete: false });
+const everyoneRow = (AgentID: string): AIAgentPermissionAccessRow => ({ ...permRow(AgentID), Type: 'Everyone', UserID: undefined });
 
-function strangerCanRun(agent: AgentAccessNode, rows: ReturnType<typeof permRow>[]): boolean {
+function strangerCanRun(agent: AgentAccessNode, rows: AIAgentPermissionAccessRow[]): boolean {
     return ComputeDirectAIAgentPermissions({ ID: agent.ID, BaseAgentID: agent.BaseAgentID ?? undefined, OwnerUserID: OWNER }, rows, STRANGER, new UUIDSet()).canRun;
 }
 
-describe('ClassifyAgentDefaultAccess — the 2×2 table', () => {
+describe('ClassifyAgentDefaultAccess', () => {
     const cases: Array<[string, AgentAccessNode, number, string, boolean]> = [
-        ['root, 0 rows', node('root', null), 0, 'public', true],
+        ['root, 0 rows', node('root', null), 0, 'owner-only', false],
         ['root, >=1 rows', node('root', null), 1, 'acl', false],
         ['derived, 0 rows', node('child', 'root'), 0, 'owner-only', false],
         ['derived, >=1 rows', node('child', 'root'), 2, 'acl', false],
@@ -39,8 +40,14 @@ describe('ClassifyAgentDefaultAccess — the 2×2 table', () => {
         expect(strangerCanRun(agent, rows)).toBe(strangerRuns);
     });
 
-    it('treats a blank BaseAgentID as a root agent, as the runtime does', () => {
-        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 0)).toBe('public');
+    it.each([node('root', null), node('child', 'root')])('classifies an Everyone row as public, which lets a signed-in stranger run %o', (agent) => {
+        expect(ClassifyAgentDefaultAccess(agent, 1, true)).toBe('public');
+        expect(strangerCanRun(agent, [everyoneRow(agent.ID)])).toBe(true);
+    });
+
+    it('treats a blank BaseAgentID with 0 rows as owner-only, and explicit Everyone as public', () => {
+        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 0)).toBe('owner-only');
+        expect(ClassifyAgentDefaultAccess({ BaseAgentID: '   ' }, 1, true)).toBe('public');
     });
 });
 
@@ -49,15 +56,20 @@ describe('SummarizeAncestorRunGate', () => {
         expect(SummarizeAncestorRunGate(node('root', null), [], [])).toEqual({ Kind: 'none' });
     });
 
-    it('reports nothing when every ancestor is public', () => {
+    it('reports restricted when a root ancestor has no Everyone grant', () => {
         const gate = SummarizeAncestorRunGate(node('leaf', 'root'), [node('root', null)], []);
-        expect(gate).toEqual({ Kind: 'none' });
+        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['root'] });
     });
 
-    it('names ancestors that have permission rows or are private derived agents', () => {
+    it('names only the ancestors that do not let every signed-in user run them', () => {
         const ancestors = [node('mid', 'root', 'Sales Chief of Staff'), node('root', null, 'Chief of Staff')];
         const gate = SummarizeAncestorRunGate(node('leaf', 'mid'), ancestors, ['root']);
-        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['Sales Chief of Staff', 'Chief of Staff'] });
+        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['Sales Chief of Staff'] });
+    });
+
+    it('reports nothing when an Everyone run grant sits on every ancestor', () => {
+        const ancestors = [node('mid', 'root'), node('root', null)];
+        expect(SummarizeAncestorRunGate(node('leaf', 'mid'), ancestors, ['MID', 'root'])).toEqual({ Kind: 'none' });
     });
 
     it('cannot vouch for an ancestor it was not able to read', () => {
@@ -70,10 +82,9 @@ describe('SummarizeAncestorRunGate', () => {
     });
 
     it('accepts a chain of exactly five ancestors', () => {
-        // a1..a4 are derived with no rows (private to their owners), so they restrict running.
         const ancestors = ['a1', 'a2', 'a3', 'a4', 'a5'].map((id, i, all) => node(id, all[i + 1] ?? null));
         const gate = SummarizeAncestorRunGate(node('leaf', 'a1'), ancestors, []);
-        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['a1', 'a2', 'a3', 'a4'] });
+        expect(gate).toEqual({ Kind: 'restricted', AncestorNames: ['a1', 'a2', 'a3', 'a4', 'a5'] });
     });
 
     it('refuses a chain that loops', () => {

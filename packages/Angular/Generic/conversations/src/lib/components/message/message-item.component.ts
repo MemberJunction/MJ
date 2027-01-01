@@ -21,7 +21,36 @@ import { BaseAngularComponent, HasActionableCommandRenderer } from '@memberjunct
 import type { BindingRequestCardModel } from '@memberjunction/connected-accounts-core';
 import type { ActionableCommandContinueEvent, ActionableCommandManageDrawerEvent } from './actionable-command-host.component';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, IsApprovalResponseForm, MJAIAgentRunEntityExtended, GetCachedMessageCitations, type FormResponseContent, type MessageCitation, type MentionContent } from '@memberjunction/ai-core-plus';
+import {
+  AgentResponseForm,
+  FormQuestion,
+  ChoiceQuestionType,
+  ActionableCommand,
+  AutomaticCommand,
+  OpenResourceCommand,
+  ConversationUtility,
+  IsApprovalResponseForm,
+  MJAIAgentRunEntityExtended,
+  GetCachedMessageCitations,
+  type FormResponseContent,
+  type MessageCitation,
+  type MentionContent
+} from '@memberjunction/ai-core-plus';
+// In-app link token scanning (app chips, code ranges) — the shared, UI-agnostic single source of
+// truth also used by form fields, comments, tasks and MobileApp.
+import {
+  FindMarkdownCodeRanges,
+  IsIndexInCodeRange,
+  NormalizeAppNavPayload,
+  SanitizeAppNavParams,
+  ScanWikiAppNavTokens,
+  ExcludeByUUIDs,
+  IsValidUUID,
+  UUIDsEqual,
+  UUIDSet,
+  type AppNavChipPayload
+} from '@memberjunction/global';
+import type { OpenAppNavigationEvent } from '../../models/app-navigation-event';
 import type { AgentApprovalCardResult } from './agent-approval-card.component';
 import type { IMJChatCitedSourcesContext, MJChatCitationTransform } from '../slots/slot-interfaces';
 import { FormResponseUtils } from '@memberjunction/ng-forms';
@@ -39,7 +68,6 @@ import {
   AfterResponseFormSubmittedEventArgs,
   BeforeStopClickedEventArgs,
 } from '../../events/chat-events';
-import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
@@ -882,6 +910,8 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user activates an inline App Navigation chip (`@{type:"app",...}` or `[[app:...]]`). */
+  @Output() public OpenApp = new EventEmitter<OpenAppNavigationEvent>();
   /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
   @Output() public ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
 
@@ -1499,6 +1529,13 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * stuck or forever-spinning conversations without any code changes.
    */
   public OnMessageBubbleClick(event: MouseEvent): void {
+    const appBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.app') as HTMLElement | null;
+    if (appBadge) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openAppNavBadge(appBadge);
+      return;
+    }
     const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
     if (recordBadge) {
       event.preventDefault();
@@ -1517,9 +1554,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.OnMessageBubbleClick(event);
   }
 
-  /** Keyboard accessibility (Enter / Space) for focusable inline record citation chips. */
+  /** Keyboard accessibility (Enter / Space) for focusable inline record citation and app navigation chips. */
   public OnMessageBubbleKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    const appBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.app') as HTMLElement | null;
+    if (appBadge) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openAppNavBadge(appBadge);
       return;
     }
     const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
@@ -1712,6 +1756,34 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       message: this.message,
       openCitation: this.OpenCitationBound,
     };
+  }
+
+  private openAppNavBadge(el: HTMLElement): void {
+    const rawTarget = el.getAttribute('data-app-target');
+    const rawNav = el.getAttribute('data-app-nav') ?? undefined;
+    const rawParamsJson = el.getAttribute('data-app-params');
+    let parsedParams: unknown = undefined;
+    if (rawParamsJson) {
+      try {
+        parsedParams = JSON.parse(rawParamsJson);
+      } catch {
+        parsedParams = undefined;
+      }
+    }
+    const normalized = NormalizeAppNavPayload({
+      app: rawTarget,
+      nav: rawNav,
+      params: SanitizeAppNavParams(parsedParams),
+    });
+    if (!normalized) {
+      return;
+    }
+    const payload: OpenAppNavigationEvent = {
+      AppNameOrID: normalized.AppNameOrID,
+      ...(normalized.NavItemName ? { NavItemName: normalized.NavItemName } : {}),
+      ...(normalized.QueryParams ? { QueryParams: normalized.QueryParams } : {}),
+    };
+    this.OpenApp.emit(payload);
   }
 
   private openRecordLinkBadge(el: HTMLElement): void {
@@ -2167,15 +2239,18 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   private transformMentionsToHTML(text: string, enableInlineCitations: boolean = this.EnableInlineCitations !== false): string {
     if (!text) return '';
 
+    const codeRanges = FindMarkdownCodeRanges(text);
+
     // Parse (or hit ConversationEngine O(1) cache for) inline citations
     const parsedCitations = GetCachedMessageCitations(this.message, text);
 
-    // Parse all @{...} tokens
+    // Parse all @{...} tokens and [[app:...]] direct app-navigation chips
     const tokens = ConversationUtility.ParseSpecialContent(text);
     const wikiOccurrences = enableInlineCitations
       ? parsedCitations.Occurrences.filter((o) => o.Syntax === 'wiki')
       : [];
-    if (tokens.length === 0 && wikiOccurrences.length === 0) {
+    const wikiAppNavMatches = ScanWikiAppNavTokens(text, codeRanges);
+    if (tokens.length === 0 && wikiOccurrences.length === 0 && wikiAppNavMatches.length === 0) {
       return text;
     }
 
@@ -2195,20 +2270,39 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
 
     for (const token of tokens) {
+      // Never transform tokens that start inside markdown code blocks or inline code spans. The brace
+      // scanner already skips code while no `@{` is open; this also covers spans let through after
+      // an earlier unclosed `@{` (matches ParseMessageCitations and the shared in-app link parser).
+      if (IsIndexInCodeRange(token.startIndex, codeRanges)) {
+        continue;
+      }
+
       let html = '';
       switch (token.mode) {
-        case 'mention':
-          html = this.renderMentionHTML(
-            token.content as Omit<MentionContent, 'type'> & {
-              type: MentionContent['type'] | 'skill';
-              configId?: string;
-              config?: string;
-            },
-            agents,
-            users,
-            mentionCitationIndexByStart.get(token.startIndex)
-          );
+        case 'mention': {
+          const mentionContent = token.content as Omit<MentionContent, 'type'> & {
+            type: MentionContent['type'] | 'skill';
+            configId?: string;
+            config?: string;
+          };
+          if (mentionContent.type === 'app') {
+            const appPayload = NormalizeAppNavPayload({
+              app: mentionContent.app,
+              nav: mentionContent.nav,
+              params: mentionContent.params,
+              label: mentionContent.label ?? mentionContent.name,
+            });
+            html = appPayload ? this.renderAppNavHTML(appPayload) : token.originalText;
+          } else {
+            html = this.renderMentionHTML(
+              mentionContent,
+              agents,
+              users,
+              mentionCitationIndexByStart.get(token.startIndex)
+            );
+          }
           break;
+        }
         case 'form':
           html = this.renderFormHTML(
             token.content as FormResponseContent
@@ -2228,8 +2322,17 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       });
     }
 
-    // Sort ascending, discard any overlap, then splice in reverse order to preserve indices
-    replacements.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    for (const appMatch of wikiAppNavMatches) {
+      replacements.push({
+        startIndex: appMatch.StartIndex,
+        endIndex: appMatch.EndIndex,
+        html: this.renderAppNavHTML(appMatch.Payload),
+      });
+    }
+
+    // Sort ascending by start (outer/longer span first on ties), discard any overlap,
+    // then splice in reverse order to preserve indices.
+    replacements.sort((a, b) => a.startIndex - b.startIndex || b.endIndex - a.endIndex);
     const nonOverlapping: Array<{ startIndex: number; endIndex: number; html: string }> = [];
     let lastEnd = -1;
     for (const item of replacements) {
@@ -2238,13 +2341,70 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       nonOverlapping.push(item);
     }
 
-    let result = text;
-    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
-      const rep = nonOverlapping[i];
-      result = result.substring(0, rep.startIndex) + rep.html + result.substring(rep.endIndex);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const rep of nonOverlapping) {
+      if (rep.startIndex > cursor) {
+        parts.push(text.slice(cursor, rep.startIndex));
+      }
+      parts.push(rep.html);
+      cursor = rep.endIndex;
+    }
+    if (cursor < text.length) {
+      parts.push(text.slice(cursor));
     }
 
-    return result;
+    return parts.join('');
+  }
+
+  /**
+   * Escapes both HTML special characters and CommonMark inline syntax metacharacters as numeric
+   * HTML character references so `<mj-markdown>` renders chip labels as literal text and never
+   * synthesizes nested `<img>`, `<a>`, or emphasis elements inside an inline chip span.
+   */
+  private escapeChipLabelForMarkdown(text: string): string {
+    return this.escapeHtml(text).replace(/[[\]()*_`~!\\:@.]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  }
+
+  private renderAppNavHTML(payload: AppNavChipPayload): string {
+    const appIcon = this.resolveAppIconClass(payload.AppNameOrID);
+    const label = payload.Label;
+    const ariaLabel = label.toLowerCase().startsWith('open ')
+      ? label
+      : `Open ${label}`;
+    const navAttr = payload.NavItemName
+      ? ` data-app-nav="${this.escapeHtml(payload.NavItemName)}"`
+      : '';
+    const paramsAttr = payload.QueryParams && Object.keys(payload.QueryParams).length > 0
+      ? ` data-app-params="${this.escapeHtml(JSON.stringify(payload.QueryParams))}"`
+      : '';
+    const leadingIcon = appIcon
+      ? `<i class="${this.escapeHtml(appIcon)}" aria-hidden="true"></i>`
+      : '';
+    const launchIcon = `<i class="fa-solid fa-arrow-up-right-from-square app-nav-launch-icon" aria-hidden="true"></i>`;
+
+    return (
+      `<span class="mention-badge app app-nav-chip" role="link" tabindex="0"` +
+      ` title="${this.escapeHtml(ariaLabel)}" aria-label="${this.escapeHtml(ariaLabel)}"` +
+      ` data-app-target="${this.escapeHtml(payload.AppNameOrID)}"${navAttr}${paramsAttr}>` +
+      `${leadingIcon}${this.escapeChipLabelForMarkdown(label)}${launchIcon}</span>`
+    );
+  }
+
+  private resolveAppIconClass(appNameOrId: string): string {
+    const apps = this.ProviderToUse?.Applications;
+    if (!apps || apps.length === 0) {
+      return '';
+    }
+    const needle = appNameOrId.trim().toLowerCase();
+    const match = apps.find(
+      a =>
+        UUIDsEqual(a.ID, appNameOrId) ||
+        a.Name?.trim().toLowerCase() === needle ||
+        a.Path?.trim().toLowerCase() === needle
+    );
+    const rawIcon = match?.Icon?.trim();
+    return rawIcon ? this.normalizeIconClass(rawIcon) : '';
   }
 
   private renderWikiCitationHTML(citation: MessageCitation): string {

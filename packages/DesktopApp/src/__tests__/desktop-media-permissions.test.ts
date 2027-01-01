@@ -474,4 +474,12 @@ describe('DesktopMediaPermissionsManager & desktopCapturer sanitization', () => 
         });
         expect(sanitized.map((s) => s.Id)).toEqual(['window:200:0']);
     });
+
+    it('resolves macOS and Windows OS notification settings deep-link URLs (PR 3)', () => {
+        expect(ResolveSystemPreferencesUrl('darwin', 'notifications')).toBe(
+            'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
+        );
+        expect(ResolveSystemPreferencesUrl('win32', 'notifications')).toBe('ms-settings:notifications');
+        expect(ResolveSystemPreferencesUrl('linux', 'notifications')).toBeNull();
+    });
 });

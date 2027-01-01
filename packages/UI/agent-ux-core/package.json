@@ -1,0 +1,53 @@
+{
+  "name": "@memberjunction/agent-ux-core",
+  "version": "6.3.0-edge.8",
+  "description": "Headless L0 view-models and L1 vanilla DOM controllers for MemberJunction Agent Inboxes and My Agents UX.",
+  "type": "module",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./dom": "L1"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
+    "./styles.css": "./styles/styles.css"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "author": "MemberJunction",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/filter-core": "6.3.0-edge.8"
+  }
+}

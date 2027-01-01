@@ -39,6 +39,7 @@ import {
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
   type InboxSaveGovernancePolicyInput,
+  type InboxSyncAccountOutput,
   type MJAIPromptEntity,
   type MJCompanyEntity,
   type MJEmployeeEntity,
@@ -74,12 +75,24 @@ import {
   CreateFailClosedGovernancePolicy,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
+  IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
+  IsFallbackSenderName,
+  IsUuidIdentifier,
+  NormalizeChannelSubscriptionConfig,
+  NormalizeMessageReactions,
+  ParseChannelSubscriptionFromSyncPolicy,
+  ResolveThreadDisplaySenderName,
   ValidateSafeHttpsUrl,
+  type ChannelSubscriptionConfig,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
+  type InboxDiscoverableChannelModel,
+  type InboxListDiscoverableChannelsResult,
+  type InboxUpdateChannelSubscriptionRequest,
+  type InboxUpdateChannelSubscriptionResult,
   type InboxApplyTriagePlanRequest,
   type InboxApplyTriagePlanResult,
   type InboxAvailableProviderActionModel,
@@ -193,6 +206,9 @@ const DEFAULT_RECIPIENT_DIRECTORY_LIMIT = 100; // fast local type-ahead list
 /** Maximum records fetched per entity during live recipient/target type-ahead search. */
 const DEFAULT_TYPEAHEAD_ENTITY_LIMIT = 15; // keeps interactive autocomplete sub-100ms
 
+/** Fields that label a promotion target when its name field is missing or hidden from the user. */
+const PROMOTION_FALLBACK_NAME_FIELDS: ReadonlySet<string> = new Set(['Name', 'FullName', 'Email']);
+
 /** Maximum threads returned by `Inbox.Search`. */
 const DEFAULT_SEARCH_LIMIT = 20; // crisp command-palette result list
 
@@ -234,10 +250,22 @@ export type InboxAccountRow = Omit<
     | 'IsActive'
     | 'SyncPolicyJSON'
     | 'ChannelType'
+    | 'AgentID'
+    | 'Agent'
   >,
   'LastSyncedAt' | 'SyncPolicyJSON'
 > & {
   LastSyncedAt?: WireDate;
+  LastBackgroundSyncAt?: WireDate;
+  NextBackgroundSyncAt?: WireDate;
+  LastSyncError?: string | null;
+  ConsecutiveSyncErrors?: number | null;
+  ReauthNotifiedAt?: WireDate;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
+  BackgroundSyncJobEnabled?: boolean;
   SyncPolicyJSON?: string | null;
   MaxSyncLookbackDays?: number;
 };
@@ -334,6 +362,12 @@ export type InboxMessageRow = Omit<
     | 'OutboxState'
     | 'OutboxSendsAt'
     | 'OutboxError'
+    | 'TrustState'
+    | 'SanitizerStatus'
+    | 'SanitizerSummaryJSON'
+    | 'AgentHandledAt'
+    | 'AgentHandledByRunID'
+    | 'RuleEvaluationJSON'
     | '__mj_CreatedAt'
   >,
   'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
@@ -501,6 +535,7 @@ export function MapAccountScope(
     case 'Personal':
       return 'Personal';
     case 'Org Shared':
+    case 'Shared':
       return 'OrgShared';
     case 'Native Virtual':
       return 'NativeVirtual';
@@ -1053,6 +1088,31 @@ class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.ListAccountFolders';
 }
 
+/** Lightweight client proxy for `Inbox.ListDiscoverableChannels` server operation. */
+class InboxListDiscoverableChannelsClientOperation extends BaseRemotableOperation<
+  { AccountID: string },
+  {
+    Success: boolean;
+    AccountID: string;
+    ChannelsJSON: string;
+    SubscriptionJSON: string;
+    AdminConsentRequired?: boolean;
+    MissingScopesJSON?: string;
+    WarningMessage?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ListDiscoverableChannels';
+}
+
+/** Lightweight client proxy for `Inbox.UpdateChannelSubscription` server operation. */
+class InboxUpdateChannelSubscriptionClientOperation extends BaseRemotableOperation<
+  { AccountID: string; SubscriptionJSON: string; ResetCursor?: boolean },
+  { Success: boolean; AccountID: string; SubscriptionJSON?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.UpdateChannelSubscription';
+}
+
 /** Lightweight client proxy for `Inbox.UpdateAccountSyncPolicy` server operation. */
 class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation<
   {
@@ -1063,6 +1123,7 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
     SyncLookbackDays?: number;
+    BackgroundSyncIntervalMinutes?: number | null;
   },
   {
     Success: boolean;
@@ -1073,6 +1134,10 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     WriteCorrelationIdToSource?: boolean;
     SyncLookbackDays?: number;
     MaxSyncLookbackDays?: number;
+    BackgroundSyncIntervalMinutes?: number | null;
+    BackgroundSyncMinIntervalMinutes?: number;
+    BackgroundSyncDefaultIntervalMinutes?: number;
+    BackgroundSyncAllowUserOverride?: boolean;
     ErrorMessage?: string;
   }
 > {
@@ -1646,6 +1711,7 @@ export class InboxRemoteDataAdapter {
   public async LoadWorkspaceData(options?: {
     View?: InboxViewKey;
     ChannelTypeID?: string | null;
+    AccountID?: string | null;
     Limit?: number;
     HasAttachmentsOnly?: boolean;
   }): Promise<InboxWorkspaceData> {
@@ -1654,8 +1720,14 @@ export class InboxRemoteDataAdapter {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
     } = {
-      ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
-      ...(options?.HasAttachmentsOnly && view !== 'attachments' ? { HasAttachmentsOnly: true } : {}),
+      ...this.buildListThreadsInput(
+        view,
+        options?.ChannelTypeID ?? null,
+        0,
+        options?.Limit,
+        Boolean(options?.HasAttachmentsOnly && view !== 'attachments'),
+        options?.AccountID ?? null,
+      ),
       IncludeViewCounts: true,
     };
 
@@ -1812,12 +1884,13 @@ export class InboxRemoteDataAdapter {
     limit = DEFAULT_INBOX_PAGE_SIZE,
     includeViewCounts = false,
     hasAttachmentsOnly = false,
+    accountID: string | null = null,
   ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
     const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
     } = {
-      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly),
+      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly, accountID),
       ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
     };
     const res = await new InboxListThreadsOperation().Execute(baseInput, { provider: this.provider });
@@ -2170,10 +2243,45 @@ export class InboxRemoteDataAdapter {
     };
   }
 
+  /** Load channel types and connected Inbox accounts (including background sync telemetry & org policy). */
+  public async ListChannels(includeInactive = true): Promise<{
+    ChannelTypes: InboxChannelTypeModel[];
+    Accounts: InboxAccountModel[];
+  }> {
+    const channelsRes = await new InboxListChannelsOperation().Execute(
+      { IncludeInactive: includeInactive },
+      { provider: this.provider },
+    );
+    if (!channelsRes.Success || !channelsRes.Output) {
+      throw new Error(
+        channelsRes.ErrorMessage ?? 'Failed to load Inbox channels and connected accounts.',
+      );
+    }
+    const rawChannelTypes = safeParseArray<InboxChannelTypeRow>(channelsRes.Output.ChannelTypesJSON);
+    const channelTypes = rawChannelTypes
+      .map((row) => this.mapChannelType(row))
+      .filter((ch) => includeInactive || ch.IsActive);
+    const channelById = new UUIDMap<InboxChannelTypeModel>();
+    for (const ch of channelTypes) {
+      channelById.Set(ch.ID, ch);
+    }
+    const rawAccounts = safeParseArray<InboxAccountRow>(channelsRes.Output.AccountsJSON);
+    const accounts = rawAccounts.map((row) => this.mapAccount(row, channelById));
+    return { ChannelTypes: channelTypes, Accounts: accounts };
+  }
+
   /** Trigger incremental or full lookback-bounded sync on a connected Inbox account and return thread/message counts. */
-  public async SyncAccount(accountID: string, forceFullSync = false): Promise<InboxSyncAccountResult> {
+  public async SyncAccount(
+    accountID: string,
+    forceFullSync = false,
+    automatic = false,
+  ): Promise<InboxSyncAccountResult> {
     const res = await new InboxSyncAccountOperation().Execute(
-      { AccountID: accountID, ForceFullSync: forceFullSync },
+      {
+        AccountID: accountID,
+        ForceFullSync: forceFullSync,
+        ...(automatic ? { Automatic: true } : {}),
+      },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -2185,12 +2293,29 @@ export class InboxRemoteDataAdapter {
         ErrorMessage: res.ErrorMessage ?? 'Failed to sync account.',
       };
     }
+    const output: InboxSyncAccountOutput & {
+      AdminConsentRequired?: boolean;
+      MissingScopes?: string[];
+      ScopeStatusMessage?: string;
+    } = res.Output;
     return {
-      Success: Boolean(res.Output.Success),
-      AccountID: res.Output.AccountID || accountID,
-      SyncedThreads: typeof res.Output.SyncedThreads === 'number' ? res.Output.SyncedThreads : 0,
-      SyncedMessages: typeof res.Output.SyncedMessages === 'number' ? res.Output.SyncedMessages : 0,
-      ErrorMessage: res.Output.ErrorMessage ?? null,
+      Success: Boolean(output.Success),
+      AccountID: output.AccountID || accountID,
+      SyncedThreads: typeof output.SyncedThreads === 'number' ? output.SyncedThreads : 0,
+      SyncedMessages: typeof output.SyncedMessages === 'number' ? output.SyncedMessages : 0,
+      ...(typeof output.AlreadyInProgress === 'boolean' ? { AlreadyInProgress: output.AlreadyInProgress } : {}),
+      ...(output.HealthStatus ? { HealthStatus: MapAccountHealth(output.HealthStatus as MJInboxAccountEntity['HealthStatus']) } : {}),
+      ...(typeof output.RetryAfterSeconds === 'number' ? { RetryAfterSeconds: output.RetryAfterSeconds } : {}),
+      ...(typeof output.ReauthNotified === 'boolean' ? { ReauthNotified: output.ReauthNotified } : {}),
+      ...(typeof output.AdminConsentRequired === 'boolean'
+        ? { AdminConsentRequired: output.AdminConsentRequired }
+        : {}),
+      ...(Array.isArray(output.MissingScopes) ? { MissingScopes: output.MissingScopes } : {}),
+      ...(typeof output.ScopeStatusMessage === 'string'
+        ? { ScopeStatusMessage: output.ScopeStatusMessage }
+        : {}),
+      ...(output.NextBackgroundSyncAt !== undefined ? { NextBackgroundSyncAt: output.NextBackgroundSyncAt } : {}),
+      ErrorMessage: output.ErrorMessage ?? null,
     };
   }
 
@@ -2233,6 +2358,76 @@ export class InboxRemoteDataAdapter {
     attachmentID: string,
   ): Promise<InboxAttachmentContentResult> {
     return this.GetAttachmentContent(messageID, attachmentID, 'thumbnail');
+  }
+
+  /** List discoverable Teams/Slack channels and current subscription via `Inbox.ListDiscoverableChannels`. */
+  public async ListDiscoverableChannels(accountID: string): Promise<InboxListDiscoverableChannelsResult> {
+    const res = await new InboxListDiscoverableChannelsClientOperation().Execute(
+      { AccountID: accountID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: accountID,
+        Channels: [],
+        Subscription: ParseChannelSubscriptionFromSyncPolicy(null),
+        ErrorMessage: res.ErrorMessage ?? 'Failed to list discoverable channels.',
+      };
+    }
+    let subscription: ChannelSubscriptionConfig;
+    try {
+      subscription = NormalizeChannelSubscriptionConfig(JSON.parse(res.Output.SubscriptionJSON));
+    } catch {
+      subscription = ParseChannelSubscriptionFromSyncPolicy(null);
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || accountID,
+      Channels: safeParseArray<InboxDiscoverableChannelModel>(res.Output.ChannelsJSON),
+      Subscription: subscription,
+      ...(res.Output.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+      ...(res.Output.MissingScopesJSON
+        ? { MissingScopes: safeParseArray<string>(res.Output.MissingScopesJSON) }
+        : {}),
+      ...(res.Output.WarningMessage ? { WarningMessage: res.Output.WarningMessage } : {}),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
+  }
+
+  /** Persist channel subscription settings (`Mode`, `SuppressedChannelIDs`, `SelectedChannelIDs`, `FilterMode`) via `Inbox.UpdateChannelSubscription`. */
+  public async UpdateChannelSubscription(
+    request: InboxUpdateChannelSubscriptionRequest,
+  ): Promise<InboxUpdateChannelSubscriptionResult> {
+    const res = await new InboxUpdateChannelSubscriptionClientOperation().Execute(
+      {
+        AccountID: request.AccountID,
+        SubscriptionJSON: JSON.stringify(request.Subscription),
+        ...(request.ResetCursor ? { ResetCursor: true } : {}),
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: request.AccountID,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to update channel subscription.',
+      };
+    }
+    let savedSub: ChannelSubscriptionConfig | undefined;
+    if (res.Output.SubscriptionJSON) {
+      try {
+        savedSub = NormalizeChannelSubscriptionConfig(JSON.parse(res.Output.SubscriptionJSON));
+      } catch {
+        savedSub = undefined;
+      }
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || request.AccountID,
+      ...(savedSub ? { Subscription: savedSub } : {}),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
@@ -2283,6 +2478,18 @@ export class InboxRemoteDataAdapter {
       ...(typeof res.Output.SyncLookbackDays === 'number' ? { SyncLookbackDays: res.Output.SyncLookbackDays } : {}),
       ...(typeof res.Output.MaxSyncLookbackDays === 'number'
         ? { MaxSyncLookbackDays: res.Output.MaxSyncLookbackDays }
+        : {}),
+      ...(res.Output.BackgroundSyncIntervalMinutes !== undefined
+        ? { BackgroundSyncIntervalMinutes: res.Output.BackgroundSyncIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncMinIntervalMinutes === 'number'
+        ? { BackgroundSyncMinIntervalMinutes: res.Output.BackgroundSyncMinIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncDefaultIntervalMinutes === 'number'
+        ? { BackgroundSyncDefaultIntervalMinutes: res.Output.BackgroundSyncDefaultIntervalMinutes }
+        : {}),
+      ...(typeof res.Output.BackgroundSyncAllowUserOverride === 'boolean'
+        ? { BackgroundSyncAllowUserOverride: res.Output.BackgroundSyncAllowUserOverride }
         : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
@@ -2344,7 +2551,7 @@ export class InboxRemoteDataAdapter {
       return {
         Success: Boolean(res.Output.Success),
         MessageID: res.Output.MessageID || messageID,
-        Reactions: safeParseArray<InboxMessageReactionModel>(res.Output.ReactionsJSON),
+        Reactions: NormalizeMessageReactions(safeParseArray<unknown>(res.Output.ReactionsJSON)),
         ErrorMessage: res.Output.ErrorMessage ?? null,
       };
     } catch (err) {
@@ -3050,9 +3257,9 @@ export class InboxRemoteDataAdapter {
   }
 
   /** Execute server-side search via `Inbox.Search` using real `ThreadSummariesJSON` sender data. */
-  public async SearchThreads(query: string): Promise<InboxSearchResultItem[]> {
+  public async SearchThreads(query: string, accountID?: string | null): Promise<InboxSearchResultItem[]> {
     const res = await new InboxSearchOperation().Execute(
-      { Query: query, Limit: DEFAULT_SEARCH_LIMIT },
+      { Query: query, Limit: DEFAULT_SEARCH_LIMIT, ...(accountID ? { AccountID: accountID } : {}) },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) return [];
@@ -4149,6 +4356,7 @@ export class InboxRemoteDataAdapter {
     ];
     const results: InboxPromotionTargetModel[] = [];
     const seen = new Set<string>();
+    const currentUser = this.provider.CurrentUser;
 
     for (const name of candidateEntityNames) {
       const entity = this.provider.EntityByName(name);
@@ -4156,8 +4364,10 @@ export class InboxRemoteDataAdapter {
       const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
       if (pkNames.length === 0) continue;
       const displayField =
-        entity.NameField?.Name ??
-        entity.Fields.find((f) => f.Name === 'Name' || f.Name === 'FullName' || f.Name === 'Email')?.Name;
+        entity.ReadableNameField(currentUser)?.Name ??
+        entity.Fields.find(
+          (f) => PROMOTION_FALLBACK_NAME_FIELDS.has(f.Name) && entity.IsFieldReadableByUser(f.Name, currentUser),
+        )?.Name;
       if (!displayField) continue;
 
       const res = await rv.RunView<Record<string, string | null>>(
@@ -4197,23 +4407,30 @@ export class InboxRemoteDataAdapter {
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
     hasAttachmentsOnly = false,
+    accountID: string | null = null,
   ) {
     return {
       ChannelTypeID: channelTypeID ?? undefined,
+      AccountID: accountID ?? undefined,
       Status:
         view === 'archive'
           ? 'Archived'
           : view === 'snoozed'
             ? 'Snoozed'
-            : view === 'inbox' || view === 'needsReply'
+            : view === 'inbox' ||
+                view === 'needsReply' ||
+                view === 'needsYou' ||
+                view === 'unread' ||
+                view === 'notifications'
               ? 'Open'
               : undefined,
-      NeedsReplyOnly: view === 'needsReply' ? true : undefined,
+      NeedsReplyOnly: view === 'needsReply' || view === 'needsYou' ? true : undefined,
+      UnreadOnly: view === 'unread' ? true : undefined,
       StarredOnly: view === 'starred' ? true : undefined,
       HasSentOnly: view === 'sent' ? true : undefined,
       HasAttachmentsOnly: view === 'attachments' || hasAttachmentsOnly ? true : undefined,
       StartRow: startRow > 0 ? startRow : undefined,
-      Limit: limit,
+      Limit: view === 'notifications' ? 1 : limit,
     };
   }
 
@@ -4475,7 +4692,11 @@ export class InboxRemoteDataAdapter {
   } {
     if (messages.length === 0) {
       return {
-        SenderName: fallback.SenderName,
+        SenderName: ResolveThreadDisplaySenderName(
+          fallback.SenderName,
+          fallback.SenderAddress,
+          fallback.Subject,
+        ),
         SenderAddress: fallback.SenderAddress,
         LastMessageDirection: fallback.LastMessageDirection ?? null,
         LastMessageSenderName: fallback.LastMessageSenderName ?? null,
@@ -4600,9 +4821,48 @@ export class InboxRemoteDataAdapter {
       }
     }
 
+    // Align sender resolution with server buildThreadSummaries and ALWAYS take SenderName + SenderAddress
+    // as a matched pair from the same chosen message (falling back to the server summary only as a pair).
+    const hasRealMsgSender = (m: InboxMessageModel | undefined): boolean => {
+      if (!m) return false;
+      const name = (m.SenderName ?? '').trim();
+      const addr = (m.SenderAddress ?? '').trim();
+      return Boolean(
+        (name.length > 0 && !IsFallbackSenderName(name) && !IsUuidIdentifier(name)) ||
+          (addr.length > 0 && !IsUuidIdentifier(addr)),
+      );
+    };
+    const chosenSenderMsg = hasRealMsgSender(primaryMsg)
+      ? primaryMsg
+      : ([...eligibleMessages].reverse().find((m) => m.Direction === 'Inbound' && hasRealMsgSender(m)) ??
+        [...eligibleMessages].reverse().find((m) => hasRealMsgSender(m)) ??
+        [...nonDrafts].reverse().find((m) => hasRealMsgSender(m)) ??
+        null);
+
+    let resolvedSenderAddress: string;
+    let resolvedSenderName: string;
+    if (chosenSenderMsg) {
+      resolvedSenderAddress = chosenSenderMsg.SenderAddress?.trim() ?? '';
+      resolvedSenderName = ResolveThreadDisplaySenderName(
+        chosenSenderMsg.SenderName,
+        resolvedSenderAddress,
+        fallback.Subject,
+      );
+    } else if (!IsFallbackSenderName(fallback.SenderName) || Boolean(fallback.SenderAddress?.trim())) {
+      resolvedSenderAddress = fallback.SenderAddress?.trim() ?? '';
+      resolvedSenderName = ResolveThreadDisplaySenderName(
+        fallback.SenderName,
+        resolvedSenderAddress,
+        fallback.Subject,
+      );
+    } else {
+      resolvedSenderAddress = '';
+      resolvedSenderName = ResolveThreadDisplaySenderName('', '', fallback.Subject);
+    }
+
     return {
-      SenderName: primaryMsg.SenderName || primaryMsg.SenderAddress || fallback.SenderName,
-      SenderAddress: primaryMsg.SenderAddress || fallback.SenderAddress,
+      SenderName: resolvedSenderName,
+      SenderAddress: resolvedSenderAddress,
       LastMessageDirection: lastMessageDirection,
       LastMessageSenderName: lastMessageSenderName,
       LastMessageSenderAddress: lastMessageSenderAddress,
@@ -5058,6 +5318,16 @@ export class InboxRemoteDataAdapter {
       AccountScope: MapAccountScope(row.AccountScope),
       HealthStatus: MapAccountHealth(row.HealthStatus),
       LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
+      LastBackgroundSyncAt: toIsoString(row.LastBackgroundSyncAt) || null,
+      NextBackgroundSyncAt: toIsoString(row.NextBackgroundSyncAt) || null,
+      LastSyncError: typeof row.LastSyncError === 'string' && row.LastSyncError.trim() ? row.LastSyncError.trim() : null,
+      ConsecutiveSyncErrors: typeof row.ConsecutiveSyncErrors === 'number' ? row.ConsecutiveSyncErrors : 0,
+      ReauthNotifiedAt: toIsoString(row.ReauthNotifiedAt) || null,
+      BackgroundSyncIntervalMinutes: typeof row.BackgroundSyncIntervalMinutes === 'number' ? row.BackgroundSyncIntervalMinutes : null,
+      ...(typeof row.BackgroundSyncDefaultIntervalMinutes === 'number' ? { BackgroundSyncDefaultIntervalMinutes: row.BackgroundSyncDefaultIntervalMinutes } : {}),
+      ...(typeof row.BackgroundSyncMinIntervalMinutes === 'number' ? { BackgroundSyncMinIntervalMinutes: row.BackgroundSyncMinIntervalMinutes } : {}),
+      ...(typeof row.BackgroundSyncAllowUserOverride === 'boolean' ? { BackgroundSyncAllowUserOverride: row.BackgroundSyncAllowUserOverride } : {}),
+      ...(typeof row.BackgroundSyncJobEnabled === 'boolean' ? { BackgroundSyncJobEnabled: row.BackgroundSyncJobEnabled } : {}),
       IsActive: Boolean(row.IsActive),
       SyncTagsToSource: syncTagsToSource,
       WriteCorrelationIdToSource: writeCorrelationIdToSource,
@@ -5069,8 +5339,13 @@ export class InboxRemoteDataAdapter {
         : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
+      ...(IsChannelSubscriptionSupportedDriver(driverClass)
+        ? { ChannelSubscription: ParseChannelSubscriptionFromSyncPolicy(row.SyncPolicyJSON) }
+        : {}),
       ...(rawLookback !== undefined ? { SyncLookbackDays: rawLookback } : {}),
       ...(rawMaxLookback !== undefined ? { MaxSyncLookbackDays: rawMaxLookback } : {}),
+      ...(row.AgentID ? { AgentID: row.AgentID } : {}),
+      ...(row.Agent ? { AgentName: row.Agent } : {}),
     };
   }
 
@@ -5120,8 +5395,12 @@ export class InboxRemoteDataAdapter {
       SourceChannelKind: sourceChannelKind,
       Subject: row.Subject || '(No subject)',
       Snippet: row.Snippet ?? '',
-      SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
-      SenderAddress: summary?.SenderAddress ?? '',
+      SenderName: ResolveThreadDisplaySenderName(
+        summary?.SenderName,
+        summary?.SenderAddress,
+        row.Subject,
+      ),
+      SenderAddress: summary?.SenderAddress?.trim() ?? '',
       ...(summary?.LastInboundAt ? { LastInboundAt: summary.LastInboundAt } : {}),
       ...(summary?.Capabilities
         ? {
@@ -5249,9 +5528,7 @@ export class InboxRemoteDataAdapter {
       meetingInvite?: unknown;
     }>(row.MetadataJSON, {});
     const meetingInvite = NormalizeMeetingInvite(parsedMeta.meetingInvite);
-    const reactions = Array.isArray(parsedMeta.reactions)
-      ? parsedMeta.reactions.filter((r) => Boolean(r && r.Emoji && typeof r.Count === 'number' && r.Count > 0))
-      : [];
+    const reactions = NormalizeMessageReactions(parsedMeta.reactions);
     const mappedOutboxState = MapOutboxState(row.OutboxState);
     const hasServerStoredDraftAttachments =
       Boolean(row.IsDraft) || mappedOutboxState === 'Cancelled' || mappedOutboxState === 'Failed';
@@ -5320,6 +5597,12 @@ export class InboxRemoteDataAdapter {
         }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
       ...(meetingInvite ? { MeetingInvite: meetingInvite } : {}),
+      ...(row.TrustState ? { TrustState: row.TrustState } : {}),
+      ...(row.SanitizerStatus ? { SanitizerStatus: row.SanitizerStatus } : {}),
+      ...(row.SanitizerSummaryJSON ? { SanitizerSummaryJSON: row.SanitizerSummaryJSON } : {}),
+      ...(row.AgentHandledAt ? { AgentHandledAt: toIsoString(row.AgentHandledAt) || null } : {}),
+      ...(row.AgentHandledByRunID ? { AgentHandledByRunID: row.AgentHandledByRunID } : {}),
+      ...(row.RuleEvaluationJSON ? { RuleEvaluationJSON: row.RuleEvaluationJSON } : {}),
     };
   }
 
@@ -5472,6 +5755,7 @@ function resolveFriendlyThreadChannelDisplayName(
   }
   const lower = rawDisplayName.trim().toLowerCase();
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
+  if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') return 'Teams Channels';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
 }

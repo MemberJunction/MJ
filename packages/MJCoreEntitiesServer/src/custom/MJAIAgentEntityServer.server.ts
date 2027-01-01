@@ -4,6 +4,7 @@ import {
     ValidateIdentityValueFormat,
 } from './MJAIBridgeAgentIdentityEntityServer.server.js';
 import {
+    AgentExecutionContext,
     AuthorizationEvaluator,
     AuthorizationInfo,
     BaseEntity,
@@ -2244,6 +2245,30 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isCreate = !this.IsSaved;
+
+        // Server guard: executing agents can never directly mutate EmailAddress or PhoneNumber;
+        // only a human user's own save can assign or change agent communication addresses.
+        const emailField = this.GetFieldByName('EmailAddress');
+        const phoneField = this.GetFieldByName('PhoneNumber');
+        // Guard BOTH initial assignment on new records (!this.IsSaved, where EntityField.Dirty can be false)
+        // and modifications on existing records.
+        const hasNewEmail = !this.IsSaved && typeof this.EmailAddress === 'string' && this.EmailAddress.trim().length > 0;
+        const hasNewPhone = !this.IsSaved && typeof this.PhoneNumber === 'string' && this.PhoneNumber.trim().length > 0;
+        const addressModified = Boolean(hasNewEmail || hasNewPhone || emailField?.Dirty || phoneField?.Dirty);
+        const activeExecAgentId = AgentExecutionContext.Instance.GetCurrent()?.AgentID ?? null;
+        if (addressModified && activeExecAgentId) {
+            const err = new ValidationErrorInfo(
+                emailField?.Dirty ? 'EmailAddress' : 'PhoneNumber',
+                'Agents cannot modify EmailAddress or PhoneNumber directly; draft the proposal for human approval instead.',
+                this.ID,
+                ValidationErrorType.Failure
+            );
+            const saveResult = new BaseEntityResult(false, '', this.IsSaved ? 'update' : 'create');
+            saveResult.Errors = [err];
+            this.RegisterResultHistoryEntry(saveResult);
+            return false;
+        }
+
         let baseAgent: MJAIAgentEntity | null = null;
         let resolvedRootBaseId: string | null = null;
 
@@ -3399,7 +3424,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             'CompactionTargetPercent', 'ConversationSummaryPromptID',
         ] as const;
         const PERMISSION_GUARD_FIELDS = [
-            'ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
+            'ID', 'AgentID', 'Type', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate',
         ] as const;
         const CATEGORY_GUARD_FIELDS = ['ID', 'ParentID', 'DefaultConfiguration'] as const;
         const TYPE_GUARD_FIELDS = [
@@ -3769,7 +3794,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             const existing = existingRes.Results ?? [];
             const isActiveAgent = this.Status === 'Active';
 
-            // H1: When an agent is disabled/retired, deactivate ALL contact bridge identities while keeping rows permanently reserved.
+            // When an agent is disabled/retired, deactivate ALL contact bridge identities while keeping rows permanently reserved.
             if (!isActiveAgent && changeFlags.statusChanged && !changeFlags.emailChanged && !changeFlags.phoneChanged) {
                 for (const row of existing) {
                     if (row.IsActive) {
@@ -3783,7 +3808,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 return;
             }
 
-            // H3: Process ONLY the contact identity type(s) that actually changed (or all types when Status changed).
+            // Process ONLY the contact identity type(s) that actually changed (or all types when Status changed).
             const targets: Array<{ IdentityType: 'Email' | 'PhoneNumber'; Value: string | null }> = [];
             if (changeFlags.emailChanged || changeFlags.statusChanged) {
                 targets.push({ IdentityType: 'Email', Value: this.EmailAddress?.trim() || null });
@@ -3818,7 +3843,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                     (r) => NormalizeBridgeIdentityValue(target.IdentityType, r.IdentityValue) === target.Value
                 );
 
-                // H1: Deactivate EVERY non-matching identity of the same type inside the transaction
+                // Deactivate EVERY non-matching identity of the same type inside the transaction
                 // (preserving inactive rows permanently so previous addresses remain reserved).
                 for (const row of matchingRows) {
                     if (exactRow && UUIDsEqual(row.ID, exactRow.ID)) {
@@ -3843,7 +3868,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                         }
                     }
                 } else {
-                    // H2: Resolve bridge provider deterministically and fail-closed (throwing rolls back the transaction).
+                    // Resolve bridge provider deterministically and fail-closed (throwing rolls back the transaction).
                     const providerId = await this.resolveCanonicalBridgeProviderId(rv, target.IdentityType, matchingRows);
                     const row = await md.GetEntityObject<MJAIBridgeAgentIdentityEntity>(
                         'MJ: AI Bridge Agent Identities',

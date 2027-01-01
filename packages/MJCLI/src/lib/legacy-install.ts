@@ -14,6 +14,7 @@ import { execSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { ZodError, z } from 'zod';
+import { StrictBoolean } from '@memberjunction/config';
 import { requireInteractive } from './interactive-guard.js';
 
 // Directories are relative to execution cwd
@@ -28,10 +29,7 @@ type LegacyConfig = z.infer<typeof configSchema>;
 const configSchema = z.object({
   dbUrl: z.string().min(1),
   dbInstance: z.string(),
-  dbTrustServerCertificate: z.coerce
-    .boolean()
-    .default(false)
-    .transform((v) => (v ? 'Y' : 'N')),
+  dbTrustServerCertificate: StrictBoolean(false).transform((v) => (v ? 'Y' : 'N')),
   dbDatabase: z.string().min(1),
   dbPort: z.number({ coerce: true }).int().positive(),
   codeGenLogin: z.string(),
@@ -45,7 +43,7 @@ const configSchema = z.object({
   auth0ClientId: z.string().optional(),
   auth0ClientSecret: z.string().optional(),
   auth0Domain: z.string().optional(),
-  createNewUser: z.coerce.boolean().optional(),
+  createNewUser: StrictBoolean(),
   userEmail: z.string().email().or(z.literal('')).optional().default(''),
   userFirstName: z.string().optional(),
   userLastName: z.string().optional(),

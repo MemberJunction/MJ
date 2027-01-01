@@ -62,6 +62,7 @@ services:
       # LLM Provider API Keys
       AI_VENDOR_API_KEY__OpenAILLM: "${OPENAI_API_KEY:-}"
       AI_VENDOR_API_KEY__AnthropicLLM: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_WORKSPACE_ID: "${ANTHROPIC_WORKSPACE_ID:-}"
       AI_VENDOR_API_KEY__GeminiLLM: "${GEMINI_API_KEY:-}"
       AI_VENDOR_API_KEY__GroqLLM: "${GROQ_API_KEY:-}"
       AI_VENDOR_API_KEY__MistralLLM: "${MISTRAL_API_KEY:-}"

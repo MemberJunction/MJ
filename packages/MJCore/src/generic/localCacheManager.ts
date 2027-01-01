@@ -1,5 +1,6 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
-import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
+import { MetadataProviderFor } from "./infoProviderResolution";
+import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions, RunQueryResultFieldMetadata } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
 import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
@@ -311,11 +312,26 @@ export interface CachedRunViewResult {
 }
 
 /** A RunQuery result slot as stored. */
+/** Additional result metadata stored alongside cached RunQuery rows so hits match misses. */
+export interface CachedRunQueryMetadata {
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
+}
+
 interface CachedRunQueryData {
     results: unknown[];
     maxUpdatedAt: string;
     rowCount?: number;
     queryId?: string;
+    queryName?: string;
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
     /** User who executed the authorized miss that produced this slot (B43 tie-breaker). */
     warmedForUserID?: string;
     /** {@link QueryDefinitionSignature.Hash} the rows were computed under. Absent on older slots. */
@@ -334,6 +350,12 @@ export interface CachedRunQuerySlot {
     maxUpdatedAt: string;
     rowCount: number;
     queryId?: string;
+    queryName?: string;
+    appliedParameters?: Record<string, unknown>;
+    fields?: RunQueryResultFieldMetadata[];
+    pageNumber?: number;
+    pageSize?: number;
+    renderedSQL?: string;
     /** User who executed the authorized miss that produced this slot (B43 tie-breaker). */
     warmedForUserID?: string;
     /** The definition hash the slot was written under; undefined for slots written without one. */
@@ -1679,6 +1701,9 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (entityEvent.type === 'delete') {
             await this.invalidateCascadeDeletedRelatedEntities(baseEntity.EntityInfo);
         }
+        if (entityEvent.type === 'save' || entityEvent.type === 'delete') {
+            await this.invalidateDeclaredColumnDependents(baseEntity.EntityInfo);
+        }
         if ((entityEvent.type === 'save' || entityEvent.type === 'delete') && baseEntity.EntityInfo.IsParentType) {
             const activeChainLower = new Set<string>();
             let currChild: BaseEntity | null = baseEntity.ISAChild;
@@ -1969,9 +1994,21 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this._entityEventBatches.Find(owner)) {
             return false;
         }
-        const taken = this._entityEventBatches.Record(owner, this.captureEntityChange(entityEvent));
+        const change = this.captureEntityChange(entityEvent);
+        const taken = this._entityEventBatches.Record(owner, change);
         if (taken) {
             this._eventsTakenByBatch.add(entityEvent);
+            if (!change) {
+                const entityInfo = entityEvent.baseEntity?.EntityInfo;
+                if (
+                    (entityEvent.type === 'save' || entityEvent.type === 'delete') &&
+                    entityInfo?.Name &&
+                    Array.isArray(entityInfo.DeclaredColumnDependents) &&
+                    entityInfo.DeclaredColumnDependents.length > 0
+                ) {
+                    this._entityEventBatches.Touch(owner, entityInfo);
+                }
+            }
         }
         return taken;
     }
@@ -2033,8 +2070,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 await this.invalidateCascadeDeletedRelatedEntities(cascadeDelete.EntityInfo);
             }
             const parentInfo = changes[0]?.EntityInfo;
+            await this.invalidateDeclaredColumnDependents(parentInfo);
             if (parentInfo?.IsParentType) {
                 await this.invalidateISADescendantEntities(parentInfo, touchedLower);
+            }
+        }
+        // Uncached source entities have no buffered row in byEntity, but still need their
+        // declared-column dependents invalidated when the batch closes (matching the non-batch path).
+        for (const [entityName, entityInfo] of batch.TouchedEntities.entries()) {
+            if (!byEntity.has(entityName)) {
+                await this.invalidateDeclaredColumnDependents(entityInfo);
             }
         }
     }
@@ -2044,6 +2089,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         for (const [entityName, entityInfo] of batch.TouchedEntities.entries()) {
             await this.InvalidateEntityCaches(entityName);
             await this.invalidateCascadeDeletedRelatedEntities(entityInfo);
+            await this.invalidateDeclaredColumnDependents(entityInfo);
             await this.invalidateISADescendantEntities(entityInfo);
         }
     }
@@ -2097,6 +2143,22 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             if (Array.isArray(child.ChildEntities) && child.ChildEntities.length > 0) {
                 queue.push(...child.ChildEntities);
             }
+        }
+    }
+
+    /**
+     * Invalidates the cached RunView slots of every entity whose declared columns read
+     * `entityInfo`, through any number of links ({@link EntityInfo.DeclaredColumnDependents}):
+     * their views compute those columns from its rows, which have changed.
+     */
+    private async invalidateDeclaredColumnDependents(entityInfo: EntityInfo | null | undefined): Promise<void> {
+        // Same guard as the other cascades: an event's EntityInfo may be a plain object without metadata.
+        const dependents = entityInfo?.DeclaredColumnDependents;
+        if (!entityInfo || !Array.isArray(dependents)) {
+            return;
+        }
+        for (const dependent of dependents) {
+            await this.InvalidateEntityCaches(dependent.Name, MetadataProviderFor(entityInfo));
         }
     }
 
@@ -2213,6 +2275,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (payload?.action === 'delete' && entityInfo) {
             await this.invalidateCascadeDeletedRelatedEntities(entityInfo);
         }
+        // Every remote-invalidate means the entity's rows changed on another instance or session.
+        await this.invalidateDeclaredColumnDependents(entityInfo);
         if ((payload?.action === 'save' || payload?.action === 'delete') && entityInfo?.IsParentType) {
             await this.invalidateISADescendantEntities(entityInfo);
         }
@@ -4655,7 +4719,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryId?: string,
         ttlMs?: number,
         warmedForUserID?: string,
-        definition?: QueryDefinitionSignature
+        definition?: QueryDefinitionSignature,
+        metadata?: CachedRunQueryMetadata
     ): Promise<void> {
         if (!this._storageProvider || !this._config.enabled) return;
 
@@ -4665,7 +4730,19 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // from cached metadata (runtime-created queries never are — the provider's Queries cache
         // does not refresh in-process): the warmer proved their permission by executing; anyone
         // ELSE falls through to an authorized execution rather than being served unchecked.
-        const data: CachedRunQueryData = { results, maxUpdatedAt, rowCount: actualRowCount, queryId, warmedForUserID };
+        const data: CachedRunQueryData = {
+            results,
+            maxUpdatedAt,
+            rowCount: actualRowCount,
+            queryId,
+            queryName: queryName || undefined,
+            ...(metadata?.appliedParameters !== undefined ? { appliedParameters: metadata.appliedParameters } : {}),
+            ...(metadata?.fields !== undefined ? { fields: metadata.fields } : {}),
+            ...(metadata?.pageNumber !== undefined ? { pageNumber: metadata.pageNumber } : {}),
+            ...(metadata?.pageSize !== undefined ? { pageSize: metadata.pageSize } : {}),
+            ...(metadata?.renderedSQL !== undefined ? { renderedSQL: metadata.renderedSQL } : {}),
+            warmedForUserID,
+        };
         if (definition) {
             if (!this.mayWriteUnderSchemaHold(LocalCacheManager.runQuerySubject(definition, queryName), definition.Hash)) {
                 LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for query "${queryName}" — its shared slots were found under a different definition`, verboseOnly: true });
@@ -4790,6 +4867,12 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     maxUpdatedAt: parsed.maxUpdatedAt,
                     rowCount: parsed.rowCount ?? parsed.results?.length ?? 0,
                     queryId: parsed.queryId,
+                    queryName: parsed.queryName,
+                    appliedParameters: parsed.appliedParameters,
+                    fields: parsed.fields,
+                    pageNumber: parsed.pageNumber,
+                    pageSize: parsed.pageSize,
+                    renderedSQL: parsed.renderedSQL,
                     // Pass-through, not optional garnish: the B43 gate serves an unresolvable-
                     // metadata slot ONLY to its warmer. Rebuilding this object without the field
                     // (the B38 omission pattern, which this session exists to stamp out — and

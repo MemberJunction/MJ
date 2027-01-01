@@ -24,6 +24,10 @@
       "types": "./dist/services/TaskGraphActionRunner.d.ts",
       "default": "./dist/services/TaskGraphActionRunner.js"
     },
+    "./task-graph-prompt-runner": {
+      "types": "./dist/services/TaskGraphPromptRunner.d.ts",
+      "default": "./dist/services/TaskGraphPromptRunner.js"
+    },
     "./rest-entity-crud": {
       "types": "./dist/rest/EntityCRUDHandler.d.ts",
       "default": "./dist/rest/EntityCRUDHandler.js"
@@ -139,6 +143,7 @@
     "@memberjunction/codegen-lib": "6.3.0-edge.8",
     "@memberjunction/communication-engine": "6.3.0-edge.8",
     "@memberjunction/communication-expo-push": "6.3.0-edge.8",
+    "@memberjunction/communication-web-push": "6.3.0-edge.8",
     "@memberjunction/communication-ms-graph": "6.3.0-edge.8",
     "@memberjunction/communication-postmark": "6.3.0-edge.8",
     "@memberjunction/communication-sendgrid": "6.3.0-edge.8",
@@ -259,6 +264,8 @@
     "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@memberjunction/communication-signalwire": "6.3.0-edge.8",
+    "@memberjunction/communication-telnyx": "6.3.0-edge.8",
     "@memberjunction/conversations-runtime": "6.3.0-edge.8",
     "@memberjunction/work-queue-aws": "6.3.0-edge.8",
     "@types/express": "^5.0.6",

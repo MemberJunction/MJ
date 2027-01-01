@@ -14,6 +14,7 @@ import type {
     ActionChange,
     ActionChangeScope,
     AgentAction,
+    AgentCapabilityEnvelope,
     AgentChatMessage,
     AgentChatMessageMetadata,
     AgentConfiguration,
@@ -363,6 +364,10 @@ export interface AgentRunContext {
     EffectiveActions: MJActionEntityExtended[];
     /** True once effective catalog has been computed for this run. */
     EffectiveCatalogComputed: boolean;
+    /** Server-enforced capability envelope persisted on MJ: AI Agent Runs.CapabilityEnvelopeJSON. */
+    ActiveCapabilityEnvelope?: AgentCapabilityEnvelope | null;
+    /** Clears the active capability envelope ONLY when resetting state for a brand new run. */
+    ResetCapabilityEnvelopeForNewRun?: () => void;
     /** Active monotonic tool-policy ceiling for this run (`'read-only'` prunes & refuses non-read actions). */
     ActiveToolPolicy?: RealtimeToolPolicy;
     /** Dynamic per-action execution limits applied via runtime `actionChanges`. */

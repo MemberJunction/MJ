@@ -68,10 +68,15 @@ vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
         { ID: 'codesmith-id', Name: 'Codesmith Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
         { ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
     ];
+    // An agent with no permission rows is open only to its owner, so each agent gets a row
+    // that lets every signed-in user view and run it.
+    const permissions = agents.map(a => ({
+        AgentID: a.ID, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false,
+    }));
     const mockInstance = {
         Config: vi.fn().mockResolvedValue(undefined),
         Agents: agents,
-        AgentPermissions: [],
+        AgentPermissions: permissions,
     };
     return {
         ...orig,
@@ -86,7 +91,7 @@ vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
                 return orig.AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
                     agent as never,
                     agents as never,
-                    [] as never,
+                    permissions as never,
                     user as never
                 );
             }),

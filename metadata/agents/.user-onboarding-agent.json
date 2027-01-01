@@ -6,6 +6,7 @@
       "Description": "Automated flow agent for onboarding new users into MemberJunction. Handles permission verification, user creation, role assignment, and welcome email delivery through a deterministic workflow.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Active",
+      "InvocationMode": "Sub-Agent",
       "ExecutionOrder": 0,
       "ExposeAsAction": true,
       "IconClass": "fa-solid fa-user-plus",
@@ -1001,6 +1002,23 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:36.224Z",
             "checksum": "8c13e5e8d32414f5c0a243c58fd982622e2302cd35c03f5b9c9614fcaac3d2d6"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "ED71E4D2-0715-4CE5-951F-743752664493"
           }
         }
       ]

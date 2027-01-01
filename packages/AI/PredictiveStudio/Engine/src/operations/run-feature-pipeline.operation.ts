@@ -17,9 +17,10 @@
 
 import { RegisterClass } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { BaseRemotableOperation, type RemoteOpServerContext } from '@memberjunction/core';
+import { BaseRemotableOperation, HasBulkEditAuthorization, IsAnonymousUserIdentity, IsOwnerOrSystemUser, type RemoteOpServerContext } from '@memberjunction/core';
 import {
   PredictiveStudioRunFeaturePipelineOperation,
+  type MJRecordProcessEntity,
   type PredictiveStudioRunFeaturePipelineInput,
   type PredictiveStudioRunFeaturePipelineOutput,
 } from '@memberjunction/core-entities';
@@ -47,6 +48,22 @@ export interface IFeaturePipelineRunner {
 @RegisterClass(BaseRemotableOperation, 'PredictiveStudio.RunFeaturePipeline')
 export class PredictiveStudioRunFeaturePipelineServerOperation extends PredictiveStudioRunFeaturePipelineOperation {
   /** @inheritdoc */
+  protected override async Authorize(
+    input: PredictiveStudioRunFeaturePipelineInput,
+    user: UserInfo,
+    context?: RemoteOpServerContext,
+  ): Promise<boolean> {
+    if (!user || !user.ID || user.IsActive === false || IsAnonymousUserIdentity(user)) {
+      return false;
+    }
+    const provider = context?.provider;
+    if (!provider || !input?.featurePipelineID) {
+      return false;
+    }
+    return IsOwnerOrSystemUser(user) || HasBulkEditAuthorization(user, 'Run Record Processes', provider);
+  }
+
+  /** @inheritdoc */
   protected async InternalExecute(
     input: PredictiveStudioRunFeaturePipelineInput,
     provider: IMetadataProvider,
@@ -55,6 +72,13 @@ export class PredictiveStudioRunFeaturePipelineServerOperation extends Predictiv
   ): Promise<PredictiveStudioRunFeaturePipelineOutput> {
     if (!input?.featurePipelineID) {
       throw new Error('featurePipelineID is required');
+    }
+
+    if (!IsOwnerOrSystemUser(user)) {
+      const rp = await provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', user);
+      if (!(await rp.Load(input.featurePipelineID))) {
+        throw new Error('Feature pipeline does not exist or you do not have access to it');
+      }
     }
 
     const result = await this.runner().RunByID(input.featurePipelineID, {

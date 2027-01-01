@@ -503,10 +503,12 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         const nonDiscoverable = activeAgents.filter(a => !AIAgentPermissionHelper.IsDirectlyDiscoverable(a));
         Assert(discoverable.length > 0, `${BUNDLE} Setup: no active directly-discoverable agents found`);
 
-        // Prefer a root public agent (0 ACL rows) so ctx.User can always run it
-        const agentsWithPerms = new UUIDSet(AIEngineBase.Instance.AgentPermissions.map(p => p.AgentID));
+        // Prefer a root agent whose Everyone row grants Run, so any signed-in user can run it
+        const everyoneRunAgents = new UUIDSet(AIEngineBase.Instance.AgentPermissions
+            .filter(p => p.Type === 'Everyone' && (p.CanRun || p.CanEdit || p.CanDelete))
+            .map(p => p.AgentID));
         const publicDiscoverable = discoverable.filter(
-            a => !a.BaseAgentID && !agentsWithPerms.Has(a.ID)
+            a => !a.BaseAgentID && everyoneRunAgents.Has(a.ID)
         );
         const pool = publicDiscoverable.length > 0 ? publicDiscoverable : discoverable;
         const defaultAgent = pool.find(a => a.Name === 'Sage') ?? pool[0];
@@ -618,13 +620,14 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
 
         const addPerm = async (
             agentId: string,
-            target: { RoleID?: string; UserID?: string },
+            target: { RoleID?: string; UserID?: string; Everyone?: true },
             canView: boolean,
             canRun: boolean
         ): Promise<void> => {
             const p = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
             p.NewRecord();
             p.AgentID = agentId;
+            p.Type = target.Everyone ? 'Everyone' : target.UserID ? 'User' : 'Role';
             if (target.RoleID) p.RoleID = target.RoleID;
             if (target.UserID) p.UserID = target.UserID;
             p.CanView = canView;
@@ -634,6 +637,9 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             Assert(await p.Save(), `${BUNDLE} Setup: failed to save permission: ${p.LatestResult?.CompleteMessage}`);
             createdPermIDs.push(p.ID);
         };
+
+        // DefaultAgent: every signed-in user can view+run (with no rows only its owner could)
+        await addPerm(defaultAgentRow.ID, { Everyone: true }, true, true);
 
         // RestrictedAgent: AdminRole can view+run; regularUser can view ONLY (no run)
         await addPerm(restrictedAgentRow.ID, { RoleID: adminRole.ID }, true, true);

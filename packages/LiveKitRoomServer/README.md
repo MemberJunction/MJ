@@ -292,6 +292,23 @@ asynchronous event dispatch pipeline mounted in `@memberjunction/server` via `Ap
 - **Idempotent `egress_ended`**: Deduplicates webhook deliveries by `EventID` and `EgressID` (atomically backed by `LiveKitRoomRegistryService.TryClaimEgressProcessing`), invoking the registered `egress_ended` recording handler (`RegisterMeetingRecordingFile`) at most once per egress job and persisting failed egress outcomes in `RoomStateJSON`.
 - **Decoupled consumers**: `SetSipHandler`, `SetEgressEndedHandler`, `SetRegistryHandler`, and `AddListener` allow optional modules (such as `@memberjunction/telephony-adapters`) to subscribe without owning the HTTP route.
 
+## Bring-your-own-carrier SIP (`LiveKitSipService`)
+
+`LiveKitSipService` wraps `livekit-server-sdk`'s `SipClient` so phone calls reach MJ Meet rooms and voice agents over
+**any** SIP carrier — Telnyx, SignalWire, Twilio Elastic SIP Trunking, or a customer SBC:
+
+- **Inbound**: `EnsureInboundRouting` idempotently creates an inbound trunk and an `individual` dispatch rule (`<prefix>…` rooms).
+- **Outbound**: `EnsureOutboundTrunk({ Carrier, Address, Numbers, AuthUsername?, AuthPassword?, Transport? })` idempotently
+  creates (or reuses) an outbound trunk; `DialIntoRoom` dials a number into a room via `createSipParticipant`.
+- **Cleanup / inspection**: `ListOutboundTrunkDetails`, `ListDispatchRules`, `DeleteTrunk`, `DeleteDispatchRule`.
+- **Validation**: every number is checked as E.164 (`SipConfigurationError`, number masked) before LiveKit is called; trunk
+  addresses must be a bare `host[:port]` (`sip:`/`sips:` stripped).
+- **Credential safety**: SIP digest usernames/passwords are passed to LiveKit only — never logged (`MaskSipCredential`),
+  never returned (`UsesDigestAuth` flag instead), and redacted (with the LiveKit API secret) from SDK error messages.
+- **Carrier presets** (`SIP_CARRIER_PRESETS`): address hints for `telnyx` (`sip.telnyx.com`), `signalwire`
+  (`<space>.sip.signalwire.com`), `twilio-elastic-sip` (`<trunk>.pstn.twilio.com`) and `custom`. Presets only produce
+  warnings, never errors; the hostnames are from vendor documentation and are not live-verified.
+
 ## Multi-Instance Coordination (`LiveKitRoomRegistryService`)
 
 `LiveKitRoomRegistryService` (backed by the dual-DB `LiveKitRoomRegistry` entity, SQL Server & PostgreSQL) replaces process-local in-memory maps for horizontal MJAPI deployments:

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { BaseEntity, EntityInfo, RunView } from '@memberjunction/core';
-import { MJEventType, MJGlobal } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, MJEventType, MJGlobal } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { type RestoreVersionEvent } from '@memberjunction/ng-record-changes';
@@ -22,6 +22,7 @@ import { MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
 class ToolbarStub {
+    @Input() Provider: unknown;
     @Input() Record: unknown;
     @Input() EditMode = false;
     @Input() UserCanEdit = false;
@@ -54,6 +55,7 @@ class ToolbarStub {
     @Input() HasCustomSectionOrder = false;
     @Input() HideEmptySections = true;
     @Input() HideableEmptyCount = 0;
+    @Input() ShowManageForm = false;
     @Input() Variants: unknown;
     @Input() CurrentVariantID: unknown;
     @Input() FormModeSwitch: FormModeSwitch | null = null;
@@ -61,6 +63,7 @@ class ToolbarStub {
     @Input() ItemOverrides: unknown;
     @Input() FormComponent: unknown;
     @Input() ChromeLayout = 'accordion';
+    @Output() ManageFormRequested = new EventEmitter<void>();
     @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
     @Output() ResetViewRequested = new EventEmitter<void>();
 }
@@ -831,6 +834,67 @@ describe('Deferred and overlapping remote updates', () => {
         expect(container.MetadataOverridesCoordinator.IsLoaded).toBe(false);
         await attachForm(container, record, async () => true)();
         expect(load).toHaveBeenCalledWith(record, container.ProviderToUse, true);
+        fixture.destroy();
+    });
+});
+
+describe('Single-field restore of encrypted field values', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    /** A Deals record whose entity also has an encrypted ApiToken field. */
+    function makeRecordWithEncryptedField(): BaseEntity {
+        const info = makeDealEntityInfo();
+        const withToken = new EntityInfo({
+            ID: info.ID, Name: info.Name, Status: 'Active', BaseTable: 'Deal', BaseView: 'vwDeals',
+            Fields: [
+                ...info.Fields.map((f) => ({ ID: f.ID, Name: f.Name, Type: f.Type, AllowsNull: f.AllowsNull, IsPrimaryKey: f.IsPrimaryKey, AllowUpdateAPI: f.AllowUpdateAPI })),
+                { ID: 'F6', Name: 'ApiToken', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, Encrypt: true, EncryptionKeyID: 'K0000001-0000-0000-0000-000000000001' }
+            ]
+        });
+        const entity = new TestDealEntity(withToken);
+        entity.SetMany({ ID: '99999999-2222-3333-4444-555555555555', DealName: 'Enterprise Expansion', ApiToken: 'current-token' }, true, true);
+        return entity;
+    }
+
+    function requestRestore(container: MjRecordFormContainerComponent, fieldName: string, value: unknown): Promise<void> {
+        return (container as unknown as { onSingleFieldRestoreRequested(req: { FieldName: string; HistoricalValue: unknown }): Promise<void> })
+            .onSingleFieldRestoreRequested({ FieldName: fieldName, HistoricalValue: value });
+    }
+
+    function muteNotifications(container: MjRecordFormContainerComponent) {
+        return vi.spyOn(
+            (container as unknown as { notificationService: MJNotificationService }).notificationService,
+            'CreateSimpleNotification'
+        ).mockReturnValue(undefined);
+    }
+
+    it('refuses the placeholder even for a field that is not marked Encrypt', async () => {
+        const record = makeDealRecord();
+        const save = vi.spyOn(record, 'Save').mockResolvedValue(false);
+        const fixture = render(record, false);
+        const notify = muteNotifications(fixture.componentInstance);
+
+        await requestRestore(fixture.componentInstance, 'DealName', ENCRYPTED_SENTINEL);
+
+        expect(save).not.toHaveBeenCalled();
+        expect(record.Get('DealName')).toBe('Enterprise Expansion');
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('cannot be restored'), 'warning', 5000);
+        fixture.destroy();
+    });
+
+    it('writes back a value in its stored encrypted form for an encrypted field', async () => {
+        const record = makeRecordWithEncryptedField();
+        vi.spyOn(record, 'Save').mockResolvedValue(false);
+        const fixture = render(record, false);
+        const notify = muteNotifications(fixture.componentInstance);
+        const stored = `${ENCRYPTION_MARKER}K0000001-0000-0000-0000-000000000001$AES-256-GCM$iv$ct$tag`;
+
+        await requestRestore(fixture.componentInstance, 'ApiToken', stored);
+
+        expect(record.Get('ApiToken')).toBe(stored);
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'warning', expect.anything());
         fixture.destroy();
     });
 });

@@ -1,3 +1,4 @@
+import { ConversationHasCapabilityEnvelope, IsRealtimeRelayBlockedByCapabilityEnvelope } from '../helpers/AgentCapabilityEnvelopeHelper';
 /**
  * @fileoverview Server-agnostic preparer + tool relay for a CLIENT-DIRECT realtime session
  * (the Realtime Co-Agent dual-topology design).
@@ -2001,9 +2002,8 @@ export class RealtimeClientSessionService {
         const effectiveOutputMode = MinRealtimeOutputMode(input.OutputMode, normalizedNarrowing?.OutputMode);
         const effectiveToolPolicy = MinRealtimeToolPolicy(input.ToolPolicy, normalizedNarrowing?.ToolPolicy);
         const policyNormalizedInput: PrepareClientSessionInput = {
-            ...input,
-            OutputMode: effectiveOutputMode,
-            ToolPolicy: effectiveToolPolicy,
+            ...input, OutputMode: effectiveOutputMode, ToolPolicy: effectiveToolPolicy,
+            ...(await ConversationHasCapabilityEnvelope(input.ConversationID, contextUser, provider) ? { ExcludeDirectActions: true } : {}),
             ...(normalizedNarrowing ? { HostNarrowing: normalizedNarrowing } : {}),
         };
 
@@ -4965,13 +4965,13 @@ export class RealtimeClientSessionService {
         provider?: IMetadataProvider
     ): Promise<ToolExecutionResult> {
         if (!input?.TargetAgentID) {
-            return {
-                CallID: call.CallID,
-                Success: false,
-                Output: `Tool '${call.ToolName}' is not available in this voice session.`
-            };
+            return { CallID: call.CallID, Success: false, Output: `Tool '${call.ToolName}' is not available in this voice session.` };
         }
 
+        const relayGate = await IsRealtimeRelayBlockedByCapabilityEnvelope(input.AgentSessionID ? this.sessionConversationIds.Get(input.AgentSessionID) : undefined, input.ConversationID, contextUser, provider);
+        if (relayGate.Blocked) {
+            return { CallID: call.CallID, Success: false, Output: `Tool '${call.ToolName}' is restricted by ${relayGate.Reason}.` };
+        }
         const target = this.resolveTargetAgent(input.TargetAgentID);
         if (!target) {
             return {
@@ -5038,9 +5038,7 @@ export class RealtimeClientSessionService {
             runParams.ContextUser = executingUser;
             runParams.Params = actionParams;
             runParams.Filters = [];
-            if (provider) {
-                runParams.Provider = provider;
-            }
+            runParams.Provider = provider;
             // The session's run scope and active skills, as BaseAgent stamps them on every action call in a run
             // (#5624). The arguments are model-written, so without them a Scoped Search here runs as a direct call
             // and searches whatever tenant and skill the model names.
@@ -5052,19 +5050,20 @@ export class RealtimeClientSessionService {
                 ActiveSkillIDs: [...(input.ActiveSkillIDs ?? [])]
             };
 
+            const controller = new AbortController();
+            runParams.AbortSignal = controller.signal;
             let timerHandle: ReturnType<typeof setTimeout> | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timerHandle = setTimeout(() => {
+                    controller.abort();
                     reject(new Error(`Action '${action.Name}' execution timed out after ${timeoutMs}ms`));
                 }, timeoutMs);
-                if (typeof timerHandle.unref === 'function') {
-                    timerHandle.unref();
-                }
+                timerHandle.unref?.();
             });
 
             const result = await Promise.race([
                 AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(target.ID, () =>
-                    ActionEngineServer.Instance.RunAction(runParams)
+                    ActionEngineServer.Instance.RunAgentAction(runParams, target.ID)
                 ),
                 timeoutPromise
             ]).finally(() => {

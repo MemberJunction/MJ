@@ -53,6 +53,7 @@ import {
 import { IsValidUUID, NormalizeUUID, ordinalCompare, UUIDsEqual } from '@memberjunction/global';
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
 import { MjCoreSchema } from '../Config/config';
+import { ApplyDDLAtomically } from './atomicDDL';
 import type { CodeGenConnection } from './codeGenDatabaseProvider';
 
 /** Trigger compiler format salt bumped whenever emitted trigger SQL structure changes. */
@@ -2102,7 +2103,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             if (liveHash === artifact.RuleHash) {
                 triggersSkippedUnchanged.push(artifact.TriggerName);
             } else {
-                const applied = await executeBatchAtomically(options.Conn, artifact.DDL, options.Platform);
+                const applied = await ApplyDDLAtomically(options.Conn, artifact.DDL, options.Platform, {
+                    Label: `trigger '${artifact.TriggerName}'`,
+                });
                 if (!applied.Applied) {
                     errors.push(
                         `Failed applying ${artifact.ArtifactKind} trigger '${artifact.TriggerName}' on '${artifact.EntityName}': ${applied.ErrorMessage ?? 'unknown error'}`
@@ -2143,7 +2146,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
                 continue;
             }
             const dropSql = buildDropDeclarativeTriggerSql(info, options.Platform);
-            const dropped = await executeBatchAtomically(options.Conn, dropSql, options.Platform);
+            const dropped = await ApplyDDLAtomically(options.Conn, dropSql, options.Platform, {
+                Label: `the drop of trigger '${info.BaseName}'`,
+            });
             if (!dropped.Applied) {
                 errors.push(
                     `Failed dropping obsolete declarative trigger '${info.BaseName}' on '${info.SchemaName}.${info.TableName}': ${dropped.ErrorMessage ?? 'unknown error'}`
@@ -2198,7 +2203,9 @@ export async function ReconcileDeclarativeRecordAccess(options: {
             if (liveHelperHash === helper.RuleHash) {
                 driftProbeHelperSkippedUnchanged = true;
             } else {
-                const applied = await executeBatchAtomically(options.Conn, helper.DDL, options.Platform);
+                const applied = await ApplyDDLAtomically(options.Conn, helper.DDL, options.Platform, {
+                    Label: `drift probe helper '${helper.ObjectName}'`,
+                });
                 if (!applied.Applied) {
                     errors.push(
                         `Failed applying RecordAccess drift probe helper '${helper.SchemaName}.${helper.ObjectName}': ${applied.ErrorMessage ?? 'unknown error'}`
@@ -2268,42 +2275,4 @@ function buildDropDeclarativeTriggerSql(
         ...triggerNames.map((tgName) => `DROP TRIGGER IF EXISTS ${qi(platform, tgName)} ON ${tblRef};`),
         `DROP FUNCTION IF EXISTS ${fnRef}();`,
     ].join('\n');
-}
-
-async function executeBatchAtomically(
-    conn: CodeGenConnection,
-    ddl: string,
-    platform: DatabasePlatform
-): Promise<{ Applied: boolean; ErrorMessage?: string }> {
-    const batches = platform === 'sqlserver'
-        ? ddl.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter((b) => b.length > 0)
-        : [ddl];
-
-    if (typeof conn.beginTransaction === 'function') {
-        const tx = await conn.beginTransaction();
-        try {
-            for (const batch of batches) {
-                await tx.query(batch);
-            }
-            await tx.commit();
-            return { Applied: true };
-        } catch (err) {
-            const errorMessage = err instanceof Error ? err.message : String(err);
-            try {
-                await tx.rollback();
-            } catch {
-                // ignore rollback failure
-            }
-            return { Applied: false, ErrorMessage: errorMessage };
-        }
-    }
-
-    try {
-        for (const batch of batches) {
-            await conn.query(batch);
-        }
-        return { Applied: true };
-    } catch (err) {
-        return { Applied: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
-    }
 }

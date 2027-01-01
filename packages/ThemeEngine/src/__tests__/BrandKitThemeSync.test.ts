@@ -260,4 +260,39 @@ describe('ThemeEngine BrandKit sync', () => {
       expect(result.seeds.primary).toBe(MJ_DEFAULT_SEEDS.primary);
     }
   });
+
+  it('resolves ExternalURL logos from WebTokens and nullable-FileID asset snapshots', () => {
+    const fromWebTokens = ThemeEngine.DeriveBrandKitTokenOverrides(
+      makeBrandKitSnapshot({
+        WebTokens: {
+          LightMarkExternalURL: 'https://cdn.example.com/light-mark.png',
+          DarkMarkExternalURL: 'https://cdn.example.com/dark-mark.png',
+          WordmarkExternalURL: 'https://cdn.example.com/wordmark.png',
+        },
+        AssetSnapshot: [],
+      }),
+    );
+    expect(fromWebTokens.logos).toEqual({
+      lightMarkURL: 'https://cdn.example.com/light-mark.png',
+      darkMarkURL: 'https://cdn.example.com/dark-mark.png',
+      wordmarkURL: 'https://cdn.example.com/wordmark.png',
+    });
+
+    const fromExternalAsset = ThemeEngine.DeriveBrandKitTokenOverrides(
+      makeBrandKitSnapshot({
+        WebTokens: {},
+        AssetSnapshot: [
+          {
+            AssetID: 'a-ext-logo',
+            FileID: null,
+            ExternalURL: 'https://cdn.example.com/ext-logo.png',
+            Name: 'External Primary Logo',
+            AssetType: 'LogoMark',
+            IsPrimary: true,
+          },
+        ],
+      }),
+    );
+    expect(fromExternalAsset.logos.lightMarkURL).toBe('https://cdn.example.com/ext-logo.png');
+  });
 });

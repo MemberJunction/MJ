@@ -298,6 +298,33 @@ function createSplitTestsWorldProvider() {
       for (const p of paramsList) out.push(await runViewSingle(p));
       return out;
     },
+    ProviderType: "Database",
+    QuoteSchemaAndView(schemaName, objectName) { return `[${schemaName}].[${objectName}]`; },
+    QuoteIdentifier(name) { return `[${name}]`; },
+    BuildParameterPlaceholder(index) { return `@p${index}`; },
+    SupportsEntityTransactions: true,
+    async BeginEntityTransaction() {
+      const snap = new Map();
+      for (const [k, rows] of tables.entries()) {
+        snap.set(k, rows.map((r) => ({ ...r })));
+      }
+      return {
+        IsNested: false,
+        async Commit() {},
+        async Rollback() {
+          tables.clear();
+          for (const [k, rows] of snap.entries()) {
+            tables.set(k, rows);
+          }
+        },
+      };
+    },
+    async ExecuteSQL(sql) {
+      if (/sp_getapplock|pg_advisory_xact_lock/i.test(sql)) {
+        return [{ LockResult: 0 }];
+      }
+      return [];
+    },
   };
 }
 

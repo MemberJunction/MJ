@@ -126,6 +126,7 @@ const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = [
   'calendarResponse',
   'boundThreadProviderId',
   'boundReplySource',
+  'extraHeaders',
   'outboundAttachments',
   'senderCandidates',
   'senderDisambiguationReason',

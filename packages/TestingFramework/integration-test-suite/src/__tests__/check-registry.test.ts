@@ -132,6 +132,7 @@ import { AgentExecutionPrimitivesChecks } from '../checks/agent-execution-primit
 import { AgentExecutionPrimitivesLiveChecks } from '../checks/agent-execution-primitives-live.checks';
 import { AgentConsultChecks } from '../checks/agent-consult.checks';
 import { AgentRelationshipMappingChecks } from '../checks/agent-relationship-mapping.checks';
+import { FlowAgentsAsDagsChecks } from '../checks/flow-agents-as-dags.checks';
 import { AgentHandoffChecks } from '../checks/agent-handoff.checks';
 import { VideoDataSnapshotChecks } from '../checks/video-data-snapshot.checks';
 import { VideoGenerationCostChecks } from '../checks/video-generation-cost.checks';
@@ -263,11 +264,11 @@ describe('IntegrationCheckRegistry', () => {
 });
 
 describe('migrated bundles (coverage-loss guard)', () => {
-    const bundles: Array<[string, NamedCheck[], number]> = [
+    const bundles: Array<[string, readonly NamedCheck[], number]> = [
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 23], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation); Q23 (#7528 ambient-user permission parity, split out of Q22)
+        ['runquery-cache', RunQueryCacheChecks, 25], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528/#8342 cross-user RunQuery cache isolation & RLS posture sharing); Q23 (#7528 ambient-user permission parity); Q24–Q25 (#8342 no-grant vs exempt & Record Changes skip)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -382,6 +383,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['search-scope-bound', SearchScopeBoundChecks, 3], // SSB1-SSB3 a scoped search is bounded by its scope's rows (IT123)
         ['agent-consult', AgentConsultChecks, 1], // AC1 deterministic sub-agent consult, escalation, request resume, open-consult reload, and resumeRunId chain (IT153)
         ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT234)
+        ['flow-agents-as-dags', FlowAgentsAsDagsChecks, 6], // FD1-FD6 one prompt-data contract in both Flow executors, loop items by field, payload left out of prompt runs, a Loop agent in front of a Flow, Flows kept out of chat (IT271)
         ['agent-handoff', AgentHandoffChecks, 6], // AH1-AH6 top-level peer-to-peer handoff, FollowHandoffs, preset precedence, continuity, refusals, and non-handoff host guard (IT125)
         ['video-data-snapshot', VideoDataSnapshotChecks, 3], // VDS1-VDS3 CaptureDataSnapshot + LoadDataSnapshotValues RLS and permission enforcement per contextUser (IT154)
         ['video-generation-cost', VideoGenerationCostChecks, 2], // VGC1-VGC2 AIVideoRunner.RunGenerateVideo server-calculated Per Second cost and driver-reported cost preservation (IT155)
@@ -469,7 +471,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['inbox-media-preview-tiles', InboxMediaPreviewTilesChecks, 2],
         ['inbox-nocache-policy', InboxNoCachePolicyChecks, 3],
         ['inbox-collab-scope-guard', InboxCollabScopeGuardChecks, 2],
-        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 4],
+        ['unified-scheduling-booking', UnifiedSchedulingBookingChecks, 5],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -624,6 +626,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-read-hardening': 13,
         'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
+        'declared-columns': 5,
         'diagnostics': 4,
         'diagram-collaboration': 5,
         'docs-slides-sheets-library': 14,
@@ -643,6 +646,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'feature-pipeline-core': 9,
         'feature-value-only': 5,
         'field-rules-bulk-update': 3,
+        'flow-agents-as-dags': 6,
         'fls-closeout-client': 9,
         'fls-closeout-pending': 7,
         'fls-cross-db-enforcement': 3,
@@ -674,7 +678,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'inbox-media-preview-tiles': 2,
         'inbox-nocache-policy': 3,
         'inbox-collab-scope-guard': 2,
-        'unified-scheduling-booking': 4,
+        'unified-scheduling-booking': 5,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -848,7 +852,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-transaction-perf-guards': 6,
         'role-elevation': 8,
         'rubrics': 15,
-        'runquery-cache': 23,
+        'runquery-cache': 25,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
@@ -929,7 +933,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(380);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(382);
     });
 });
 
@@ -1167,6 +1171,11 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'feature-value-only.FV3',
         'feature-value-only.FV4',
         'feature-value-only.FV5',
+        'flow-agents-as-dags.FD1',
+        'flow-agents-as-dags.FD2',
+        'flow-agents-as-dags.FD3',
+        'flow-agents-as-dags.FD4',
+        'flow-agents-as-dags.FD5',
         'fls-closeout.CO14',
         'fls-closeout.CO15',
         'fls-closeout.CO16',

@@ -6,6 +6,7 @@
  */
 
 import nunjucks from 'nunjucks';
+import { HardenNunjucksRuntime } from '@memberjunction/nunjucks-sandbox';
 import {
   DatabaseProviderBase,
   RunQuerySQLFilterManager,
@@ -37,6 +38,7 @@ export class QueryTester {
     private config: QueryGenConfig
   ) {
     // Initialize Nunjucks environment with SQL-safe filters
+    HardenNunjucksRuntime();
     this.nunjucksEnv = new nunjucks.Environment(null, {
       autoescape: false,
       throwOnUndefined: true,
@@ -142,6 +144,7 @@ export class QueryTester {
 
     try {
       // Render template using Nunjucks with SQL-safe filters
+      HardenNunjucksRuntime();
       const renderedSQL = this.nunjucksEnv.renderString(query.sql, paramValues);
       return renderedSQL;
     } catch (error: unknown) {

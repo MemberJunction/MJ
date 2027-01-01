@@ -173,6 +173,20 @@
                   <mj-code-editor [value]="FormatValue()" [language]="CodeEditorLanguage" [readonly]="true"></mj-code-editor>
                 </div>
               }
+              @else if (ShowInlineLinkText) {
+                <!-- In-app link tokens (records / apps / mentions — same syntax as Chat) render as
+                     clickable chips; activations bubble up as Navigate events for the host. -->
+                <span class="mj-forms-field-value mj-forms-field-value--inline-links" [class.mj-forms-field-value--long]="IsLongText">
+                  <mj-inline-link-text
+                    [Text]="FormatValue()"
+                    [Provider]="Provider"
+                    [LinksEnabled]="RecordLinksEnabled"
+                    [AppLinksEnabled]="AppLinksEnabled"
+                    (RecordChipClicked)="OnRecordChipClicked($event)"
+                    (AppChipClicked)="OnAppChipClicked($event)"
+                    (Navigate)="Navigate.emit($event)"></mj-inline-link-text>
+                </span>
+              }
               @else if (IsLongText) {
                 <span class="mj-forms-field-value mj-forms-field-value--long">{{ FormatValue() }}</span>
               }
@@ -181,6 +195,9 @@
               }
             }
           }
+        }
+        @if (FKNameLookupFailed) {
+          <ng-container *ngTemplateOutlet="fkNameErrorTpl"></ng-container>
         }
         @if (HasTimeTravelDiff) {
           <div class="mj-forms-time-travel-bar" role="status">
@@ -454,6 +471,9 @@
               </div>
             }
           </div>
+          @if (FKNameLookupFailed) {
+            <ng-container *ngTemplateOutlet="fkNameErrorTpl"></ng-container>
+          }
         }
         @else if (ExtendedDisplay === 'image') {
           <div class="mj-forms-image mj-forms-image--edit">
@@ -557,12 +577,47 @@
                 (input)="OnInputChange($event)">
             }
             @case ('textarea') {
-              <textarea
-                class="mj-forms-field-input mj-forms-field-input--textarea"
-                [attr.aria-label]="DisplayName"
-                [attr.data-testid]="'form-field-' + FieldName"
-                [value]="FormatValue()"
-                (input)="OnInputChange($event)"></textarea>
+              @if (UseInlineLinkEditor) {
+                <!-- Multi-line field holding in-app link tokens: atomic chip editor with the shared
+                     @ trigger and focus-only corner button. Emits the exact stored text. -->
+                <mj-inline-link-editor
+                  #inlineLinkEditor
+                  class="mj-forms-field-input--inline-links"
+                  [Value]="FormatValue()"
+                  [Provider]="Provider"
+                  [AriaLabel]="DisplayName"
+                  [TestId]="'form-field-' + FieldName"
+                  [LinksEnabled]="RecordLinksEnabled"
+                  [AppLinksEnabled]="AppLinksEnabled"
+                  (ValueChange)="OnInlineLinkValueChange($event)"
+                  (RecordChipClicked)="OnRecordChipClicked($event)"
+                  (AppChipClicked)="OnAppChipClicked($event)"
+                  (Navigate)="Navigate.emit($event)"></mj-inline-link-editor>
+              } @else {
+                <div class="mj-forms-field-textarea-wrap">
+                  <textarea
+                    #plainTextarea
+                    class="mj-forms-field-input mj-forms-field-input--textarea"
+                    [class.mj-forms-field-input--textarea-linkable]="InlineLinks !== 'off'"
+                    [attr.aria-label]="DisplayName"
+                    [attr.data-testid]="'form-field-' + FieldName"
+                    [value]="FormatValue()"
+                    (focus)="OnTextareaFocus()"
+                    (blur)="OnTextareaBlur()"
+                    (keydown)="OnTextareaKeydown($event)"
+                    (input)="OnInputChange($event)"></textarea>
+                  @if (InlineLinks !== 'off' && TextareaFocused) {
+                    <button type="button" class="mj-forms-field-inline-link-btn"
+                      [attr.data-testid]="'form-field-link-' + FieldName"
+                      title="Link a record or app (&#64;)"
+                      aria-label="Link a record or app (&#64;)"
+                      (mousedown)="$event.preventDefault()"
+                      (click)="OnTextareaLinkButton(plainTextarea)">
+                      <i class="fa-solid fa-at" aria-hidden="true"></i>
+                    </button>
+                  }
+                </div>
+              }
             }
             @case ('number') {
               <input type="number"
@@ -857,4 +912,16 @@
       </span>
     </div>
   }
+</ng-template>
+
+<!-- The linked record's name could not be loaded (not: the record has none). -->
+<ng-template #fkNameErrorTpl>
+  <div class="mj-fk-name-error" role="status">
+    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+    <span>The name could not be loaded.</span>
+    <button type="button" class="mj-fk-retry" [attr.aria-label]="'Retry loading the name of ' + DisplayName" (click)="OnFKNameRetryClick($event)">
+      <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+      Retry
+    </button>
+  </div>
 </ng-template>

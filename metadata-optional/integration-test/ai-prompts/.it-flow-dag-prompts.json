@@ -1,0 +1,80 @@
+[
+  {
+    "fields": {
+      "Name": "IT: Flow DAG Step",
+      "Description": "Prompt of the one step in IT: Flow DAG Report. Its template reads the payload every way an author can (by field and whole, under both names), so the flow-agents-as-dags bundle can compare what the two Flow executors render. The bundle answers every call to it, so no model ever runs it. (mj-integration-test — safe to delete)",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
+      "TemplateText": "@file:templates/it-flow-dag-step.template.md",
+      "Status": "Active",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "SelectionStrategy": "Specific",
+      "Temperature": 0,
+      "OutputType": "object",
+      "OutputExample": {
+        "summary": "Ada Lovelace is ready to talk."
+      },
+      "ValidationBehavior": "None",
+      "MaxRetries": 0
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 5-nano",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9f670b2b-f472-466b-b5bb-386cba6dba6c"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "ce8a7c16-3df1-4580-b312-0b17cdca173c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "IT: Flow DAG Loop Step",
+      "Description": "Body of a ForEach step whose items are records. The flow-agents-as-dags bundle answers every call to it, so no model ever runs it. (mj-integration-test — safe to delete)",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
+      "TemplateText": "@file:templates/it-flow-dag-loop-step.template.md",
+      "Status": "Active",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "SelectionStrategy": "Specific",
+      "Temperature": 0,
+      "OutputType": "object",
+      "OutputExample": {
+        "described": true
+      },
+      "ValidationBehavior": "None",
+      "MaxRetries": 0
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 5-nano",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ab848003-5109-4724-ae53-6b05919a7caa"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "4acb0b00-a45c-4aa7-a023-c86ea04658b1"
+    }
+  }
+]

@@ -42,6 +42,18 @@ describe('MJServer mj.config.cjs limits schema & LimitsConfigResolver wiring', (
     };
   });
 
+  it('registers read and vector ceilings and rejects invalid limits', () => {
+    mockConfigRef.current.limits = { resourceGuards: {
+      maxViewRows: 8, MaxQueryRows: 9, maxResultBytes: 1024, maxBatchItems: 3, MaxBatchBytes: 2048, maxVectorBatchSize: 5,
+    } };
+    LoadConfig();
+    expect(LimitsConfigResolver.Resolve().Limits.ResourceGuards).toMatchObject({
+      MaxViewRows: 8, MaxQueryRows: 9, MaxResultBytes: 1024, MaxBatchItems: 3, MaxBatchBytes: 2048, MaxVectorBatchSize: 5,
+    });
+    expect(LimitsConfigSchema.safeParse({ resourceGuards: { maxViewRows: 0 } }).success).toBe(true);
+    expect(LimitsConfigSchema.safeParse({ resourceGuards: { maxViewRows: -1 } }).success).toBe(false);
+  });
+
   it('falls back to DEFAULT_MJ_LIMITS_CONFIG when mj.config.cjs omits limits', () => {
     const loaded = LoadConfig();
     expect(loaded.limits).toBeUndefined();

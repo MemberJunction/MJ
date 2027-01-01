@@ -102,14 +102,28 @@ function projectAttachments(
 
 function projectReactions(
   reactions: ReadonlyArray<InboxMessageReactionModel> | undefined,
-): ReadonlyArray<readonly [string, string, number, boolean, ReadonlyArray<readonly [string, string]>]> {
+): ReadonlyArray<
+  readonly [
+    string,
+    string,
+    number,
+    boolean,
+    ReadonlyArray<readonly [string, string, string, boolean, string]>,
+  ]
+> {
   if (!reactions || reactions.length === 0) return [];
   return reactions.map((r) => [
     r.Emoji,
     r.ReactionType,
     r.Count,
     Boolean(r.ReactedByMe),
-    (r.Users ?? []).map((u) => [normalizeIdKey(u.ID), u.Name ?? '']),
+    (r.Users ?? []).map((u) => [
+      normalizeIdKey(u.ID),
+      u.Name ?? '',
+      u.Email ?? '',
+      Boolean(u.IsSelf),
+      u.ReactedAt ?? '',
+    ]),
   ]);
 }
 
@@ -180,6 +194,13 @@ export function ComputeInboxThreadRowFingerprint(
     thread.ChannelDisplayName,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
+    thread.ItemKind ?? 'thread',
+    Boolean(thread.NeedsAction),
+    thread.ActionCompletedAt ?? '',
+    thread.NotificationIconClass ?? '',
+    thread.NotificationColor ?? '',
+    thread.NotificationSourceAppName ?? '',
+    thread.NotificationPriority ?? '',
     thread.IsExternalAudience,
     thread.TriagePriority ?? '',
     activeLinksCount,
@@ -241,6 +262,12 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     projectEntityLinks(message.EntityLinks),
     projectEntityLinks(message.RecordLinks),
     projectEntityLinks(message.EntityReferences),
+    message.TrustState ?? '',
+    message.SanitizerStatus ?? '',
+    hashTextPayload(message.SanitizerSummaryJSON),
+    message.AgentHandledAt ?? '',
+    message.AgentHandledByRunID ?? '',
+    hashTextPayload(message.RuleEvaluationJSON),
   ]);
 }
 
@@ -258,6 +285,13 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.ChannelCategory,
     thread.ChannelShape,
     thread.SourceChannelKind ?? '',
+    thread.ItemKind ?? 'thread',
+    Boolean(thread.NeedsAction),
+    thread.ActionCompletedAt ?? '',
+    thread.NotificationIconClass ?? '',
+    thread.NotificationColor ?? '',
+    thread.NotificationSourceAppName ?? '',
+    thread.NotificationPriority ?? '',
     thread.Subject,
     thread.Snippet,
     thread.SenderName,

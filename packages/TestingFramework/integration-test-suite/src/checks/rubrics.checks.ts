@@ -85,13 +85,13 @@ function schemaOf(ctx: IntegrationCheckContext): string {
     return ctx.Schema && ctx.Schema.length > 0 ? ctx.Schema : '__mj';
 }
 
-async function queryDb<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string): Promise<T[]> {
+async function queryDb<T = Record<string, unknown>>(ctx: IntegrationCheckContext, sql: string, isMutation = false): Promise<T[]> {
     if (ctx.Pool) {
         const res = await ctx.Pool.request().query(sql);
         return (res.recordset ?? []) as T[];
     }
     if (ctx.Provider instanceof DatabaseProviderBase) {
-        const rows = await ctx.Provider.ExecuteSQL<T>(sql, undefined, { description: 'rubrics check SQL' }, ctx.User);
+        const rows = await ctx.Provider.ExecuteSQL<T>(sql, undefined, { description: 'rubrics check SQL', isMutation }, ctx.User);
         return (rows ?? []) as T[];
     }
     throw new Error('rubrics checks require the server transport (a database provider).');
@@ -219,8 +219,15 @@ function sqlText(value: string): string {
 }
 
 async function idByName(ctx: IntegrationCheckContext, table: string, name: string): Promise<string | null> {
-    const found = await poolOf(ctx).request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${schemaOf(ctx)}].[${table}] WHERE [Name] = N'${sqlText(name)}'`);
-    return (found.recordset[0]?.ID as string | undefined) ?? null;
+    const pg = isPg(ctx);
+    const s = schemaOf(ctx);
+    const found = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."${table}" WHERE "Name" = '${sqlText(name)}' LIMIT 1`
+            : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[${table}] WHERE [Name] = N'${sqlText(name)}'`
+    );
+    return found[0]?.ID ?? null;
 }
 
 /**
@@ -229,7 +236,7 @@ async function idByName(ctx: IntegrationCheckContext, table: string, name: strin
  * run does not depend on them. A previous run's copies are retired first.
  */
 async function ensureItWorld(ctx: IntegrationCheckContext): Promise<void> {
-    const pool = poolOf(ctx);
+    const pg = isPg(ctx);
     const s = schemaOf(ctx);
     const foundRubricId = await idByName(ctx, 'Rubric', IT_WORLD.rubric);
     Assert(foundRubricId !== null, 'the IT world rubric exists before its attachments');
@@ -252,13 +259,19 @@ async function ensureItWorld(ctx: IntegrationCheckContext): Promise<void> {
     }
 
     await retireItWorldAttachments(ctx);
-    const links = await pool.request().query(`
-        SELECT CONVERT(nvarchar(36), ar.[ID]) AS ID, a.[Name] AS AgentName, ar.[Status] AS Status, ar.[IsDefault] AS IsDefault
-        FROM [${s}].[AIAgentRubric] ar
-        INNER JOIN [${s}].[AIAgent] a ON a.[ID] = ar.[AgentID]
-        WHERE ar.[RubricID] = '${rubricId}' AND ar.[Purpose] = N'Evaluation'
-    `);
-    for (const link of links.recordset as { ID: string; AgentName: string; Status: string; IsDefault: boolean | number }[]) {
+    const links = await queryDb<{ ID: string; AgentName: string; Status: string; IsDefault: boolean | number }>(
+        ctx,
+        pg
+            ? `SELECT ar."ID"::text AS "ID", a."Name" AS "AgentName", ar."Status" AS "Status", ar."IsDefault" AS "IsDefault"
+               FROM "${s}"."AIAgentRubric" ar
+               INNER JOIN "${s}"."AIAgent" a ON a."ID" = ar."AgentID"
+               WHERE ar."RubricID" = '${rubricId}' AND ar."Purpose" = 'Evaluation'`
+            : `SELECT CONVERT(nvarchar(36), ar.[ID]) AS ID, a.[Name] AS AgentName, ar.[Status] AS Status, ar.[IsDefault] AS IsDefault
+               FROM [${s}].[AIAgentRubric] ar
+               INNER JOIN [${s}].[AIAgent] a ON a.[ID] = ar.[AgentID]
+               WHERE ar.[RubricID] = '${rubricId}' AND ar.[Purpose] = N'Evaluation'`
+    );
+    for (const link of links) {
         if (link.Status === 'Disabled' && !link.IsDefault) continue;
         const row = await rubricRow(ctx, 'MJ: AI Agent Rubrics');
         await row.Load(link.ID);
@@ -267,23 +280,38 @@ async function ensureItWorld(ctx: IntegrationCheckContext): Promise<void> {
         await saveRow(row);
     }
 
-    const type = await pool.request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[TestType] WHERE [Name] = N'Agent Eval'`);
-    const typeId = type.recordset[0]?.ID as string | undefined;
+    const type = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."TestType" WHERE "Name" = 'Agent Eval' LIMIT 1`
+            : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[TestType] WHERE [Name] = N'Agent Eval'`
+    );
+    const typeId = type[0]?.ID;
     if (!typeId) throw new Error('the Agent Eval test type exists');
-    const published = await pool.request().query(`
-        SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID
-        FROM [${s}].[RubricVersion]
-        WHERE [RubricID] = '${rubricId}' AND [Status] = N'Published'
-    `);
-    const versionId = published.recordset[0].ID as string;
-    const leaves = await pool.request().query(`
-        SELECT CONVERT(nvarchar(36), [ID]) AS ID, CONVERT(nvarchar(36), [ScaleID]) AS ScaleID, [Key] AS [Key]
-        FROM [${s}].[RubricCriterion]
-        WHERE [RubricVersionID] = '${versionId}' AND [NodeType] = N'Criterion'
-    `);
-    const subjectEntity = await pool.request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] WHERE [Name] = N'MJ: AI Agents'`);
-    const subjectEntityId = subjectEntity.recordset[0].ID as string;
-    const leafRows = leaves.recordset as { ID: string; ScaleID: string; Key: string }[];
+    const published = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."RubricVersion" WHERE "RubricID" = '${rubricId}' AND "Status" = 'Published' LIMIT 1`
+            : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[RubricVersion] WHERE [RubricID] = '${rubricId}' AND [Status] = N'Published'`
+    );
+    const versionId = published[0].ID;
+    const leafRows = await queryDb<{ ID: string; ScaleID: string; Key: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID", "ScaleID"::text AS "ScaleID", "Key" AS "Key"
+               FROM "${s}"."RubricCriterion"
+               WHERE "RubricVersionID" = '${versionId}' AND "NodeType" = 'Criterion'`
+            : `SELECT CONVERT(nvarchar(36), [ID]) AS ID, CONVERT(nvarchar(36), [ScaleID]) AS ScaleID, [Key] AS [Key]
+               FROM [${s}].[RubricCriterion]
+               WHERE [RubricVersionID] = '${versionId}' AND [NodeType] = N'Criterion'`
+    );
+    const subjectEntity = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."Entity" WHERE "Name" = 'MJ: AI Agents' LIMIT 1`
+            : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] WHERE [Name] = N'MJ: AI Agents'`
+    );
+    const subjectEntityId = subjectEntity[0].ID;
     await withProviderRollback(ctx, async () => {
         const agent = await rubricRow(ctx, 'MJ: AI Agents');
         agent.Name = IT_WORLD.agent;
@@ -326,16 +354,17 @@ async function ensureItWorld(ctx: IntegrationCheckContext): Promise<void> {
         evaluation.Status = 'Draft';
         await saveRow(evaluation);
         for (const leaf of leafRows) {
-            const met = await pool.request().query(`
-                SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID
-                FROM [${s}].[RubricScaleLevel]
-                WHERE [ScaleID] = '${leaf.ScaleID}' AND [Label] = N'Met'
-            `);
-            Assert(!!met.recordset[0], 'each IT world leaf has a Met level');
+            const met = await queryDb<{ ID: string }>(
+                ctx,
+                pg
+                    ? `SELECT "ID"::text AS "ID" FROM "${s}"."RubricScaleLevel" WHERE "ScaleID" = '${leaf.ScaleID}' AND "Label" = 'Met' LIMIT 1`
+                    : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[RubricScaleLevel] WHERE [ScaleID] = '${leaf.ScaleID}' AND [Label] = N'Met'`
+            );
+            Assert(!!met[0], 'each IT world leaf has a Met level');
             const score = await rubricRow(ctx, 'MJ: Rubric Evaluation Scores');
             score.EvaluationID = evaluation.ID;
             score.CriterionID = leaf.ID;
-            score.ScaleLevelID = met.recordset[0].ID as string;
+            score.ScaleLevelID = met[0].ID;
             score.Rationale = 'Met.';
             await saveRow(score);
         }
@@ -344,31 +373,41 @@ async function ensureItWorld(ctx: IntegrationCheckContext): Promise<void> {
         Assert(evaluation.Outcome === 'Passed', `the human evaluation outcome was ${evaluation.Outcome}`);
         await ensureItWorldDetails(ctx, rubricId, versionId, leafRows, subjectEntityId, agent.ID);
     });
-    const category = await pool.request().query(`SELECT [CategoryID] AS CategoryID FROM [${s}].[Rubric] WHERE [ID] = '${rubricId}'`);
-    Assert(String(category.recordset[0].CategoryID).toLowerCase() === categoryKey.toLowerCase(), 'the IT world rubric is in IT World — Agent quality');
+    const category = await queryDb<{ CategoryID: string }>(
+        ctx,
+        pg
+            ? `SELECT "CategoryID"::text AS "CategoryID" FROM "${s}"."Rubric" WHERE "ID" = '${rubricId}'`
+            : `SELECT [CategoryID] AS CategoryID FROM [${s}].[Rubric] WHERE [ID] = '${rubricId}'`
+    );
+    Assert(String(category[0].CategoryID).toLowerCase() === categoryKey.toLowerCase(), 'the IT world rubric is in IT World — Agent quality');
 }
 
 /** A previous run's agent, test, and submitted evaluations are not left Active. */
 async function retireItWorldAttachments(ctx: IntegrationCheckContext): Promise<void> {
+    const pg = isPg(ctx);
+    const s = schemaOf(ctx);
     const tag = Date.now().toString(36);
     const agentId = await idByName(ctx, 'AIAgent', IT_WORLD.agent);
     if (agentId) {
-        await poolOf(ctx).request().query(`
-            UPDATE [${schemaOf(ctx)}].[RubricEvaluation]
-            SET [Status] = N'Withdrawn'
-            WHERE [SubjectRecordID] = N'${agentId}' AND [Status] = N'Submitted'
-        `);
+        await queryDb(
+            ctx,
+            pg
+                ? `UPDATE "${s}"."RubricEvaluation" SET "Status" = 'Withdrawn' WHERE "SubjectRecordID" = '${agentId}' AND "Status" = 'Submitted'`
+                : `UPDATE [${s}].[RubricEvaluation] SET [Status] = N'Withdrawn' WHERE [SubjectRecordID] = N'${agentId}' AND [Status] = N'Submitted'`,
+            true
+        );
         const agent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
         await agent.Load(agentId);
         agent.Status = 'Disabled';
         agent.Name = `${IT_WORLD.agent} (retired ${tag})`;
         await saveRow(agent);
-        const links = await poolOf(ctx).request().query(`
-            SELECT CONVERT(nvarchar(36), [ID]) AS ID
-            FROM [${schemaOf(ctx)}].[AIAgentRubric]
-            WHERE [AgentID] = '${agentId}' AND ([Status] <> N'Disabled' OR [IsDefault] = 1)
-        `);
-        for (const link of links.recordset as { ID: string }[]) {
+        const links = await queryDb<{ ID: string }>(
+            ctx,
+            pg
+                ? `SELECT "ID"::text AS "ID" FROM "${s}"."AIAgentRubric" WHERE "AgentID" = '${agentId}' AND ("Status" <> 'Disabled' OR "IsDefault" = TRUE)`
+                : `SELECT CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[AIAgentRubric] WHERE [AgentID] = '${agentId}' AND ([Status] <> N'Disabled' OR [IsDefault] = 1)`
+        );
+        for (const link of links) {
             const row = await rubricRow(ctx, 'MJ: AI Agent Rubrics');
             await row.Load(link.ID);
             row.Status = 'Disabled';
@@ -388,35 +427,43 @@ async function retireItWorldAttachments(ctx: IntegrationCheckContext): Promise<v
 
 /** Anchors, bands, and a submitted evaluation of each kind, with a score on every leaf. */
 async function ensureItWorldDetails(ctx: IntegrationCheckContext, rubricId: string, versionId: string, leaves: { ID: string; ScaleID: string; Key: string }[], subjectEntityId: string, agentId: string): Promise<void> {
-    const pool = poolOf(ctx);
+    const pg = isPg(ctx);
     const s = schemaOf(ctx);
     const scaleId = leaves[0]?.ScaleID;
     if (!scaleId) return;
-    const levels = await pool.request().query(`
-        SELECT CONVERT(nvarchar(36), [ID]) AS ID, [Label] AS Label
-        FROM [${s}].[RubricScaleLevel]
-        WHERE [ScaleID] = '${scaleId}'
-    `);
-    const levelId = new Map((levels.recordset as { ID: string; Label: string }[]).map(level => [level.Label, level.ID]));
+    const levels = await queryDb<{ ID: string; Label: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID", "Label" AS "Label" FROM "${s}"."RubricScaleLevel" WHERE "ScaleID" = '${scaleId}'`
+            : `SELECT CONVERT(nvarchar(36), [ID]) AS ID, [Label] AS Label FROM [${s}].[RubricScaleLevel] WHERE [ScaleID] = '${scaleId}'`
+    );
+    const levelId = new Map(levels.map(level => [level.Label, level.ID]));
     const met = levelId.get('Met');
     const missed = levelId.get('Not met');
     Assert(!!met && !!missed, 'the IT world scale has Met and Not met');
-    const criteria = await pool.request().query(`
-        SELECT CONVERT(nvarchar(36), c.[ID]) AS ID
-        FROM [${s}].[RubricCriterion] c
-        INNER JOIN [${s}].[RubricVersion] v ON v.[ID] = c.[RubricVersionID]
-        WHERE v.[RubricID] = '${rubricId}' AND v.[Status] = N'Draft' AND c.[NodeType] = N'Criterion'
-    `);
-    for (const criterion of criteria.recordset as { ID: string }[]) {
+    const criteria = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT c."ID"::text AS "ID"
+               FROM "${s}"."RubricCriterion" c
+               INNER JOIN "${s}"."RubricVersion" v ON v."ID" = c."RubricVersionID"
+               WHERE v."RubricID" = '${rubricId}' AND v."Status" = 'Draft' AND c."NodeType" = 'Criterion'`
+            : `SELECT CONVERT(nvarchar(36), c.[ID]) AS ID
+               FROM [${s}].[RubricCriterion] c
+               INNER JOIN [${s}].[RubricVersion] v ON v.[ID] = c.[RubricVersionID]
+               WHERE v.[RubricID] = '${rubricId}' AND v.[Status] = N'Draft' AND c.[NodeType] = N'Criterion'`
+    );
+    for (const criterion of criteria) {
         await ensureAnchor(ctx, criterion.ID, met!, 'The answer matches the source.');
         await ensureAnchor(ctx, criterion.ID, missed!, 'Does not meet: the answer misses the source.');
     }
-    const drafts = await pool.request().query(`
-        SELECT CONVERT(nvarchar(36), [ID]) AS ID
-        FROM [${s}].[RubricVersion]
-        WHERE [RubricID] = '${rubricId}' AND [Status] = N'Draft'
-    `);
-    for (const version of drafts.recordset as { ID: string }[]) {
+    const drafts = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."RubricVersion" WHERE "RubricID" = '${rubricId}' AND "Status" = 'Draft'`
+            : `SELECT CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[RubricVersion] WHERE [RubricID] = '${rubricId}' AND [Status] = N'Draft'`
+    );
+    for (const version of drafts) {
         await ensureBand(ctx, version.ID, 'Needs work', 0, 0.5, 'Warning', 0);
     }
     await ensureScoredEvaluation(ctx, versionId, subjectEntityId, agentId, 'Deterministic', 'IT World — Deterministic', leaves, met!, missed!, new Set(['sourcing']));
@@ -424,11 +471,15 @@ async function ensureItWorldDetails(ctx: IntegrationCheckContext, rubricId: stri
 }
 
 async function ensureAnchor(ctx: IntegrationCheckContext, criterionId: string, scaleLevelId: string, descriptor: string): Promise<void> {
-    const found = await poolOf(ctx).request().query(`
-        SELECT TOP 1 [ID] AS ID FROM [${schemaOf(ctx)}].[RubricCriterionLevel]
-        WHERE [CriterionID] = '${criterionId}' AND [ScaleLevelID] = '${scaleLevelId}'
-    `);
-    if (found.recordset[0]) return;
+    const pg = isPg(ctx);
+    const s = schemaOf(ctx);
+    const found = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."RubricCriterionLevel" WHERE "CriterionID" = '${criterionId}' AND "ScaleLevelID" = '${scaleLevelId}' LIMIT 1`
+            : `SELECT TOP 1 [ID] AS ID FROM [${s}].[RubricCriterionLevel] WHERE [CriterionID] = '${criterionId}' AND [ScaleLevelID] = '${scaleLevelId}'`
+    );
+    if (found[0]) return;
     const row = await ctx.Provider.GetEntityObject<MJRubricCriterionLevelEntity>('MJ: Rubric Criterion Levels', ctx.User);
     row.NewRecord();
     row.CriterionID = criterionId;
@@ -438,11 +489,15 @@ async function ensureAnchor(ctx: IntegrationCheckContext, criterionId: string, s
 }
 
 async function ensureBand(ctx: IntegrationCheckContext, versionId: string, label: string, min: number, max: number, tone: 'Error' | 'Info' | 'Neutral' | 'Success' | 'Warning', sequence: number): Promise<void> {
-    const found = await poolOf(ctx).request().query(`
-        SELECT TOP 1 [ID] AS ID FROM [${schemaOf(ctx)}].[RubricBand]
-        WHERE [RubricVersionID] = '${versionId}' AND [Label] = N'${sqlText(label)}'
-    `);
-    if (found.recordset[0]) return;
+    const pg = isPg(ctx);
+    const s = schemaOf(ctx);
+    const found = await queryDb<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT "ID"::text AS "ID" FROM "${s}"."RubricBand" WHERE "RubricVersionID" = '${versionId}' AND "Label" = '${sqlText(label)}' LIMIT 1`
+            : `SELECT TOP 1 [ID] AS ID FROM [${s}].[RubricBand] WHERE [RubricVersionID] = '${versionId}' AND [Label] = N'${sqlText(label)}'`
+    );
+    if (found[0]) return;
     const row = await ctx.Provider.GetEntityObject<MJRubricBandEntity>('MJ: Rubric Bands', ctx.User);
     row.NewRecord();
     row.RubricVersionID = versionId;
@@ -1035,11 +1090,16 @@ export const RubricsChecks: NamedCheck[] = [
         Name: 'R8: submit stores the RubricScoring result',
         RequiresMutation: true,
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r8-${Date.now().toString(36)}`;
-            const entity = await pool.request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] ORDER BY [Name]`);
-            const subjectEntityId = entity.recordset[0].ID as string;
+            const entity = await queryDb<{ ID: string }>(
+                ctx,
+                pg
+                    ? `SELECT "ID"::text AS "ID" FROM "${s}"."Entity" ORDER BY "Name" LIMIT 1`
+                    : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] ORDER BY [Name]`
+            );
+            const subjectEntityId = entity[0].ID;
             await withProviderRollback(ctx, async () => {
                 const rubric = await rubricRow(ctx, 'MJ: Rubrics');
                 rubric.Name = tag;
@@ -1104,11 +1164,16 @@ export const RubricsChecks: NamedCheck[] = [
         Name: 'R9: a second submit supersedes the first, and the new one can be withdrawn',
         RequiresMutation: true,
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const tag = `it-rubrics-r9-${Date.now().toString(36)}`;
-            const entity = await pool.request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] ORDER BY [Name]`);
-            const subjectEntityId = entity.recordset[0].ID as string;
+            const entity = await queryDb<{ ID: string }>(
+                ctx,
+                pg
+                    ? `SELECT "ID"::text AS "ID" FROM "${s}"."Entity" ORDER BY "Name" LIMIT 1`
+                    : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Entity] ORDER BY [Name]`
+            );
+            const subjectEntityId = entity[0].ID;
             await withProviderRollback(ctx, async () => {
                 const rubric = await rubricRow(ctx, 'MJ: Rubrics');
                 rubric.Name = tag;
@@ -1397,11 +1462,16 @@ export const RubricsChecks: NamedCheck[] = [
         Name: 'W1: the IT world rubric stays published for the product to open',
         RequiresMutation: true,
         Fn: async (ctx): Promise<void> => {
-            const pool = poolOf(ctx);
+            const pg = isPg(ctx);
             const s = schemaOf(ctx);
             const name = 'IT World — Agent evaluation';
-            const existing = await pool.request().query(`SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Rubric] WHERE [Name] = N'${name}'`);
-            if (!existing.recordset[0]) {
+            const existing = await queryDb<{ ID: string }>(
+                ctx,
+                pg
+                    ? `SELECT "ID"::text AS "ID" FROM "${s}"."Rubric" WHERE "Name" = '${sqlText(name)}' LIMIT 1`
+                    : `SELECT TOP 1 CONVERT(nvarchar(36), [ID]) AS ID FROM [${s}].[Rubric] WHERE [Name] = N'${name}'`
+            );
+            if (!existing[0]) {
                 const rubric = await rubricRow(ctx, 'MJ: Rubrics');
                 rubric.Name = name;
                 rubric.Status = 'Active';
@@ -1479,20 +1549,31 @@ export const RubricsChecks: NamedCheck[] = [
                 }
                 await ensureBand(ctx, draft.ID, 'Needs work', 0, 0.5, 'Warning', 0);
             }
-            const published = await pool.request().query(`
-                SELECT v.[MajorVersion] AS Major, v.[MinorVersion] AS Minor, v.[PatchVersion] AS Patch, v.[AppliedBump] AS Bump
-                FROM [${s}].[Rubric] r
-                INNER JOIN [${s}].[RubricVersion] v ON v.[RubricID] = r.[ID]
-                WHERE r.[Name] = N'${name}' AND v.[Status] = N'Published'
-            `);
-            Assert(published.recordset.length === 1, 'the IT world rubric has one published version');
-            Assert(published.recordset[0].Major === 1 && published.recordset[0].Bump === 'Initial', `published world version was ${published.recordset[0].Major} ${published.recordset[0].Bump}`);
-            const draft = await pool.request().query(`
-                SELECT COUNT(*) AS Drafts FROM [${s}].[Rubric] r
-                INNER JOIN [${s}].[RubricVersion] v ON v.[RubricID] = r.[ID]
-                WHERE r.[Name] = N'${name}' AND v.[Status] = N'Draft'
-            `);
-            Assert(Number(draft.recordset[0].Drafts) === 1, 'the IT world rubric keeps one draft');
+            const published = await queryDb<{ Major: number; Minor: number; Patch: number; Bump: string }>(
+                ctx,
+                pg
+                    ? `SELECT v."MajorVersion" AS "Major", v."MinorVersion" AS "Minor", v."PatchVersion" AS "Patch", v."AppliedBump" AS "Bump"
+                       FROM "${s}"."Rubric" r
+                       INNER JOIN "${s}"."RubricVersion" v ON v."RubricID" = r."ID"
+                       WHERE r."Name" = '${sqlText(name)}' AND v."Status" = 'Published'`
+                    : `SELECT v.[MajorVersion] AS Major, v.[MinorVersion] AS Minor, v.[PatchVersion] AS Patch, v.[AppliedBump] AS Bump
+                       FROM [${s}].[Rubric] r
+                       INNER JOIN [${s}].[RubricVersion] v ON v.[RubricID] = r.[ID]
+                       WHERE r.[Name] = N'${name}' AND v.[Status] = N'Published'`
+            );
+            Assert(published.length === 1, 'the IT world rubric has one published version');
+            Assert(Number(published[0].Major) === 1 && published[0].Bump === 'Initial', `published world version was ${published[0].Major} ${published[0].Bump}`);
+            const draft = await queryDb<{ Drafts: number | string }>(
+                ctx,
+                pg
+                    ? `SELECT COUNT(*)::int AS "Drafts" FROM "${s}"."Rubric" r
+                       INNER JOIN "${s}"."RubricVersion" v ON v."RubricID" = r."ID"
+                       WHERE r."Name" = '${sqlText(name)}' AND v."Status" = 'Draft'`
+                    : `SELECT COUNT(*) AS Drafts FROM [${s}].[Rubric] r
+                       INNER JOIN [${s}].[RubricVersion] v ON v.[RubricID] = r.[ID]
+                       WHERE r.[Name] = N'${name}' AND v.[Status] = N'Draft'`
+            );
+            Assert(Number(draft[0].Drafts) === 1, 'the IT world rubric keeps one draft');
             await ensureItWorld(ctx);
         },
     },

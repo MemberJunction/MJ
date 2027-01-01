@@ -28,7 +28,8 @@
             ]
           }
         }
-      }
+      },
+      "AcceptsSkills": "Limited"
     },
     "relatedEntities": {
       "MJ: AI Agent Data Sources": [
@@ -424,6 +425,23 @@
                   "deletedAt": "2026-09-22T18:53:11.541Z"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "0C302CB1-7193-45F9-B4AA-96D9176427DD"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -702,6 +720,23 @@
                   "checksum": "f4c5f1b81ee8ed6ea0e773750e749d4d18f0558c8d305c77432fdff77309c537"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "51231219-30F7-424D-BAAF-78DFFE917857"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -837,6 +872,23 @@
                   "checksum": "80a79b4bcd76532ac09fdb3c468fd594d2078a5214cdf8da873b1511fa65c788"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "E0AF62DF-C81A-4EFC-B3F2-CE39429DBFDB"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -870,11 +922,30 @@
           "sync": {
             "lastModified": "2026-03-13T19:10:48.225Z",
             "checksum": "455a46991ba7e58a089eb76cff91811c27f85f28066de8cd690d02c3d0bd3412"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "578F541D-7CBA-421A-B282-48E7F56494AD"
+                }
+              }
+            ]
           }
         },
         {
           "_comments": [
-            "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent — the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record."
+            "DEPRECATED & DISABLED. A Flow agent cannot run as a sub-agent \u2014 the runtime refuses it (FlowAgentType.DetermineInitialStep rejects params.parentRun). Superseded by the 'Load Agent Spec' action, which Agent Manager now calls directly. Kept as a Disabled record (the runtime's Status==='Active' sub-agent filter excludes it) because MetadataSync is update-only and will not delete an omitted record."
           ],
           "fields": {
             "ParentID": "@parent:ID",
@@ -966,6 +1037,23 @@
                   "deletedAt": "2026-08-20T22:30:53.958Z"
                 }
               }
+            ],
+            "MJ: AI Agent Permissions": [
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "Type": "Everyone",
+                  "CanView": true,
+                  "CanRun": true,
+                  "CanInstantiate": true,
+                  "CanEdit": false,
+                  "CanDelete": false,
+                  "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+                },
+                "primaryKey": {
+                  "ID": "20F7CF5E-C4D8-4461-934B-5F826E7BB943"
+                }
+              }
             ]
           },
           "primaryKey": {
@@ -996,6 +1084,23 @@
           "sync": {
             "lastModified": "2026-12-29T23:38:12.896Z",
             "checksum": "d66082907b3522b03c03f53f55eea1d7d8395b0e137882308453c9758e7093d4"
+          }
+        }
+      ],
+      "MJ: AI Agent Permissions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanInstantiate": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog agent"
+          },
+          "primaryKey": {
+            "ID": "5845FB56-D66F-4A31-8594-CAA2C9350845"
           }
         }
       ]

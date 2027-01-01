@@ -13,13 +13,18 @@ import type { UserPayload } from '../types.js';
 import {
   BuildNotificationToastPreview,
   BuildUserNotificationPushPayload,
+  BuildUserNotificationSyncPayload,
+  CreateWebSocketDesktopOSDispatcher,
+  PublishDesktopOSOnlyNotification,
   PublishUserNotificationCreated,
+  PublishUserNotificationSynced,
   RegisterUserNotificationPushBridge,
   USER_NOTIFICATIONS_ENTITY_NAME,
   type UserNotificationPushBridgeHandle,
   type UserNotificationPushPayload,
   type UserNotificationPushSource,
 } from '../generic/UserNotificationPushBridge.js';
+import { NotificationEngine, NotificationPresenceTracker } from '@memberjunction/notifications';
 
 function makeNotification(overrides: Partial<UserNotificationPushSource> = {}): UserNotificationPushSource {
   return {
@@ -80,12 +85,18 @@ describe('UserNotificationPushBridge', () => {
 
   beforeEach(() => {
     PubSubManager.Instance.SetPubSubEngine(null as unknown as PubSubEngine);
+    NotificationPresenceTracker.Instance.ClearAll();
+    NotificationEngine.MinPrivacyMode = undefined;
+    delete process.env.NOTIFICATION_MIN_PRIVACY_MODE;
   });
 
   afterEach(() => {
     handle?.Dispose();
     handle = null;
     PubSubManager.Instance.SetPubSubEngine(null as unknown as PubSubEngine);
+    NotificationPresenceTracker.Instance.ClearAll();
+    NotificationEngine.MinPrivacyMode = undefined;
+    delete process.env.NOTIFICATION_MIN_PRIVACY_MODE;
   });
 
   describe('BuildNotificationToastPreview', () => {
@@ -124,6 +135,13 @@ describe('UserNotificationPushBridge', () => {
         notificationId: '11111111-1111-4111-8111-111111111111',
         title: 'Morning Executive Brief finished',
         message: 'Routine completed with 3 highlights.',
+        desktopOSEnabled: false,
+        desktopActive: false,
+        privacyMode: 'Full',
+        osTitle: 'Morning Executive Brief finished',
+        osMessage: 'Routine completed with 3 highlights.',
+        inboxUrl: '/app/inbox?notification=11111111-1111-4111-8111-111111111111',
+        tag: 'mj-notif:11111111-1111-4111-8111-111111111111',
         notificationTypeId: '33333333-3333-4333-8333-333333333333',
         resourceConfiguration: {
           type: 'UserRoutine',
@@ -135,6 +153,40 @@ describe('UserNotificationPushBridge', () => {
         routineId: '44444444-4444-4444-8444-444444444444',
         runId: '55555555-5555-4555-8555-555555555555',
       });
+    });
+
+    it('applies delivery hints, desktop presence flag, and org privacy floor', () => {
+      NotificationEngine.MinPrivacyMode = 'TitleOnly';
+      NotificationPresenceTracker.Instance.RecordActivity({
+        UserID: '22222222-2222-4222-8222-222222222222',
+        SessionID: 'electron-1',
+        ClientKind: 'desktop',
+        Focused: false,
+      });
+
+      const built = BuildUserNotificationPushPayload(makeNotification());
+      expect(built?.Payload.desktopActive).toBe(true);
+      expect(built?.Payload.privacyMode).toBe('TitleOnly');
+      expect(built?.Payload.osTitle).toBe('Morning Executive Brief finished');
+      expect(built?.Payload.osMessage).toBe('Open MemberJunction to view details.');
+
+      const withHints = BuildUserNotificationPushPayload(makeNotification(), {
+        DesktopOSEnabled: true,
+        DesktopActive: false,
+        EffectivePriority: 'High',
+        NeedsAction: true,
+        PrivacyMode: 'Generic',
+        OSTitle: 'MemberJunction',
+        OSMessage: 'You have a new notification',
+        InboxUrl: 'https://app.example.com/app/inbox?notification=11111111-1111-4111-8111-111111111111',
+      });
+      expect(withHints?.Payload.desktopOSEnabled).toBe(true);
+      expect(withHints?.Payload.effectivePriority).toBe('High');
+      expect(withHints?.Payload.needsAction).toBe(true);
+      expect(withHints?.Payload.privacyMode).toBe('Generic');
+      expect(withHints?.Payload.osTitle).toBe('MemberJunction');
+      expect(withHints?.Payload.osMessage).toBe('You have a new notification');
+      expect(withHints?.Payload.inboxUrl).toBe('https://app.example.com/app/inbox?notification=11111111-1111-4111-8111-111111111111');
     });
 
     it('fails closed when UserID is missing or notification was created already read', () => {
@@ -247,6 +299,72 @@ describe('UserNotificationPushBridge', () => {
       handle.Dispose();
       raiseEntityEvent(USER_NOTIFICATIONS_ENTITY_NAME, 'save', 'create');
       expect(published).toHaveLength(1);
+    });
+
+    it('publishes cross-device read and complete sync events and cancels pending deferred mobile pushes', () => {
+      const { engine, published } = makeFakePubSub();
+      PubSubManager.Instance.SetPubSubEngine(engine);
+      const cancelSpy = vi.spyOn(NotificationEngine.Instance, 'CancelDeferredPushForNotification');
+      handle = RegisterUserNotificationPushBridge();
+
+      raiseEntityEvent(USER_NOTIFICATIONS_ENTITY_NAME, 'save', 'update', { Unread: false });
+      raiseEntityEvent(USER_NOTIFICATIONS_ENTITY_NAME, 'save', 'update', {
+        Unread: false,
+        ActionCompletedAt: new Date('2027-01-01T00:00:00Z'),
+      });
+
+      expect(published).toHaveLength(2);
+      const readWire = JSON.parse(published[0].payload.message ?? '{}') as UserNotificationPushPayload;
+      const completeWire = JSON.parse(published[1].payload.message ?? '{}') as UserNotificationPushPayload;
+      expect(readWire.action).toBe('read');
+      expect(readWire.tag).toBe('mj-notif:11111111-1111-4111-8111-111111111111');
+      expect(completeWire.action).toBe('complete');
+      expect(cancelSpy).toHaveBeenCalledTimes(2);
+      cancelSpy.mockRestore();
+    });
+
+    it('dispatches desktopOS-only notifications without duplicating in-app + desktopOS sends', async () => {
+      const { engine, published } = makeFakePubSub();
+      const dispatcher = CreateWebSocketDesktopOSDispatcher(engine);
+
+      // In-app + desktopOS -> skipped by dispatcher because save:create already published once
+      const skipped = await dispatcher.Dispatch(
+        '22222222-2222-4222-8222-222222222222',
+        {
+          Title: 'Already emitted',
+          Message: 'Body',
+          TypeName: 'Agent Completion',
+          InAppNotificationID: 'notif-1',
+        },
+        {} as unknown as import('@memberjunction/core').UserInfo,
+      );
+      expect(skipped).toBe(true);
+      expect(published).toHaveLength(0);
+
+      // desktopOS-only (no InAppNotificationID) -> published once with desktopOSOnly: true
+      const sent = await dispatcher.Dispatch(
+        '22222222-2222-4222-8222-222222222222',
+        {
+          Title: 'OS Only Alert',
+          Message: 'Heads up',
+          TypeName: 'Agent Completion',
+          PrivacyMode: 'TitleOnly',
+          DesktopActive: true,
+        },
+        {} as unknown as import('@memberjunction/core').UserInfo,
+      );
+      expect(sent).toBe(true);
+      expect(published).toHaveLength(1);
+      const wire = JSON.parse(published[0].payload.message ?? '{}') as UserNotificationPushPayload;
+      expect(wire.desktopOSEnabled).toBe(true);
+      expect(wire.desktopOSOnly).toBe(true);
+      expect(wire.desktopActive).toBe(true);
+      expect(wire.privacyMode).toBe('TitleOnly');
+
+      // Direct helpers work as well
+      expect(BuildUserNotificationSyncPayload(makeNotification(), 'read')?.Payload.action).toBe('read');
+      expect(PublishUserNotificationSynced(makeNotification(), 'complete', engine)).toBe(true);
+      expect(PublishDesktopOSOnlyNotification('', { Title: 'x', Message: 'y', TypeName: 'z' }, engine)).toBe(false);
     });
   });
 });

@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     AgentExecutionContext,
     EntityInfo,
+    FormatVisibilityNodeKey,
+    ResolveVisibility,
     UserInfo,
+    WellKnownUserSource,
     type IMetadataProvider,
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
 import {
     GraphEngine,
+    LoadCoreVisibilityRules,
     PERSONAL_GRAPH_SCOPE_ENTITY_NAME,
     type MJGraphEdgeEntity,
     type MJGraphEntity,
@@ -46,6 +50,10 @@ const USER_A_ID = 'AAAAAAAA-0000-4000-8000-000000000001';
 const USER_B_ID = 'BBBBBBBB-0000-4000-8000-000000000002';
 const OWNER_ID = 'CCCCCCCC-0000-4000-8000-000000000003';
 const AGENT_ID = 'DDDDDDDD-0000-4000-8000-000000000004';
+
+const GRAPH_TYPES_ENTITY_ID = '9A487757-9198-4346-85CE-8A5374E82FE9';
+const PERSONAL_GRAPH_TYPE_ID = '33333333-3333-4333-8333-000000000001';
+const SYSTEM_USER_ID = 'EEEEEEEE-0000-4000-8000-000000000005';
 
 const PERSONAL_GRAPH_A_ID = '11111111-1111-4111-8111-000000000001';
 const PERSONAL_GRAPH_B_ID = '11111111-1111-4111-8111-000000000002';
@@ -506,5 +514,135 @@ describe('Personal Graph Strict User Isolation, Outbound-Only Edge Invariant, & 
         const orphanEdge = mockEdgeEntity(provider, userA, { GraphID: '99999999-9999-4999-8999-999999999999' });
         const unknownScopeErr = await ValidatePersonalGraphEdgeBoundaryAsync(orphanEdge, provider, 'create');
         expect(unknownScopeErr?.Message).toBe(PERSONAL_GRAPH_SCOPE_UNVERIFIED_DENIED_MESSAGE);
+    });
+});
+
+describe('Agent reads of Personal Graph Concepts through ResolveVisibility', () => {
+    const userA = makeUser(USER_A_ID);
+    const userB = makeUser(USER_B_ID);
+    const systemUser = makeUser(SYSTEM_USER_ID, 'Owner');
+    const conceptRef = { EntityName: 'MJ: Graph Concepts', EntityID: CONCEPTS_ENTITY_ID, RecordID: CONCEPT_IN_PERSONAL_A_ID };
+    let dbState: MockDbState;
+    let provider: IMetadataProvider;
+    let graphReads: Array<{ UserID: string | undefined; ActiveAgentID: string | null }>;
+
+    /** Adds what ResolveVisibility needs to the mock provider and sends every RunView through the real Personal Graph hooks. */
+    function createHookedProvider(state: MockDbState): IMetadataProvider {
+        const base = createMockProvider(state);
+        const readable = (id: string, name: string): EntityInfo =>
+            new EntityInfo({
+                ID: id,
+                Name: name,
+                BaseTable: name,
+                BaseView: `vw${name}`,
+                Status: 'Active',
+                EntityFields: [{ ID: `${id}-pk`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Sequence: 1 }],
+                EntityPermissions: [{ EntityID: id, RoleID: 'role-ui', Role: 'UI', CanRead: true, Type: 'Allow' }],
+            });
+        const entities = [
+            ...base.Entities.filter((e) => e.Name !== 'MJ: Graph Concepts'),
+            readable(CONCEPTS_ENTITY_ID, 'MJ: Graph Concepts'),
+            readable(GRAPH_TYPES_ENTITY_ID, 'MJ: Graph Types'),
+        ];
+        const hooked = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+        } as unknown as IMetadataProvider;
+        const readRows = async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Types') {
+                return { Success: true, Results: [{ ID: PERSONAL_GRAPH_TYPE_ID, IsCanon: false }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' };
+            }
+            const res = await (base as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(params);
+            return params.EntityName === 'MJ: Graph Concepts'
+                ? { ...res, Results: res.Results.map((c) => ({ ...c, Status: 'Approved', Origin: 'Declared', ApprovalMode: null })) }
+                : { ...res, Results: res.Results.map((g) => ({ Status: 'Active', GraphTypeID: PERSONAL_GRAPH_TYPE_ID, ...g })) };
+        };
+        const runView = async (params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graphs') {
+                graphReads.push({ UserID: contextUser?.ID, ActiveAgentID: AgentExecutionContext.Instance.ActiveAgentID });
+            }
+            const guarded = await PersonalGraphPreRunViewHook(params, contextUser, hooked);
+            return PersonalGraphPostRunViewHook(guarded, await readRows(guarded), contextUser, hooked);
+        };
+        return Object.assign(hooked, {
+            RunView: runView,
+            RunViews: (all: RunViewParams[], contextUser?: UserInfo) => Promise.all(all.map((p) => runView(p, contextUser))),
+        });
+    }
+
+    function authorizeAgent(access: 'ReadOnly' | 'ReadWrite'): void {
+        dbState.Policies.push({
+            ID: `pol-${access}`,
+            AgentID: AGENT_ID,
+            UserID: USER_A_ID,
+            Status: 'Active',
+            Settings: JSON.stringify({ UserPolicySettings: { personalGraphAccess: access } }),
+            EntityAccessRules: null,
+        });
+    }
+
+    async function conceptOutcomeForAgent(user: UserInfo): Promise<string | undefined> {
+        const decisions = await AgentExecutionContext.Instance.Run({ AgentID: AGENT_ID, AgentName: 'COS', ContextUser: user }, () =>
+            ResolveVisibility([conceptRef], user, { Provider: provider, Caller: 'PersonalGraphSecurityAndBindingGuard.test' }),
+        );
+        return decisions.get(FormatVisibilityNodeKey(conceptRef, provider))?.Outcome;
+    }
+
+    beforeEach(() => {
+        LoadCoreVisibilityRules();
+        vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(false);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u) => u?.ID === SYSTEM_USER_ID);
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        graphReads = [];
+        dbState = {
+            Graphs: [
+                { ID: PERSONAL_GRAPH_A_ID, ScopeEntityID: USERS_ENTITY_ID, ScopeEntity: PERSONAL_GRAPH_SCOPE_ENTITY_NAME, ScopeRecordID: USER_A_ID, LoadMode: 'OnDemand' },
+            ],
+            Concepts: [{ ID: CONCEPT_IN_PERSONAL_A_ID, GraphID: PERSONAL_GRAPH_A_ID }],
+            Policies: [],
+            Bindings: [],
+        };
+        provider = createHookedProvider(dbState);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it.each(['ReadOnly', 'ReadWrite'] as const)('lets an agent with %s access read the owner\'s Approved concept', async (access) => {
+        authorizeAgent(access);
+        expect(await conceptOutcomeForAgent(userA)).toBe('Allowed');
+    });
+
+    it('reads the graph flags as the system user outside the agent context, and restores the context afterwards', async () => {
+        authorizeAgent('ReadOnly');
+        await AgentExecutionContext.Instance.Run({ AgentID: AGENT_ID, AgentName: 'COS', ContextUser: userA }, async () => {
+            await ResolveVisibility([conceptRef], userA, { Provider: provider, Caller: 'PersonalGraphSecurityAndBindingGuard.test' });
+            expect(AgentExecutionContext.Instance.ActiveAgentID).toBe(AGENT_ID);
+        });
+        const systemReads = graphReads.filter((r) => r.UserID === SYSTEM_USER_ID);
+        expect(systemReads.length).toBeGreaterThan(0);
+        expect(systemReads.every((r) => r.ActiveAgentID === null)).toBe(true);
+    });
+
+    it('keeps the graph flag read in the agent context when no system user exists and it runs as the principal', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        authorizeAgent('ReadOnly');
+        expect(await conceptOutcomeForAgent(userA)).toBe('Allowed');
+        const principalReads = graphReads.filter((r) => r.UserID === USER_A_ID);
+        expect(principalReads.length).toBeGreaterThan(0);
+        expect(principalReads.some((r) => r.ActiveAgentID === AGENT_ID)).toBe(true);
+    });
+
+    it('still hides the concept from an agent the owner never authorized', async () => {
+        expect(await conceptOutcomeForAgent(userA)).toBe('Hidden');
+    });
+
+    it('still hides the concept from another user\'s agent, even one the owner authorized for themselves', async () => {
+        authorizeAgent('ReadWrite');
+        expect(await conceptOutcomeForAgent(userB)).toBe('Hidden');
     });
 });

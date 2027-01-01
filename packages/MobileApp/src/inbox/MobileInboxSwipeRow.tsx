@@ -1,7 +1,7 @@
 /**
- * @fileoverview Option A swipeable thread row matching the approved Executive Triage Command
- * mockup: hairline clarity, circular initials avatar, channel & meeting-time pills, Connected
- * Records count badge, and native swipe action trays:
+ * @fileoverview Swipeable Unified Inbox thread row with hairline clarity, circular initials
+ * avatar, channel & meeting-time pills, Connected Records count badge, optional compact density
+ * mode, and native swipe action trays:
  *   - Right swipe -> Read (brand) + Snooze (warn)
  *   - Left swipe  -> Star (agentAnalyst) + Archive (positive)
  * Plus accessible `⇄ Swipe` toggle and preserved 1-tap testIDs for deterministic tests & VoiceOver.
@@ -28,6 +28,8 @@ export type SwipeTrayMode = 'closed' | 'left-actions' | 'right-actions';
 export interface MobileInboxSwipeRowProps {
     readonly Thread: InboxThreadItem;
     readonly IsSelected: boolean;
+    /** Renders tighter vertical spacing when `InboxUserSettings.Layout.Density === 'compact'`. */
+    readonly Compact?: boolean;
     readonly InitialSwipeMode?: SwipeTrayMode;
     readonly OnOpenThread: (threadKey: string) => void;
     readonly OnToggleRead: (threadKey: string, nextIsRead: boolean) => void;
@@ -38,7 +40,7 @@ export interface MobileInboxSwipeRowProps {
     readonly OnOpenEntityRecord: (entityName: string, recordID: string) => void;
 }
 
-const SWIPE_TRIGGER_DX = 36; // horizontal drag threshold (px) to reveal native Option A swipe trays
+const SWIPE_TRIGGER_DX = 36; // horizontal drag threshold (px) to reveal native swipe trays
 
 function initialsForSender(name: string): string {
     const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -50,6 +52,7 @@ function initialsForSender(name: string): string {
 export function MobileInboxSwipeRow({
     Thread,
     IsSelected,
+    Compact = false,
     InitialSwipeMode = 'closed',
     OnOpenThread,
     OnToggleRead,
@@ -93,6 +96,7 @@ export function MobileInboxSwipeRow({
     return (
         <View
             testID={`inbox-thread-${Thread.ThreadKey}`}
+            accessibilityHint={Compact ? 'density-compact' : 'density-comfortable'}
             style={[styles.card, IsSelected && styles.cardSelected]}
             {...panHandlers}
         >
@@ -140,7 +144,7 @@ export function MobileInboxSwipeRow({
                             }
                             OnOpenThread(Thread.ThreadKey);
                         }}
-                        style={styles.bodyTouch}
+                        style={[styles.bodyTouch, Compact && styles.bodyTouchCompact]}
                     >
                         <View style={styles.rowLayout}>
                             <View style={styles.avatarWrap}>
@@ -388,6 +392,7 @@ const createStyles = (Colors: MobileColorPalette) =>
         swipeTileText: { color: Colors.inverse, fontSize: 12.5, fontWeight: Type.bold },
         mainColumn: { flex: 1 },
         bodyTouch: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.md, paddingBottom: Spacing.xs },
+        bodyTouchCompact: { paddingHorizontal: Spacing.lg, paddingTop: Spacing.xs, paddingBottom: 4 },
         rowLayout: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm },
         avatarWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingTop: 2 },
         unreadDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Colors.brand },

@@ -299,8 +299,7 @@ export class CredentialValuesUnreadableError extends CredentialResolutionError {
     constructor(credentialName: string, credentialId: string, stillEncrypted: boolean) {
         super(
             stillEncrypted
-                ? `Credential '${credentialName}' (${credentialId}) holds its values still encrypted: ` +
-                  `the cached row was never decrypted. Reload the credential engine to read them.`
+                ? 'Encryption key unavailable — contact administrator'
                 : `Credential '${credentialName}' (${credentialId}) has values that are not a JSON object.`
         );
         this.CredentialName = credentialName;

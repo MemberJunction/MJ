@@ -17,6 +17,7 @@ export class MJAISkillPermissionFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'permissionAssignment', sectionName: 'Permission Assignment', isExpanded: true },
             { sectionKey: 'accessRights', sectionName: 'Access Rights', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

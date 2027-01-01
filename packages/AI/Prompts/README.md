@@ -239,7 +239,7 @@ module.exports = {
 
 The runner reads the server default once per process, from the `mj.config.cjs` it finds from the working directory. If the value is not valid, the runner logs a warning and uses `'None'`. MJServer also checks the value when it starts, so a typo stops MJAPI.
 
-No mode stores `_CURRENT_PAYLOAD` (the agent payload). The agent run steps already store it.
+No mode stores the agent payload, whether it is under `_CURRENT_PAYLOAD` or, in a Flow step, also under `payload`. The agent run steps already store it.
 
 `data` and `templateData` are normally objects. An input that is not a key/value object (a string, number, boolean, `null` or array) has no keys: `None` records only its size (`keyCount: 0` and the byte length of its JSON), and `Referenced` and `Full` store it as passed. A `Referenced` run with no key/value input does not run the template analysis.
 

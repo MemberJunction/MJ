@@ -1,4 +1,4 @@
-import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
+import { ResolvePublicOperationError, IsClientSafeRefusal, MarkClientSafeRefusal, EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { DiscoverMJConfig, LoadDynamicPackages } from "@memberjunction/dynamic-packages";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -15,7 +15,8 @@ import { ShutdownRegistry } from "@memberjunction/global";
 import { CreateA2ATaskStore, DurableEntityA2ATaskStore, RESUBSCRIBE_STALE_AFTER_MS, TERMINAL_STATUSES, Task, TaskStatus, Message, Artifact } from "./TaskStore.js";
 import { AgentCard, AgentCardAgentCapability, AgentCardEntityCapability, BuildAgentCard, ResolveAgentCardIdentity } from "./AgentCard.js";
 import { CreateTaskOperations } from "./TaskOperations.js";
-import { HandleTaskSend, TASK_NOT_FOUND_MESSAGE, type TaskSendOutcome, type TaskSendRequest } from "./TaskSend.js";
+import { ResolveA2ARequestUser } from "./A2APrincipal.js";
+import { HandleTaskSend, TASK_NOT_FOUND_MESSAGE, TASK_NOT_SAVED_MESSAGE, type TaskSendOutcome, type TaskSendRequest } from "./TaskSend.js";
 
 // A2A Server Configuration
 const a2aServerPort = a2aServerSettings?.port || 3200;
@@ -118,7 +119,7 @@ async function authorizeOperation(
         return { allowed: true };
     } catch (error) {
         LogError('A2A Server: Authorization error', undefined, error);
-        return { allowed: false, error: error instanceof Error ? error.message : 'Authorization failed' };
+        return { allowed: false, error: 'Authorization failed' };
     }
 }
 
@@ -171,7 +172,7 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             systemUser
         );
 
-        if (!validationResult.IsValid) {
+        if (!validationResult.IsValid || !validationResult.User) {
             LogStatus(`A2A Server: Invalid API key attempt from ${requestContext.ipAddress}`);
             res.status(401).json({
                 error: {
@@ -182,12 +183,26 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
             return;
         }
 
+        // Run as the cached user (roles populated for permission/RLS evaluation); inactive, System
+        // and Anonymous principals cannot act through user API keys.
+        const hydratedUser = ResolveA2ARequestUser(validationResult.User, (id) => UserCache.Instance.UserByID(id));
+        if (!hydratedUser) {
+            LogStatus(`A2A Server: Refused API key for disallowed or inactive principal from ${requestContext.ipAddress}`);
+            res.status(401).json({
+                error: {
+                    code: 401,
+                    message: 'Invalid API key'
+                }
+            });
+            return;
+        }
+
         // Store the authenticated user on the request for use in handlers
-        (req as RequestWithUser).authenticatedUser = validationResult.User!;
+        (req as RequestWithUser).authenticatedUser = hydratedUser;
         (req as RequestWithUser).apiKeyId = validationResult.APIKeyId;
         (req as RequestWithUser).apiKeyHash = validationResult.APIKeyHash;
 
-        RLSSessionContext.Instance.RunWithUser(validationResult.User!, () => next());
+        RLSSessionContext.Instance.RunWithUser(hydratedUser, () => next());
     } catch (error) {
         LogError('A2A Server: API key validation error', undefined, error);
         res.status(500).json({
@@ -290,7 +305,7 @@ function setupRoutes() {
         } catch (err: unknown) {
             LogError('A2A Server: Task send failed', undefined, err);
             res.status(500).json({
-                error: { code: 500, message: 'Internal server error while processing task request' }
+                error: { code: 500, message: ResolvePublicOperationError({ Operation: 'Other', Error: err instanceof Error ? err : undefined }).Message }
             });
         }
     });
@@ -320,7 +335,7 @@ function setupRoutes() {
             await handleTaskSendSubscribe(req.body, res, reqWithUser.authenticatedUser, authContext);
         } catch (err: unknown) {
             LogError('A2A Server: Task sendSubscribe failed', undefined, err);
-            res.write(`data: ${JSON.stringify({ error: { code: 500, message: 'Internal server error while processing streaming task request' } })}\n\n`);
+            res.write(`data: ${JSON.stringify({ error: { code: 500, message: ResolvePublicOperationError({ Operation: 'Other', Error: err instanceof Error ? err : undefined }).Message } })}\n\n`);
             res.end();
         }
     });
@@ -591,12 +606,20 @@ async function handleTaskSend(
     authenticatedUser?: UserInfo,
     authContext?: AuthorizationContext
 ): Promise<TaskSendOutcome> {
-    return HandleTaskSend(requestBody as TaskSendRequest, authenticatedUser, {
+    const result = await HandleTaskSend(requestBody as TaskSendRequest, authenticatedUser, {
         Store: tasks,
         Provider: resolveProviderForRequest(),
         StartProcessing: (task) => void processTask(task, authenticatedUser, authContext),
         NewID: generateId,
     });
+    if (!('ErrorCode' in result)) return result;
+    // Both JSON and streaming replies use the protocol's fixed messages. Discard persisted status text.
+    // HTTP 404 conceals inaccessible tasks. HTTP 500 reports a task-store failure.
+    switch (result.ErrorCode) {
+        case 404: return { ErrorCode: result.ErrorCode, ErrorMessage: TASK_NOT_FOUND_MESSAGE };
+        case 500: return { ErrorCode: result.ErrorCode, ErrorMessage: TASK_NOT_SAVED_MESSAGE };
+        default: return { ErrorCode: result.ErrorCode, ErrorMessage: 'The task cannot be updated.' };
+    }
 }
 
 async function handleTaskSendSubscribe(requestBody: Record<string, unknown>, res: Response, authenticatedUser?: UserInfo, authContext?: AuthorizationContext) {
@@ -794,11 +817,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     if (scopePath) {
                         const authResult = await authorizeOperation(authContext, scopePath, resource);
                         if (!authResult.allowed) {
-                            operationResult = {
-                                success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
-                            };
-                            throw new Error(operationResult.errorMessage);
+                            throw MarkClientSafeRefusal(new Error('Access denied.'));
                         }
                     }
                 }
@@ -821,11 +840,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     if (scopePath) {
                         const authResult = await authorizeOperation(authContext, scopePath, entityName);
                         if (!authResult.allowed) {
-                            operationResult = {
-                                success: false,
-                                errorMessage: `Authorization denied: ${authResult.error}`
-                            };
-                            throw new Error(operationResult.errorMessage);
+                            throw MarkClientSafeRefusal(new Error('Access denied.'));
                         }
                     }
                 }
@@ -836,10 +851,13 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                 }
                 operationResult = await entityOps.processOperation(operation, entityName, parameters);
             }
+            if (!operationResult.success && !IsClientSafeRefusal(operationResult)) {
+                operationResult = { success: false, errorMessage: ResolvePublicOperationError({ Operation: 'Other' }).Message };
+            }
         } catch (error) {
             operationResult = {
                 success: false,
-                errorMessage: error instanceof Error ? error.message : String(error)
+                errorMessage: ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message
             };
         }
         
@@ -873,7 +891,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                         success: operationResult.success,
                         operation,
                         entity: entityName,
-                        result: operationResult.result,
+                        result: operationResult.success ? operationResult.result : undefined,
                         error: operationResult.success ? undefined : operationResult.errorMessage,
                         timestamp: new Date().toISOString()
                     }
@@ -897,6 +915,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
         console.error("Error processing task:", error);
 
         // Create error response
+        const message = ResolvePublicOperationError({ Operation: 'Other', Error: error instanceof Error ? error : undefined }).Message;
         const errorMessage: Message = {
             id: generateId(),
             taskId: task.id,
@@ -905,7 +924,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                 {
                     id: generateId(),
                     type: 'text',
-                    content: `An error occurred while processing your request: ${error instanceof Error ? error.message : String(error)}`
+                    content: `An error occurred while processing your request: ${message}`
                 }
             ],
             created: new Date()
@@ -922,7 +941,7 @@ async function processTask(task: Task, authenticatedUser?: UserInfo, authContext
                     type: 'data',
                     content: {
                         success: false,
-                        error: error instanceof Error ? error.message : String(error),
+                        error: message,
                         timestamp: new Date().toISOString()
                     }
                 }

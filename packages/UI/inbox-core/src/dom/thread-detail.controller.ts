@@ -34,6 +34,7 @@ import {
   InboxMediaPlaybackCoordinator,
 } from '../engines/media-attachment-cache.engine.js';
 import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
+import { BuildInboxMessageProvenance } from '../engines/agent-inbox-provenance.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
@@ -73,6 +74,7 @@ import {
   IsRealInboxMessage,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   GetLatestRealInboxMessage,
+  ResolveThreadDisplaySenderName,
 } from '../engines/stream-state.engine.js';
 import {
   AfterLinkFeedbackEventArgs,
@@ -165,6 +167,7 @@ import {
   AppendProviderQuickReactionButtons,
   BuildMessageReactionsBar,
 } from './reaction-bar.js';
+import { MJInboxReactionHovercardController } from './reaction-hovercard.controller.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
 import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '@memberjunction/calendar-core';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
@@ -174,8 +177,12 @@ export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
   /** True while the selected thread's messages are loading over the network (never set for cached threads). */
   LoadingThread?: boolean;
+  /** Optional authenticated user ID used to match the viewer accurately in reaction hover cards. */
+  CurrentUserID?: string | null;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
+  /** When viewing an Agent-owned inbox, display name of the owning AI Agent for provenance badges. */
+  AgentAccountName?: string | null;
   /** Connected channel type metadata for provider-capability-driven rendering. */
   ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
   /** Known tag names across workspace threads/categories powering instant search in the tag picker popover. */
@@ -257,6 +264,10 @@ export interface InboxThreadDetailControllerOptions {
   PreviewHoverDelayMs?: number;
   /** Optional hover intent close grace period in ms (defaults to 180ms). */
   PreviewCloseDelayMs?: number;
+  /** Optional reaction hover card open delay in ms (defaults to 160ms; keyboard focus opens immediately). */
+  ReactionHoverDelayMs?: number;
+  /** Optional reaction hover card close grace period in ms (defaults to 180ms). */
+  ReactionCloseDelayMs?: number;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
@@ -321,6 +332,8 @@ export class MJInboxThreadDetailController {
   private standaloneAttachmentModalHost: HTMLElement | null = null;
   private actionPopoverCtrl: MJInboxMessageActionPopoverController | null = null;
   private actionPopoverHost: HTMLElement | null = null;
+  private reactionHovercardCtrl: MJInboxReactionHovercardController | null = null;
+  private reactionHovercardHost: HTMLElement | null = null;
   private openMessageActionsMenuId: string | null = null;
   private openOverflowMenuMsgId: string | null = null;
   private headerAttachmentsPopoverOpen = false;
@@ -570,6 +583,21 @@ export class MJInboxThreadDetailController {
     });
     this.actionPopoverCtrl.Mount(this.actionPopoverHost);
 
+    this.reactionHovercardHost = CreateEl(doc, 'div', 'mj-inbox-reaction-hovercard-host');
+    this.reactionHovercardHost.style.display = 'contents';
+    container.appendChild(this.reactionHovercardHost);
+    this.reactionHovercardCtrl = new MJInboxReactionHovercardController({
+      GetAccountID: () => this.options.Thread?.AccountID ?? null,
+      GetViewerContext: () => ({
+        CurrentUserID: this.options.CurrentUserID ?? null,
+        CurrentUserAddress: this.options.CurrentUserAddress ?? null,
+      }),
+      ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+      HoverDelayMs: this.options.ReactionHoverDelayMs,
+      CloseDelayMs: this.options.ReactionCloseDelayMs,
+    });
+    this.reactionHovercardCtrl.Mount(this.reactionHovercardHost);
+
     this.attachThemeObserver(doc);
     this.Render();
   }
@@ -579,6 +607,11 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    this.reactionHovercardCtrl?.Update({
+      ResolveParticipantAvatar: this.options.OnResolveParticipantAvatar,
+      HoverDelayMs: this.options.ReactionHoverDelayMs,
+      CloseDelayMs: this.options.ReactionCloseDelayMs,
+    });
     if (sameThread && next.Thread && this.feedbackOverlay.size) {
       const active = CollectInboxRecordLinks(next.Thread);
       for (const [key, change] of this.feedbackOverlay) {
@@ -806,9 +839,10 @@ export class MJInboxThreadDetailController {
     return this.actionPopoverCtrl?.GetIsOpen() ?? false;
   }
 
-  /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
+  /** Close the active universal record preview popover and reaction hover card. */
   public CloseHovercard(): void {
     this.previewHost?.Close();
+    this.reactionHovercardCtrl?.Close(false);
   }
 
   /** Programmatically open the searchable tag picker popover (bound to `L` shortcut & context menu). */
@@ -991,6 +1025,7 @@ export class MJInboxThreadDetailController {
     this.disconnectMediaObserver();
     this.listeners.Clear();
     this.previewHost?.ClearRegisteredTriggers();
+    this.reactionHovercardCtrl?.ClearRegisteredTriggers();
     this.records.Clear();
     this.options.InspectorHost?.replaceChildren();
     ClearEl(this.contentHostEl);
@@ -1077,6 +1112,7 @@ export class MJInboxThreadDetailController {
     if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
     this.previewHost?.ReconcileActiveTrigger(this.links);
+    this.reactionHovercardCtrl?.ReconcileActiveTrigger();
     this.applyPostRenderScroll(
       scrollEl,
       thread,
@@ -1187,6 +1223,10 @@ export class MJInboxThreadDetailController {
     this.actionPopoverCtrl = null;
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
+    this.reactionHovercardCtrl?.Destroy();
+    this.reactionHovercardCtrl = null;
+    this.reactionHovercardHost?.remove();
+    this.reactionHovercardHost = null;
     this.openMessageActionsMenuId = null;
     this.openMoreReactionsMsgId = null;
     this.reactionErrorByMsgId.clear();
@@ -3331,6 +3371,9 @@ export class MJInboxThreadDetailController {
       const forceExpanded =
         isLatest ||
         Boolean(message.IsDraft) ||
+        message.TrustState === 'Quarantined' ||
+        message.SanitizerStatus === 'Held' ||
+        message.SanitizerStatus === 'Flagged' ||
         (message.OutboxState !== undefined && message.OutboxState !== 'None' && message.OutboxState !== 'Sent');
       const override = this.messageExpandedOverrides.get(message.ID.toLowerCase());
       const isExpanded = override ?? (forceExpanded || grouped || timeline);
@@ -3595,6 +3638,9 @@ export class MJInboxThreadDetailController {
           this.Render();
         }
       },
+      OnBindReactionPillHover: (anchorEl, hoverTargetEl, message, reaction, allReactions) => {
+        this.bindReactionPillHovercard(anchorEl, hoverTargetEl, message, reaction, allReactions);
+      },
       BindEntityTrigger: (btn, link) => {
         this.previewHost?.BindTrigger(btn, link, 'inline', this.listeners);
       },
@@ -3679,7 +3725,31 @@ export class MJInboxThreadDetailController {
     ) {
       return this.buildPendingStatusBanner(doc, message);
     }
-    return null;
+    return this.buildMessageQuarantineBanner(doc, message);
+  }
+
+  private buildMessageQuarantineBanner(
+    doc: Document,
+    message: InboxMessageModel,
+  ): HTMLElement | null {
+    const provenance = BuildInboxMessageProvenance(message, this.options.AgentAccountName);
+    if (!provenance.IsQuarantined || !provenance.QuarantineTitle) return null;
+    const qBanner = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner');
+    qBanner.setAttribute('role', 'alert');
+    qBanner.dataset['testid'] = 'inbox-msg-quarantine-banner';
+    const qIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved mj-inbox-quarantine-banner__icon');
+    qIcon.setAttribute('aria-hidden', 'true');
+    const qCopy = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner__body');
+    const qTitleEl = CreateEl(doc, 'strong', 'mj-inbox-quarantine-banner__title');
+    qTitleEl.textContent = provenance.QuarantineTitle;
+    qCopy.appendChild(qTitleEl);
+    if (provenance.QuarantineDetail) {
+      const qDetailEl = CreateEl(doc, 'span', 'mj-inbox-quarantine-banner__detail');
+      qDetailEl.textContent = provenance.QuarantineDetail;
+      qCopy.appendChild(qDetailEl);
+    }
+    qBanner.append(qIcon, qCopy);
+    return qBanner;
   }
 
   private handleCopyMessageText(doc: Document, plainText: string): void {
@@ -3815,7 +3885,11 @@ export class MJInboxThreadDetailController {
     const displaySenderName =
       isPersistedDraft && (!message.SenderName || message.SenderName === 'Unknown')
         ? 'Draft'
-        : message.SenderName;
+        : ResolveThreadDisplaySenderName(
+            message.SenderName,
+            message.SenderAddress,
+            message.Subject || thread.Subject,
+          );
     const rawSub = isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : (message.SenderAddress || '');
     const displaySenderSub =
       rawSub && !IsUuidIdentifier(rawSub) && rawSub.toLowerCase() !== displaySenderName.toLowerCase()
@@ -3953,6 +4027,58 @@ export class MJInboxThreadDetailController {
     headRight.appendChild(time);
     head.append(author, headRight);
     card.appendChild(head);
+
+    const provenance = BuildInboxMessageProvenance(message, this.options.AgentAccountName);
+    if (provenance.IsQuarantined && provenance.QuarantineTitle) {
+      const qBanner = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner');
+      qBanner.setAttribute('role', 'alert');
+      qBanner.dataset['testid'] = 'inbox-msg-quarantine-banner';
+      const qIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved mj-inbox-quarantine-banner__icon');
+      qIcon.setAttribute('aria-hidden', 'true');
+      const qCopy = CreateEl(doc, 'div', 'mj-inbox-quarantine-banner__body');
+      const qTitleEl = CreateEl(doc, 'strong', 'mj-inbox-quarantine-banner__title');
+      qTitleEl.textContent = provenance.QuarantineTitle;
+      qCopy.appendChild(qTitleEl);
+      if (provenance.QuarantineDetail) {
+        const qDetailEl = CreateEl(doc, 'span', 'mj-inbox-quarantine-banner__detail');
+        qDetailEl.textContent = provenance.QuarantineDetail;
+        qCopy.appendChild(qDetailEl);
+      }
+      qBanner.append(qIcon, qCopy);
+      card.appendChild(qBanner);
+    }
+
+    if (provenance.ShowProvenanceStrip) {
+      const strip = CreateEl(doc, 'div', 'mj-inbox-provenance-strip');
+      strip.dataset['testid'] = 'inbox-msg-provenance-strip';
+      if (provenance.HandledSummary) {
+        const handledChip = CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--agent');
+        handledChip.dataset['testid'] = 'inbox-msg-agent-handled';
+        const botIcon = CreateEl(doc, 'i', 'fa-solid fa-robot');
+        botIcon.setAttribute('aria-hidden', 'true');
+        handledChip.append(botIcon, doc.createTextNode(` ${provenance.HandledSummary}`));
+        strip.appendChild(handledChip);
+      }
+      if (provenance.RuleLabel) {
+        const ruleChip = CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--rule', provenance.RuleLabel);
+        ruleChip.dataset['testid'] = 'inbox-msg-rule-label';
+        strip.appendChild(ruleChip);
+      }
+      if (provenance.TrustBadge) {
+        const trustChip = CreateEl(
+          doc,
+          'span',
+          `mj-inbox-provenance-chip mj-inbox-provenance-chip--${provenance.TrustBadge.Tone}`,
+          provenance.TrustBadge.Label,
+        );
+        trustChip.dataset['testid'] = 'inbox-msg-trust-badge';
+        strip.appendChild(trustChip);
+      }
+      for (const note of provenance.SanitizerNotes) {
+        strip.appendChild(CreateEl(doc, 'span', 'mj-inbox-provenance-chip mj-inbox-provenance-chip--warn', note));
+      }
+      card.appendChild(strip);
+    }
 
     if (isNotSent) {
       card.appendChild(this.buildNotSentBanner(doc, thread, message, isCancelled));
@@ -4393,6 +4519,27 @@ export class MJInboxThreadDetailController {
           this.Render();
         }
       },
+      OnBindReactionPillHover: (anchorEl, hoverTargetEl, msg, reaction, allReactions) => {
+        this.bindReactionPillHovercard(anchorEl, hoverTargetEl, msg, reaction, allReactions);
+      },
+    });
+  }
+
+  private bindReactionPillHovercard(
+    anchorEl: HTMLElement,
+    hoverTargetEl: HTMLElement,
+    message: InboxMessageModel,
+    reaction: InboxMessageReactionModel,
+    allReactions: ReadonlyArray<InboxMessageReactionModel>,
+  ): void {
+    this.reactionHovercardCtrl?.BindTrigger({
+      Key: `${message.ID}::${reaction.ReactionType}`,
+      MessageID: message.ID,
+      ReactionType: reaction.ReactionType,
+      AllReactions: allReactions,
+      AnchorEl: anchorEl,
+      HoverTargetEl: hoverTargetEl,
+      Listeners: this.listeners,
     });
   }
 
@@ -4413,6 +4560,7 @@ export class MJInboxThreadDetailController {
     const prev = this.getEffectiveReactions(message);
     const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
       MaxPerMessagePerUser: caps.MaxPerMessagePerUser,
+      SelfEmail: this.options.CurrentUserAddress ?? null,
     });
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
     this.reactionErrorByMsgId.delete(msgKey);

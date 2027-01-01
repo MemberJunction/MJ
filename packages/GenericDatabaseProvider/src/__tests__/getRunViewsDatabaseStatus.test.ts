@@ -11,6 +11,7 @@ vi.mock('@memberjunction/encryption', () => ({
 }));
 
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
+import { RunWithReadLimitsBudget } from '../ReadLimits.js';
 import { ClearAllDataHooks, RegisterDataHook, EntityInfo, ExecuteSQLOptions, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { SaveSQLResult, DeleteSQLResult } from '../GenericDatabaseProvider';
 
@@ -39,6 +40,14 @@ class StatusProbeProvider extends GenericDatabaseProviderTestBase {
     async BeginTransaction(): Promise<void> {}
     async CommitTransaction(): Promise<void> {}
     async RollbackTransaction(): Promise<void> {}
+
+    protected override BuildNonPaginatedLimitSQL(rows: number): string { return `LIMIT ${rows}`; }
+
+    public async ProbeDelta(principal: UserInfo): Promise<void> {
+        const since = '2026-09-03T00:00:00.000Z';
+        await this.getUpdatedRowsSince({ MaxRows: 2 }, WIDGETS, since, '', principal);
+        await this.getDeletedRecordIDsSince(WIDGETS.ID, since, principal, 2);
+    }
 
     public Statements: string[] = [];
     public FailOn: string | null = null;
@@ -77,6 +86,15 @@ describe('GenericDatabaseProvider.GetRunViewsDatabaseStatus', () => {
 
     afterEach(() => ClearAllDataHooks());
 
+    it('bounds both differential reads with one overflow row', async () => {
+        provider.Rows = [];
+        await RunWithReadLimitsBudget(() => provider.ProbeDelta(user));
+        expect(provider.Statements).toHaveLength(2);
+        for (const sql of provider.Statements) expect(sql).toMatch(/LIMIT 3$/);
+        provider.Rows = [{}, {}, {}];
+        await expect(RunWithReadLimitsBudget(() => provider.ProbeDelta(user))).rejects.toThrow(/Read limit exceeded/);
+    });
+
     it('counts rows and reads the newest timestamp from the database, one entry per view in order', async () => {
         const statuses = await provider.GetRunViewsDatabaseStatus([
             { EntityName: 'Widgets', ExtraFilter: `Color = 'red'` },
@@ -109,6 +127,6 @@ describe('GenericDatabaseProvider.GetRunViewsDatabaseStatus', () => {
             { EntityName: 'Widgets', ExtraFilter: 'B = 2' },
         ], user);
         expect(statuses[0]).toEqual({ Success: true, RowCount: 0, MaxUpdatedAt: undefined });
-        expect(statuses[1]).toEqual({ Success: false, ErrorMessage: 'deadlock' });
+        expect(statuses[1]).toEqual({ Success: false, ErrorMessage: 'The view query failed. Details are in the server log.' });
     });
 });

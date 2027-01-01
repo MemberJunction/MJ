@@ -183,6 +183,16 @@
   color: var(--mj-text-secondary);
 }
 
+.os-notif-settings-error {
+  margin: 6px 0 0;
+  font-size: 0.8rem;
+  color: var(--mj-status-error-text);
+}
+
+.os-notif-webpush-card {
+  margin-top: -0.5rem;
+}
+
 .os-notif-settings-controls {
   display: flex;
   align-items: center;

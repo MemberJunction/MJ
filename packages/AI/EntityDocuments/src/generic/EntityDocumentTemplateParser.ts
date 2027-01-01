@@ -141,8 +141,8 @@ export class EntityDocumentTemplateParser extends EntityDocumentTemplateParserBa
     if (joinField?.CodeName) {
       restricted.delete(joinField.CodeName.trim().toLowerCase());
     }
-    if (relatedEntity.FieldLevelSecurityApplies) {
-      for (const name of relatedEntity.GetDeniedReadFields(contextUser)) {
+    if (relatedEntity.EffectiveReadFieldSecurityApplies) {
+      for (const name of relatedEntity.GetEffectiveDeniedReadFields(contextUser)) {
         restricted.add(name);
       }
     }

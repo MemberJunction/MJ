@@ -42,7 +42,7 @@ function makeEntity(rlsByUserId: Record<string, string>): EntityInfo {
         PrimaryKeys: [{ Name: 'ID' }],
         GetUserPermisions: () => ({ CanRead: true }),
         GetEffectiveRowFilterWhereClause: (user: UserInfo) => rlsByUserId[user.ID] ?? '',
-        GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 }
 

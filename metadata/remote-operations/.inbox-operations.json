@@ -47,8 +47,8 @@
       "ID": "696A7F5D-5FCC-41E8-9EF1-09E15E753E3E"
     },
     "sync": {
-      "lastModified": "2026-12-25T17:44:04.137Z",
-      "checksum": "f7db671f45ee6e3eb8b2912efb3473b27b33afc9f5662725ab1d13ff3d937161"
+      "lastModified": "2026-12-31T04:43:01.509Z",
+      "checksum": "3f9f1469ba985449e88854dba01f618fdfc43630e86a5a185f8e0a234be31da2"
     }
   },
   {
@@ -673,6 +673,94 @@
     "sync": {
       "lastModified": "2026-12-25T21:11:17.051Z",
       "checksum": "b6b6994f20c74736114e35b1b4cb982b9010ad90e35e2c1dda5dc2f89b719b2b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: List Feed",
+      "OperationKey": "Inbox.ListFeed",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Returns the unified server-merged feed combining MJ: Inbox Threads and MJ: User Notifications (zero-copy) with keyset pagination, optional Needs you top grouping, and authoritative view counts.",
+      "InputTypeName": "InboxListFeedInput",
+      "InputTypeDefinition": "@file:types/inbox-list-feed.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListFeedOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-feed.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "0EC82357-DEFD-4C47-83D2-B1B0EBE7D02C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Get Notification",
+      "OperationKey": "Inbox.GetNotification",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Fetches a single owner-scoped MJ: User Notifications item by ID for ?notification=<id> deep linking, including resolved/expired fallback metadata.",
+      "InputTypeName": "InboxGetNotificationInput",
+      "InputTypeDefinition": "@file:types/inbox-get-notification.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxGetNotificationOutput",
+      "OutputTypeDefinition": "@file:types/inbox-get-notification.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "77122E24-C3C6-4190-AFDB-E0A94E05F6DA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Preview Notification Email",
+      "OperationKey": "Inbox.PreviewNotificationEmail",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Renders an admin preview of a Brand Kit-wrapped notification email alongside SVG/APP_BASE_URL warnings and Teams proactive DM readiness counts.",
+      "InputTypeName": "InboxPreviewNotificationEmailInput",
+      "InputTypeDefinition": "@file:types/inbox-preview-notification-email.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxPreviewNotificationEmailOutput",
+      "OutputTypeDefinition": "@file:types/inbox-preview-notification-email.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F032514F-7EC8-4EBD-975D-58D1D9B887FB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Send Test Notification Email",
+      "OperationKey": "Inbox.SendTestNotificationEmail",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Sends an admin test notification (in-app, Brand Kit email, or messaging) to the calling administrator to verify delivery and formatting.",
+      "InputTypeName": "InboxSendTestNotificationEmailInput",
+      "InputTypeDefinition": "@file:types/inbox-send-test-notification-email.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSendTestNotificationEmailOutput",
+      "OutputTypeDefinition": "@file:types/inbox-send-test-notification-email.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "41C064FC-8171-4B89-9698-6E6F4B44AA8F"
     }
   }
 ]

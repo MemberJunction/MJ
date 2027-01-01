@@ -16,7 +16,7 @@
 # codeql-config.yml under "THE COVERAGE QUESTION".
 #
 # The exclusion list below is the shared baseline from codeql-config.yml. Keep the
-# three files identical in that section; see the notes there for why each pattern is
+# config files identical in that section; see the notes there for why each pattern is
 # present or absent.
 
 name: "MemberJunction CodeQL — security-critical packages"

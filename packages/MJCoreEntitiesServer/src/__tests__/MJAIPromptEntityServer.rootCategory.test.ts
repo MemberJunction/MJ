@@ -17,6 +17,8 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     };
 });
 
+vi.mock('../custom/template-extraction', () => ({ RunTemplateExtractionPipeline: vi.fn() }));
+
 vi.mock('@memberjunction/ai-core-plus', () => {
     class MockMJAIPromptEntityExtended {
         public ProviderToUse: unknown = undefined;

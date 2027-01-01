@@ -14,6 +14,16 @@ import {
 import { RunCanonDreamingCycleAction } from '../custom/data/run-canon-dreaming-cycle.action';
 import { RunCanonHarnessRefinerAction } from '../custom/data/run-canon-harness-refiner.action';
 
+const { reserve, complete, release } = vi.hoisted(() => {
+    const complete = vi.fn();
+    const release = vi.fn();
+    return { complete, release, reserve: vi.fn(async () => ({ Complete: complete, Release: release })) };
+});
+vi.mock('@memberjunction/ai-agents', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai-agents')>(),
+    GetPromptUsagePolicy: () => ({ Reserve: reserve }),
+}));
+
 const AGENT_ID = '55555555-5555-4555-8555-555555555555';
 
 function makeProvider(canCreate: boolean, canRead: boolean = true): IMetadataProvider {

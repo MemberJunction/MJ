@@ -18,6 +18,7 @@
  */
 
 import { RunView, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 
 /**
  * A single fetched row — a plain map of column name → value. Deliberately loose
@@ -126,7 +127,7 @@ export class RunViewDataAccess implements ICountingDataAccess {
 
   /** @inheritdoc */
   public async fetchRows(params: FetchRowsParams): Promise<FetchRowsResult> {
-    const result = await this.runView.RunView<SourceRow>(
+    const result = await RunPredictiveUnboundedRead(() => this.runView.RunView<SourceRow>(
       {
         EntityName: params.EntityName,
         ExtraFilter: params.ExtraFilter ?? '',
@@ -140,7 +141,7 @@ export class RunViewDataAccess implements ICountingDataAccess {
         ResultType: 'simple',
       },
       this.contextUser,
-    );
+    ));
 
     if (!result.Success) {
       return { Success: false, Rows: [], TotalRowCount: 0, ErrorMessage: result.ErrorMessage };
@@ -170,10 +171,10 @@ export class RunViewDataAccess implements ICountingDataAccess {
 
   /** @inheritdoc */
   public async CountRows(params: { readonly EntityName: string; readonly ExtraFilter?: string }): Promise<CountRowsResult> {
-    const result = await this.runView.RunView<SourceRow>(
+    const result = await RunPredictiveUnboundedRead(() => this.runView.RunView<SourceRow>(
       { EntityName: params.EntityName, ExtraFilter: params.ExtraFilter || '', ResultType: 'count_only', IgnoreMaxRows: true },
       this.contextUser,
-    );
+    ));
     if (!result.Success) return { Success: false, Count: 0, ErrorMessage: result.ErrorMessage };
     // A count_only read always counts; a result without one is not a count.
     if (result.TotalRowCount === undefined) return { Success: false, Count: 0, ErrorMessage: `${params.EntityName}: the count read returned no total row count` };

@@ -6,7 +6,7 @@
  * - Authenticated, non-guest, non-magic-link, non-scope-limited principal checks
  * - `RequiredScope = 'entity:update'` + fail-closed `GetScopeResourceIds`
  * - `GrantsServerWriteAuthority = false` (generic CRUD never bypasses `ServerOperationOnly`)
- * - Entity update permissions + full Field-Level Security (`GetDeniedReadFields` & `GetDeniedUpdateFields`)
+ * - Entity update permissions + full Field-Level Security (`GetEffectiveDeniedReadFields` & `GetDeniedUpdateFields`)
  * - Row-Level Security + live concurrency baselines via server-side `BaseEntity.InnerLoad(CompositeKey)`
  * - Built-in MemberJunction `RecordChange` history via `BaseEntity.Save()` + `TransactionGroup.Submit()`
  * - RO-3 attached progress updates via `context.emitProgress(...)`

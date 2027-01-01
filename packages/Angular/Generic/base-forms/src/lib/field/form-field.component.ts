@@ -1,13 +1,16 @@
-import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding} from '@angular/core';
+import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding, ViewChild } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, HtmlEditorPasteImageEvent } from '@memberjunction/ng-html-editor';
 import { ViewToggleOption } from '@memberjunction/ng-ui-components';
 import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
-import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual } from '@memberjunction/global';
+import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual, HasInAppLinkTokens, SplitInAppLinkSegments, ParseInAppLinkTokens } from '@memberjunction/global';
 import { FormContext } from '../types/form-types';
 import { FormNavigationEvent } from '../types/navigation-events';
+import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
+import type { AppChipClickedEventArgs, RecordChipClickedEventArgs } from '@memberjunction/entity-forms-core';
+import { IsPlainCharKey } from '@memberjunction/inline-links-core';
 import { FORM_SECTION_FIELD_HOST, SectionRelevantFormContextChanged } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
 import {
@@ -177,6 +180,11 @@ interface FKColumnPlan {
   IconFieldName: string | null;
   /** Entity-level icon (`EntityInfo.Icon`) used when there's no per-row icon field. */
   EntityIcon: string | null;
+}
+
+/** `text` with every in-app link token replaced by a space (for content-format detection only). */
+function withoutInAppLinkTokens(text: string): string {
+  return SplitInAppLinkSegments(ParseInAppLinkTokens(text)).map(seg => (seg.Kind === 'text' ? seg.Text : ' ')).join('');
 }
 
 /**
@@ -688,6 +696,11 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return this.FormContext?.enableRecordLinks !== false;
   }
 
+  /** Whether inline app-navigation chips are interactive (host must route `Kind: 'app'`). */
+  get AppLinksEnabled(): boolean {
+    return this.RecordLinksEnabled && this.FormContext?.enableAppLinks !== false;
+  }
+
   // ---- Deprecated camelCase aliases (backward compat) ----
 
   /** @deprecated Use [Record] instead */
@@ -736,11 +749,15 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * FK resolution) is safe only because this check runs first.
    *
    * Memoized: template getters are evaluated on every change-detection cycle, and
-   * `GetDeniedReadFields` walks every field on the entity and aggregates permissions across the
+   * `GetEffectiveDeniedReadFields` walks every field on the entity and aggregates permissions across the
    * user's roles. `ngOnChanges` clears the memo when `Record` or `FieldName` changes.
    *
-   * Fails OPEN — on a missing entity, missing user, or an entity field security does not apply
-   * to (its own flag off and, for an IS-A child, every ancestor's flag off too) — matching
+   * A declared column hidden from the user counts as denied, exactly as the server
+   * withholds it.
+   *
+   * Fails OPEN — on a missing entity, missing user, or an entity neither field security nor a
+   * declared column applies to (its own flag off and, for an IS-A child, every
+   * ancestor's flag off too) — matching
    * `BaseEntity`'s own gate. A form that hid fields because no user had resolved
    * yet would be worse than one that shows them, since the server is the real boundary.
    */
@@ -753,14 +770,14 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   private computeIsFieldReadableByUser(): boolean {
     const entityInfo = this.Record?.EntityInfo;
-    if (!entityInfo?.FieldLevelSecurityApplies) {
+    if (!entityInfo?.EffectiveReadFieldSecurityApplies) {
       return true; // one boolean for the overwhelming majority of entities
     }
     const user = this.ProviderToUse?.CurrentUser;
     if (!user || !this.FieldName) {
       return true;
     }
-    return !entityInfo.GetDeniedReadFields(user).has(this.FieldName.trim().toLowerCase());
+    return !entityInfo.GetEffectiveDeniedReadFields(user).has(this.FieldName.trim().toLowerCase());
   }
 
   /** Display name from metadata or override */
@@ -1649,7 +1666,20 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // If the FK value itself is null/empty, there's nothing to display
     // (the joined name field may still hold a stale cached value from the view)
     const fkValue = this.Value;
-    if (fkValue == null || fkValue === '') return null;
+    if (fkValue == null || fkValue === '') {
+      this.invalidateFKNameCache();
+      return null;
+    }
+
+    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
+      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
+
+    if (valueChanged) {
+      this.invalidateFKNameCache();
+      this._resolvedFKValue = fkValue;
+      this._resolvedFKEntityRef = currentEntityRef;
+    }
 
     // Fast path: name field is joined into our record's view.
     //
@@ -1660,29 +1690,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // right: that path reads the related record, which has its own permissions.
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap && this.Record.EntityInfo?.IsFieldReadableByUser(nameFieldMap, this.ProviderToUse?.CurrentUser)) {
+      let joinedName: unknown = null;
       if (this.ActiveVersionPreview) {
         const snap = this.ActiveVersionPreview.SnapshotValues ?? this.ActiveVersionPreview.Snapshot;
         if (snap && Object.prototype.hasOwnProperty.call(snap, nameFieldMap)) {
-          const snapVal = snap[nameFieldMap];
-          if (snapVal != null && snapVal !== '') return String(snapVal);
+          joinedName = snap[nameFieldMap];
         } else if (!this.HasTimeTravelDiff) {
-          const val = this.Record.Get(nameFieldMap);
-          if (val != null && val !== '') return String(val);
+          joinedName = this.Record.Get(nameFieldMap);
         }
       } else {
-        const val = this.Record.Get(nameFieldMap);
-        if (val != null && val !== '') return String(val);
+        joinedName = this.Record.Get(nameFieldMap);
       }
-    }
-
-    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
-    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
-      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
-
-    if (valueChanged) {
-      this._fkResolveSeq++;
-      this._resolvedFKName = undefined;
-      this._fkNameLoading = false;
+      if (joinedName != null && joinedName !== '') {
+        this._fkNameFailed = false;
+        return String(joinedName);
+      }
     }
 
     // Async fallback: resolved via GetEntityRecordName
@@ -1715,6 +1737,22 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Cached result from GetEntityRecordName. undefined = not yet resolved. */
   private _resolvedFKName: string | null | undefined = undefined;
 
+  /** Whether the last name lookup failed, as opposed to answering that the record has no name to show */
+  private _fkNameFailed = false;
+
+  /** True while the linked record's name could not be loaded; the field shows its key and a Retry. */
+  get FKNameLookupFailed(): boolean {
+    return this._fkNameFailed && this._resolvedFKName === null;
+  }
+
+  /** Looks the linked record's name up again after a failure. */
+  OnFKNameRetryClick(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this._resolvedFKName = undefined;
+    this.resolveFKNameAsync();
+  }
+
   /** Tracks which FK value we resolved so we can invalidate on record change */
   private _resolvedFKValue: unknown = undefined;
 
@@ -1733,6 +1771,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private invalidateFKNameCache(): void {
     this._fkResolveSeq++;
     this._fkNameLoading = false;
+    this._fkNameFailed = false;
     this._resolvedFKName = undefined;
     this._resolvedFKValue = undefined;
     this._resolvedFKEntityRef = undefined;
@@ -1741,6 +1780,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private setResolvedFKName(value: unknown, displayName: string | null): void {
     this._fkResolveSeq++;
     this._fkNameLoading = false;
+    this._fkNameFailed = false;
     this._resolvedFKValue = value;
     this._resolvedFKName = displayName;
     this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
@@ -1788,6 +1828,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
     const seq = ++this._fkResolveSeq;
     this._fkNameLoading = true;
+    this._fkNameFailed = false;
     this._resolvedFKValue = fkValue;
     this._resolvedFKEntityRef = currentEntityRef;
 
@@ -1807,7 +1848,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       .catch(() => {
         if (this._destroyed || seq !== this._fkResolveSeq || !this.sameFKValue(this.Value, fkValue)) return;
         this._resolvedFKName = null;
+        this._fkNameFailed = true;
         this._fkNameLoading = false;
+        this.cdr.markForCheck();
       });
   }
 
@@ -3643,6 +3686,142 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   // GENERAL PROPERTIES
   // ============================================
 
+  // ============================================
+  // INLINE IN-APP LINK CHIPS (records / apps / mentions)
+  // ============================================
+
+  /**
+   * Inline Record / App chip support for multi-line text fields (same token syntax as Chat).
+   * - `'auto'` (default): read mode renders tokens as chips; edit mode keeps the plain textarea
+   *   (with `@` trigger and a focus-only corner `@` button) and switches to the chip editor when
+   *   the value already holds tokens or the user inserts one.
+   * - `'always'`: always edit multi-line fields with the chip editor.
+   * - `'off'`: plain text everywhere (tokens shown raw).
+   */
+  @Input() InlineLinks: 'auto' | 'always' | 'off' = 'auto';
+
+  @ViewChild('inlineLinkEditor') InlineLinkEditorRef?: MjInlineLinkEditorComponent;
+
+  /** Snapshot (per edit session) of whether the chip editor replaces the textarea; null = not yet decided. */
+  private _useInlineLinkEditor: boolean | null = null;
+  private _inlineLinkCacheValue: string | null = null;
+  private _inlineLinkCacheResult = false;
+  /** Tracks focus on the plain textarea so the corner `@` link trigger shows only while focused. */
+  public TextareaFocused = false;
+
+  /** True when the current value contains at least one in-app link token (memoized per value). */
+  get HasInlineLinkTokens(): boolean {
+    const raw = this.Value;
+    if (typeof raw !== 'string' || !raw) return false;
+    if (raw !== this._inlineLinkCacheValue) {
+      this._inlineLinkCacheValue = raw;
+      this._inlineLinkCacheResult = HasInAppLinkTokens(raw);
+    }
+    return this._inlineLinkCacheResult;
+  }
+
+  /** Read mode: render the plain value through `<mj-inline-link-text>` chips (never for code fields). */
+  get ShowInlineLinkText(): boolean {
+    return this.InlineLinks !== 'off' && this.Type !== 'code' && this.HasInlineLinkTokens;
+  }
+
+  /**
+   * Edit mode (Type `textarea`): use the atomic chip editor instead of the plain textarea.
+   * Snapshotted when edit mode starts so the control never swaps mid-keystroke.
+   */
+  get UseInlineLinkEditor(): boolean {
+    if (this.InlineLinks === 'off') return false;
+    if (this.InlineLinks === 'always') return true;
+    if (this._useInlineLinkEditor === null) {
+      this._useInlineLinkEditor = this.HasInlineLinkTokens;
+    }
+    return this._useInlineLinkEditor;
+  }
+
+  /** Value change from `<mj-inline-link-editor>` (exact stored text). */
+  OnInlineLinkValueChange(text: string): void {
+    this.imageUploadError = null;
+    this.Value = this.emptyInputToValue(text);
+  }
+
+  /** A record chip was activated: bubble a router-free `record` navigation request to the host. */
+  OnRecordChipClicked(event: RecordChipClickedEventArgs): void {
+    this.Navigate.emit({
+      Kind: 'record',
+      EntityName: event.EntityName,
+      PrimaryKey: event.PrimaryKey,
+      ...(event.OpenInNewTab ? { OpenInNewTab: true } : {}),
+    });
+  }
+
+  /** An app chip was activated: bubble a router-free `app` navigation request to the host. */
+  OnAppChipClicked(event: AppChipClickedEventArgs): void {
+    this.Navigate.emit({
+      Kind: 'app',
+      AppNameOrID: event.AppNameOrID,
+      NavItemName: event.NavItemName,
+      QueryParams: event.QueryParams,
+    });
+  }
+
+  /** `@` typed at a word start in the plain textarea switches to the chip editor and opens the picker. */
+  OnTextareaKeydown(event: KeyboardEvent): void {
+    if (this.InlineLinks === 'off' || event.key !== '@' || !IsPlainCharKey(event) || event.isComposing || event.keyCode === 229) return;
+    const ta = event.target as HTMLTextAreaElement;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    if (start !== end || (start > 0 && !/\s/.test(ta.value.charAt(start - 1)))) return;
+    event.preventDefault();
+    this.switchToInlineLinkEditor(this.textareaOffsetToSource(start), true);
+  }
+
+  /**
+   * Maps a `<textarea>` offset to the stored value. `textarea.value` normalizes `\r\n` to `\n`
+   * (one code unit), while the record value — and the chip editor that takes over — keep `\r\n`.
+   */
+  private textareaOffsetToSource(textareaOffset: number): number {
+    const raw = typeof this.Value === 'string' ? this.Value : '';
+    let normalized = 0;
+    let i = 0;
+    while (i < raw.length && normalized < textareaOffset) {
+      i += raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10 ? 2 : 1; // \r\n counts as one
+      normalized++;
+    }
+    return i;
+  }
+
+  public OnTextareaFocus(): void {
+    if (!this.TextareaFocused) {
+      this.TextareaFocused = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnTextareaBlur(): void {
+    if (this.TextareaFocused) {
+      this.TextareaFocused = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Focus-only corner `@` trigger inside the plain textarea. */
+  OnTextareaLinkButton(textarea: HTMLTextAreaElement): void {
+    // An unfocused textarea reports selectionStart = 0 — append instead of prepending.
+    const focused = textarea.ownerDocument.activeElement === textarea;
+    this.switchToInlineLinkEditor(this.textareaOffsetToSource(focused ? textarea.selectionStart : textarea.value.length), false);
+  }
+
+  private switchToInlineLinkEditor(atSourceOffset: number, fromAt: boolean): void {
+    this._useInlineLinkEditor = true;
+    this.TextareaFocused = false;
+    this.cdr.detectChanges();
+    const editor = this.InlineLinkEditorRef;
+    if (editor) {
+      editor.Focus(atSourceOffset);
+      editor.OpenPicker('records', null, atSourceOffset, fromAt);
+    }
+  }
+
   /** Whether the field's varchar(max) - long text that gets the wide read-only style */
   get IsLongText(): boolean {
     return this.FieldInfo?.Length === -1;
@@ -3683,7 +3862,12 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // ExtendedType is null → auto-detect, but only on eligible long-text fields.
     if (!this.IsRichTextEligible) return 'plain';
 
-    return this.detectFormat();
+    // Auto-detected *Markdown* holding in-app link tokens stays plain so it renders as chips (the
+    // Markdown renderer would show raw tokens) — matching the plain chip editor it was written in.
+    // Detected HTML stays HTML (sanitized renderer / HTML editor); detection ignores token labels.
+    const detected = this.detectFormat();
+    if (detected === 'markdown' && this.InlineLinks !== 'off' && this.HasInlineLinkTokens) return 'plain';
+    return detected;
   }
 
   /** Backing snapshot for {@link EditRichTextMode}; null until first computed for the session. */
@@ -3706,13 +3890,18 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   private _detectCacheValue: string | null = null;
   private _detectCacheResult: RichTextFormat = 'plain';
 
-  /** Memoized content detection so the getter stays cheap under OnPush change detection. */
+  /**
+   * Memoized content detection so the getter stays cheap under OnPush change detection. In-app
+   * link tokens are excluded from detection: a linked record's *label* (stored inside the token)
+   * must never flip a plain field into HTML / Markdown rendering — chips stay text-bound.
+   */
   private detectFormat(): RichTextFormat {
     const raw = this.Value;
     const text = raw == null ? '' : String(raw);
-    if (text !== this._detectCacheValue) {
-      this._detectCacheValue = text;
-      this._detectCacheResult = detectRichTextFormat(text);
+    const key = this.InlineLinks === 'off' ? `off:${text}` : text;
+    if (key !== this._detectCacheValue) {
+      this._detectCacheValue = key;
+      this._detectCacheResult = detectRichTextFormat(this.InlineLinks !== 'off' && HasInAppLinkTokens(text) ? withoutInAppLinkTokens(text) : text);
     }
     return this._detectCacheResult;
   }
@@ -3989,6 +4178,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       if (changes['FieldName'] && !changes['Record']) {
         this._fkSelectSeq++;
         this.invalidateFKNameCache();
+        this._useInlineLinkEditor = null; // re-snapshot the chip-editor decision for the new field
+        this.TextareaFocused = false;
       }
     }
     if (changes['FormContext'] || changes['EditMode'] || changes['Record']) {
@@ -4035,6 +4226,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
+        this._useInlineLinkEditor = null;
+        this.TextareaFocused = false;
         this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
@@ -4050,6 +4243,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       if (changes['EditMode']) {
         this._editRichTextMode = null;
         this._htmlEditorMode = null;
+        this._useInlineLinkEditor = null;
+        this.TextareaFocused = false;
       }
       this.cdr.markForCheck();
     }

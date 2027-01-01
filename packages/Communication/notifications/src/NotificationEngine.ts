@@ -5,11 +5,12 @@ import {
   MJUserNotificationTypeEntity,
   MJUserNotificationPreferenceEntity,
   MJUserPushDeviceEntity,
+  MJUserSettingEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine, ResolveNotificationCommunicationSender } from '@memberjunction/communication-engine';
-import { Message } from '@memberjunction/communication-types';
+import { MaskPhoneNumber, Message, type ProviderCredentialsBase } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
   SendNotificationParams,
@@ -18,10 +19,32 @@ import {
   MessagingNotification,
   NotificationMessagingSender,
   DesktopOSNotification,
+  NotificationDeliveryHints,
   NotificationDesktopOSDispatcher,
   PushDispatchResult,
+  type AgentInboxEmailSender,
   type ChannelNotificationTarget,
 } from './types';
+import {
+  USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY,
+  CreateDefaultUserNotificationDeliveryPreferences,
+  EvaluateQuietHoursAndPause,
+  NormalizeNotificationPrivacyMode,
+  ParseUserNotificationDeliveryPreferences,
+  ProjectNotificationForPrivacyMode,
+  ResolveEffectivePrivacyMode,
+  type NotificationPrivacyMode,
+  type UserNotificationDeliveryPreferences,
+} from './delivery-preferences';
+import { NotificationPresenceTracker } from './client-presence';
+import { ExpoPushReceiptPoller } from './expo-push-receipt-poller';
+import { BuildNotificationInboxUrl } from './appBaseUrl';
+import { BuildNotificationEmailHeaders } from './notificationEmailHmac';
+import {
+  RenderFallbackNotificationEmailBody,
+  ResolveNotificationBrandKit,
+  WrapNotificationEmailHtml,
+} from './brandedEmailWrapper';
 import {
   CreateScopedNotificationConfigResolver,
   MatchScopedNotificationTargets,
@@ -31,6 +54,59 @@ import {
   type ScopedNotificationConfigRow,
   type ScopedNotificationTargetRow,
 } from './scoped-notification-config-resolver';
+import {
+  BuildSMSProviderChain,
+  DEFAULT_SMS_MESSAGE_TYPE,
+  ResolveSMSProviderChoice,
+  SMS_BASE_MESSAGE_TYPE,
+  type SMSProviderCandidate,
+  type SMSProviderChoice,
+} from './sms-provider-resolution';
+
+const SILENT_NOTIFICATION_SYNC_THROTTLE_MS = 2_000; // Coalesce rapid bulk mark-read mutations per user into one silent push
+const MAX_SILENT_SYNC_CLEAR_IDS = 50; // Caps coalesced cleared notification IDs per silent push well below the 4 KB APNs payload ceiling
+
+/** Expo/APNs/FCM delivery fields derived from semantic notification priority + NeedsAction. */
+export interface MobilePushPriorityMapping {
+  readonly Priority: 'high' | 'default' | 'normal';
+  readonly ChannelId: 'mj-high' | 'mj-default' | 'mj-low';
+  readonly Sound?: 'default';
+  readonly InterruptionLevel: 'time-sensitive' | 'active' | 'passive';
+}
+
+/**
+ * Maps semantic notification priority (`Low` | `Normal` | `High`) and `NeedsAction` onto
+ * Expo Push / APNs / Android channel parameters:
+ * - `High` or `NeedsAction`: `'high'`, `'mj-high'`, `'default'` sound, iOS `'time-sensitive'`
+ * - `Normal`: `'default'`, `'mj-default'`, `'default'` sound, iOS `'active'`
+ * - `Low`: `'normal'`, `'mj-low'`, silent (`undefined`), iOS `'passive'`
+ */
+export function MapNotificationPriorityToPushOptions(
+  priority: MJUserNotificationEntity['Priority'] | null | undefined,
+  needsAction: boolean = false,
+): MobilePushPriorityMapping {
+  if (needsAction || priority === 'High') {
+    return {
+      Priority: 'high',
+      ChannelId: 'mj-high',
+      Sound: 'default',
+      InterruptionLevel: 'time-sensitive',
+    };
+  }
+  if (priority === 'Low') {
+    return {
+      Priority: 'normal',
+      ChannelId: 'mj-low',
+      InterruptionLevel: 'passive',
+    };
+  }
+  return {
+    Priority: 'default',
+    ChannelId: 'mj-default',
+    Sound: 'default',
+    InterruptionLevel: 'active',
+  };
+}
 
 /*
  * Unified notification engine that handles in-app, email, SMS and chat app direct message delivery
@@ -56,11 +132,74 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    */
   public static EmailSenderID: string | undefined;
 
-  /** Communication provider that sends notification SMS. Order: this property, `NOTIFICATION_SMS_PROVIDER`, `Twilio`. */
+  /**
+   * Communication provider that sends notification SMS (a single name; the original setting). Superseded by
+   * {@link SMSProviderNames} when that is non-empty. See {@link ResolveSMSProviders} for the full order.
+   */
   public static SMSProviderName: string | undefined;
+
+  /**
+   * Ordered SMS providers to try, first to last, falling back on failure (host sets it from `mj.config.cjs`
+   * `notifications.smsProviders`). Bring-your-own-carrier: e.g. `['Telnyx', 'Twilio']`.
+   */
+  public static SMSProviderNames: string[] | undefined;
+
+  /**
+   * Provider message type notification SMS are sent as. Order: this property (`notifications.smsMessageType`),
+   * `NOTIFICATION_SMS_MESSAGE_TYPE`, then `Standard SMS`.
+   */
+  public static SMSMessageTypeName: string | undefined;
 
   /** Communication provider that sends mobile push notifications. Order: this property, `NOTIFICATION_PUSH_PROVIDER`, `Expo Push`. */
   public static PushProviderName: string | undefined;
+
+  /** Communication provider that sends Browser Web Push notifications. Order: this property, `NOTIFICATION_WEB_PUSH_PROVIDER`, `Web Push`. */
+  public static WebPushProviderName: string | undefined;
+
+  /**
+   * Optional VAPID credentials for Browser Web Push (`mj.config.cjs` `notifications.webPush`).
+   * Falls back to `VAPID_SUBJECT` / `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` env vars when unset.
+   * NEVER expose `privateKey` to clients.
+   */
+  public static WebPushCredentials:
+    | (ProviderCredentialsBase & { subject?: string; publicKey?: string; privateKey?: string; ttlSeconds?: number })
+    | undefined;
+
+  /**
+   * Optional admin org-wide minimum lock-screen / OS banner privacy floor (Decision A4):
+   * `'Full' | 'TitleOnly' | 'Generic'`. Configured via `mj.config.cjs` `notifications.minPrivacyMode`
+   * or `NOTIFICATION_MIN_PRIVACY_MODE`. Can only tighten (never relax) user or device settings.
+   */
+  public static MinPrivacyMode: NotificationPrivacyMode | undefined;
+
+  /**
+   * Optional injectable timer scheduler for Decision A5 deferred `High`/`NeedsAction` mobile push.
+   * Defaults to unref'd `setTimeout` / `clearTimeout`; tests can inject a deterministic scheduler.
+   */
+  public static DeferredPushScheduler:
+    | ((delayMs: number, callback: () => void) => () => void)
+    | undefined;
+
+  /**
+   * Optional public Explorer base URL for outbound notification deep links (`mj.config.cjs` `notifications.appBaseUrl`).
+   * Overrides `APP_BASE_URL` and `MJ_MAGIC_LINK_EXPLORER_URL`. Never falls back to `http://localhost:*`.
+   */
+  public static AppBaseUrl: string | undefined;
+
+  /**
+   * Explicit org-level opt-in allowing notification types without an `EmailTemplateID` to send
+   * branded fallback emails (default `false` so upgrading existing types never unexpectedly sends email).
+   * Configurable via `mj.config.cjs` `notifications.allowFallbackEmailWithoutTemplate` or `NOTIFICATION_ALLOW_FALLBACK_EMAIL=true`.
+   */
+  public static AllowFallbackEmailWithoutTemplate: boolean | undefined;
+
+  public static IsFallbackEmailWithoutTemplateEnabled(): boolean {
+    if (NotificationEngine.AllowFallbackEmailWithoutTemplate !== undefined) {
+      return NotificationEngine.AllowFallbackEmailWithoutTemplate === true;
+    }
+    const envVal = (process.env.NOTIFICATION_ALLOW_FALLBACK_EMAIL ?? '').trim().toLowerCase();
+    return envVal === 'true' || envVal === '1' || envVal === 'yes';
+  }
 
   /** The email provider name in effect, and the setting it came from (for error messages). */
   public static ResolveEmailProvider(): { name: string; setting: string } {
@@ -73,14 +212,64 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return configured.length > 0 ? configured : null;
   }
 
-  /** The SMS provider name in effect, and the setting it came from (for error messages). */
+  /** The primary SMS provider name in effect, and the setting it came from (for error messages). */
   public static ResolveSMSProvider(): { name: string; setting: string } {
-    return ResolveProviderSetting(NotificationEngine.SMSProviderName, 'notifications.smsProvider', 'NOTIFICATION_SMS_PROVIDER', 'Twilio');
+    const choice = NotificationEngine.ResolveSMSProviders();
+    return { name: choice.Names[0], setting: choice.Setting };
+  }
+
+  /**
+   * The ordered SMS provider names in effect. Order: {@link SMSProviderNames}, {@link SMSProviderName},
+   * `NOTIFICATION_SMS_PROVIDERS` (comma-separated), `NOTIFICATION_SMS_PROVIDER`, then the legacy default (`Twilio`
+   * alone — other carriers are never auto-discovered as fallbacks; multi-carrier failover needs an explicit list).
+   */
+  public static ResolveSMSProviders(): SMSProviderChoice {
+    return ResolveSMSProviderChoice({
+      HostList: NotificationEngine.SMSProviderNames,
+      HostSingle: NotificationEngine.SMSProviderName,
+      EnvList: process.env.NOTIFICATION_SMS_PROVIDERS,
+      EnvSingle: process.env.NOTIFICATION_SMS_PROVIDER,
+    });
+  }
+
+  /** The provider message type name notification SMS are sent as. */
+  public static ResolveSMSMessageType(): string {
+    return NotificationEngine.SMSMessageTypeName?.trim() || process.env.NOTIFICATION_SMS_MESSAGE_TYPE?.trim() || DEFAULT_SMS_MESSAGE_TYPE;
   }
 
   /** The push provider name in effect, and the setting it came from (for error messages). */
   public static ResolvePushProvider(): { name: string; setting: string } {
     return ResolveProviderSetting(NotificationEngine.PushProviderName, 'notifications.pushProvider', 'NOTIFICATION_PUSH_PROVIDER', 'Expo Push');
+  }
+
+  /** The Web Push provider name in effect, and the setting it came from (for error messages). */
+  public static ResolveWebPushProvider(): { name: string; setting: string } {
+    return ResolveProviderSetting(
+      NotificationEngine.WebPushProviderName,
+      'notifications.webPushProvider',
+      'NOTIFICATION_WEB_PUSH_PROVIDER',
+      'Web Push',
+    );
+  }
+
+  /** Returns the resolved VAPID public configuration safe to expose to authenticated clients (never privateKey). */
+  public static ResolveWebPushClientConfig(): { WebPushEnabled: boolean; VapidPublicKey: string | null } {
+    const subject = (NotificationEngine.WebPushCredentials?.subject ?? process.env.VAPID_SUBJECT ?? '').trim();
+    const publicKey = (NotificationEngine.WebPushCredentials?.publicKey ?? process.env.VAPID_PUBLIC_KEY ?? '').trim();
+    const privateKey = (NotificationEngine.WebPushCredentials?.privateKey ?? process.env.VAPID_PRIVATE_KEY ?? '').trim();
+    const enabled = subject.length > 0 && publicKey.length > 0 && privateKey.length > 0;
+    return {
+      WebPushEnabled: enabled,
+      VapidPublicKey: enabled ? publicKey : null,
+    };
+  }
+
+  /** Resolves the admin org-wide minimum privacy floor (Decision A4), defaulting to `'Full'`. */
+  public static ResolveMinPrivacyMode(): NotificationPrivacyMode {
+    if (NotificationEngine.MinPrivacyMode) {
+      return NormalizeNotificationPrivacyMode(NotificationEngine.MinPrivacyMode, 'Full');
+    }
+    return NormalizeNotificationPrivacyMode(process.env.NOTIFICATION_MIN_PRIVACY_MODE, 'Full');
   }
 
   /**
@@ -139,6 +328,55 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** Registered server-side dispatchers for the `desktopOS` channel, keyed by lowercase dispatcher name. */
   private readonly desktopOSDispatchers = new Map<string, NotificationDesktopOSDispatcher>();
 
+  /** Pending cancellation handles for Decision A5 deferred `High`/`NeedsAction` mobile pushes, keyed by normalized notification ID. */
+  private readonly pendingDeferredPushes = new Map<string, () => void>();
+
+  /**
+   * Race-free entity-scoped delivery hints keyed by the `MJUserNotificationEntity` instance
+   * created in `createInAppNotification` so concurrent sends with identical `(userId, type, title)`
+   * can never swap hints when `UserNotificationPushBridge` reads them inside `BaseEntity.Save()`.
+   */
+  private readonly hintsByEntity = new WeakMap<object, NotificationDeliveryHints>();
+
+  /** Optional Agent Inbox email sender registered by `@memberjunction/inbox-server`. */
+  private agentInboxEmailSender: AgentInboxEmailSender | null = null;
+
+  /** Trailing throttle timers for silent mobile badge/dismissal sync keyed by normalized user ID. */
+  private readonly silentSyncTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; clearNotificationIds: Set<string>; latestNotificationId: string; deliveryUser: UserInfo }
+  >();
+
+  /** Cancels all pending throttled silent mobile sync timers (for clean server/test teardown). */
+  public ClearPendingSilentSyncs(): void {
+    for (const entry of this.silentSyncTimers.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.silentSyncTimers.clear();
+  }
+
+  /** Registers an Agent Inbox email sender for outbound notifications targeting an `agentInboxAccountId`. */
+  public RegisterAgentInboxEmailSender(sender: AgentInboxEmailSender | null): void {
+    this.agentInboxEmailSender = sender;
+  }
+
+  /** True when an Agent Inbox email sender callback is currently registered on this server. */
+  public get HasAgentInboxEmailSender(): boolean {
+    return this.agentInboxEmailSender !== null;
+  }
+
+  /**
+   * Returns the system user from `UserCache` when available (used by server-side share/request
+   * handlers to read org-level settings and group memberships without inheriting caller RLS).
+   */
+  public ResolveSystemUser(fallbackUser: UserInfo): UserInfo {
+    const systemUser =
+      typeof UserCache.Instance?.GetSystemUser === 'function'
+        ? UserCache.Instance.GetSystemUser()
+        : undefined;
+    return systemUser ?? fallbackUser;
+  }
+
   /**
    * Adds a chat app that sends notifications on the Messaging channel as direct messages. A chat app
    * registered again with the same platform name replaces the earlier sender.
@@ -173,6 +411,48 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** All registered `desktopOS` dispatchers. */
   public get DesktopOSDispatchers(): NotificationDesktopOSDispatcher[] {
     return [...this.desktopOSDispatchers.values()];
+  }
+
+  /**
+   * Cancels a pending Decision A5 deferred mobile push for a notification (for example when the
+   * user marks the notification read or completes its action within the 60s grace window).
+   */
+  public CancelDeferredPushForNotification(notificationId: string | null | undefined): boolean {
+    if (!notificationId || !notificationId.trim()) {
+      return false;
+    }
+    const key = notificationId.trim().toLowerCase();
+    const cancel = this.pendingDeferredPushes.get(key);
+    if (!cancel) {
+      return false;
+    }
+    this.pendingDeferredPushes.delete(key);
+    cancel();
+    return true;
+  }
+
+  /** Cancels and clears all pending deferred mobile pushes (primarily for test teardown or shutdown). */
+  public ClearPendingDeferredPushes(): void {
+    for (const cancel of this.pendingDeferredPushes.values()) {
+      cancel();
+    }
+    this.pendingDeferredPushes.clear();
+  }
+
+  /**
+   * Consumes the authoritative delivery hints attached to a specific `MJUserNotificationEntity`
+   * instance by `NotificationEngine.createInAppNotification`. Used by `UserNotificationPushBridge`
+   * during `BaseEntity.Save()` with zero cross-send race conditions.
+   */
+  public ConsumeEntityDeliveryHints(entity: object | null | undefined): NotificationDeliveryHints | null {
+    if (!entity) {
+      return null;
+    }
+    const hints = this.hintsByEntity.get(entity) ?? null;
+    if (hints) {
+      this.hintsByEntity.delete(entity);
+    }
+    return hints;
   }
 
   /** Every `MJ: Scoped Notification Configs` row, any status; the resolver filters. */
@@ -256,7 +536,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return this.ScopedNotificationConfigs
       .filter((c) => UUIDsEqual(c.NotificationTypeID, typeId) && c.IsLocked && !!c.PrimaryScopeRecordID)
       .filter((c) => !!c.PrimaryScopeEntityID && UUIDsEqual(c.PrimaryScopeEntityID, rolesEntityId))
-      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny' || c.Push === 'Deny')
+      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny' || c.Push === 'Deny' || c.DesktopOS === 'Deny')
       .map((c) => c.PrimaryScopeRecordID as string);
   }
 
@@ -345,15 +625,58 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         return result;
       }
 
-      // 5. Create in-app notification if enabled (awaited - fast DB insert)
+      // Resolve effective semantic priority and NeedsAction once for all downstream channels.
+      const effectivePriority = normalizePriorityForSave(
+        params.priority ?? prefs?.UserPriority ?? type.DefaultPriority ?? 'Normal',
+      );
+      const effectiveNeedsAction = params.needsAction ?? type.DefaultNeedsAction ?? false;
+
+      // Load per-user delivery ergonomics (quiet hours, pause, privacy mode, smart suppression)
+      // only when a disruptive OS/push channel is active so in-app/email-only sends incur zero overhead.
+      const deliveryPrefs =
+        channels.push || channels.desktopOS
+          ? await this.loadUserDeliveryPreferences(params.userId, deliveryUser)
+          : CreateDefaultUserNotificationDeliveryPreferences();
+      const quietEval = EvaluateQuietHoursAndPause(deliveryPrefs, effectivePriority, effectiveNeedsAction);
+      const presence = NotificationPresenceTracker.Instance.GetSnapshotForUser(
+        params.userId,
+        deliveryPrefs.SmartActiveDeviceSuppression.GraceWindowSeconds,
+      );
+      const effectiveDesktopOS = channels.desktopOS === true && !quietEval.Suppressed;
+      const osPrivacyMode = ResolveEffectivePrivacyMode(
+        deliveryPrefs.PrivacyMode,
+        null,
+        NotificationEngine.ResolveMinPrivacyMode(),
+      );
+      const projectedOS = ProjectNotificationForPrivacyMode(params.title, params.message, osPrivacyMode);
+
+      // 5. Create in-app notification if enabled (awaited - fast DB insert).
+      // Attach authoritative OS delivery hints directly on the entity instance via WeakMap so
+      // UserNotificationPushBridge reads them atomically during BaseEntity.Save() without races.
       if (channels.inApp) {
-        result.inAppNotificationId = await this.createInAppNotification(params, type, deliveryUser);
+        const deliveryHints: NotificationDeliveryHints = {
+          DesktopOSEnabled: effectiveDesktopOS,
+          DesktopActive: presence.DesktopConnected,
+          EffectivePriority: effectivePriority,
+          NeedsAction: effectiveNeedsAction,
+          PrivacyMode: projectedOS.PrivacyMode,
+          OSTitle: projectedOS.Title,
+          OSMessage: projectedOS.Body,
+          QuietHoursSuppressed: quietEval.Suppressed,
+        };
+        result.inAppNotificationId = await this.createInAppNotification(
+          params,
+          type,
+          prefs,
+          deliveryUser,
+          deliveryHints,
+        );
       }
 
       // 6. Send email if enabled - fire and forget (don't block)
       if (channels.email) {
         result.emailSent = true; // Optimistically set - actual send is async
-        this.sendEmail(params, type, deliveryUser).catch((error) => {
+        this.sendEmail(params, type, deliveryUser, contextUser, result.inAppNotificationId).catch((error) => {
           const errorMessage = error instanceof Error ? error.message : String(error);
           LogError(`Email delivery failed for notification type ${type.Name}: ${errorMessage}`);
         });
@@ -370,22 +693,91 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
       // 8. Send a direct message from each registered messaging sender - fire and forget (don't block)
       if (channels.messaging) {
-        const dmStarted = this.startMessaging(params, type);
+        const dmStarted = this.startMessaging(params, type, result.inAppNotificationId);
         result.messagingSent = result.messagingSent || dmStarted;
       }
 
-      // 9. Send mobile/web push notifications to active MJ: User Push Devices - fire and forget (don't block)
+      // 9. Send mobile push notifications to active MJ: User Push Devices - fire and forget (don't block)
       if (channels.push) {
-        result.pushSent = true; // Optimistically set - actual push dispatch is async
-        this.DispatchPushNotifications(params, type, deliveryUser, result.inAppNotificationId).catch((error) => {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          LogError(`Push delivery failed for notification type ${type.Name}: ${errorMessage}`);
-        });
+        if (quietEval.Suppressed) {
+          LogStatus(
+            `[NotificationEngine] Suppressing mobile push for user ${params.userId} (type '${type.Name}'): ${quietEval.Reason}.`,
+          );
+        } else if (
+          deliveryPrefs.SmartActiveDeviceSuppression.Enabled &&
+          presence.ActiveFocusedDesktopOrBrowser
+        ) {
+          const isUrgent = effectivePriority === 'High' || effectiveNeedsAction;
+          if (isUrgent) {
+            result.pushSent = true;
+            this.scheduleDeferredHighPriorityMobilePush(
+              params,
+              type,
+              deliveryUser,
+              deliveryPrefs,
+              effectivePriority,
+              effectiveNeedsAction,
+              result.inAppNotificationId,
+            );
+          } else {
+            LogStatus(
+              `[NotificationEngine] Suppressing ${effectivePriority} mobile push for user ${params.userId} (type '${type.Name}'): active focused Desktop/Browser session.`,
+            );
+          }
+        } else {
+          result.pushSent = true; // Optimistically set - actual push dispatch is async
+          this.DispatchPushNotifications(
+            params,
+            type,
+            deliveryUser,
+            result.inAppNotificationId,
+            deliveryPrefs,
+          ).catch((error) => {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            LogError(`Push delivery failed for notification type ${type.Name}: ${errorMessage}`);
+          });
+        }
       }
 
-      // 10. Forward to registered desktop/browser OS notification dispatchers - fire and forget (Slice 1B hook)
+      // 10. Forward to registered desktop/browser OS notification dispatchers & closed-tab Web Push (Decision A1/A2/A5)
       if (channels.desktopOS) {
-        result.desktopOSSent = this.startDesktopOS(params, type, deliveryUser, result.inAppNotificationId);
+        if (quietEval.Suppressed) {
+          LogStatus(
+            `[NotificationEngine] Suppressing desktopOS alerts for user ${params.userId} (type '${type.Name}'): ${quietEval.Reason}.`,
+          );
+        } else {
+          const dispatcherAccepted = this.startDesktopOS(
+            params,
+            type,
+            deliveryUser,
+            result.inAppNotificationId,
+            {
+              EffectivePriority: effectivePriority,
+              NeedsAction: effectiveNeedsAction,
+              PrivacyMode: projectedOS.PrivacyMode,
+              ProjectedTitle: projectedOS.Title,
+              ProjectedBody: projectedOS.Body,
+              DesktopActive: presence.DesktopConnected,
+            },
+          );
+          let webPushStarted = false;
+          // Decision A5: suppress closed-tab Browser Web Push while DesktopApp is actively connected
+          if (!presence.DesktopConnected && NotificationEngine.ResolveWebPushClientConfig().WebPushEnabled) {
+            webPushStarted = true;
+            this.DispatchPushNotifications(
+              params,
+              type,
+              deliveryUser,
+              result.inAppNotificationId,
+              deliveryPrefs,
+              'web',
+            ).catch((error) => {
+              const errorMessage = error instanceof Error ? error.message : String(error);
+              LogError(`Web Push delivery failed for notification type ${type.Name}: ${errorMessage}`);
+            });
+          }
+          result.desktopOSSent = dispatcherAccepted || webPushStarted;
+        }
       }
 
       return result;
@@ -458,10 +850,15 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const sms = ResolveChannel({ typeDefault: type.DefaultSMS ?? false, scoped: scoped.sms, userPreference: pref(prefs?.SMSEnabled) });
     const messaging = ResolveChannel({ typeDefault: type.DefaultMessaging ?? false, scoped: scoped.messaging, userPreference: pref(prefs?.MessagingEnabled) });
     const push = ResolveChannel({ typeDefault: type.DefaultPush ?? false, scoped: scoped.push, userPreference: pref(prefs?.PushEnabled) });
+    const desktopOS = ResolveChannel({
+      typeDefault: type.DefaultDesktopOS ?? false,
+      scoped: scoped.desktopOS,
+      userPreference: pref(prefs?.DesktopOSEnabled),
+    });
     if (scoped.rows.length > 0) {
-      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging} push=${push}`);
+      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging} push=${push} desktopOS=${desktopOS}`);
     }
-    return { inApp, email, sms, messaging, push, desktopOS: false };
+    return { inApp, email, sms, messaging, push, desktopOS };
   }
 
   /**
@@ -515,16 +912,41 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   private async createInAppNotification(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    contextUser: UserInfo
+    prefs: MJUserNotificationPreferenceEntity | null,
+    contextUser: UserInfo,
+    deliveryHints?: NotificationDeliveryHints
   ): Promise<string> {
     const md = this.ProviderToUse;
     const notification = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', contextUser);
+    if (deliveryHints) {
+      this.hintsByEntity.set(notification, deliveryHints);
+    }
 
     notification.UserID = params.userId!;
     notification.NotificationTypeID = type.ID;
     notification.Title = params.title;
     notification.Message = params.message;
     notification.Unread = true;
+
+    // Store the base priority (explicit caller priority > type DefaultPriority > 'Normal').
+    // Per-user UserPriority overrides are evaluated live at read time (Decision A3) without erasing base priority.
+    notification.Priority = normalizePriorityForSave(
+      params.priority ?? type.DefaultPriority ?? 'Normal',
+    );
+    notification.NeedsAction = params.needsAction ?? type.DefaultNeedsAction ?? false;
+
+    if (params.sourceApplicationId) {
+      notification.SourceApplicationID = params.sourceApplicationId;
+    }
+    if (params.sourceAgentId) {
+      notification.SourceAgentID = params.sourceAgentId;
+    }
+    if (params.sourceConversationDetailId) {
+      notification.SourceConversationDetailID = params.sourceConversationDetailId;
+    }
+    if (params.sourceInboxMessageId) {
+      notification.SourceInboxMessageID = params.sourceInboxMessageId;
+    }
 
     if (params.resourceTypeId) {
       notification.ResourceTypeID = params.resourceTypeId;
@@ -558,34 +980,19 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Send email notification using template
+   * Send email notification using template (or neutral/branded fallback when no custom template is configured).
+   * Attaches `X-MJ-Notification-ID`, `X-MJ-Notification-HMAC`, and `Auto-Submitted: auto-generated` headers
+   * for verified Inbox email deduplication, and wraps rendered HTML in the resolved Brand Kit when enabled.
    */
   private async sendEmail(
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
-    deliveryUser: UserInfo
+    deliveryUser: UserInfo,
+    callerUser?: UserInfo,
+    inAppNotificationId?: string
   ): Promise<boolean> {
-    // Access EmailTemplateID
     const emailTemplateId = type.EmailTemplateID;
-
-    if (!emailTemplateId) {
-      LogStatus(`No email template configured for notification type: ${type.Name}`);
-      return false;
-    }
-
     const commContextUser = this.resolveCommunicationContextUser(deliveryUser);
-
-    // Ensure template engine is loaded without mutating shared singleton _contextUser on every request
-    const templateEngine = TemplateEngineServer.Instance;
-    if (!templateEngine.Loaded) {
-      await templateEngine.Config(false, commContextUser);
-    }
-
-    // Find the email template from the cached Templates array
-    const templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, emailTemplateId));
-    if (!templateEntity) {
-      throw new Error(`Email template not found: ${emailTemplateId}`);
-    }
 
     // Get user from cache (server-side optimization - no database query)
     const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
@@ -597,6 +1004,100 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       throw new Error('User has no email address configured');
     }
 
+    const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
+    const enrichedTemplateData: Record<string, unknown> = {
+      ...(params.templateData || {}),
+      ...(inAppNotificationId ? { inAppNotificationId } : {}),
+      ...(inboxUrl ? { inboxUrl } : {}),
+    };
+
+    // Opt-in branded wrapper: explicit boolean check prevents undefined legacy mocks from triggering fallback sends.
+    const wrapInBrandKit = type.WrapInBrandKit === true;
+    let templateEntity: import('@memberjunction/core-entities').MJTemplateEntityExtended | undefined;
+    let renderedInnerHtml: string | null = null;
+    let renderedPlainText: string = params.message;
+
+    if (emailTemplateId) {
+      // Ensure template engine is loaded without mutating shared singleton _contextUser on every request
+      const templateEngine = TemplateEngineServer.Instance;
+      if (!templateEngine.Loaded) {
+        await templateEngine.Config(false, commContextUser);
+      }
+
+      templateEntity = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, emailTemplateId));
+      if (!templateEntity) {
+        throw new Error(`Email template not found: ${emailTemplateId}`);
+      }
+
+      if (
+        wrapInBrandKit &&
+        typeof templateEntity.GetHighestPriorityContent === 'function' &&
+        typeof templateEngine.RenderTemplate === 'function'
+      ) {
+        const htmlContent = templateEntity.GetHighestPriorityContent('HTML');
+        if (htmlContent) {
+          const rendered = await templateEngine.RenderTemplate(templateEntity, htmlContent, enrichedTemplateData);
+          if (rendered.Success && rendered.Output) {
+            renderedInnerHtml = rendered.Output;
+          }
+        }
+      }
+    } else if (!(params.allowFallbackEmail === true || NotificationEngine.IsFallbackEmailWithoutTemplateEnabled())) {
+      LogStatus(`No email template configured for notification type: ${type.Name}`);
+      return false;
+    }
+
+    const headers = BuildNotificationEmailHeaders(inAppNotificationId);
+    let finalHtmlBody: string | undefined;
+    let finalTextBody: string = renderedPlainText;
+
+    if (renderedInnerHtml !== null || !templateEntity) {
+      const fallbackBody = RenderFallbackNotificationEmailBody(params.title, params.message);
+      const innerHtml = renderedInnerHtml ?? fallbackBody.Html;
+      const plainText = renderedInnerHtml ? params.message : fallbackBody.Text;
+      const brandKitResolution = await ResolveNotificationBrandKit(
+        type,
+        commContextUser,
+        this.ProviderToUse,
+        params.brandKitId,
+      );
+      const wrapped = WrapNotificationEmailHtml({
+        Subject: params.title,
+        InnerHtml: innerHtml,
+        PlainText: plainText,
+        InboxUrl: inboxUrl,
+        BrandKitResolution: brandKitResolution,
+        WrapInBrandKit: wrapInBrandKit,
+      });
+      finalHtmlBody = wrapped.HtmlBody;
+      finalTextBody = wrapped.TextBody;
+      for (const warning of wrapped.Warnings) {
+        LogStatus(`[NotificationEngine] Email warning (${type.Name}): ${warning}`);
+      }
+    }
+
+    // Optional Agent Inbox sender path (registered by @memberjunction/inbox-server)
+    if (params.agentInboxAccountId && this.agentInboxEmailSender) {
+      const agentRes = await this.agentInboxEmailSender({
+        AccountID: params.agentInboxAccountId,
+        ToEmail: user.Email,
+        Subject: params.title,
+        HtmlBody: finalHtmlBody ?? RenderFallbackNotificationEmailBody(params.title, params.message).Html,
+        TextBody: finalTextBody,
+        Headers: headers,
+        CallerUser: callerUser ?? deliveryUser,
+        SourceAgentID: params.sourceAgentId,
+        Provider: this.ProviderToUse,
+      });
+      if (!agentRes.Success) {
+        LogError(
+          `[NotificationEngine] Agent Inbox email delivery failed for type '${type.Name}' to ${user.Email}: ` +
+          `${agentRes.ErrorMessage ?? '(no error message)'}`
+        );
+      }
+      return agentRes.Success;
+    }
+
     // Ensure CommunicationEngine is loaded without concurrently mutating shared _contextUser,
     // and pass commContextUser explicitly into SendSingleMessage so StartLog uses the right user.
     const commEngine = CommunicationEngine.Instance;
@@ -605,10 +1106,15 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
     const message = new Message();
     message.To = user.Email;
-    message.Body = params.message;
-    message.HTMLBodyTemplate = templateEntity;
-    message.ContextData = params.templateData || {};
+    message.Body = finalTextBody;
+    if (finalHtmlBody) {
+      message.HTMLBody = finalHtmlBody;
+    } else if (templateEntity) {
+      message.HTMLBodyTemplate = templateEntity;
+    }
+    message.ContextData = enrichedTemplateData;
     message.Subject = params.title;
+    message.Headers = headers;
 
     const rawConfiguredSenderId =
       params.senderId !== undefined
@@ -661,7 +1167,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const fromAddress = message.From;
     LogStatus(
       `[NotificationEngine] Dispatching email for '${type.Name}' to ${user.Email} from ${fromAddress} ` +
-      `(provider=${providerName}, template=${templateEntity.Name ?? emailTemplateId})`
+      `(provider=${providerName}, template=${templateEntity?.Name ?? emailTemplateId ?? 'fallback-branded'})`
     );
 
     const sendResult = await commEngine.SendSingleMessage(
@@ -736,21 +1242,86 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     if (!commEngine.Loaded) {
       await commEngine.Config(false, commContextUser);
     }
-    const message = new Message();
-    message.To = userWithPhone.Phone;
-    message.BodyTemplate = templateEntity;
-    message.ContextData = params.templateData || {};
+    const chain = this.resolveSMSProviderChain(commEngine);
+    const phone = userWithPhone.Phone;
+    const buildMessage = (): Message => {
+      // A fresh Message per attempt: SendSingleMessage pins the provider's message type onto the message it is given.
+      const message = new Message();
+      message.To = phone;
+      message.BodyTemplate = templateEntity;
+      message.ContextData = params.templateData || {};
+      return message;
+    };
+    return this.sendSMSWithFallback(commEngine, chain, buildMessage, commContextUser, type.Name, phone);
+  }
 
-    const provider = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveSMSProvider());
-    const sendResult = await commEngine.SendSingleMessage(provider, 'Standard SMS', message, undefined, false, undefined, commContextUser);
-
-    const success = sendResult?.Success === true;
-
-    if (success) {
-      LogStatus(`SMS sent successfully to ${userWithPhone.Phone} for notification type: ${type.Name}`);
+  /**
+   * Tries each SMS provider in order until one reports a clean failure-free acceptance. Only a failure the carrier
+   * itself REPORTED moves on to the next provider. The chain stops on:
+   * - a compliance block (a decision about the recipient, not a carrier failure);
+   * - a local message-processing failure (`ProcessingFailed` — the template would fail identically everywhere);
+   * - a thrown error (compliance-gate / database failure, or an outcome we cannot classify): fail closed rather than
+   *   risk a second carrier sending an SMS the first may already have accepted.
+   * Every failure is reported once, together.
+   */
+  private async sendSMSWithFallback(
+    commEngine: CommunicationEngine,
+    chain: SMSProviderCandidate[],
+    buildMessage: () => Message,
+    commContextUser: UserInfo | undefined,
+    typeName: string,
+    phone: string,
+  ): Promise<boolean> {
+    const failures: string[] = [];
+    for (const candidate of chain) {
+      try {
+        const result = await commEngine.SendSingleMessage(candidate.ProviderName, candidate.MessageTypeName, buildMessage(), undefined, false, undefined, commContextUser);
+        if (result?.Success === true) {
+          const fellBack = failures.length > 0 ? ` after ${failures.length} failed provider(s)` : '';
+          LogStatus(`SMS sent via ${candidate.ProviderName}${fellBack} to ${MaskPhoneNumber(phone)} for notification type: ${typeName}`);
+          return true;
+        }
+        if (result?.ComplianceBlocked) {
+          LogStatus(`SMS for notification type '${typeName}' to ${MaskPhoneNumber(phone)} blocked by the compliance gate: ${result.Error}`);
+          return false;
+        }
+        failures.push(`${candidate.ProviderName}: ${result?.Error || 'send was not accepted'}`);
+        if (result?.ProcessingFailed) {
+          break; // the message itself could not be built — no other carrier can do better
+        }
+      } catch (error: unknown) {
+        failures.push(`${candidate.ProviderName}: ${error instanceof Error ? error.message : String(error)} (not failing over: outcome unknown)`);
+        break;
+      }
     }
+    LogError(`[NotificationEngine] SMS for notification type '${typeName}' to ${MaskPhoneNumber(phone)} failed on every provider tried — ${failures.join('; ')}`);
+    return false;
+  }
 
-    return success;
+  /**
+   * The ordered SMS providers to try. Configured names that are not Communication Providers are warned about and
+   * skipped; when none of the configured names exists, this throws (as a single misconfigured provider always did).
+   */
+  private resolveSMSProviderChain(commEngine: CommunicationEngine): SMSProviderCandidate[] {
+    const choice = NotificationEngine.ResolveSMSProviders();
+    const smsBaseType = commEngine.BaseMessageTypes.find((t) => t.Type.trim().toLowerCase() === SMS_BASE_MESSAGE_TYPE.toLowerCase());
+    const { Chain, Unknown, Unusable } = BuildSMSProviderChain(choice, commEngine.Providers, NotificationEngine.ResolveSMSMessageType(), smsBaseType?.ID ?? null);
+    if (Chain.length === 0 && Unusable.length > 0) {
+      throw new Error(
+        `SMS provider '${Unusable.join("', '")}' (from ${choice.Setting}) is disabled or cannot send. Enable it, or set ` +
+        `NOTIFICATION_SMS_PROVIDERS / notifications.smsProviders to the carrier(s) notifications should use.`,
+      );
+    }
+    if (Unusable.length > 0) {
+      LogError(`[NotificationEngine] SMS provider(s) '${Unusable.join("', '")}' (from ${choice.Setting}) cannot send (SupportsSending=false); skipping them.`);
+    }
+    if (Chain.length === 0) {
+      throw new Error(`Notification provider '${choice.Names.join("', '")}' (from ${choice.Setting}) is not a configured Communication Provider.`);
+    }
+    if (Unknown.length > 0) {
+      LogError(`[NotificationEngine] SMS provider(s) '${Unknown.join("', '")}' (from ${choice.Setting}) are not configured Communication Providers; skipping them.`);
+    }
+    return Chain;
   }
 
   /**
@@ -758,12 +1329,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    *
    * @returns `true` when at least one chat app is registered to send the notification.
    */
-  private startMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): boolean {
+  private startMessaging(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): boolean {
     if (this.messagingSenders.size === 0) {
       LogStatus(`[NotificationEngine] No chat app is registered to send notification type '${type.Name}' as a direct message`);
       return false;
     }
-    this.sendMessaging(params, type).catch((error) => {
+    this.sendMessaging(params, type, inAppNotificationId).catch((error) => {
       const errorMessage = error instanceof Error ? error.message : String(error);
       LogError(`Chat app delivery failed for notification type ${type.Name}: ${errorMessage}`);
     });
@@ -771,12 +1346,16 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /** Gives the notification to every registered chat app. A chat app that fails does not stop the others. */
-  private async sendMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): Promise<void> {
+  private async sendMessaging(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): Promise<void> {
     const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
     if (!user) {
       throw new Error('User not found for chat app delivery');
     }
-    const notification = this.buildMessagingNotification(params, type);
+    const notification = this.buildMessagingNotification(params, type, inAppNotificationId);
     await Promise.all(this.MessagingSenders.map((sender) => this.sendWithChatApp(sender, user, notification)));
   }
 
@@ -830,11 +1409,18 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
   }
 
-  private buildMessagingNotification(params: SendNotificationParams, type: MJUserNotificationTypeEntity): MessagingNotification {
+  private buildMessagingNotification(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): MessagingNotification {
+    const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
     return {
       Title: params.title,
       Message: params.message,
       TypeName: type.Name,
+      ...(inAppNotificationId ? { InAppNotificationID: inAppNotificationId } : {}),
+      ...(inboxUrl ? { InboxUrl: inboxUrl } : {}),
       ResourceEntityName: params.resourceEntityName,
       ResourceRecordID: params.resourceRecordId,
       ResourceConfiguration: params.resourceConfiguration,
@@ -868,6 +1454,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     type: MJUserNotificationTypeEntity,
     deliveryUser: UserInfo,
     inAppNotificationId?: string,
+    preloadedDeliveryPrefs?: UserNotificationDeliveryPreferences,
+    targetScope: 'mobile' | 'web' | 'all' = 'mobile',
   ): Promise<PushDispatchResult> {
     const summary: PushDispatchResult = {
       Attempted: 0,
@@ -881,32 +1469,223 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     const devices = await this.loadUserPushDevices(params.userId, deliveryUser);
-    const allExpoDevices = devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()));
-    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
-    const legacyTokens = allExpoDevices.length === 0
-      ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
-      : [];
+    const includeMobile = targetScope === 'mobile' || targetScope === 'all';
+    const includeWeb = targetScope === 'web' || targetScope === 'all';
 
-    if (activeExpoDevices.length === 0 && legacyTokens.length === 0) {
-      LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}').`);
+    const allExpoDevices = includeMobile
+      ? devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()))
+      : [];
+    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
+    const activeWebPushDevices = includeWeb
+      ? devices.filter((d) => d.Provider === 'WebPush' && d.IsActive && Boolean(d.DeviceToken?.trim()))
+      : [];
+    const legacyTokens =
+      includeMobile && allExpoDevices.length === 0
+        ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
+        : [];
+
+    if (activeExpoDevices.length === 0 && activeWebPushDevices.length === 0 && legacyTokens.length === 0) {
+      LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}', scope '${targetScope}').`);
       return summary;
     }
+
+    const deliveryPrefs =
+      preloadedDeliveryPrefs ?? (await this.loadUserDeliveryPreferences(params.userId, deliveryUser));
+    const orgMinPrivacy = NotificationEngine.ResolveMinPrivacyMode();
 
     const commContextUser = this.resolveCommunicationContextUser(deliveryUser);
     const commEngine = CommunicationEngine.Instance;
     if (!commEngine.Loaded) {
       await commEngine.Config(false, commContextUser);
     }
-    const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
 
-    for (const device of activeExpoDevices) {
-      await this.dispatchToPushDevice(device, providerName, commEngine, params, type, commContextUser, summary, inAppNotificationId);
+    if (activeExpoDevices.length > 0 || legacyTokens.length > 0) {
+      const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
+      const unreadCount = await this.loadUnreadNotificationCount(params.userId, deliveryUser);
+      for (const device of activeExpoDevices) {
+        const effectivePrivacy = ResolveEffectivePrivacyMode(
+          deliveryPrefs.PrivacyMode,
+          device.NotificationPrivacyMode,
+          orgMinPrivacy,
+        );
+        await this.dispatchToPushDevice(
+          device,
+          providerName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          effectivePrivacy,
+          unreadCount,
+        );
+      }
+      const legacyPrivacy = ResolveEffectivePrivacyMode(deliveryPrefs.PrivacyMode, null, orgMinPrivacy);
+      for (const token of legacyTokens) {
+        await this.dispatchToLegacyPushToken(
+          token,
+          providerName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          legacyPrivacy,
+          unreadCount,
+        );
+      }
     }
-    for (const token of legacyTokens) {
-      await this.dispatchToLegacyPushToken(token, providerName, commEngine, params, type, commContextUser, summary, inAppNotificationId);
+
+    if (activeWebPushDevices.length > 0) {
+      const webPushProviderName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolveWebPushProvider());
+      for (const device of activeWebPushDevices) {
+        const effectivePrivacy = ResolveEffectivePrivacyMode(
+          deliveryPrefs.PrivacyMode,
+          device.NotificationPrivacyMode,
+          orgMinPrivacy,
+        );
+        await this.dispatchToWebPushDevice(
+          device,
+          webPushProviderName,
+          commEngine,
+          params,
+          type,
+          commContextUser,
+          summary,
+          inAppNotificationId,
+          effectivePrivacy,
+        );
+      }
     }
 
     return summary;
+  }
+
+  /**
+   * Loads the recipient user's `mj.notifications.deliveryPrefs.v1` JSON setting from
+   * `MJ: User Settings`. Returns safe defaults when unset or unreadable.
+   */
+  private async loadUserDeliveryPreferences(
+    userId: string,
+    deliveryUser: UserInfo,
+  ): Promise<UserNotificationDeliveryPreferences> {
+    try {
+      const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+      const result = await rv.RunView<Pick<MJUserSettingEntity, 'Value'>>(
+        {
+          EntityName: 'MJ: User Settings',
+          ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='${EscapeSQLString(USER_NOTIFICATION_DELIVERY_PREFS_SETTING_KEY)}'`,
+          Fields: ['Value'],
+          ResultType: 'simple',
+        },
+        deliveryUser,
+      );
+      if (result.Success && result.Results && result.Results.length > 0) {
+        return ParseUserNotificationDeliveryPreferences(result.Results[0].Value);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] Failed to load delivery preferences for user ${userId}: ${message}`);
+    }
+    return CreateDefaultUserNotificationDeliveryPreferences();
+  }
+
+  /**
+   * Decision A5: defers `High` / `NeedsAction` mobile push for `GraceWindowSeconds` (default 60s)
+   * while the user is actively focused on Desktop/Browser, delivering only if still unread after
+   * the grace window elapses and the user has not subsequently paused or entered quiet hours.
+   */
+  private scheduleDeferredHighPriorityMobilePush(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    deliveryUser: UserInfo,
+    deliveryPrefs: UserNotificationDeliveryPreferences,
+    effectivePriority: MJUserNotificationEntity['Priority'],
+    effectiveNeedsAction: boolean,
+    inAppNotificationId?: string,
+  ): void {
+    const delayMs = deliveryPrefs.SmartActiveDeviceSuppression.GraceWindowSeconds * 1000;
+    const trackingKey = inAppNotificationId
+      ? inAppNotificationId.trim().toLowerCase()
+      : `${params.userId ?? 'anon'}:${type.ID}:${Date.now()}`;
+
+    const runDeferred = (): void => {
+      this.pendingDeferredPushes.delete(trackingKey);
+      void this.executeDeferredHighPriorityMobilePush(
+        params,
+        type,
+        deliveryUser,
+        effectivePriority,
+        effectiveNeedsAction,
+        inAppNotificationId,
+      );
+    };
+
+    const schedule = NotificationEngine.DeferredPushScheduler ?? defaultUnrefScheduler;
+    const cancel = schedule(delayMs, runDeferred);
+    this.pendingDeferredPushes.set(trackingKey, cancel);
+    LogStatus(
+      `[NotificationEngine] Deferred ${effectivePriority} mobile push for user ${params.userId} (type '${type.Name}') by ${deliveryPrefs.SmartActiveDeviceSuppression.GraceWindowSeconds}s while Desktop/Browser is focused.`,
+    );
+  }
+
+  private async executeDeferredHighPriorityMobilePush(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    deliveryUser: UserInfo,
+    effectivePriority: MJUserNotificationEntity['Priority'],
+    effectiveNeedsAction: boolean,
+    inAppNotificationId?: string,
+  ): Promise<void> {
+    try {
+      if (inAppNotificationId) {
+        const stillUnread = await this.isInAppNotificationStillUnread(inAppNotificationId, deliveryUser);
+        if (!stillUnread) {
+          LogStatus(
+            `[NotificationEngine] Skipping deferred mobile push for notification ${inAppNotificationId}: already read or completed during grace window.`,
+          );
+          return;
+        }
+      }
+      const latestPrefs = params.userId
+        ? await this.loadUserDeliveryPreferences(params.userId, deliveryUser)
+        : CreateDefaultUserNotificationDeliveryPreferences();
+      const quietEval = EvaluateQuietHoursAndPause(latestPrefs, effectivePriority, effectiveNeedsAction);
+      if (quietEval.Suppressed) {
+        LogStatus(
+          `[NotificationEngine] Skipping deferred mobile push for user ${params.userId}: ${quietEval.Reason}.`,
+        );
+        return;
+      }
+      await this.DispatchPushNotifications(params, type, deliveryUser, inAppNotificationId, latestPrefs);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] Deferred mobile push delivery failed for type '${type.Name}': ${errorMessage}`);
+    }
+  }
+
+  private async isInAppNotificationStillUnread(
+    notificationId: string,
+    deliveryUser: UserInfo,
+  ): Promise<boolean> {
+    const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+    const result = await rv.RunView<Pick<MJUserNotificationEntity, 'Unread' | 'ActionCompletedAt'>>(
+      {
+        EntityName: 'MJ: User Notifications',
+        ExtraFilter: `ID='${EscapeSQLString(notificationId)}'`,
+        Fields: ['Unread', 'ActionCompletedAt'],
+        ResultType: 'simple',
+        BypassCache: true,
+      },
+      deliveryUser,
+    );
+    if (!result.Success || !result.Results || result.Results.length === 0) {
+      return false;
+    }
+    const row = result.Results[0];
+    return row.Unread === true && row.ActionCompletedAt == null;
   }
 
   /**
@@ -936,7 +1715,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    */
   private async loadLegacyPushTokens(userId: string, deliveryUser: UserInfo): Promise<string[]> {
     const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
-    const result = await rv.RunView<{ Value: string | null }>(
+    const result = await rv.RunView<Pick<MJUserSettingEntity, 'Value'>>(
       {
         EntityName: 'MJ: User Settings',
         ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='mobile.pushDeviceToken'`,
@@ -951,6 +1730,193 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return parseLegacyPushTokens(result.Results[0].Value);
   }
 
+  /**
+   * Schedules a throttled silent push (`_contentAvailable: true`) to the user's active mobile
+   * devices so iOS/Android immediately updates the app icon badge and dismisses read/completed
+   * notifications from the lock screen without flooding APNs/FCM during bulk mark-read actions.
+   */
+  public ScheduleSilentNotificationSync(
+    userId: string,
+    clearNotificationId: string,
+    deliveryUser?: UserInfo,
+    throttleMs: number = SILENT_NOTIFICATION_SYNC_THROTTLE_MS,
+  ): void {
+    const cleanUserId = userId?.trim();
+    const cleanNotifId = clearNotificationId?.trim();
+    if (!cleanUserId || !cleanNotifId) {
+      return;
+    }
+    const resolvedUser =
+      deliveryUser ??
+      (typeof UserCache.Instance?.GetSystemUser === 'function'
+        ? UserCache.Instance.GetSystemUser()
+        : undefined);
+    if (!resolvedUser) {
+      return;
+    }
+    const key = cleanUserId.toLowerCase();
+    const existing = this.silentSyncTimers.get(key);
+    const clearNotificationIds = existing ? existing.clearNotificationIds : new Set<string>();
+    if (existing) {
+      clearTimeout(existing.timer);
+    }
+    if (clearNotificationIds.size >= MAX_SILENT_SYNC_CLEAR_IDS && !clearNotificationIds.has(cleanNotifId)) {
+      const oldest = clearNotificationIds.values().next().value;
+      if (oldest) {
+        clearNotificationIds.delete(oldest);
+      }
+    }
+    clearNotificationIds.add(cleanNotifId);
+
+    const timer = setTimeout(() => {
+      const current = this.silentSyncTimers.get(key);
+      this.silentSyncTimers.delete(key);
+      const idsToClear = current ? Array.from(current.clearNotificationIds) : [cleanNotifId];
+      const userForDispatch = current?.deliveryUser ?? resolvedUser;
+      void this.DispatchSilentNotificationSync(cleanUserId, idsToClear, userForDispatch).catch(
+        (error: unknown) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          LogError(
+            `[NotificationEngine] Silent notification sync failed for user ${cleanUserId} ` +
+              `(notifications: ${idsToClear.join(', ')}): ${msg}`,
+          );
+        },
+      );
+    }, Math.max(0, throttleMs));
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    this.silentSyncTimers.set(key, {
+      timer,
+      clearNotificationIds,
+      latestNotificationId: cleanNotifId,
+      deliveryUser: resolvedUser,
+    });
+  }
+
+  /**
+   * Immediately sends a silent background push (`_contentAvailable: true`, no title/body/sound)
+   * carrying `{ type: 'mj:notification-sync', clearNotificationId, clearNotificationIds, unreadCount }`
+   * and the authoritative `pushBadge` count to all active `Expo` devices for `userId`.
+   *
+   * Note: iOS treats `content-available: 1` background pushes as best-effort and may throttle
+   * frequent wakes (Apple recommends ~2-3/hr; rapid bursts are coalesced via {@link ScheduleSilentNotificationSync}),
+   * while still applying `aps.badge` natively. On Android, omitting `title`, `body`, and `sound`
+   * delivers a headless FCM data-only message without showing an empty notification.
+   */
+  public async DispatchSilentNotificationSync(
+    userId: string,
+    clearNotificationIdOrIds: string | readonly string[],
+    deliveryUser: UserInfo,
+  ): Promise<PushDispatchResult> {
+    const summary: PushDispatchResult = {
+      Attempted: 0,
+      Succeeded: 0,
+      Deactivated: 0,
+      LegacyFallbackAttempted: 0,
+      Errors: [],
+    };
+    const cleanUserId = userId?.trim();
+    if (!cleanUserId) {
+      return summary;
+    }
+    const rawList = Array.isArray(clearNotificationIdOrIds)
+      ? clearNotificationIdOrIds
+      : [clearNotificationIdOrIds];
+    const clearIds = Array.from(
+      new Set(rawList.map((id) => (typeof id === 'string' ? id.trim() : '')).filter((id) => id.length > 0)),
+    ).slice(-MAX_SILENT_SYNC_CLEAR_IDS);
+    const latestClearId = clearIds.length > 0 ? clearIds[clearIds.length - 1] : '';
+
+    const queryUser = this.resolveCommunicationContextUser(deliveryUser);
+    const devices = await this.loadUserPushDevices(cleanUserId, queryUser);
+    const activeExpoDevices = devices.filter(
+      (d) => d.Provider === 'Expo' && d.IsActive && Boolean(d.DeviceToken?.trim()),
+    );
+    if (activeExpoDevices.length === 0) {
+      return summary;
+    }
+
+    const unreadCount = await this.loadUnreadNotificationCount(cleanUserId, queryUser);
+    const commEngine = CommunicationEngine.Instance;
+    if (!commEngine.Loaded) {
+      await commEngine.Config(false, queryUser);
+    }
+    const providerName = NotificationEngine.ResolvePushProvider().name;
+    const hasProvider = commEngine.Providers.some((p) => p.Name === providerName);
+    if (!hasProvider) {
+      return summary;
+    }
+
+    for (const device of activeExpoDevices) {
+      summary.Attempted += 1;
+      const msg = new Message();
+      msg.To = device.DeviceToken;
+      msg.Subject = '';
+      msg.Body = '';
+      msg.ContextData = {
+        pushContentAvailable: true,
+        pushPriority: 'normal',
+        ...(unreadCount !== undefined ? { pushBadge: unreadCount } : {}),
+        pushData: {
+          type: 'mj:notification-sync',
+          ...(latestClearId ? { clearNotificationId: latestClearId } : {}),
+          ...(clearIds.length > 0 ? { clearNotificationIds: clearIds } : {}),
+          ...(unreadCount !== undefined ? { unreadCount } : {}),
+        },
+      };
+      const sendResult = await commEngine.SendSingleMessage(
+        providerName,
+        'Push',
+        msg,
+        undefined,
+        false,
+        undefined,
+        queryUser,
+      );
+      if (sendResult?.Success === true) {
+        summary.Succeeded += 1;
+        const ticketId = sendResult.ProviderMessageID?.trim();
+        if (ticketId) {
+          ExpoPushReceiptPoller.Instance.RecordTicket(ticketId, device.ID, device.UserID);
+        }
+      } else {
+        const errorMessage = sendResult?.Error || 'Silent push sync failed';
+        summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
+        await this.recordPushDeviceFailure(device, errorMessage, summary);
+      }
+    }
+    return summary;
+  }
+
+  /**
+   * Computes the recipient's authoritative unread notification count via a lightweight
+   * `count_only` query on `MJ: User Notifications` for iOS/Android app icon badge parity.
+   */
+  private async loadUnreadNotificationCount(
+    userId: string,
+    deliveryUser: UserInfo,
+  ): Promise<number | undefined> {
+    try {
+      const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+      const result = await rv.RunView(
+        {
+          EntityName: 'MJ: User Notifications',
+          ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Unread=1`,
+          ResultType: 'count_only',
+        },
+        deliveryUser,
+      );
+      if (result.Success && typeof result.TotalRowCount === 'number' && Number.isFinite(result.TotalRowCount)) {
+        return Math.max(0, Math.floor(result.TotalRowCount));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] Failed to count unread notifications for user ${userId}: ${message}`);
+    }
+    return undefined;
+  }
+
   /** Dispatches a single push to a registered `MJ: User Push Devices` entity and updates its delivery state. */
   private async dispatchToPushDevice(
     device: MJUserPushDeviceEntity,
@@ -961,10 +1927,73 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     commContextUser: UserInfo,
     summary: PushDispatchResult,
     inAppNotificationId?: string,
+    privacyMode: NotificationPrivacyMode = 'Full',
+    unreadCount?: number,
   ): Promise<void> {
     summary.Attempted += 1;
-    const message = this.buildPushMessage(device.DeviceToken, params, type, inAppNotificationId);
+    const message = this.buildPushMessage(
+      device.DeviceToken,
+      params,
+      type,
+      inAppNotificationId,
+      privacyMode,
+      unreadCount,
+    );
     const sendResult = await commEngine.SendSingleMessage(providerName, 'Push', message, undefined, false, undefined, commContextUser);
+
+    if (sendResult?.Success === true) {
+      summary.Succeeded += 1;
+      const ticketId = sendResult.ProviderMessageID?.trim();
+      if (ticketId) {
+        ExpoPushReceiptPoller.Instance.RecordTicket(ticketId, device.ID, device.UserID);
+      }
+      await this.clearPushDeviceErrorIfPresent(device);
+      return;
+    }
+
+    const errorMessage = sendResult?.Error || 'Push delivery failed with no provider error message';
+    summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
+    await this.recordPushDeviceFailure(device, errorMessage, summary);
+  }
+
+  /** Dispatches a single Web Push (VAPID) alert to a registered browser `MJ: User Push Devices` row. */
+  private async dispatchToWebPushDevice(
+    device: MJUserPushDeviceEntity,
+    providerName: string,
+    commEngine: CommunicationEngine,
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    commContextUser: UserInfo,
+    summary: PushDispatchResult,
+    inAppNotificationId?: string,
+    privacyMode: NotificationPrivacyMode = 'Full',
+  ): Promise<void> {
+    summary.Attempted += 1;
+    const message = this.buildPushMessage(device.DeviceToken, params, type, inAppNotificationId, privacyMode);
+    const existingCtx = (message.ContextData ?? {}) as Record<string, unknown>;
+    const normalizedTag = inAppNotificationId
+      ? `mj-notif:${inAppNotificationId.trim().toLowerCase()}`
+      : undefined;
+    const priority = normalizePriorityForSave(params.priority ?? type.DefaultPriority ?? 'Normal');
+    message.ContextData = {
+      ...existingCtx,
+      webPushSubscription: device.SubscriptionData ?? null,
+      ...(normalizedTag ? { webPushTag: normalizedTag } : {}),
+      pushPriority: priority === 'High' ? 'high' : priority === 'Low' ? 'low' : 'normal',
+    };
+
+    const webPushCreds = NotificationEngine.WebPushCredentials
+      ? { ...NotificationEngine.WebPushCredentials }
+      : undefined;
+    const sendResult = await commEngine.SendSingleMessage(
+      providerName,
+      'Push',
+      message,
+      undefined,
+      false,
+      webPushCreds,
+      commContextUser,
+    );
 
     if (sendResult?.Success === true) {
       summary.Succeeded += 1;
@@ -972,7 +2001,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       return;
     }
 
-    const errorMessage = sendResult?.Error || 'Push delivery failed with no provider error message';
+    const errorMessage = sendResult?.Error || 'Web Push delivery failed with no provider error message';
     summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
     await this.recordPushDeviceFailure(device, errorMessage, summary);
   }
@@ -987,10 +2016,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     commContextUser: UserInfo,
     summary: PushDispatchResult,
     inAppNotificationId?: string,
+    privacyMode: NotificationPrivacyMode = 'Full',
+    unreadCount?: number,
   ): Promise<void> {
     summary.Attempted += 1;
     summary.LegacyFallbackAttempted += 1;
-    const message = this.buildPushMessage(token, params, type, inAppNotificationId);
+    const message = this.buildPushMessage(token, params, type, inAppNotificationId, privacyMode, unreadCount);
     const sendResult = await commEngine.SendSingleMessage(providerName, 'Push', message, undefined, false, undefined, commContextUser);
 
     if (sendResult?.Success === true) {
@@ -1035,37 +2066,63 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
   }
 
-  /** Builds a `Message` with safe deep-link `pushData` (never embedding tokens or secrets). */
+  /** Builds a privacy-projected `Message` with priority/channel/interruptionLevel/badge & deep-link `pushData`. */
   private buildPushMessage(
     deviceToken: string,
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
     inAppNotificationId?: string,
+    privacyMode: NotificationPrivacyMode = 'Full',
+    unreadCount?: number,
   ): Message {
+    const projected = ProjectNotificationForPrivacyMode(params.title, params.message, privacyMode);
+    const effectivePriority = normalizePriorityForSave(params.priority ?? type.DefaultPriority ?? 'Normal');
+    const effectiveNeedsAction = params.needsAction ?? type.DefaultNeedsAction ?? false;
+    const priorityOpts = MapNotificationPriorityToPushOptions(effectivePriority, effectiveNeedsAction);
+
     const message = new Message();
     message.To = deviceToken;
-    message.Subject = params.title;
-    message.Body = params.message;
+    message.Subject = projected.Title;
+    message.Body = projected.Body;
     const pushData: Record<string, unknown> = {
-      notificationType: type.Name,
       notificationTypeId: type.ID,
     };
+    if (privacyMode !== 'Generic') {
+      pushData.notificationType = type.Name;
+      pushData.priority = effectivePriority;
+      pushData.needsAction = effectiveNeedsAction;
+    }
     if (inAppNotificationId) {
       pushData.notificationId = inAppNotificationId;
+      pushData.tag = `mj-notif:${inAppNotificationId.trim().toLowerCase()}`;
     }
-    if (params.resourceEntityName) {
-      pushData.resourceEntityName = params.resourceEntityName;
+    const inboxUrl = BuildNotificationInboxUrl(inAppNotificationId);
+    if (inboxUrl) {
+      pushData.inboxUrl = inboxUrl;
     }
-    if (params.resourceTypeId) {
-      pushData.resourceTypeId = params.resourceTypeId;
+    if (privacyMode === 'Full') {
+      if (params.resourceEntityName) {
+        pushData.resourceEntityName = params.resourceEntityName;
+      }
+      if (params.resourceTypeId) {
+        pushData.resourceTypeId = params.resourceTypeId;
+      }
+      if (params.resourceRecordId) {
+        pushData.resourceRecordId = params.resourceRecordId;
+      }
+      if (params.resourceConfiguration) {
+        pushData.resourceConfiguration = params.resourceConfiguration;
+      }
     }
-    if (params.resourceRecordId) {
-      pushData.resourceRecordId = params.resourceRecordId;
-    }
-    if (params.resourceConfiguration) {
-      pushData.resourceConfiguration = params.resourceConfiguration;
-    }
-    message.ContextData = { pushData };
+
+    message.ContextData = {
+      pushData,
+      pushPriority: priorityOpts.Priority,
+      pushChannelId: priorityOpts.ChannelId,
+      pushInterruptionLevel: priorityOpts.InterruptionLevel,
+      ...(priorityOpts.Sound ? { pushSound: priorityOpts.Sound } : {}),
+      ...(unreadCount !== undefined ? { pushBadge: unreadCount } : {}),
+    };
     return message;
   }
 
@@ -1075,12 +2132,20 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     type: MJUserNotificationTypeEntity,
     deliveryUser: UserInfo,
     inAppNotificationId?: string,
+    meta?: {
+      EffectivePriority: MJUserNotificationEntity['Priority'];
+      NeedsAction: boolean;
+      PrivacyMode: NotificationPrivacyMode;
+      ProjectedTitle: string;
+      ProjectedBody: string;
+      DesktopActive: boolean;
+    },
   ): boolean {
     if (this.desktopOSDispatchers.size === 0 || !params.userId) {
       LogStatus(`[NotificationEngine] No desktopOS dispatcher is registered for notification type '${type.Name}'`);
       return false;
     }
-    const payload = this.buildDesktopOSNotification(params, type, inAppNotificationId);
+    const payload = this.buildDesktopOSNotification(params, type, inAppNotificationId, meta);
     const userId = params.userId;
     Promise.all(
       this.DesktopOSDispatchers.map((dispatcher) => this.dispatchWithDesktopOS(dispatcher, userId, payload, deliveryUser)),
@@ -1095,17 +2160,42 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     params: SendNotificationParams,
     type: MJUserNotificationTypeEntity,
     inAppNotificationId?: string,
+    meta?: {
+      EffectivePriority: MJUserNotificationEntity['Priority'];
+      NeedsAction: boolean;
+      PrivacyMode: NotificationPrivacyMode;
+      ProjectedTitle: string;
+      ProjectedBody: string;
+      DesktopActive: boolean;
+    },
   ): DesktopOSNotification {
+    const privacyMode = meta?.PrivacyMode ?? NotificationEngine.ResolveMinPrivacyMode();
+    const projected = meta
+      ? { Title: meta.ProjectedTitle, Body: meta.ProjectedBody, PrivacyMode: meta.PrivacyMode }
+      : ProjectNotificationForPrivacyMode(params.title, params.message, privacyMode);
+    const inboxUrl = inAppNotificationId
+      ? BuildNotificationInboxUrl(inAppNotificationId) ?? `/app/inbox?notification=${encodeURIComponent(inAppNotificationId)}`
+      : undefined;
+    const normalizedTag = inAppNotificationId
+      ? `mj-notif:${inAppNotificationId.trim().toLowerCase()}`
+      : `${type.Name}:${params.resourceRecordId ?? params.userId ?? 'global'}`;
+
     return {
-      Title: params.title,
-      Message: params.message,
+      Title: projected.Title,
+      Message: projected.Body,
       TypeName: type.Name,
+      NotificationTypeID: type.ID,
       InAppNotificationID: inAppNotificationId,
-      Tag: inAppNotificationId ?? `${type.Name}:${params.resourceRecordId ?? params.userId ?? 'global'}`,
-      ResourceEntityName: params.resourceEntityName,
-      ResourceTypeID: params.resourceTypeId,
-      ResourceRecordID: params.resourceRecordId,
-      ResourceConfiguration: params.resourceConfiguration,
+      InboxUrl: inboxUrl,
+      Tag: normalizedTag,
+      Priority: meta?.EffectivePriority ?? normalizePriorityForSave(params.priority ?? type.DefaultPriority ?? 'Normal'),
+      NeedsAction: meta?.NeedsAction ?? params.needsAction ?? type.DefaultNeedsAction ?? false,
+      PrivacyMode: projected.PrivacyMode,
+      DesktopActive: meta?.DesktopActive ?? false,
+      ResourceEntityName: privacyMode === 'Generic' ? undefined : params.resourceEntityName,
+      ResourceTypeID: privacyMode === 'Generic' ? undefined : params.resourceTypeId,
+      ResourceRecordID: privacyMode === 'Generic' ? undefined : params.resourceRecordId,
+      ResourceConfiguration: privacyMode === 'Generic' ? undefined : params.resourceConfiguration,
     };
   }
 
@@ -1155,9 +2245,67 @@ export function ResolveProviderSetting(
   return { name: fallback, setting: `the default (set ${envVar} or ${hostSetting} to change it)` };
 }
 
-/** True when a push provider error indicates the recipient device token is no longer registered. */
+/**
+ * Renders an optional `MJ: User Notification Types.EmailTemplateID` HTML template with sample data
+ * for admin email preview. Returns `null` when no template is configured or rendering fails.
+ */
+export async function RenderNotificationTemplatePreviewHtml(
+  type: MJUserNotificationTypeEntity | null | undefined,
+  sampleData: Record<string, unknown>,
+  contextUser: UserInfo,
+  provider?: IMetadataProvider,
+): Promise<{ Html: string | null; Warning: string | null }> {
+  if (!type?.EmailTemplateID) {
+    return { Html: null, Warning: null };
+  }
+  try {
+    const templateEngine = TemplateEngineServer.Instance;
+    if (!templateEngine.Loaded) {
+      await templateEngine.Config(false, contextUser, provider);
+    }
+    const tpl = templateEngine.Templates.find((t) => UUIDsEqual(t.ID, type.EmailTemplateID!));
+    const htmlContent = tpl && typeof tpl.GetHighestPriorityContent === 'function'
+      ? tpl.GetHighestPriorityContent('HTML')
+      : null;
+    if (tpl && htmlContent) {
+      const rendered = await templateEngine.RenderTemplate(tpl, htmlContent, sampleData);
+      if (rendered.Success && rendered.Output) {
+        return { Html: rendered.Output, Warning: null };
+      }
+    }
+    return { Html: null, Warning: null };
+  } catch (err) {
+    return {
+      Html: null,
+      Warning: `Template preview fell back to default body: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Normalizes semantic notification priority casing for PostgreSQL case-sensitive CHECK parity. */
+function normalizePriorityForSave(raw: string | null | undefined): MJUserNotificationEntity['Priority'] {
+  if (!raw) return 'Normal';
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'high') return 'High';
+  if (lower === 'low') return 'Low';
+  return 'Normal';
+}
+
+function defaultUnrefScheduler(delayMs: number, callback: () => void): () => void {
+  const timer = setTimeout(callback, delayMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  return () => clearTimeout(timer);
+}
+
+/** True when a push provider error indicates the recipient device token or Web Push subscription is no longer registered. */
 function isDeviceNotRegisteredError(errorMessage: string | null | undefined): boolean {
-  return Boolean(errorMessage && errorMessage.toLowerCase().includes('devicenotregistered'));
+  if (!errorMessage) {
+    return false;
+  }
+  const lower = errorMessage.toLowerCase();
+  return lower.includes('devicenotregistered') || lower.includes('webpushsubscriptionexpired');
 }
 
 /**

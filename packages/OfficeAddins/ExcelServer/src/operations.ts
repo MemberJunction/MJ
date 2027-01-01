@@ -9,7 +9,7 @@
  *
  * @module @memberjunction/excel-addin-server
  */
-import { BaseRemotableOperation, EntityInfo, IMetadataProvider, IRunQueryProvider, ProjectEntityValueRowsForUser, RunQuery, RunView, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, EntityInfo, IMetadataProvider, IRunQueryProvider, IsAnonymousUserIdentity, IsScopeLimitedBulkEditPrincipal, ProjectEntityValueRowsForUser, RemoteOpScopeRequirement, RunQuery, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
 import {
@@ -59,9 +59,17 @@ async function findQueryByIdOrName(provider: IMetadataProvider, user: UserInfo, 
     return engine.FindQueryByID(target) ?? engine.FindQueryByName(target);
 }
 
+function isAuthorizedExcelUser(user: UserInfo | null | undefined): boolean {
+    return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user) && !IsScopeLimitedBulkEditPrincipal(user));
+}
+
 /** Reports whether this host serves the Excel add-in. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.GetStatus')
 export class ExcelAddinGetStatusServerOperation extends ExcelAddinGetStatusOperation {
+    protected override async Authorize(_input: ExcelAddinStatusInput, user: UserInfo): Promise<boolean> {
+        return isAuthorizedExcelUser(user);
+    }
+
     protected async InternalExecute(_input: ExcelAddinStatusInput, _provider: IMetadataProvider, _user: UserInfo): Promise<ExcelAddinStatusOutput> {
         const runtime = ExcelAddinRuntime.Instance;
         const settings = runtime.Settings;
@@ -81,8 +89,8 @@ export class ExcelAddinGetStatusServerOperation extends ExcelAddinGetStatusOpera
 /** Mints the caller's Excel connection key. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.CreateConnection')
 export class ExcelAddinCreateConnectionServerOperation extends ExcelAddinCreateConnectionOperation {
-    protected async Authorize(_input: ExcelAddinCreateConnectionInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    protected override async Authorize(_input: ExcelAddinCreateConnectionInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(_input: ExcelAddinCreateConnectionInput, provider: IMetadataProvider, user: UserInfo): Promise<ExcelAddinCreateConnectionOutput> {
@@ -95,8 +103,8 @@ export class ExcelAddinCreateConnectionServerOperation extends ExcelAddinCreateC
 /** Builds a connected workbook (headings, no rows) for saved views, entities, and queries the caller can see. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.BuildWorkbook')
 export class ExcelAddinBuildWorkbookServerOperation extends ExcelAddinBuildWorkbookOperation {
-    protected async Authorize(_input: ExcelAddinBuildWorkbookInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    protected override async Authorize(_input: ExcelAddinBuildWorkbookInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(input: ExcelAddinBuildWorkbookInput, provider: IMetadataProvider, user: UserInfo): Promise<ExcelAddinBuildWorkbookOutput> {
@@ -123,8 +131,8 @@ export class ExcelAddinBuildWorkbookServerOperation extends ExcelAddinBuildWorkb
 /** Lists the applications, readable entities, query categories, and runnable queries for the Excel picker. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.GetCatalog')
 export class ExcelAddinGetCatalogServerOperation extends ExcelAddinGetCatalogOperation {
-    protected async Authorize(_input: ExcelAddinCatalogInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    protected override async Authorize(_input: ExcelAddinCatalogInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(_input: ExcelAddinCatalogInput, provider: IMetadataProvider, user: UserInfo): Promise<ExcelAddinCatalogOutput> {
@@ -136,8 +144,8 @@ export class ExcelAddinGetCatalogServerOperation extends ExcelAddinGetCatalogOpe
 /** Lists the accessible saved `MJ: User Views` records on a chosen entity for the Excel picker. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.GetEntityViews')
 export class ExcelAddinGetEntityViewsServerOperation extends ExcelAddinGetEntityViewsOperation {
-    protected async Authorize(_input: ExcelAddinEntityViewsInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    protected override async Authorize(_input: ExcelAddinEntityViewsInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(input: ExcelAddinEntityViewsInput, provider: IMetadataProvider, user: UserInfo): Promise<ExcelAddinEntityViewsOutput> {
@@ -149,8 +157,8 @@ export class ExcelAddinGetEntityViewsServerOperation extends ExcelAddinGetEntity
 /** Resolves a single chosen view, entity, or saved query into its canonical columns and checked parameters. */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.ResolveSource')
 export class ExcelAddinResolveSourceServerOperation extends ExcelAddinResolveSourceOperation {
-    protected async Authorize(_input: ExcelAddinResolveSourceInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    protected override async Authorize(_input: ExcelAddinResolveSourceInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(input: ExcelAddinResolveSourceInput, provider: IMetadataProvider, user: UserInfo): Promise<ExcelAddinResolveSourceOutput> {
@@ -166,8 +174,45 @@ export class ExcelAddinResolveSourceServerOperation extends ExcelAddinResolveSou
  */
 @RegisterClass(BaseRemotableOperation, 'ExcelAddin.EvaluateCustomFunction')
 export class ExcelAddinEvaluateCustomFunctionServerOperation extends ExcelAddinEvaluateCustomFunctionOperation {
-    protected async Authorize(_input: ExcelAddinEvaluateCustomFunctionInput, _user: UserInfo): Promise<boolean> {
-        return ExcelAddinRuntime.Instance.IsEnabled;
+    public override readonly ExposureTier = 'Internal' as const;
+
+    /**
+     * Enforces distinct API-key scopes for Query vs View evaluation:
+     * - `Kind === 'Query'` strictly requires `query:run` on the target query ID (and inherits
+     *   `APIKeyEngine`'s row-filter rejection on RLS-bypassing `query:run` scopes) — never allowing
+     *   a `view:run`-only key to execute saved SQL queries.
+     * - `Kind === 'View'` requires `view:run` on the resolved target entity name.
+     */
+    public override async GetRequiredScopes(
+        input: ExcelAddinEvaluateCustomFunctionInput,
+        context?: { provider?: IMetadataProvider; user?: UserInfo },
+    ): Promise<RemoteOpScopeRequirement[]> {
+        if (input?.Kind === 'Query') {
+            const target = (input.Target ?? '').trim();
+            if (target && context?.provider && context?.user) {
+                const query = await findQueryByIdOrName(context.provider, context.user, target);
+                if (query?.ID) {
+                    return [{ Scope: 'query:run', ResourceIds: [query.ID] }];
+                }
+            }
+            return [{ Scope: 'query:run', ResourceIds: ['*'] }];
+        }
+        if (input?.Kind === 'View') {
+            const target = (input.Target ?? '').trim();
+            if (target && context?.provider) {
+                const entity = (context.provider.Entities ?? []).find(
+                    (e) => UUIDsEqual(e.ID, target) || e.Name.toLowerCase() === target.toLowerCase(),
+                );
+                if (entity?.Name) {
+                    return [{ Scope: 'view:run', ResourceIds: [entity.Name] }];
+                }
+            }
+            return [{ Scope: 'view:run', ResourceIds: ['*'] }];
+        }
+        return [{ Scope: 'view:run', ResourceIds: ['*'] }];
+    }
+    protected override async Authorize(_input: ExcelAddinEvaluateCustomFunctionInput, user: UserInfo): Promise<boolean> {
+        return ExcelAddinRuntime.Instance.IsEnabled && isAuthorizedExcelUser(user);
     }
 
     protected async InternalExecute(
@@ -294,7 +339,7 @@ function buildSafeViewExtraFilter(entity: EntityInfo, user: UserInfo, rawFilter:
     }
 
     const clauses = masked.split(/\s+\bAND\b\s+/i);
-    const denied = entity.GetDeniedReadFields ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entity.GetEffectiveDeniedReadFields ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const safeClauses: string[] = [];
 
     for (const maskedClause of clauses) {

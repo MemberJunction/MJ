@@ -23,7 +23,9 @@
   ],
   "ignoreIssues": {
     // This suite has no package.json. Its tsconfig.json maps the MJ packages to their dist folders.
-    "tests/scenarios/chief-of-staff/**": ["unlisted"]
+    "tests/scenarios/chief-of-staff/**": ["unlisted"],
+    // Standalone integration checks executed by test-harnesses/integration.mjs without a dedicated package.json.
+    "packages/IntegrationTests/checks/**": ["unlisted"]
   },
   "workspaces": {
     "packages/MobileApp": {

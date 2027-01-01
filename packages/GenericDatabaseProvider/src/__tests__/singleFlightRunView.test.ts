@@ -9,6 +9,7 @@ vi.mock('@memberjunction/encryption', () => ({
     },
 }));
 
+import { SystemUserID } from '../systemUser.js';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
 import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../saveTypes.js';
@@ -254,6 +255,16 @@ describe('GenericDatabaseProvider Single-Flight RunView Coalescing & Bounded Con
             provider.RunSingleView({ EntityName: 'Invoices', ResultType: 'simple' }, user),
         ]);
 
+        expect(provider.ExecutedSQL).toHaveLength(2);
+    });
+
+    it('separates system and ordinary reads with identical roles and filters', async () => {
+        const provider = new SingleFlightTestProvider([createReadableEntity('Orders')], 'shared-role');
+        const roles = [{ RoleID: 'role-ui' }];
+        const reader = new UserInfo(provider, { ID: 'reader', UserRoles: roles });
+        const system = new UserInfo(provider, { ID: SystemUserID, UserRoles: roles });
+        const params = { EntityName: 'Orders' };
+        await Promise.all([provider.RunSingleView(params, reader), provider.RunSingleView(params, system)]);
         expect(provider.ExecutedSQL).toHaveLength(2);
     });
 

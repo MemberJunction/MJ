@@ -159,3 +159,137 @@ test('reconcileDbImpact allows a human to override the tripwire in the safe dire
   assert.equal(reconcileDbImpact('schema', 'metadata'), 'schema');
   assert.equal(reconcileDbImpact('none', 'none'), 'none');
 });
+
+// --- Streaming large-file (>8 MiB) and monotonic newest tests -------------------------
+import { Readable } from 'node:stream';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  classifyDbImpactStream,
+  compareReleaseVersions,
+  createSqlDdlScanner,
+  scanSqlStreamForDdl,
+  writeReleaseLinesAtomic,
+} from './append-release-line.mjs';
+
+test('classifyDbImpact handles a 10+ MiB metadata-only SQL migration without hitting an 8 MiB cap', () => {
+  const line = "INSERT INTO __mj.Entity (Name, Description) VALUES ('Item', 'safe text CREATE DROP ALTER');\n";
+  const repeatCount = Math.ceil((10 * 1024 * 1024) / line.length);
+  const bigSql = line.repeat(repeatCount);
+  assert.ok(bigSql.length > 10 * 1024 * 1024, 'fixture must exceed 10 MiB');
+  const verdict = classifyDbImpact(['migrations/v6/V202612300001__Metadata_Sync.sql'], () => bigSql);
+  assert.equal(verdict.dbImpact, 'metadata');
+});
+
+test('classifyDbImpactStream catches DDL at the tail of a 10+ MiB streamed SQL file', async () => {
+  const chunk = "INSERT INTO __mj.Entity (Name) VALUES ('row');\n".repeat(2000); // ~88 KiB per chunk
+  const totalChunks = 120; // >10.5 MiB total
+  async function* generateLargeSql() {
+    for (let i = 0; i < totalChunks; i++) {
+      yield Buffer.from(chunk, 'utf8');
+    }
+    // Split keyword across two final chunks
+    yield Buffer.from('\nCRE', 'utf8');
+    yield Buffer.from('ATE TABLE __mj.NewTable (ID INT);\n', 'utf8');
+  }
+  const verdict = await classifyDbImpactStream(
+    ['migrations/v6/V202612300002__Big_And_Schema.sql'],
+    () => generateLargeSql()
+  );
+  assert.equal(verdict.dbImpact, 'schema');
+  assert.deepEqual(verdict.evidence, ['migrations/v6/V202612300002__Big_And_Schema.sql: CREATE']);
+});
+
+test('scanSqlStreamForDdl ignores DDL keywords split across chunk boundaries inside comments and strings', async () => {
+  const parts = [
+    "/* block comment start ",
+    "DROP TABLE foo; ",
+    "ALTER TABLE bar; *",
+    "/\n-- line comment ",
+    "TRUNCATE TABLE baz\n",
+    "INSERT INTO __mj.X VALUES ('CREATE ",
+    "TABLE fake''DROP');\n",
+    "UPDATE __mj.X SET A = 1;",
+  ];
+  const hit = await scanSqlStreamForDdl(Readable.from(parts.map((p) => Buffer.from(p, 'utf8'))));
+  assert.equal(hit, null);
+});
+
+test('createSqlDdlScanner detects DDL immediately after closing comment or string literal', () => {
+  const scanner = createSqlDdlScanner();
+  scanner.feed("/* c */");
+  scanner.feed("'str'");
+  scanner.feed("ALTER TABLE x ADD y INT;");
+  assert.equal(scanner.end(), 'ALTER');
+});
+
+test('compareReleaseVersions orders edge and stable tuples numerically', () => {
+  assert.equal(compareReleaseVersions('6.3.0-edge.10', '6.3.0-edge.9'), 1);
+  assert.equal(compareReleaseVersions('6.3.0', '6.3.0-edge.9'), 1);
+  assert.equal(compareReleaseVersions('6.2.8', '6.2.10'), -1);
+  assert.equal(compareReleaseVersions('6.2.8', '6.2.8'), 0);
+});
+
+test('appendRelease advances newest monotonically and never regresses on out-of-order backfill', () => {
+  const d = doc();
+  d.edge.newest = '6.3.0-edge.10';
+  d.edge.releases = { '6.3.0-edge.10': { dbImpact: 'schema' } };
+  const afterBackfill = appendRelease(d, '6.3.0-edge.9', 'metadata');
+  assert.equal(afterBackfill.edge.newest, '6.3.0-edge.10', 'newest must not regress');
+  assert.deepEqual(afterBackfill.edge.releases['6.3.0-edge.9'], { dbImpact: 'metadata' });
+
+  const afterNext = appendRelease(afterBackfill, '6.3.0-edge.11', 'none');
+  assert.equal(afterNext.edge.newest, '6.3.0-edge.11');
+});
+
+test('writeReleaseLinesAtomic serializes and atomically writes large release-lines.json documents', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mj-append-release-'));
+  try {
+    const file = join(dir, 'release-lines.json');
+    const bigDoc = doc();
+    bigDoc.edge.releases = {};
+    for (let i = 0; i < 5000; i++) {
+      bigDoc.edge.releases[`6.3.0-edge.${i}`] = { dbImpact: i % 2 === 0 ? 'metadata' : 'schema' };
+    }
+    writeReleaseLinesAtomic(file, bigDoc);
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(Object.keys(parsed.edge.releases).length, 5000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('classifyDbImpact catches DDL inside dynamic SQL EXEC and sp_executesql strings', () => {
+  const execDdl = classifyDbImpact(
+    ['migrations/v6/V202612300003__Dynamic.sql'],
+    () => "EXEC('ALTER TABLE __mj.Entity ADD Extra INT');"
+  );
+  assert.equal(execDdl.dbImpact, 'schema');
+  assert.deepEqual(execDdl.evidence, ['migrations/v6/V202612300003__Dynamic.sql: ALTER']);
+
+  const spExec = classifyDbImpact(
+    ['migrations/v6/V202612300004__SpExec.sql'],
+    () => "EXEC sp_executesql N'DROP VIEW __mj.vwOld';"
+  );
+  assert.equal(spExec.dbImpact, 'schema');
+  assert.deepEqual(spExec.evidence, ['migrations/v6/V202612300004__SpExec.sql: DROP']);
+});
+
+test('ordinary EXEC stored proc calls with DDL words inside string args stay metadata while dynamic EXEC/sp_executesql stay schema', () => {
+    const procCallSql = "EXEC [__mj].[spCreateRecord] @Name = 'Demo', @Description = 'Allows users to CREATE or DROP dashboards';";
+    const rProc = classifyDbImpact(['migrations/v6/V20261230__metadata_proc.sql'], () => procCallSql);
+    assert.equal(rProc.dbImpact, 'metadata');
+
+    const dynamicCases = [
+        "EXEC('ALTER TABLE [__mj].[Foo] ADD Bar INT');",
+        "EXECUTE 'DROP TABLE [__mj].[OldTemp]';",
+        "EXECUTE N'CREATE INDEX IX_Foo ON [__mj].[Foo](ID)';",
+        "EXECUTE format('ALTER TABLE %I ADD COLUMN x int', tbl);",
+        "DECLARE @sql NVARCHAR(MAX) = N'ALTER TABLE [__mj].[Foo] ADD Z INT'; EXEC dbo.sp_executesql @sql;",
+    ];
+    for (const sql of dynamicCases) {
+        const res = classifyDbImpact(['migrations/v6/V20261230__dyn.sql'], () => sql);
+        assert.equal(res.dbImpact, 'schema', `expected schema for: ${sql}`);
+    }
+});

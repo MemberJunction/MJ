@@ -1,0 +1,950 @@
+{
+  "TestId": "99E5246A-0430-4E3B-86CA-8114C79CDEC6",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "0d760696",
+  "RecordedAt": "2026-12-31T10:27:47.087Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is covering the Data Explorer grid for MJ: Tests. I'll dismiss it with 'Not now' so I can interact with the grid, then open an existing Test record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Tests",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Tests"
+      }
+    },
+    {
+      "Instruction": "The welcome tour modal is dismissed and the MJ: Tests grid is visible. I will double-click the first Test record row (index 64) to open it as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Tests",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 2,
+        "Target": {
+          "Role": "row",
+          "Name": "T161 - My Agents Chief of Staff Overview\nComputer Use\nActive\n0\n—\n—",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[2]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:Tests — Grid view",
+          "BoundingBox": {
+            "XMin": 289,
+            "YMin": 294,
+            "XMax": 1049,
+            "YMax": 334
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Tests"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The T161 Test record form is open. The tabs Overview, Configuration, Rubrics & Judges, Runs, Test Suites, Analytics, and Config JSON are all visible. A guided tour popup is covering the lower part; I'",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed. I will click the 'Rubrics & Judges' tab (index 24) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Rubrics & Judges",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-form[1]/div[1]/div[2]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 284,
+            "YMin": 405,
+            "XMax": 456,
+            "YMax": 452
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Rubrics & Judges tab is open. It shows 'Not pinned (no suite default)', 'Rubric Version Pin Picker: This rubric has no versions yet.', and the 'Quick Publish' button is disabled. Next, I will clic",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Version Diff",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-form[1]/div[1]/div[3]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 966,
+            "YMin": 486,
+            "XMax": 1092,
+            "YMax": 520
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Version Diff opened: the 'Version Diff (Published vs Draft)' section is now visible below the Pin Picker. Quick Publish remains disabled. Test record portion of the task is done. Next is navigating to",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Tests/ID%7C{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites"
+      }
+    },
+    {
+      "Instruction": "The Test Suites grid is loaded (12 records). A guided tour popup covers the lower part; I'll dismiss it with 'Not now' before opening a suite. Then I'll open a suite record in a later step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites"
+      }
+    },
+    {
+      "Instruction": "The Test Suites grid is visible. Row 64 ('Predictive Studio Agent Eval - C4') is at the top of the grid, above the guided tour popup. I will double-click it (index 64) as the only action of this step ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 2,
+        "Target": {
+          "Role": "row",
+          "Name": "Predictive Studio Agent Eval - C4\nChild suite for C4 planted leakage trap scenarios.\n—\nPredictive Studio Agent Eval\nActi",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/div[2]/mj-data-viewer[1]/div[1]/div[1]/div[1]/mj-grid-data-renderer[1]/mj-data-grid[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Scope": "region:Test Suites — Grid view",
+          "BoundingBox": {
+            "XMin": 289,
+            "YMin": 294,
+            "XMax": 1039,
+            "YMax": 334
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Test Suites"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Test Suite record 'Predictive Studio Agent Eval - C4' is open. I will click the 'Suite Rubric' tab (index 25) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Suite Rubric",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 140,
+            "YMin": 389,
+            "XMax": 279,
+            "YMax": 436
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Suite Rubric tab is open, but the Guided Tour popup is covering the content. I will dismiss it by clicking 'Not now' (index 36).",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed. Canary via Split Test button and Config JSON tab are visible. I will scroll down on the Suite Rubric tab to inspect Execution Policy, Quality Gates, Live Canary Tem",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I see the Criteria section on the Suite Rubric tab. I will scroll down further to locate Execution Policy, Quality Gates, Live Canary Template, Eval Architect Configuration, and the Budget Cap (USD) f",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 576,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I'm on the Suite Rubric tab of the Test Suite record, scrolled into the Criteria section. Budget Cap (USD) is likely in the Execution Policy section further down or above. I'll keep scrolling down to ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 806,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The previous Scroll without X/Y did not move the inner content pane. I will scroll at X=500, Y=700 with DeltaY=600 to scroll down inside the Suite Rubric tab content.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Scrolling at (500, 700) worked and moved through the Criteria section. I will scroll down further (DeltaY=1000) at (500, 700) to reach Execution Policy, Quality Gates, Live Canary Template, Eval Archi",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 720,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Suite Rubric tab is showing the Criteria section's trailing fields (Rollup, Advisory, Evidence Required, Rationale Required). The inner pane scrolls when I use X/Y coordinates. I need to keep scro",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 720,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I'm on the Suite Rubric tab of the Test Suite record, scrolled through the Criteria section. Budget Cap and Execution Policy are still below. I'll keep scrolling inside the content pane at X=500, Y=70",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 720,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Execution Policy & Budget Controls section is now partially visible at the bottom, with Budget Cap (USD) header at the right. I need to scroll further down inside the content pane to see the Budge",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Execution Policy & Budget Controls and Quality Gates are visible. The Budget Cap (USD) input is element [35] (currently empty / placeholder 'Unlimited'). I will type '12.50' into element [35] and veri",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "12.50",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Unlimited",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[3]/div[1]/section[3]/div[1]/label[3]/input[1]",
+          "BoundingBox": {
+            "XMin": 646,
+            "YMin": 432,
+            "XMax": 939,
+            "YMax": 470
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Budget Cap (USD) is set to 12.50 and the sticky Save bar is visible at the bottom. I will click 'Save changes' [70] to save the suite.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save changes (⌘S)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[4]/div[2]/button[1]",
+          "Scope": "region:Unsaved changes",
+          "BoundingBox": {
+            "XMin": 862,
+            "YMin": 653,
+            "XMax": 1056,
+            "YMax": 691
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The suite saved successfully as shown by the toast notifications. Next, I need to reload the page, return to the Suite Rubric tab, and verify Budget Cap (USD) still shows 12.50.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The page reloaded onto the Overview tab. I will click the Suite Rubric tab [23] to verify Budget Cap (USD) still shows 12.50 and then scroll to the Cohort & Rubric Inheritance section.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Suite Rubric",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 140,
+            "YMin": 353,
+            "XMax": 279,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on the Suite Rubric tab after reload. In the transition screenshot Budget Cap (USD) showed 12.5, and now we need to scroll down to the Cohort & Rubric Inheritance section at the bottom.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 576,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on the Suite Rubric tab, currently viewing the Criteria section. We need to scroll down to reach the Cohort & Rubric Inheritance section at the bottom.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 864,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Still in the Criteria section of Suite Rubric. Scrolling down further to reach the Cohort & Rubric Inheritance section at the bottom.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 1080,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Scrolling down further on the Suite Rubric tab to reach the Cohort & Rubric Inheritance section at the bottom.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 864,
+        "PointX": 640,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The member test's cohort dropdown [51] ('Cohort for C4 Leakage Trap Scenario 1') is in the interactive elements list, currently set to 'Active'. I will change it to 'HeldOut' and wait 2 seconds for th",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "select",
+        "Text": "HeldOut",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Cohort for C4 Leakage Trap Scenario 1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[3]/div[1]/section[7]/div[2]/div[1]/select[2]",
+          "BoundingBox": {
+            "XMin": 1090,
+            "YMin": 1418,
+            "XMax": 1230,
+            "YMax": 1458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The toast 'Cohort saved as HeldOut.' appeared and the dropdown [51] now shows HeldOut. Next, I will reload the page to verify the member cohort remains HeldOut.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The page reloaded onto the Overview tab of the Test Suite record. I need to verify the member cohort is HeldOut on the Suite Rubric tab's Cohort & Rubric Inheritance section, then revert both values. ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Suite Rubric",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 140,
+            "YMin": 353,
+            "XMax": 279,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on the Suite Rubric tab after reload. I will scroll down to the Cohort & Rubric Inheritance section at the bottom to verify the member cohort remains HeldOut.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 1080
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The previous Scroll without X/Y did not scroll the inner content area of the Suite Rubric tab. I will scroll with X=500, Y=500, DeltaY=1200 to reach the Cohort & Rubric Inheritance section at the bott",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 864,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Scrolling with X=500, Y=500, DeltaY=1200 moved us down the Suite Rubric tab. I will scroll down further to reach the Cohort & Rubric Inheritance section at the bottom.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 1080,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Still in the Criteria section of Suite Rubric. Scrolling down further with X=500, Y=500, DeltaY=1500 to reach Cohort & Rubric Inheritance.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 1080,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We're still in the Criteria section of the Suite Rubric tab. The Cohort & Rubric Inheritance section is at the bottom, so I need to keep scrolling down within the inner content pane.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 2160,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Cohort & Rubric Inheritance section is now visible at the bottom of the Suite Rubric tab. Scenario 4-6 show 'Active'. Scenario 1 is above the viewport; the interactive list showed it as HeldOut ea",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -144,
+        "PointX": 640,
+        "PointY": 324
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Suite Rubric tab is showing the Cohort & Rubric Inheritance section. Scenarios 2-5 show Active, and Scenario 1 is above the viewport. I need to scroll up slightly within the inner pane to verify S",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -144,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Verified that C4 Leakage Trap Scenario 1 remains HeldOut after reload. Now I will revert its cohort back to Active, then scroll up to revert Budget Cap (USD) back to empty/Unlimited and save.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "select",
+        "Text": "Active",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Cohort for C4 Leakage Trap Scenario 1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[3]/div[1]/section[7]/div[2]/div[1]/select[2]",
+          "BoundingBox": {
+            "XMin": 1090,
+            "YMin": 437,
+            "XMax": 1230,
+            "YMax": 477
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Scenario 1's cohort is now reverted to Active. Next, I will scroll up to the top of the Suite Rubric tab to revert Budget Cap (USD) back to empty/Unlimited and save.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -2160,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Still in the Criteria section of Suite Rubric. Scrolling up further to reach Execution Policy / Budget Cap (USD) at the top.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -1440,
+        "PointX": 640,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Still in the Criteria section of Suite Rubric. Scrolling up further with DeltaY=-2500 to reach Execution Policy / Budget Cap (USD) at the top.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -1800,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The page is in a weird state: the Suite Rubric tab shows the top of the tab with the Version Board, and the content area appears clipped (blank below ~640px). My previous plan was to scroll up to Budg",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 819,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The previous scroll moved down to 'Suite Default Rubric Preview' and 'Criteria'. I will scroll down further to locate the Execution Policy section and Budget Cap (USD) input.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 576,
+        "PointX": 640,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The page is in a clipped state where the content area is only visible to about y=640. The Suite Rubric tab is still active. Scrolling in the wheel may hit the wrong pane. I'll try scrolling up inside ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -1080,
+        "PointX": 768,
+        "PointY": 324
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I am at the top of the Suite Rubric tab. I will scroll directly to the Execution Policy section to locate the Budget Cap (USD) input and revert it to empty.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 0,
+        "Target": {
+          "Selector": "text=Execution Policy"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Execution Policy & Budget Controls is visible with Budget Cap (USD) at index 33 currently showing 12.5. I will click it, select all, clear it with Backspace, and press Tab to trigger the sticky Save b",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Unlimited",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[3]/div[1]/section[3]/div[1]/label[3]/input[1]",
+          "BoundingBox": {
+            "XMin": 646,
+            "YMin": 519,
+            "XMax": 939,
+            "YMax": 557
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "Execution Policy & Budget Controls is visible with Budget Cap (USD) at index 33 currently showing 12.5. I will click it, select all, clear it with Backspace, and press Tab to trigger the sticky Save b",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Execution Policy & Budget Controls is visible with Budget Cap (USD) at index 33 currently showing 12.5. I will click it, select all, clear it with Backspace, and press Tab to trigger the sticky Save b",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Execution Policy & Budget Controls is visible with Budget Cap (USD) at index 33 currently showing 12.5. I will click it, select all, clear it with Backspace, and press Tab to trigger the sticky Save b",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Tab"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Budget Cap (USD) is cleared to Unlimited and the sticky Save bar is visible. Clicking 'Save changes' (index 62) to save the reverted Budget Cap.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save changes (⌘S)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-test-suite-form[1]/div[1]/div[4]/div[2]/button[1]",
+          "Scope": "region:Unsaved changes",
+          "BoundingBox": {
+            "XMin": 862,
+            "YMin": 653,
+            "XMax": 1056,
+            "YMax": 691
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Test%20Suites/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

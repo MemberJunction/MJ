@@ -452,6 +452,7 @@
 .provider-logo.sendgrid { color: var(--mj-brand-primary); }
 .provider-logo.postmark { color: var(--mj-status-warning); }
 .provider-logo.twilio { color: var(--mj-status-error); }
+.provider-logo.sms { color: var(--mj-status-success); }
 .provider-logo.gmail { color: var(--mj-status-error); }
 .provider-logo.msgraph { color: var(--mj-brand-primary); }
 .provider-logo.expo-push { color: var(--mj-text-violet); }

@@ -1,5 +1,6 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { OSNotificationPermissionBannerComponent } from '@memberjunction/ng-notifications';
 import {
   MJInboxConnectedWorkspaceComponent,
   MJInboxRecordTimelineComponent,
@@ -8,6 +9,13 @@ import {
   InboxDashboardResourceComponent,
   LoadInboxDashboardResource,
 } from './Inbox/inbox-dashboard-resource.component';
+import {
+  InboxMessageRecordOpener,
+  InboxThreadRecordOpener,
+  LoadInboxRecordOpeners,
+} from './Inbox/inbox-record-openers';
+
+export { InboxMessageRecordOpener, InboxThreadRecordOpener, LoadInboxRecordOpeners };
 
 /**
  * InboxDashboardsModule — lazy-loadable Explorer surface module for the `Inbox` application.
@@ -17,6 +25,7 @@ import {
   declarations: [InboxDashboardResourceComponent],
   imports: [
     CommonModule,
+    OSNotificationPermissionBannerComponent,
     MJInboxConnectedWorkspaceComponent,
     MJInboxRecordTimelineComponent,
   ],
@@ -25,5 +34,6 @@ import {
 export class InboxDashboardsModule {
   constructor() {
     LoadInboxDashboardResource();
+    LoadInboxRecordOpeners();
   }
 }

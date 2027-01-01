@@ -2042,10 +2042,20 @@ describe('recordAccessTemplateCompiler', () => {
             fs.readFileSync(path.join(filterDir, '.agent-instance-rls-filters.json'), 'utf8')
         ) as Array<{ fields: { FilterText: string; PlatformVariants: string }; primaryKey: { ID: string } }>;
         const accessibleAgents = agentRls.find((r) => r.primaryKey.ID.toUpperCase() === '6FCE5955-49D9-4AD8-98E1-595EFEC85133')!;
-        expect(accessibleAgents.fields.FilterText).toContain('[ID] NOT IN');
+        // An agent with no grant rows is not open to everyone, and the Everyone branch compares the
+        // user through a User row (a token compared with a literal would make the filter Application-only).
+        expect(accessibleAgents.fields.FilterText).not.toContain('[ID] NOT IN');
         expect(accessibleAgents.fields.FilterText).not.toContain('[ap].[AgentID] = [ID]');
-        expect(accessibleAgents.fields.PlatformVariants).toContain('\\"ID\\" NOT IN');
+        expect(accessibleAgents.fields.FilterText).toContain(
+            "[ap].[Type] = N'Everyone' AND EXISTS (SELECT 1 FROM [__mj].[User] [eu] WHERE [eu].[ID] = '{{UserID}}'"
+        );
+        expect(accessibleAgents.fields.FilterText).not.toContain("'{{UserID}}' <> '");
+        expect(accessibleAgents.fields.PlatformVariants).not.toContain('\\"ID\\" NOT IN');
         expect(accessibleAgents.fields.PlatformVariants).not.toContain('ap.\\"AgentID\\" = \\"ID\\"');
+        expect(accessibleAgents.fields.PlatformVariants).toContain(
+            `ap.\\"Type\\" = 'Everyone' AND EXISTS (SELECT 1 FROM \\"__mj\\".\\"User\\" eu WHERE eu.\\"ID\\" = '{{UserID}}'`
+        );
+        expect(accessibleAgents.fields.PlatformVariants).not.toContain("LOWER('{{UserID}}')");
     }, 90_000);
 
     it('BuildLegacyRowFilterTargetsFromEntities respects ExcludeFilterIds without dropping sibling filters on the same entity', () => {

@@ -258,9 +258,9 @@ describe('SearchScopePermissionResolver', () => {
 
     describe("a principal may only WIDEN if the caller may wield it", () => {
         // The 'All' fallbacks are the only place a principal changes an outcome: by the time they
-        // are reached the user has no grant of their own, and 'All' is about to supply one. Both
-        // permission models are open by default, so without this an id a caller merely NAMED could
-        // grant Search on any scope.
+        // are reached the user has no grant of their own, and 'All' is about to supply one. Agents
+        // and skills are often open to every signed-in user through an Everyone grant, so without
+        // this an id a caller merely NAMED could grant Search on any scope.
         beforeEach(() => {
             // mockClear as well as re-stubbing: the attribution test asserts the gate was never
             // CALLED, and call history survives a value reset.
@@ -659,7 +659,7 @@ describe('SearchScopePermissionResolver', () => {
 
         it('an All skill CANNOT launder an agent the user may not run', async () => {
             // The escalation this arm exists to prevent. GetSkillsForAgent vouches for the skill
-            // (skill permissions are open by default), the agent is perfectly ordinary, and the user
+            // (an Everyone grant opens it to the user), the agent is perfectly ordinary, and the user
             // has no grant of their own — so if the skill's 'All' fallback granted here, naming a
             // skill would buy access to an agent the caller was never allowed to run.
             agentPermsStub.mockResolvedValue({ canView: true, canRun: false, canEdit: false, canDelete: false, isOwner: false });

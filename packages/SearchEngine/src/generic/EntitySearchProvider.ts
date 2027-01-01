@@ -83,6 +83,68 @@ export class EntitySearchProvider extends BaseSearchProvider {
     /** Maximum snippet length emitted for entity search results. */
     private static readonly MAX_SNIPPET_LENGTH = 200; // Matches VectorSearchProvider snippet truncation length for consistent UI cards
 
+    /** Base score for an exact normalized match on a title/name field. */
+    private static readonly EXACT_TITLE_SCORE = 0.98; // Places exact title matches at >= 0.95 so fusion promotes them to #1
+
+    /** Small tie-break bonus per additional matched field on an exact title match. */
+    private static readonly EXTRA_FIELD_BONUS_EXACT = 0.01; // Rewards corroborating fields on exact matches up to 1.00
+
+    /** Base score when a title/name field starts with the query text. */
+    private static readonly TITLE_PREFIX_BASE_SCORE = 0.84; // Ranks title prefixes strictly below exact matches and above substring phrases
+
+    /** Bonus when a title prefix ends on a word boundary (e.g. "Henri Dubois" for "henri"). */
+    private static readonly TITLE_PREFIX_BOUNDARY_BONUS = 0.03; // Prefers whole-word prefixes over mid-word prefixes
+
+    /** Upper cap for title prefix matches so they never cross the 0.95 exact-match threshold. */
+    private static readonly TITLE_PREFIX_MAX_SCORE = 0.93; // Maintains clean separation below EXACT_LEXICAL_MATCH_THRESHOLD (0.95)
+
+    /** Base score when a title/name field contains the contiguous query phrase. */
+    private static readonly TITLE_PHRASE_BASE_SCORE = 0.76; // Ranks title phrase matches below title prefixes and above scattered tokens
+
+    /** Bonus when a title phrase aligns on word boundaries. */
+    private static readonly TITLE_PHRASE_BOUNDARY_BONUS = 0.02; // Prefers whole-word phrase hits over incidental substrings
+
+    /** Upper cap for title phrase matches. */
+    private static readonly TITLE_PHRASE_MAX_SCORE = 0.83; // Keeps phrase matches strictly below the title prefix tier (0.84)
+
+    /** Base score when all query tokens match inside title/name fields (e.g. reversed names). */
+    private static readonly TITLE_ALL_TOKENS_BASE_SCORE = 0.68; // Ranks non-contiguous title token matches below contiguous title phrases
+
+    /** Upper cap for title all-token matches. */
+    private static readonly TITLE_ALL_TOKENS_MAX_SCORE = 0.75; // Keeps scattered title tokens below the title phrase tier (0.76)
+
+    /** Base score when at least one token matches a title field and remaining tokens match other fields. */
+    private static readonly PARTIAL_TITLE_CROSS_FIELD_BASE_SCORE = 0.58; // Ranks cross-field partial-title matches above body-only matches
+
+    /** Upper cap for partial-title cross-field matches. */
+    private static readonly PARTIAL_TITLE_CROSS_FIELD_MAX_SCORE = 0.66; // Keeps cross-field matches below title-only all-token matches (0.68)
+
+    /** Base score when the contiguous query phrase matches only non-title/body fields. */
+    private static readonly BODY_PHRASE_BASE_SCORE = 0.42; // Ranks body phrase matches clearly below all title match tiers
+
+    /** Upper cap for non-title phrase matches. */
+    private static readonly BODY_PHRASE_MAX_SCORE = 0.54; // Keeps body matches below partial-title matches (0.58)
+
+    /** Base score when query tokens are scattered across non-title/body fields. */
+    private static readonly BODY_MULTI_TOKEN_BASE_SCORE = 0.28; // Lowest match tier for multi-token matches outside title fields
+
+    /** Upper cap for non-title multi-token matches. */
+    private static readonly BODY_MULTI_TOKEN_MAX_SCORE = 0.38; // Keeps scattered body tokens below contiguous body phrases (0.42)
+
+    /** Additive breadth bonus per extra matched field on title tiers (independent of schema column count). */
+    private static readonly EXTRA_FIELD_BONUS_TITLE = 0.02; // Eliminates small-schema inflation while rewarding multi-field matches
+
+    /** Additive breadth bonus per extra matched field on body tiers (independent of schema column count). */
+    private static readonly EXTRA_FIELD_BONUS_BODY = 0.03; // Rewards corroboration across non-title fields without dividing by column count
+
+    /** Fallback sort order for entity fields whose Sequence metadata is unset. */
+    private static readonly DEFAULT_FIELD_SEQUENCE = 9999; // Sorts fields without explicit Sequence after sequenced name fields
+
+    /** Word-boundary delimiter characters used for ReDoS-safe boundary checks. */
+    private static readonly WORD_BOUNDARY_CHARS: ReadonlySet<string> = new Set([
+        ' ', '\t', '\n', '\r', '-', '_', ',', '.', ':', ';', '(', ')', '/', '\\', '@', '"', '\'',
+    ]);
+
     /** Heuristic title fields used when an entity declares no IsNameField columns. */
     private static readonly HEURISTIC_TITLE_FIELDS: readonly string[] = [
         'Name', 'Title', 'Subject', 'Label', 'DisplayName',
@@ -699,9 +761,10 @@ export class EntitySearchProvider extends BaseSearchProvider {
     }
 
     /**
-     * Convert RunView results to SearchResultItem format with field-match relevance scores.
-     * Score is based on how many searchable fields contain the query and whether
-     * the match is in a name/title field (higher weight) vs description/other fields.
+     * Convert RunView results to SearchResultItem format with tiered lexical relevance scores:
+     * exact title > title prefix > title phrase > title multi-token > partial title + cross-field >
+     * body phrase > body multi-token. Avoids dividing by total column count so narrow schemas
+     * (e.g. 2-field Inbox Threads) cannot outscore exact matches on wider schemas (e.g. People).
      */
     private convertResults(
         records: Record<string, unknown>[],
@@ -713,73 +776,56 @@ export class EntitySearchProvider extends BaseSearchProvider {
         const entityInfo = md.EntityByName(entityName);
         // Scored as the database searched it: a wrapping pair of phrase quotes is not record text. Left in,
         // a quoted one-word query (`"SOW"`) matched no field here and every row it fetched was dropped.
-        const queryLower = UnwrapPhraseQuotes(query).toLowerCase().trim();
-        const queryTokens = this.tokenizeQuery(queryLower);
+        const queryNorm = this.normalizeForMatching(UnwrapPhraseQuotes(query));
+        const queryTokens = this.tokenizeQuery(queryNorm);
         const requireAllTokens = !phraseQuoted && queryTokens.length > 1;
 
         // Get searchable fields and classify them by importance. When an entity declares no
         // IsNameField (e.g. Inbox Messages / Threads), treat heuristic title fields as title
-        // fields so relevant matches still receive the title-match boost.
+        // fields so relevant matches still receive the title-match tiers.
         const searchFields = entityInfo?.Fields.filter(f => f.IncludeInUserSearchAPI) ?? [];
-        const explicitNameFields = searchFields.filter(f => f.IsNameField);
+        const explicitNameFields = searchFields
+            .filter(f => f.IsNameField)
+            .sort((a, b) => (a.Sequence ?? EntitySearchProvider.DEFAULT_FIELD_SEQUENCE) - (b.Sequence ?? EntitySearchProvider.DEFAULT_FIELD_SEQUENCE));
         const titleFieldNames = new Set(
             explicitNameFields.length > 0
                 ? explicitNameFields.map(f => f.Name)
                 : EntitySearchProvider.HEURISTIC_TITLE_FIELDS
         );
-        const totalSearchableFields = Math.max(searchFields.length, 1);
 
         return records.map((record) => {
+            const evalResult = this.evaluateRecordFields(
+                record,
+                searchFields,
+                titleFieldNames,
+                queryNorm,
+                queryTokens,
+                phraseQuoted
+            );
+
+            // If zero searchable fields matched, or an unquoted multi-word search didn't match every
+            // query token across the record's searchable fields, drop the record.
+            if (
+                evalResult.MatchedFields === 0
+                || (requireAllTokens && !evalResult.HasFullPhraseMatch && evalResult.MatchedTokens.size < queryTokens.length)
+            ) {
+                return null;
+            }
+
             const recordID = entityInfo
                 ? CompositeKey.FromEntityRecord(entityInfo, record).ToCompactURLSegment()
                 : String(record.ID ?? '');
             const entityDisplayName = entityInfo?.DisplayName || entityName;
             const title = this.extractTitle(record, entityInfo, entityDisplayName);
             const snippet = this.extractSnippet(record, entityInfo, entityDisplayName, title);
-
-            // Calculate relevance: check how many fields match the query (full phrase or multi-word tokens)
-            let matchedFields = 0;
-            let nameFieldMatch = false;
-            let hasFullPhraseMatch = false;
-            const matchedTokens = new Set<string>();
-
-            for (const field of searchFields) {
-                const val = record[field.Name];
-                if (val == null) continue;
-                const strVal = String(val).toLowerCase();
-                const fullMatch = queryLower.length > 0 && strVal.includes(queryLower);
-                let fieldTokenMatched = false;
-                if (fullMatch) {
-                    hasFullPhraseMatch = true;
-                }
-                if (queryTokens.length > 1) {
-                    for (const tok of queryTokens) {
-                        if (strVal.includes(tok)) {
-                            matchedTokens.add(tok);
-                            fieldTokenMatched = true;
-                        }
-                    }
-                }
-                if (fullMatch || (!phraseQuoted && fieldTokenMatched)) {
-                    matchedFields++;
-                    if (titleFieldNames.has(field.Name)) {
-                        nameFieldMatch = true;
-                    }
-                }
-            }
-
-            // If zero searchable fields matched, or an unquoted multi-word search didn't match every
-            // query token across the record's searchable fields, drop the record.
-            if (matchedFields === 0 || (requireAllTokens && !hasFullPhraseMatch && matchedTokens.size < queryTokens.length)) {
-                return null;
-            }
-
-            // Score: base from field match ratio, boost for name/title field matches
-            // Range: ~0.15 (weak match in one field) to ~0.95 (name field + multiple fields)
-            const fieldRatio = matchedFields / totalSearchableFields;
-            const baseScore = 0.15 + (fieldRatio * 0.45); // 0.15 to 0.60
-            const nameBoost = nameFieldMatch ? 0.35 : 0;  // +0.35 for name/title field match
-            const score = Math.min(baseScore + nameBoost, 0.95);
+            const titleCandidates = this.collectSearchableTitleCandidates(
+                record,
+                searchFields,
+                explicitNameFields,
+                titleFieldNames
+            );
+            const score = this.computeLexicalScore(evalResult, titleCandidates, queryNorm, queryTokens);
+            const roundedScore = Math.round(score * 100) / 100;
             const placeholderTitle = `${entityDisplayName} Record`;
             const routingMetadata = this.extractRoutingMetadata(entityName, record);
 
@@ -792,8 +838,8 @@ export class EntitySearchProvider extends BaseSearchProvider {
                 ResultType: 'entity-record',
                 Title: title,
                 Snippet: snippet,
-                Score: Math.round(score * 100) / 100, // Round to 2 decimal places
-                ScoreBreakdown: { Entity: Math.round(score * 100) / 100 },
+                Score: roundedScore,
+                ScoreBreakdown: { Entity: roundedScore },
                 Tags: [],
                 EntityIcon: entityInfo?.Icon ?? undefined,
                 RecordName: title !== 'Record' && title !== placeholderTitle ? title : undefined,
@@ -802,6 +848,221 @@ export class EntitySearchProvider extends BaseSearchProvider {
             };
             return resultItem;
         }).filter((item): item is SearchResultItem => item != null);
+    }
+
+    /** Collapse whitespace and lowercase a string for deterministic lexical matching. */
+    private normalizeForMatching(value: string): string {
+        return value.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+
+    /** Evaluate which searchable fields and tokens matched a query on one record. */
+    private evaluateRecordFields(
+        record: Record<string, unknown>,
+        searchFields: ReadonlyArray<{ Name: string }>,
+        titleFieldNames: ReadonlySet<string>,
+        queryNorm: string,
+        queryTokens: readonly string[],
+        phraseQuoted: boolean
+    ): {
+        MatchedFields: number;
+        NameFieldMatch: boolean;
+        HasFullPhraseMatch: boolean;
+        MatchedTokens: Set<string>;
+        TitleMatchedTokens: Set<string>;
+    } {
+        let matchedFields = 0;
+        let nameFieldMatch = false;
+        let hasFullPhraseMatch = false;
+        const matchedTokens = new Set<string>();
+        const titleMatchedTokens = new Set<string>();
+
+        for (const field of searchFields) {
+            const val = record[field.Name];
+            if (val == null) continue;
+            const strVal = this.normalizeForMatching(String(val));
+            if (strVal.length === 0) continue;
+
+            const isTitleField = titleFieldNames.has(field.Name);
+            const fullMatch = queryNorm.length > 0 && strVal.includes(queryNorm);
+            let fieldTokenMatched = false;
+
+            if (fullMatch) {
+                hasFullPhraseMatch = true;
+            }
+            if (!phraseQuoted && queryTokens.length > 1) {
+                for (const tok of queryTokens) {
+                    if (strVal.includes(tok)) {
+                        matchedTokens.add(tok);
+                        if (isTitleField) {
+                            titleMatchedTokens.add(tok);
+                        }
+                        fieldTokenMatched = true;
+                    }
+                }
+            }
+            if (fullMatch || (!phraseQuoted && fieldTokenMatched)) {
+                matchedFields++;
+                if (isTitleField) {
+                    nameFieldMatch = true;
+                }
+            }
+        }
+
+        return {
+            MatchedFields: matchedFields,
+            NameFieldMatch: nameFieldMatch,
+            HasFullPhraseMatch: hasFullPhraseMatch,
+            MatchedTokens: matchedTokens,
+            TitleMatchedTokens: titleMatchedTokens,
+        };
+    }
+
+    /**
+     * Collect normalized title strings derived strictly from searchable title fields
+     * (each title field value plus the sequence-joined composite of multi-column IsNameField).
+     */
+    private collectSearchableTitleCandidates(
+        record: Record<string, unknown>,
+        searchFields: ReadonlyArray<{ Name: string }>,
+        explicitNameFields: ReadonlyArray<{ Name: string }>,
+        titleFieldNames: ReadonlySet<string>
+    ): string[] {
+        const candidates: string[] = [];
+
+        if (explicitNameFields.length > 1) {
+            const joined = explicitNameFields
+                .map(f => record[f.Name])
+                .filter(v => v != null && String(v).trim().length > 0)
+                .map(v => this.normalizeForMatching(String(v)))
+                .join(' ');
+            if (joined.length > 0) {
+                candidates.push(joined);
+            }
+        }
+
+        for (const field of searchFields) {
+            if (!titleFieldNames.has(field.Name)) continue;
+            const val = record[field.Name];
+            if (val == null) continue;
+            const normalized = this.normalizeForMatching(String(val));
+            if (normalized.length > 0) {
+                candidates.push(normalized);
+            }
+        }
+
+        return candidates;
+    }
+
+    /**
+     * Compute a schema-size-independent lexical match score in [0.28, 1.00] following
+     * exact-title > prefix > phrase > title-tokens > partial-title > body-phrase > body-tokens.
+     */
+    private computeLexicalScore(
+        evalResult: {
+            MatchedFields: number;
+            NameFieldMatch: boolean;
+            HasFullPhraseMatch: boolean;
+            TitleMatchedTokens: Set<string>;
+        },
+        titleCandidates: readonly string[],
+        queryNorm: string,
+        queryTokens: readonly string[]
+    ): number {
+        const extraFields = Math.max(0, evalResult.MatchedFields - 1);
+        const titleTierScore = this.scoreTitleCandidates(titleCandidates, queryNorm, extraFields);
+        if (titleTierScore !== null) {
+            return titleTierScore;
+        }
+
+        if (queryTokens.length > 1 && evalResult.TitleMatchedTokens.size >= queryTokens.length) {
+            return Math.min(
+                EntitySearchProvider.TITLE_ALL_TOKENS_BASE_SCORE + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_TITLE,
+                EntitySearchProvider.TITLE_ALL_TOKENS_MAX_SCORE
+            );
+        }
+
+        if (evalResult.NameFieldMatch) {
+            return Math.min(
+                EntitySearchProvider.PARTIAL_TITLE_CROSS_FIELD_BASE_SCORE + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_TITLE,
+                EntitySearchProvider.PARTIAL_TITLE_CROSS_FIELD_MAX_SCORE
+            );
+        }
+
+        if (evalResult.HasFullPhraseMatch) {
+            return Math.min(
+                EntitySearchProvider.BODY_PHRASE_BASE_SCORE + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_BODY,
+                EntitySearchProvider.BODY_PHRASE_MAX_SCORE
+            );
+        }
+
+        return Math.min(
+            EntitySearchProvider.BODY_MULTI_TOKEN_BASE_SCORE + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_BODY,
+            EntitySearchProvider.BODY_MULTI_TOKEN_MAX_SCORE
+        );
+    }
+
+    /** Evaluate exact, prefix, and phrase tiers against a record's searchable title candidates. */
+    private scoreTitleCandidates(
+        titleCandidates: readonly string[],
+        queryNorm: string,
+        extraFields: number
+    ): number | null {
+        if (queryNorm.length === 0 || titleCandidates.length === 0) {
+            return null;
+        }
+
+        let bestScore: number | null = null;
+        for (const candidate of titleCandidates) {
+            let candidateScore: number | null = null;
+            if (candidate === queryNorm) {
+                candidateScore = Math.min(
+                    1.0,
+                    EntitySearchProvider.EXACT_TITLE_SCORE + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_EXACT
+                );
+            } else if (candidate.startsWith(queryNorm)) {
+                const boundaryBonus = this.isWordBoundaryChar(candidate[queryNorm.length])
+                    ? EntitySearchProvider.TITLE_PREFIX_BOUNDARY_BONUS
+                    : 0;
+                candidateScore = Math.min(
+                    EntitySearchProvider.TITLE_PREFIX_BASE_SCORE + boundaryBonus + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_TITLE,
+                    EntitySearchProvider.TITLE_PREFIX_MAX_SCORE
+                );
+            } else if (candidate.includes(queryNorm)) {
+                const boundaryBonus = this.hasWordBoundaryPhrase(candidate, queryNorm)
+                    ? EntitySearchProvider.TITLE_PHRASE_BOUNDARY_BONUS
+                    : 0;
+                candidateScore = Math.min(
+                    EntitySearchProvider.TITLE_PHRASE_BASE_SCORE + boundaryBonus + extraFields * EntitySearchProvider.EXTRA_FIELD_BONUS_TITLE,
+                    EntitySearchProvider.TITLE_PHRASE_MAX_SCORE
+                );
+            }
+
+            if (candidateScore !== null && (bestScore === null || candidateScore > bestScore)) {
+                bestScore = candidateScore;
+            }
+        }
+        return bestScore;
+    }
+
+    /** True when `ch` is undefined (string boundary) or a standard word-boundary delimiter. */
+    private isWordBoundaryChar(ch: string | undefined): boolean {
+        return ch === undefined || EntitySearchProvider.WORD_BOUNDARY_CHARS.has(ch);
+    }
+
+    /** True when `phrase` occurs in `text` bounded on both sides by word boundaries (ReDoS-safe). */
+    private hasWordBoundaryPhrase(text: string, phrase: string): boolean {
+        let searchFrom = 0;
+        while (searchFrom <= text.length - phrase.length) {
+            const idx = text.indexOf(phrase, searchFrom);
+            if (idx === -1) return false;
+            const before = idx > 0 ? text[idx - 1] : undefined;
+            const after = text[idx + phrase.length];
+            if (this.isWordBoundaryChar(before) && this.isWordBoundaryChar(after)) {
+                return true;
+            }
+            searchFrom = idx + 1;
+        }
+        return false;
     }
 
     /**

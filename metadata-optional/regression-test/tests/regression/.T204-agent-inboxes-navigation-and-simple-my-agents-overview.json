@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T204 - Agent Inboxes Navigation And Simple My Agents Overview",
+    "Description": "Open the My Agents application from the App Switcher. Wait for the page to load (pages can take 10-30s to load — wait, don't navigate away). Select an agent in the left roster if one is not already selected. Verify the Simple Overview mode shows the four plain-English cards: How do people reach it, Who can ask it to do things, What can it do for them, and What has it done lately. Click the Advanced Settings button as the only action of that step, then on the next step verify the configuration tabs appear and switch back to Simple Overview. Next, open the Inbox application from the App Switcher, wait for Inbox to load, and verify the Views rail renders cleanly without error messages.",
+    "InputDefinition": "{\n  \"goal\": \"Open the My Agents application from the App Switcher. Wait for the page to load (pages can take 10-30s to load — wait, don't navigate away). Select an agent in the left roster if one is not already selected. Verify the Simple Overview mode shows the four plain-English cards: How do people reach it, Who can ask it to do things, What can it do for them, and What has it done lately. Click the Advanced Settings button as the only action of that step, then on the next step verify the configuration tabs appear and switch back to Simple Overview. Next, open the Inbox application from the App Switcher, wait for Inbox to load, and verify the Views rail renders cleanly without error messages.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t204@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"My Agents displays the Simple Overview with all four plain-English cards\",\n    \"Switching between Simple Overview and Advanced Settings toggles cleanly between the 4-question overview and the advanced tabs\",\n    \"Inbox opens cleanly with its navigation rail and thread list\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 20,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.2,
+          "config": {
+            "maxSteps": 20
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "url-match": 0.3,
+        "step-count": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,inbox,my-agents,agent-inboxes",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "A3746B93-BF7D-4F68-B53D-A2CAAE6AF836"
+  }
+}

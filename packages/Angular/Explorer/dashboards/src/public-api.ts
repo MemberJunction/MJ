@@ -164,6 +164,12 @@ export {
   CommunicationTemplatesResourceComponent
 } from './Communication/communication-templates-resource.component';
 export {
+  NotificationAdminChannelsComponent
+} from './Communication/notification-admin-channels.component';
+export {
+  NotificationEmailPreviewComponent
+} from './Communication/notification-email-preview.component';
+export {
   CommunicationsNewMessageResource,
   LoadCommunicationsNewMessageResource
 } from './Communication/communication-new-message-resource.component';
@@ -330,6 +336,10 @@ export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 export { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 export { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 export { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+export { ChiefOfStaffSimpleAgentViewComponent } from './ChiefOfStaff/chief-of-staff-simple-agent-view.component';
+export { ChiefOfStaffGuidedSetupWizardComponent, type GuidedSetupAgentOption, type GuidedSetupWizardSaveResult } from './ChiefOfStaff/chief-of-staff-guided-setup-wizard.component';
+export { ChiefOfStaffSetupHelperPanelComponent } from './ChiefOfStaff/chief-of-staff-setup-helper-panel.component';
+export { ChiefOfStaffRuleBuilderSimulatorComponent } from './ChiefOfStaff/chief-of-staff-rule-builder-simulator.component';
 export { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 export * from './ChiefOfStaff/chief-of-staff-agent-context';
 export * from './ChiefOfStaff/chief-of-staff-live-refresh';

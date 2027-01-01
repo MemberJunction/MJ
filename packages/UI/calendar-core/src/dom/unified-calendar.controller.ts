@@ -280,6 +280,7 @@ export class MJUnifiedCalendarController {
   private editDialogHostEl: HTMLElement | null = null;
   private activeEditDialogOpener: HTMLElement | null = null;
   private activeEditDialogEventKey: string | null = null;
+  private activeEditDialogSignature: string | null = null;
   private readonly eventModalCtrl: MJCalendarEventModalController;
 
   constructor(options: UnifiedCalendarOptions = {}) {
@@ -422,7 +423,8 @@ export class MJUnifiedCalendarController {
   public SelectRecord(eventKey: string): boolean {
     if (this.isDestroyed || this.hasRichEvents) return false;
     const fields = this.resolveRecordFields();
-    const startField = fields.Start ?? { Name: this.startField || 'StartDate', DateOnly: true };
+    const startField = this.resolveEffectiveStartField(fields.Start);
+    if (!startField) return false;
     const idx = this.findRecordIndexByKey(eventKey);
     if (idx < 0) return false;
     const rec = this.records[idx]!;
@@ -464,7 +466,8 @@ export class MJUnifiedCalendarController {
   public MoveEvent(eventKey: string, deltaDays: number): boolean {
     if (this.isDestroyed || this.readOnly || !this.allowDragReschedule || deltaDays === 0) return false;
     const fields = this.resolveRecordFields();
-    const startField = fields.Start ?? { Name: this.startField || 'StartDate', DateOnly: true };
+    const startField = this.resolveEffectiveStartField(fields.Start);
+    if (!startField) return false;
     const idx = this.findRecordIndexByKey(eventKey);
     if (idx < 0) return false;
     const rec = this.records[idx]!;
@@ -554,7 +557,8 @@ export class MJUnifiedCalendarController {
     }
     if (!this.container) return;
     const fields = this.resolveRecordFields();
-    const startField = fields.Start ?? { Name: this.startField || 'StartDate', DateOnly: true };
+    const startField = this.resolveEffectiveStartField(fields.Start);
+    if (!startField) return;
     const idx = this.findRecordIndexByKey(eventKey);
     if (idx < 0) return;
     const rec = this.records[idx]!;
@@ -564,6 +568,7 @@ export class MJUnifiedCalendarController {
     this.closeEditDialog(false);
     this.activeEditDialogOpener = opener ?? (this.container.ownerDocument.activeElement as HTMLElement | null);
     this.activeEditDialogEventKey = eventKey;
+    this.activeEditDialogSignature = this.computeEditDialogConfigSignature();
 
     const doc = this.container.ownerDocument;
     if (!this.editDialogHostEl) {
@@ -820,6 +825,7 @@ export class MJUnifiedCalendarController {
       this.callbacks = options.Callbacks ? { ...options.Callbacks } : {};
 
       this.rebuildRecordKeyMap();
+      this.invalidateEditDialogIfConfigChanged();
       this.eventModalCtrl.SyncSources(this.sources, this.readOnly);
       if (this.hasRichEvents) {
         this.reconcileSelectedEventVisibility();
@@ -922,6 +928,7 @@ export class MJUnifiedCalendarController {
     if (options.Slots) this.slots = { ...this.slots, ...options.Slots };
     if (options.Callbacks) this.callbacks = { ...this.callbacks, ...options.Callbacks };
 
+    this.invalidateEditDialogIfConfigChanged();
     this.eventModalCtrl.SyncSources(this.sources, this.readOnly);
     if (this.hasRichEvents) {
       this.reconcileSelectedEventVisibility();
@@ -1093,25 +1100,114 @@ export class MJUnifiedCalendarController {
       return true;
     };
 
+    const isDenied = (name: string | null | undefined): boolean =>
+      Boolean(name && this.deniedFields.has(name.trim().toLowerCase()));
+    const filterDeniedEnd = (end: CalendarField | null): CalendarField | null =>
+      end && !isDenied(end.Name) ? end : null;
+    const resolveActualFieldName = (requested: string, schemaField?: { Name: string }): string => {
+      if (schemaField) return schemaField.Name;
+      if (this.records.some((rec) => Object.prototype.hasOwnProperty.call(rec, requested))) {
+        return requested;
+      }
+      const target = requested.toLowerCase();
+      for (const rec of this.records) {
+        const match = Object.keys(rec).find((k) => k.toLowerCase() === target);
+        if (match) return match;
+      }
+      return requested;
+    };
+
     if (this.startField) {
+      if (isDenied(this.startField)) {
+        return { Start: null, End: null };
+      }
       const sf = this.schema?.Fields.find((f) => f.Name.toLowerCase() === this.startField.toLowerCase());
       const ef = this.endField
         ? this.schema?.Fields.find((f) => f.Name.toLowerCase() === this.endField.toLowerCase())
         : undefined;
+      const resolvedStartName = resolveActualFieldName(this.startField, sf);
+      const resolvedEndName = this.endField ? resolveActualFieldName(this.endField, ef) : '';
       const start: CalendarField = {
-        Name: sf?.Name ?? this.startField,
-        DateOnly: inferDateOnly(sf?.Name ?? this.startField, sf),
+        Name: resolvedStartName,
+        DateOnly: inferDateOnly(resolvedStartName, sf),
       };
-      const end: CalendarField | null =
+      const rawEnd: CalendarField | null =
         this.endField && this.endField.toLowerCase() !== this.startField.toLowerCase()
           ? {
-              Name: ef?.Name ?? this.endField,
-              DateOnly: inferDateOnly(ef?.Name ?? this.endField, ef),
+              Name: resolvedEndName,
+              DateOnly: inferDateOnly(resolvedEndName, ef),
             }
           : null;
-      return { Start: start, End: end };
+      return { Start: start, End: filterDeniedEnd(rawEnd) };
     }
-    return CalendarPlacementEngine.ResolveFields(this.schema, undefined, this.endField || undefined);
+    // Exclude denied fields from schema BEFORE resolving Start or End so a denied End field can never become inferred Start (Astra R3-H3).
+    const allowedSchema = this.schema
+      ? {
+          ...this.schema,
+          Fields: this.schema.Fields.filter((f) => !isDenied(f.Name)),
+        }
+      : this.schema;
+    const allowedEndField = this.endField && !isDenied(this.endField) ? this.endField : undefined;
+    const resolved = CalendarPlacementEngine.ResolveFields(allowedSchema, undefined, allowedEndField);
+    return { Start: resolved.Start, End: filterDeniedEnd(resolved.End) };
+  }
+
+  /**
+   * Deterministic fingerprint of effective dataset identity, resolved date fields,
+   * permissions, and editability captured when an edit dialog opens (Astra R6-H1/L1, R7-H1/L1).
+   */
+  private computeEditDialogConfigSignature(): string {
+    const fields = this.resolveRecordFields();
+    const startField = this.resolveEffectiveStartField(fields.Start);
+    const endField =
+      fields.End && startField && fields.End.Name.toLowerCase() !== startField.Name.toLowerCase()
+        ? fields.End
+        : null;
+    const startSig = startField ? `${startField.Name.toLowerCase()}:${startField.DateOnly ? '1' : '0'}` : 'none';
+    const endSig = endField ? `${endField.Name.toLowerCase()}:${endField.DateOnly ? '1' : '0'}` : 'none';
+    const recordExists =
+      this.activeEditDialogEventKey !== null && this.findRecordIndexByKey(this.activeEditDialogEventKey) >= 0;
+    return [
+      this.schema?.Name ?? '',
+      startSig,
+      endSig,
+      this.rowKeyField.trim().toLowerCase(),
+      this.readOnly ? '1' : '0',
+      this.allowDragReschedule ? '1' : '0',
+      this.allowResize ? '1' : '0',
+      recordExists ? '1' : '0',
+    ].join('|');
+  }
+
+  /** Close an open Data-Viewing edit dialog when effective dataset/permissions/resolved fields change. */
+  private invalidateEditDialogIfConfigChanged(): void {
+    if (this.activeEditDialogSignature === null || this.activeEditDialogEventKey === null) return;
+    // Rebuild live key map so in-place record ID mutations cannot keep a stale dialog open (Astra R8-H1).
+    this.rebuildRecordKeyMap();
+    if (this.hasRichEvents || this.computeEditDialogConfigSignature() !== this.activeEditDialogSignature) {
+      this.closeEditDialog(false);
+    }
+  }
+
+  /** Resolve a permission-safe Start field, refusing fallback to any denied column (Astra R4-H3). */
+  private resolveEffectiveStartField(resolvedStart: CalendarField | null): CalendarField | null {
+    if (resolvedStart) {
+      return this.deniedFields.has(resolvedStart.Name.trim().toLowerCase()) ? null : resolvedStart;
+    }
+    const fallbackName = this.startField || 'StartDate';
+    if (this.deniedFields.has(fallbackName.trim().toLowerCase())) {
+      return null;
+    }
+    // If the schema declared date fields and all of them were denied, do not fall back to a guessed column.
+    const schemaHasAnyDateField = Boolean(
+      this.schema?.Fields.some(
+        (f) => (f.DataType === 'date' || f.DataType === 'datetime') && !f.Name.startsWith('__mj_'),
+      ),
+    );
+    if (schemaHasAnyDateField) {
+      return null;
+    }
+    return { Name: fallbackName, DateOnly: true };
   }
 
   private getEffectiveEvents(): CalendarEventModel[] {
@@ -1337,6 +1433,7 @@ export class MJUnifiedCalendarController {
     const savedKey = this.activeEditDialogEventKey;
     this.activeEditDialogOpener = null;
     this.activeEditDialogEventKey = null;
+    this.activeEditDialogSignature = null;
     if (restoreFocus) {
       if (opener && opener.isConnected) {
         opener.focus();
@@ -1610,8 +1707,10 @@ export class MJUnifiedCalendarController {
         main.appendChild(RenderCalendarLoadingSkeleton(doc));
       } else {
         const resolved = this.resolveRecordFields();
-        const startField = resolved.Start ?? { Name: this.startField || 'StartDate', DateOnly: true };
-        const items = CalendarPlacementEngine.BuildItems(this.records, startField, resolved.End);
+        const startField = this.resolveEffectiveStartField(resolved.Start);
+        const items = startField
+          ? CalendarPlacementEngine.BuildItems(this.records, startField, resolved.End)
+          : [];
         const gridParams = {
           Doc: doc,
           Mode: this.mode,

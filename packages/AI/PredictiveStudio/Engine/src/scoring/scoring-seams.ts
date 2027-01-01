@@ -10,6 +10,7 @@
 import type { MJMLModelEntity, MJMLModelScoringBindingEntity } from '@memberjunction/core-entities';
 import type { RecordProcessorContext } from '@memberjunction/record-set-processor-base';
 import { RunView } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import { EscapeSQLString } from '@memberjunction/global';
 import { FeatureValueCacheService } from '@memberjunction/feature-pipelines';
 import {
@@ -201,10 +202,10 @@ export class InferenceScoringRuntime implements IScoringModelRuntime {
   private static async readScopeRows(scope: ScopedRecords, context: RecordProcessorContext): Promise<SourceRow[]> {
     const chunks: string[][] = [];
     for (let i = 0; i < scope.RecordIDs.length; i += SCOPE_ROW_CHUNK) chunks.push(scope.RecordIDs.slice(i, i + SCOPE_ROW_CHUNK));
-    const reads = await RunView.FromMetadataProvider(context.Provider).RunViews<SourceRow>(chunks.map((ids) => ({
+    const reads = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(context.Provider).RunViews<SourceRow>(chunks.map((ids) => ({
       EntityName: scope.EntityName, ExtraFilter: `${scope.KeyField} IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
       ResultType: 'simple' as const, IgnoreMaxRows: true, BypassCache: true,
-    })), context.ContextUser);
+    })), context.ContextUser));
     const byKey = new Map<string, SourceRow>();
     for (const read of reads) {
       if (!read.Success) throw new Error(`Scoring: reading ${scope.EntityName} records failed: ${read.ErrorMessage}`);

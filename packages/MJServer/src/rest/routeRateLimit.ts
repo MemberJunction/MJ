@@ -2,10 +2,11 @@
  * Per-route rate limiting for MJAPI's own unauthenticated or capability-token routes (OAuth
  * callback, media streaming and upload staging).
  *
- * The global limiter (`rateLimiting.enabled`, off by default) covers all traffic when a host turns
- * it on. These limiters are on by default with generous budgets, so the routes that take
- * unauthenticated traffic (or 100 MB uploads) are bounded even when the global limiter is off. A
- * host behind its own gateway can turn any of them off under `rateLimiting.routes.<name>.enabled`.
+ * The global limiter (`rateLimiting.enabled`, on by default) covers all traffic unless a host turns
+ * it off. These limiters are separate from it and also on by default with generous budgets, so the
+ * routes that take unauthenticated traffic (or 100 MB uploads) stay bounded when a host turns the
+ * global limiter off. A host behind its own gateway can turn any of them off under
+ * `rateLimiting.routes.<name>.enabled`.
  *
  * This module does not import the config module: importing it validates the whole config as a side
  * effect, and the routers that use these limiters must stay importable without one. Callers pass the

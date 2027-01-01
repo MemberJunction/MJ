@@ -191,7 +191,10 @@ export class BrandKitAssetsEditorComponent extends BaseAngularComponent {
   }
 
   public GetThumbnailUrl(asset: MJBrandKitAssetEntity): string | null {
-    return this.ThumbnailUrls.get(asset.FileID) ?? null;
+    if (asset.FileID) {
+      return this.ThumbnailUrls.get(asset.FileID) ?? asset.ExternalURL ?? null;
+    }
+    return asset.ExternalURL ?? null;
   }
 
   public IsSavingAsset(asset: MJBrandKitAssetEntity): boolean {
@@ -335,14 +338,16 @@ export class BrandKitAssetsEditorComponent extends BaseAngularComponent {
 
   private async mintThumbnails(expectedSequence: number): Promise<void> {
     const visualAssets = this.Assets.filter(
-      (a) => this.IsImagePreviewType(a.AssetType) && a.FileID && !this.ThumbnailUrls.has(a.FileID)
+      (a): a is MJBrandKitAssetEntity & { FileID: string } =>
+        this.IsImagePreviewType(a.AssetType) && typeof a.FileID === 'string' && a.FileID.length > 0 && !this.ThumbnailUrls.has(a.FileID)
     );
 
     await Promise.all(
       visualAssets.map(async (asset) => {
-        const url = await MintBrandKitFilePreviewUrl(this.ProviderToUse, asset.FileID);
+        const fileId = asset.FileID;
+        const url = await MintBrandKitFilePreviewUrl(this.ProviderToUse, fileId);
         if (expectedSequence === this.loadSequence && url) {
-          this.ThumbnailUrls.set(asset.FileID, url);
+          this.ThumbnailUrls.set(fileId, url);
         }
       })
     );

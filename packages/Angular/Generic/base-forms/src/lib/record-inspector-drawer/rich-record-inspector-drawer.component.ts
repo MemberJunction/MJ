@@ -145,6 +145,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
     showEmptyFields: true,
     showValidation: false,
     enableRecordLinks: true,
+    enableAppLinks: false, // OnFormFieldNavigate only routes record events
   };
 
   public get EffectiveProvider(): IMetadataProvider {
@@ -448,8 +449,8 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
       return [];
     }
     const user = this.EffectiveProvider?.CurrentUser;
-    const denied = user && entity.FieldLevelSecurityApplies
-      ? entity.GetDeniedReadFields(user)
+    const denied = user && entity.EffectiveReadFieldSecurityApplies
+      ? entity.GetEffectiveDeniedReadFields(user)
       : new Set<string>();
 
     const eligible = entity.Fields.filter(

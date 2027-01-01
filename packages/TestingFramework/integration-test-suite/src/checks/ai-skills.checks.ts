@@ -68,11 +68,12 @@ async function makePermission(
     provider: IMetadataProvider,
     user: UserInfo,
     skillId: string,
-    opts: { userId?: string | null; roleId?: string | null; canRun?: boolean }
+    opts: { type: MJAISkillPermissionEntity['Type']; userId?: string | null; roleId?: string | null; canRun?: boolean }
 ): Promise<MJAISkillPermissionEntity> {
     const p = await provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', user);
     p.NewRecord();
     p.SkillID = skillId;
+    p.Type = opts.type;
     p.UserID = opts.userId ?? null;
     p.RoleID = opts.roleId ?? null;
     p.CanRun = opts.canRun ?? false;
@@ -302,12 +303,12 @@ export const AiSkillsChecks: NamedCheck[] = [
     // ── Permissions: grantee-exclusivity validator + GetSkillsForAgent user filter ───────────────
     {
         Id: 'ai-skills.AS11',
-        Name: 'AISkillPermission rejects a row with BOTH a User and a Role (grantee-exclusivity validator)',
+        Name: 'AISkillPermission rejects a User row that also names a Role (grantee-exclusivity validator)',
         Fn: async (ctx: IntegrationCheckContext) => {
             const f = fx(ctx);
             const anyRole = ctx.Provider.Roles?.[0];
             Assert(!!anyRole, 'need at least one Role in the instance to test grantee exclusivity');
-            const p = await makePermission(ctx.Provider, ctx.User, f.SkillOpen.ID, { userId: ctx.User.ID, roleId: anyRole!.ID, canRun: true });
+            const p = await makePermission(ctx.Provider, ctx.User, f.SkillOpen.ID, { type: 'User', userId: ctx.User.ID, roleId: anyRole!.ID, canRun: true });
             const saved = await p.Save();
             Assert(!saved, 'save must FAIL when both UserID and RoleID are set');
             Assert(
@@ -320,20 +321,20 @@ export const AiSkillsChecks: NamedCheck[] = [
     },
     {
         Id: 'ai-skills.AS12',
-        Name: 'AISkillPermission rejects a row with NEITHER a User nor a Role',
+        Name: 'AISkillPermission rejects a Role row that names no Role',
         Fn: async (ctx: IntegrationCheckContext) => {
             const f = fx(ctx);
-            const p = await makePermission(ctx.Provider, ctx.User, f.SkillOpen.ID, { userId: null, roleId: null, canRun: true });
+            const p = await makePermission(ctx.Provider, ctx.User, f.SkillOpen.ID, { type: 'Role', userId: null, roleId: null, canRun: true });
             const saved = await p.Save();
-            Assert(!saved, 'save must FAIL when neither UserID nor RoleID is set');
+            Assert(!saved, 'save must FAIL when Type is Role and no RoleID is set');
         }
     },
     {
         Id: 'ai-skills.AS13',
-        Name: 'AISkillPermission accepts a row with exactly one grantee (a User)',
+        Name: 'AISkillPermission accepts a User row that names exactly one User',
         Fn: async (ctx: IntegrationCheckContext) => {
             const f = fx(ctx);
-            const p = await makePermission(ctx.Provider, ctx.User, f.SkillActive.ID, { userId: ctx.User.ID, canRun: true });
+            const p = await makePermission(ctx.Provider, ctx.User, f.SkillActive.ID, { type: 'User', userId: ctx.User.ID, canRun: true });
             const saved = await p.Save();
             Assert(saved, `save should SUCCEED with a single grantee: ${p.LatestResult?.CompleteMessage}`);
             f.CreatedPermissionIds.push(p.ID);
@@ -359,16 +360,18 @@ export const AiSkillsChecks: NamedCheck[] = [
             const skills = AIEngine.Instance.GetSkillsForAgent(agentAs(f.GrantTargetAgent.ID, 'All'), ctx.User);
             Assert(skills.some(s => UUIDsEqual(s.ID, f.SkillActive.ID)), 'owner sees their own skill despite a restrictive row');
             Assert(skills.some(s => UUIDsEqual(s.ID, f.SkillOpen.ID)), 'owner sees the open skill');
+            Assert(skills.some(s => UUIDsEqual(s.ID, f.SkillAuto.ID)), 'owner sees their own skill that has no permission rows');
         }
     },
     {
         Id: 'ai-skills.AS16',
-        Name: 'GetSkillsForAgent(agent, nonOwner) excludes a skill with rows the user is not in, but keeps open-by-default skills',
+        Name: 'GetSkillsForAgent(agent, nonOwner) keeps an Everyone-granted skill and excludes one with no rows or rows the user is not in',
         Fn: async (ctx: IntegrationCheckContext) => {
             const f = fx(ctx);
             const skills = AIEngine.Instance.GetSkillsForAgent(agentAs(f.GrantTargetAgent.ID, 'All'), nonOwner);
-            Assert(!skills.some(s => UUIDsEqual(s.ID, f.SkillActive.ID)), 'non-owner is denied a skill whose rows do not grant them (closed once rows exist)');
-            Assert(skills.some(s => UUIDsEqual(s.ID, f.SkillOpen.ID)), 'a skill with NO permission rows stays open to everyone (open-by-default)');
+            Assert(!skills.some(s => UUIDsEqual(s.ID, f.SkillActive.ID)), 'non-owner is denied a skill whose rows do not grant them');
+            Assert(skills.some(s => UUIDsEqual(s.ID, f.SkillOpen.ID)), 'an Everyone grant lets every signed-in user use the skill');
+            Assert(!skills.some(s => UUIDsEqual(s.ID, f.SkillAuto.ID)), 'a skill with NO permission rows is private to its creator');
         }
     },
     // ── SKILL.md round-trip via the service ─────────────────────────────────────────────────────
@@ -481,7 +484,7 @@ export const AiSkillsChecks: NamedCheck[] = [
                 await AIEngine.Instance.Config(true, ctx.User);
                 await TemplateEngineServer.Instance.Config(true, ctx.User);
 
-                // SkillOpen is a plain (unmarked) skill with no permission rows, so the user can always run it.
+                // SkillOpen is a plain (unmarked) skill the user created (and opened to Everyone), so the user can always run it.
                 const agent = { ID: f.GrantTargetAgent.ID, Name: 'IT Skill Probe', Description: 'probe agent',
                     AcceptsSkills: 'All', SkillActivationMode: 'RequestedOnly' } as MJAIAgentEntityExtended;
                 const params = {
@@ -580,9 +583,10 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('ai-skills', {
         // ── Fixtures ─────────────────────────────────────────────────────────────────────────────
         const skillActive = await makeSkill(`Report Builder ${TAG}`, 'Active', 'Build formatted reports carefully. Cite sources.');
         const skillDeprecated = await makeSkill(`Old Skill ${TAG}`, 'Deprecated', 'A retired skill.');
-        // A second Active skill left WITHOUT any permission rows — the open-by-default control.
+        // A second Active skill opened to every signed-in user by an Everyone grant (added below).
         const skillOpen = await makeSkill(`Open Skill ${TAG}`, 'Active', 'An unrestricted skill anyone can run.');
-        // An explicitly self-activatable skill — the skill side of the v5.45 double activation gate.
+        // An explicitly self-activatable skill — the skill side of the v5.45 double activation gate. It
+        // carries no permission rows, so it is also the "no rows means creator only" control.
         const skillAuto = await makeSkill(`Auto Skill ${TAG}`, 'Active', 'A self-activatable skill.', 'Auto');
         fx.SkillActive = skillActive;
         fx.SkillDeprecated = skillDeprecated;
@@ -612,6 +616,12 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('ai-skills', {
         grant.Status = 'Active';
         Assert(await grant.Save(), `creating grant failed: ${grant.LatestResult?.CompleteMessage}`);
         createdGrantIds.push(grant.ID);
+
+        // Open skillOpen to every signed-in user.
+        const everyone = await makePermission(provider, user, skillOpen.ID, { type: 'Everyone', canRun: true });
+        everyone.CanView = true;
+        Assert(await everyone.Save(), `creating the Everyone grant failed: ${everyone.LatestResult?.CompleteMessage}`);
+        createdPermissionIds.push(everyone.ID);
 
         // Refresh the engine so the new skills/junctions/grants are in cache for GetSkillsForAgent.
         await AIEngine.Instance.Config(true, user);

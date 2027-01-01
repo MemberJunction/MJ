@@ -2621,8 +2621,10 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     expect(el.querySelector('mj-connect-account-dialog')).not.toBeNull();
     expect(comp.ConnectAccountDialogVisible).toBe(false);
 
-    // Click "+ Connect Account" from empty-state onboarding right inside Unified Inbox
-    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-onboarding-connect-cta"]');
+    // With 0 external accounts, the full 3-pane shell stays rendered with the subtle Connect Account banner + Left Rail Notifications channel
+    expect(el.querySelector('[data-testid="inbox-onboarding-empty"]')).toBeNull();
+    expect(el.querySelector('[data-testid="inbox-channel-notifications"]')).not.toBeNull();
+    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-banner-connect-btn"]');
     expect(connectBtn).not.toBeNull();
     connectBtn?.click();
     fixture.detectChanges();
@@ -2913,6 +2915,184 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
       fixture.detectChanges();
       expect(fixture.componentInstance.ActiveView).toBe('calendar');
       expect(calModeBtn!.getAttribute('aria-current')).toBe('page');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('removes legacy .mj-inbox-mode-strip and unifies Inbox, Calendar, and Scheduling into ONE single 3-tab row across all 6 transitions', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      const schedEvents: Array<{ Open: boolean; SubView: string; TargetView?: InboxViewKey }> = [];
+      const viewEvents: InboxViewStateChangedEventArgs[] = [];
+      fixture.componentInstance.SchedulingModeChanged.subscribe((e) => schedEvents.push(e));
+      fixture.componentInstance.ViewStateChanged.subscribe((e) => viewEvents.push(e));
+
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      // Legacy second-level mode strip is completely gone!
+      expect(el.querySelector('.mj-inbox-mode-strip')).toBeNull();
+      expect(el.querySelector('[data-mj-inbox-mode-strip]')).toBeNull();
+
+      // Exactly ONE top navigation switcher row with all 3 tabs
+      const switchers = el.querySelectorAll('[data-testid="inbox-workspace-switcher"]');
+      expect(switchers.length).toBe(1);
+      const switcherEl = switchers[0]!;
+      const inboxBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!;
+      const calBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!;
+      const schedBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!;
+      expect(inboxBtn).toBeTruthy();
+      expect(calBtn).toBeTruthy();
+      expect(schedBtn).toBeTruthy();
+      expect(inboxBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(calBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+
+      // 1) Inbox -> Scheduling (first click)
+      schedBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(true);
+      expect(el.querySelector('[data-testid="inbox-workspace-switcher"]')).toBe(switcherEl);
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(schedBtn.getAttribute('aria-current')).toBe('page');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).not.toBeNull();
+      expect(el.querySelector('.mj-inbox-mode-strip')).toBeNull();
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(true);
+
+      // 2) Scheduling -> Calendar (first click)
+      calBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(false);
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+      expect(calBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(calBtn.getAttribute('aria-current')).toBe('page');
+      expect(schedEvents[schedEvents.length - 1]).toMatchObject({ Open: false, TargetView: 'calendar' });
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(false);
+      expect(fixture.componentInstance.LayoutPrefs.ActiveView).toBe('calendar');
+
+      // 3) Calendar -> Scheduling (first click)
+      schedBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(true);
+      expect(schedBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(el.querySelector('mj-inbox-scheduling-panel')).not.toBeNull();
+
+      // 4) Scheduling -> Inbox (first click)
+      inboxBtn.click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SchedulingOpen).toBe(false);
+      expect(el.querySelector('mj-inbox-scheduling-panel')).toBeNull();
+      expect(inboxBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(inboxBtn.getAttribute('aria-current')).toBe('page');
+      expect(schedEvents[schedEvents.length - 1]).toMatchObject({ Open: false, TargetView: 'inbox' });
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingOpen).toBe(false);
+      expect(fixture.componentInstance.LayoutPrefs.ActiveView).toBe('inbox');
+
+      // 5) Inbox -> Calendar (first click)
+      calBtn.click();
+      fixture.detectChanges();
+      expect(calBtn.getAttribute('aria-current')).toBe('page');
+      expect(viewEvents[viewEvents.length - 1]?.View).toBe('calendar');
+
+      // 6) Calendar -> Inbox (first click)
+      inboxBtn.click();
+      fixture.detectChanges();
+      expect(inboxBtn.getAttribute('aria-current')).toBe('page');
+      expect(viewEvents[viewEvents.length - 1]?.View).toBe('inbox');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('loads Inbox rows after Calendar -> Scheduling -> Inbox and preserves Booking subview across host echo (Astra H2, M1)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      fixture.componentInstance.InitialView = 'calendar';
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+      fixture.componentInstance.OnSchedulingSubViewChanged('booking');
+      fixture.detectChanges();
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingSubView).toBe('booking');
+
+      // Simulate a synchronous host echo resetting subview during SchedulingModeChanged
+      const sub = fixture.componentInstance.SchedulingModeChanged.subscribe((ev) => {
+        if (!ev.Open) {
+          fixture.componentInstance.SyncSchedulingStateFromHost(false, 'team');
+        }
+      });
+      try {
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+        fixture.detectChanges();
+        await flushMicrotasks();
+      } finally {
+        sub.unsubscribe();
+      }
+
+      // Persisted subview captured BEFORE echo remains 'booking'
+      expect(fixture.componentInstance.LayoutPrefs.SchedulingSubView).toBe('booking');
+      // Exiting Calendar -> Scheduling -> Inbox triggered Inbox.ListThreads({ Status: 'Open' })
+      const routeOp = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+      expect(routeOp).toHaveBeenCalledWith(
+        'Inbox.ListThreads',
+        expect.objectContaining({ Status: 'Open' }),
+        expect.anything(),
+      );
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('preserves previous filtered view (Starred) across Starred -> Calendar -> Scheduling -> Inbox without redundant thread requests (Astra R6-M4)', async () => {
+    const provider = createWorkspaceProvider();
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    try {
+      fixture.componentInstance.Provider = provider;
+      fixture.detectChanges();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const routeOp = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+
+      // Navigate to Starred
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-view-starred"]')!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      expect(fixture.componentInstance.InitialView).toBe('starred');
+
+      // Starred -> Calendar -> Scheduling
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-calendar-btn"]')!.click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-scheduling-btn"]')!.click();
+      fixture.detectChanges();
+
+      routeOp.mockClear();
+
+      // Scheduling -> Inbox restores Starred (not ordinary inbox) with exactly ONE ListThreads request
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-mode-inbox-btn"]')!.click();
+      fixture.detectChanges();
+      await flushMicrotasks();
+
+      expect(fixture.componentInstance.InitialView).toBe('starred');
+      const listThreadCalls = routeOp.mock.calls.filter((c) => c[0] === 'Inbox.ListThreads');
+      expect(listThreadCalls.length).toBe(1);
+      expect(listThreadCalls[0]?.[1]).toMatchObject({ StarredOnly: true });
     } finally {
       fixture.destroy();
     }

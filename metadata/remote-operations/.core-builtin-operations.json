@@ -1,0 +1,756 @@
+[
+  {
+    "fields": {
+      "Name": "Save Entity Graph",
+      "OperationKey": "MJ.SaveEntityGraph",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Core Platform",
+      "Description": "Atomically saves an entity and its companion child graph (strictly Internal).",
+      "InputTypeName": "SaveEntityGraphInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "SaveEntityGraphOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "450F50F3-BBB8-416F-B2BB-75A292F4634E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Get Status",
+      "OperationKey": "ExcelAddin.GetStatus",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Reports whether the Excel add-in server extension is enabled.",
+      "InputTypeName": "ExcelAddinStatusInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinStatusOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E3C9F6FF-4CDF-48FD-BB49-E695EDACA8A0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Create Connection",
+      "OperationKey": "ExcelAddin.CreateConnection",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Mints a scoped connection API key for the Excel add-in.",
+      "InputTypeName": "ExcelAddinCreateConnectionInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinCreateConnectionOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "apikey:create",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "4A06CD2C-4A6D-4473-9EDC-F63DE9459D3C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Build Workbook",
+      "OperationKey": "ExcelAddin.BuildWorkbook",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Builds a connected Excel workbook manifest for caller-accessible sources.",
+      "InputTypeName": "ExcelAddinBuildWorkbookInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinBuildWorkbookOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BB4F552A-A014-4DDF-88CB-6F4C13490CF0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Get Catalog",
+      "OperationKey": "ExcelAddin.GetCatalog",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Lists caller-accessible entities, applications, and queries for the Excel picker.",
+      "InputTypeName": "ExcelAddinCatalogInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinCatalogOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5C0DA58D-4D49-4237-8C93-238454895B1E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Get Entity Views",
+      "OperationKey": "ExcelAddin.GetEntityViews",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Lists saved views on an entity accessible to the caller.",
+      "InputTypeName": "ExcelAddinEntityViewsInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinEntityViewsOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "52ACB5F4-9F36-4B95-AC98-EF4E08CA7609"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Resolve Source",
+      "OperationKey": "ExcelAddin.ResolveSource",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Resolves columns and parameters for a chosen Excel workbook source.",
+      "InputTypeName": "ExcelAddinResolveSourceInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinResolveSourceOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A7186F58-029E-4921-A96E-4F6B9DA5BE1A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Excel Add-in Evaluate Custom Function",
+      "OperationKey": "ExcelAddin.EvaluateCustomFunction",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Excel Add-in",
+      "Description": "Evaluates an Excel view or saved query custom function with per-kind scope enforcement.",
+      "InputTypeName": "ExcelAddinEvaluateCustomFunctionInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ExcelAddinEvaluateCustomFunctionOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "view:run",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "28A653BC-73F7-439C-8B47-266CD0A38C8D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Acknowledge Graph Metric Trigger Event",
+      "OperationKey": "Graph.AcknowledgeMetricTriggerEvent",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Semantic Graph",
+      "Description": "Acknowledges or resolves a semantic graph metric trigger event.",
+      "InputTypeName": "GraphAcknowledgeMetricTriggerEventInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "GraphAcknowledgeMetricTriggerEventOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "graph:write",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "87F419F0-D20C-4CCD-95D8-4F27AB8E23C7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Execute Live CRUD Verification",
+      "OperationKey": "Health.ExecuteLiveCrudVerification",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Executes a rolled-back live CRUD verification probe.",
+      "InputTypeName": "HealthLiveCrudInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthLiveCrudOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:execute",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Admin",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "9DBDAEC4-D573-4B9A-B28A-9A4665F2CC26"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Get Observatory Minute Series",
+      "OperationKey": "Health.GetObservatoryMinuteSeries",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Returns per-minute observatory health metrics.",
+      "InputTypeName": "HealthObservatorySeriesInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthObservatorySeriesOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "56D72AFE-EE04-48B3-9AD9-E5C1A5E9E98E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Get OTel Status",
+      "OperationKey": "Health.GetOtelStatus",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Returns OpenTelemetry pipeline configuration and export status.",
+      "InputTypeName": "HealthOtelStatusInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthOtelStatusOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "6B2C9E44-B0DF-429A-8106-B2D6A7F46DC4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Get Recent Ring Buffer Events",
+      "OperationKey": "Health.GetRecentRingBufferEvents",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Returns recent telemetry ring-buffer events.",
+      "InputTypeName": "HealthRingBufferInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthRingBufferOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "46676136-6BAD-49C9-8E57-0C9E28C88B50"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Get Telemetry Category Aggregates",
+      "OperationKey": "Health.GetTelemetryCategoryAggregates",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Returns aggregated telemetry counts by category.",
+      "InputTypeName": "HealthTelemetryAggregatesInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthTelemetryAggregatesOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E9EB1A91-5BF1-4855-85F9-2A85EFA02504"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Preview Share Package",
+      "OperationKey": "Health.PreviewSharePackage",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Previews a redacted diagnostic health share package.",
+      "InputTypeName": "HealthPreviewSharePackageInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthPreviewSharePackageOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "600CBD61-B135-404A-AD49-74FD14C68058"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Health Run Check",
+      "OperationKey": "Health.RunCheck",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=System Health",
+      "Description": "Runs a single named system health check.",
+      "InputTypeName": "HealthRunCheckInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "HealthRunCheckOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "health:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "95E3AF39-48EF-4A89-AE56-7BA39055E4F2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Limits Get Diagnostics",
+      "OperationKey": "Limits.GetDiagnostics",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Limits",
+      "Description": "Returns active execution limit diagnostics and budget status.",
+      "InputTypeName": "LimitsGetDiagnosticsInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "LimitsGetDiagnosticsOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "limits:read",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Read",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "40EAD999-A992-4AA9-A515-B4D159212B79"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Limits Pause Run",
+      "OperationKey": "Limits.PauseRun",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Limits",
+      "Description": "Pauses an active agent or workflow execution run.",
+      "InputTypeName": "LimitsPauseRunInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "LimitsPauseRunOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "limits:write",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Admin",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "059F026D-C3D2-4872-85D6-D123EFBEFA20"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Limits Resume Paused Run",
+      "OperationKey": "Limits.ResumePausedRun",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Limits",
+      "Description": "Resumes a previously paused agent or workflow execution run.",
+      "InputTypeName": "LimitsResumePausedRunInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "LimitsResumePausedRunOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "limits:write",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Admin",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "971DCA5F-154D-448F-AEBB-1C492F4CE978"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Start Session",
+      "OperationKey": "Notetaker.StartSession",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Starts a notetaker capture session.",
+      "InputTypeName": "NotetakerStartSessionInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerStartSessionOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "6AF1EB09-F488-45CB-9992-B31EB62B178B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Ingest Shard",
+      "OperationKey": "Notetaker.IngestShard",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Ingests an audio shard for an active notetaker session.",
+      "InputTypeName": "NotetakerIngestShardInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerIngestShardOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "94083400-C0BF-4AA3-836D-B2D8FE3E6E81"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Append Scratchpad Anchor",
+      "OperationKey": "Notetaker.AppendScratchpadAnchor",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Appends a timestamped scratchpad anchor to a notetaker session.",
+      "InputTypeName": "NotetakerAppendScratchpadAnchorInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerAppendScratchpadAnchorOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5E9F9130-CF82-40A1-8A34-483A68079386"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Finalize And Transcribe",
+      "OperationKey": "Notetaker.FinalizeAndTranscribe",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Finalizes audio capture and runs transcription for a notetaker session.",
+      "InputTypeName": "NotetakerFinalizeAndTranscribeInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerFinalizeAndTranscribeOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "53232F99-E674-4578-BA72-2F6AC45008E9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Generate Enhanced Notes",
+      "OperationKey": "Notetaker.GenerateEnhancedNotes",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Generates structured enhanced notes from a transcript.",
+      "InputTypeName": "NotetakerGenerateEnhancedNotesInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerGenerateEnhancedNotesOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A3953F71-2A89-49F8-A800-43B93FA217E2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Publish Note To Artifact",
+      "OperationKey": "Notetaker.PublishNoteToArtifact",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Publishes generated meeting notes as an artifact.",
+      "InputTypeName": "NotetakerPublishNoteToArtifactInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerPublishNoteToArtifactOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "584BA2FC-8AAA-4BD5-BA4A-9BA7AB50805C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Notetaker Attach Live Agent Session",
+      "OperationKey": "Notetaker.AttachLiveAgentSession",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Notetaker",
+      "Description": "Attaches a live agent session to a notetaker recording.",
+      "InputTypeName": "NotetakerAttachLiveAgentSessionInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotetakerAttachLiveAgentSessionOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "entity:update",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5709FEB2-CB43-401F-8C38-607DB747F4F8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Work Surface Admin Set Opt-In",
+      "OperationKey": "WorkSurface.AdminSetOptIn",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Work Surfaces",
+      "Description": "Administratively sets work surface opt-in status for a target user.",
+      "InputTypeName": "WorkSurfaceAdminSetOptInInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "WorkSurfaceAdminSetOptInOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "worksurface:manage",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Admin",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "B93E20AF-0186-49E9-8A9A-051EB47F340A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Work Surface Disconnect Preference",
+      "OperationKey": "WorkSurface.DisconnectPreference",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Work Surfaces",
+      "Description": "Disconnects a caller-owned work surface preference.",
+      "InputTypeName": "WorkSurfaceDisconnectPreferenceInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "WorkSurfaceDisconnectPreferenceOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "worksurface:manage",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "44A9FB7B-2B30-4CC5-9D28-AB309EF3BC90"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Work Surface Disconnect Connected Account",
+      "OperationKey": "WorkSurface.DisconnectConnectedAccount",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Work Surfaces",
+      "Description": "Disconnects a caller-owned external connected account and purges its tokens.",
+      "InputTypeName": "WorkSurfaceDisconnectConnectedAccountInput",
+      "InputTypeDefinition": null,
+      "InputTypeIsArray": false,
+      "OutputTypeName": "WorkSurfaceDisconnectConnectedAccountOutput",
+      "OutputTypeDefinition": null,
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "worksurface:manage",
+      "RequiresSystemUser": false,
+      "ExposureTier": "Internal",
+      "SideEffectClass": "Write",
+      "DefaultAuditLevel": "Errors",
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D7314F38-9C04-4742-AACB-380EF8F4E78E"
+    }
+  }
+]

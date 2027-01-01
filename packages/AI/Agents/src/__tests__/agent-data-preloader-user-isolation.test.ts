@@ -5,9 +5,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { dataSources, runViewCalls } = vi.hoisted(() => ({
+const { dataSources, runViewCalls, queryRows } = vi.hoisted(() => ({
     dataSources: [] as Array<Record<string, unknown>>,
     runViewCalls: [] as string[],
+    queryRows: [] as object[],
 }));
 
 vi.mock('@memberjunction/aiengine', () => ({
@@ -27,11 +28,17 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             return { Success: true, Results: [{ VisibleTo: user.ID }] };
         }
     }
-    return { ...actual, RunView: FakeRunView };
+    class FakeRunQuery {
+        async RunQuery(_params: object, user: { ID: string }) {
+            runViewCalls.push(user.ID);
+            return { Success: true, Results: queryRows };
+        }
+    }
+    return { ...actual, RunView: FakeRunView, RunQuery: FakeRunQuery };
 });
 
 import { AgentDataPreloader } from '../AgentDataPreloader';
-import { EntityPermissionType, IMetadataProvider, Metadata, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, EntityPermissionType, IMetadataProvider, Metadata, type UserInfo } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
 
 const AGENT_ID = 'agent-cache-isolation';
@@ -58,7 +65,7 @@ describe('AgentDataPreloader PerAgent cache', () => {
     beforeEach(() => {
         AgentDataPreloader.Instance.ClearAgentCache();
         runViewCalls.length = 0;
-        Metadata.Provider = { Entities: [] } as Partial<IMetadataProvider> as IMetadataProvider;
+        Metadata.Provider = { Entities: [], EntityByName: () => ({ Name: 'Employees', Fields: [] }) } as Partial<IMetadataProvider> as IMetadataProvider;
         addPerAgentSource();
     });
 
@@ -79,11 +86,53 @@ describe('AgentDataPreloader PerAgent cache', () => {
         expect(runViewCalls).toEqual(['USER-A']);
     });
 
-    it('does not cache when there is no user to key the entry by', async () => {
-        await AgentDataPreloader.Instance.PreloadAgentData(AGENT_ID, { Name: 'anonymous' } as UserInfo);
+    it('refuses a missing acting user before reading data', async () => {
+        const failure = await AgentDataPreloader.Instance.PreloadAgentData(AGENT_ID, { Name: 'anonymous' } as UserInfo);
+        expect(failure.failedSources[0].errorMessage).toMatch(/acting user/);
         await AgentDataPreloader.Instance.PreloadAgentData(AGENT_ID, USER_B);
 
-        expect(runViewCalls).toHaveLength(2);
+        expect(runViewCalls).toEqual(['user-b']);
+    });
+
+    it.each(['PerRun', 'PerAgent'])('isolates %s results across users, providers and source changes', async policy => {
+        dataSources[0].CachePolicy = policy;
+        const preloader = AgentDataPreloader.Instance;
+        const first = Metadata.Provider;
+        const second = { ...first } as IMetadataProvider;
+        const run = 'one-run';
+        const read = (provider: IMetadataProvider, user: UserInfo) => preloader.PreloadAgentData(AGENT_ID, user, run, provider);
+        try {
+            const result = await read(first, USER_A);
+            expect(result.failedSources).toEqual([]);
+            (result.data.Salaries as object[]).length = 0;
+            expect((await read(first, USER_A)).data.Salaries).toEqual([{ VisibleTo: USER_A.ID }]);
+            await read(first, USER_B);
+            await read(second, USER_A);
+            dataSources[0].ExtraFilter = 'Active = 1';
+            await read(first, USER_A);
+            expect(runViewCalls).toEqual([USER_A.ID, USER_B.ID, USER_A.ID, USER_A.ID]);
+            preloader.ClearRunCache(run);
+            await read(first, USER_A);
+            expect(runViewCalls).toHaveLength(policy === 'PerRun' ? 5 : 4);
+        } finally {
+            preloader.ClearRunCache(run);
+        }
+    });
+
+    it('retains authorized query columns and materializes returned entities before caching', async () => {
+        class Employee extends BaseEntity {}
+        const info = new EntityInfo({ ID: 'employees', Name: 'Employees', BaseTable: 'Employee', BaseView: 'vwEmployees',
+            SchemaName: 'dbo', Fields: [] });
+        const employee = new Employee(info);
+        vi.spyOn(employee, 'GetAll').mockReturnValue({ Name: 'Ann' });
+        queryRows.splice(0, queryRows.length, { Total: 3 }, employee);
+        Object.assign(dataSources[0], { SourceType: 'RunQuery', QueryName: 'Report' });
+        const read = () => AgentDataPreloader.Instance.PreloadAgentData(AGENT_ID, USER_A);
+        const result = await read();
+        expect(result.failedSources).toEqual([]);
+        expect(result.data.Salaries).toEqual([{ Total: 3 }, { Name: 'Ann' }]);
+        expect((await read()).data.Salaries).toEqual(result.data.Salaries);
+        expect(runViewCalls).toEqual([USER_A.ID]);
     });
 
     it('bounds the PerAgent cache: least-recently-used entries are evicted past the cap', async () => {

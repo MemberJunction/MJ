@@ -23,6 +23,7 @@ import { BaseFileStorageAction } from "./base-file-storage.action";
  */
 @RegisterClass(BaseAction, "File Storage: Get Object Metadata")
 export class GetMetadataAction extends BaseFileStorageAction {
+    public static readonly AuthorizesCaller = true;
 
     /**
      * Get metadata for a storage object

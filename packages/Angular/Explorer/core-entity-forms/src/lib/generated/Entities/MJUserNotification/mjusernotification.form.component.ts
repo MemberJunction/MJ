@@ -17,6 +17,7 @@ export class MJUserNotificationFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'notificationOverview', sectionName: 'Notification Overview', isExpanded: true },
             { sectionKey: 'relatedResource', sectionName: 'Related Resource', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

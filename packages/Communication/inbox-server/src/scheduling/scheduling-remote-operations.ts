@@ -1,7 +1,9 @@
 import {
   BaseRemotableOperation,
+  IsAnonymousUserIdentity,
+  IsOwnerOrSystemUser,
+  IsScopeLimitedBulkEditPrincipal,
   WellKnownUserSource,
-  RunView,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
@@ -27,7 +29,7 @@ import {
   type MJCalendarAvailabilityAccountEntity,
   type MJSchedulingEventTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AvailabilityProjectionService } from './availability-projection.service.js';
 import { BookingTransactionService } from './booking-transaction.service.js';
 
@@ -56,21 +58,10 @@ export class InboxGetUnifiedAvailabilityServerOperation extends InboxGetUnifiedA
     const rangeStart = new Date(`${input.DateIso}T00:00:00Z`);
     const rangeEnd = new Date(rangeStart.getTime() + 36 * 60 * 60 * 1000);
 
-    const readUser = await resolveServerPrincipal(provider, contextUser);
-    const rv = RunView.FromMetadataProvider(provider);
-    const acctsRes = await rv.RunView<MJCalendarAvailabilityAccountEntity>(
-      {
-        EntityName: 'MJ: Calendar Availability Accounts',
-        ExtraFilter: `OwnerUserID='${EscapeSQLString(contextUser.ID)}' AND Status='Active'`,
-        OrderBy: 'IsDefaultWriteTarget DESC, DisplayName ASC',
-        ResultType: 'entity_object',
-        BypassCache: true,
-      },
-      readUser,
-    );
-    const accounts = acctsRes.Success ? acctsRes.Results : [];
-
     const svc = new AvailabilityProjectionService(provider);
+    const initialAccounts = await svc.EnsureConnectedCalendarAccountsForUser(contextUser.ID, contextUser, {
+      PersistNewAccounts: true,
+    });
     const avail = await svc.QueryUnifiedAvailability({
       TargetUserIDs: input.ParticipantUserIDs ?? [contextUser.ID],
       RangeStart: rangeStart,
@@ -93,6 +84,11 @@ export class InboxGetUnifiedAvailabilityServerOperation extends InboxGetUnifiedA
         RecommendedSlots: [],
       };
     }
+
+    const refreshedAccounts = await svc.EnsureConnectedCalendarAccountsForUser(contextUser.ID, contextUser, {
+      PersistNewAccounts: false,
+    });
+    const accounts = refreshedAccounts.length > 0 ? refreshedAccounts : initialAccounts;
 
     return {
       Success: true,
@@ -161,11 +157,28 @@ export class InboxFindMutualMeetingTimesServerOperation extends InboxFindMutualM
 
 @RegisterClass(BaseRemotableOperation, 'Inbox.DispatchTeamBooking')
 export class InboxDispatchTeamBookingServerOperation extends InboxDispatchTeamBookingOperation {
+  protected override async Authorize(
+    _input: InboxDispatchTeamBookingInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user) && !IsScopeLimitedBulkEditPrincipal(user));
+  }
+
   protected async InternalExecute(
     input: InboxDispatchTeamBookingInput,
     provider: IMetadataProvider,
     contextUser: UserInfo,
   ): Promise<InboxDispatchTeamBookingOutput> {
+    if (input.WriteAvailabilityAccountID && !IsOwnerOrSystemUser(contextUser)) {
+      const writeUser = await resolveServerPrincipal(provider, contextUser);
+      const acct = await provider.GetEntityObject<MJCalendarAvailabilityAccountEntity>(
+        'MJ: Calendar Availability Accounts',
+        writeUser,
+      );
+      if (!(await acct.Load(input.WriteAvailabilityAccountID)) || !UUIDsEqual(acct.OwnerUserID, contextUser.ID)) {
+        return { Success: false, ErrorMessage: 'Calendar availability account does not exist or you do not have access to it.' };
+      }
+    }
     const txSvc = new BookingTransactionService(provider);
     const res = await txSvc.DispatchDirectBooking(
       {
@@ -197,6 +210,20 @@ export class InboxDispatchTeamBookingServerOperation extends InboxDispatchTeamBo
 
 @RegisterClass(BaseRemotableOperation, 'Inbox.SaveCalendarAvailabilityAccount')
 export class InboxSaveCalendarAvailabilityAccountServerOperation extends InboxSaveCalendarAvailabilityAccountOperation {
+  /**
+   * Any signed-in, non-anonymous, non-scope-limited user may run this operation. Entity
+   * permissions on `MJ: Calendar Availability Accounts` are deliberately not consulted: the
+   * entity grants ordinary users no direct access because this operation is the supported way
+   * to create or edit an account. Ownership of an existing account is enforced in
+   * {@link InternalExecute}.
+   */
+  protected override async Authorize(
+    _input: InboxSaveCalendarAvailabilityAccountInput,
+    user: UserInfo,
+  ): Promise<boolean> {
+    return Boolean(user && user.ID && user.IsActive !== false && !IsAnonymousUserIdentity(user) && !IsScopeLimitedBulkEditPrincipal(user));
+  }
+
   protected async InternalExecute(
     input: InboxSaveCalendarAvailabilityAccountInput,
     provider: IMetadataProvider,
@@ -210,10 +237,10 @@ export class InboxSaveCalendarAvailabilityAccountServerOperation extends InboxSa
     if (input.ID) {
       const loaded = await acct.Load(input.ID);
       if (!loaded) {
-        return { Success: false, ErrorMessage: 'Calendar availability account not found.' };
+        return { Success: false, ErrorMessage: 'Calendar availability account does not exist or you do not have access to it.' };
       }
-      if (!UUIDsEqual(acct.OwnerUserID, contextUser.ID)) {
-        return { Success: false, ErrorMessage: 'Only the owner may edit this calendar availability account.' };
+      if (!IsOwnerOrSystemUser(contextUser) && !UUIDsEqual(acct.OwnerUserID, contextUser.ID)) {
+        return { Success: false, ErrorMessage: 'Calendar availability account does not exist or you do not have access to it.' };
       }
     } else {
       acct.OwnerUserID = contextUser.ID;

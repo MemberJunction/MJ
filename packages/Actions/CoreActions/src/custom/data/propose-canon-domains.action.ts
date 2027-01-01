@@ -41,6 +41,7 @@ export interface ProposeCanonDomainsActionResult extends ActionResultSimple {
  */
 @RegisterClass(BaseAction, 'Propose Canon Domains')
 export class ProposeCanonDomainsAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
     private static readonly DEFAULT_GRAPH_NAME = 'MJ Canon';
 
     protected async InternalRunAction(params: RunActionParams): Promise<ProposeCanonDomainsActionResult> {
@@ -51,7 +52,6 @@ export class ProposeCanonDomainsAction extends BaseAction {
             const provider = params.Provider ?? Metadata.Provider;
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const graphName = GetGraphActionString(params, 'GraphName') ?? ProposeCanonDomainsAction.DEFAULT_GRAPH_NAME;
-            // Finding 713: standing rule — the user an action run acts for needs Use ('Execute') permission on the graph.
             const dryRun = GetGraphActionBoolean(params, 'DryRun', true);
             const graph = await GraphEngine.Instance.GetGraphForUser(
                 graphName,
@@ -127,7 +127,7 @@ export class ProposeCanonDomainsAction extends BaseAction {
             options.MinClusterSize = Math.floor(minSize);
         }
         if (Number.isFinite(maxDomains)) {
-            options.MaxDomains = Math.floor(maxDomains);
+            options.MaxDomains = params.ContextUser.IsOwner ? Math.floor(maxDomains) : Math.max(1, Math.min(100, Math.floor(maxDomains)));
         }
         if (Number.isFinite(resolution) && resolution > 0) {
             options.Resolution = resolution;

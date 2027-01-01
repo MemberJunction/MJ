@@ -9,6 +9,7 @@
  */
 
 import type { StandardCheck } from './types.js';
+import { PermissionMetadataCheck } from './checks/permission-metadata.js';
 import { UILayersCheck } from './checks/ui-layers.js';
 import { NamingConventionsCheck } from './checks/naming-conventions.js';
 import { PolymorphicFKCheck } from './checks/polymorphic-fk.js';
@@ -42,6 +43,7 @@ export const STANDARD_CHECKS: readonly StandardCheck[] = [
     LimitsLiteralsCheck,
     TourAnchorsCheck,
     FileLineLimitCheck,
+    PermissionMetadataCheck,
 ];
 
 /** Look up a check by its config key. */

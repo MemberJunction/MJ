@@ -52,7 +52,7 @@ import {
     LoadInboxThreadsFromMJ,
     MJ_USER_SETTINGS_ENTITY_NAME,
     MOBILE_INBOX_TRIAGE_SETTING_KEY,
-    MapUserNotificationToInboxThread,
+    MapFeedNotificationToInboxThread,
     ParseInboxTriageMap,
     PruneExpiredInboxTriageEntries,
     type InboxTriageMap,
@@ -381,20 +381,54 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         expect(triageMap[notifId.toLowerCase()]?.State).toBe('archived');
         expect(typeof triageMap[notifId.toLowerCase()]?.ArchivedAt).toBe('string');
 
-        // Archived row is excluded when mapping rows on reload (case-insensitive UUID match)
+        // MapFeedNotificationToInboxThread maps unified server Inbox.ListFeed items cleanly
         expect(
-            MapUserNotificationToInboxThread(
-                {
+            MapFeedNotificationToInboxThread({
+                Kind: 'notification',
+                ID: notifId,
+                SortTimestamp: new Date().toISOString(),
+                IsUnread: false,
+                NeedsAction: false,
+                Bucket: 'fyi',
+                Priority: 'Normal',
+                Title: 'Automatic publish withheld',
+                Snippet: 'Drift threshold exceeded',
+                SourceAppName: 'Predictive Studio',
+                IconClass: 'fa-solid fa-bell',
+                AccentColor: null,
+                CardDriverClass: null,
+                ActionCompletedAt: null,
+                Notification: {
                     ID: notifId,
+                    UserID: 'user-77',
                     Title: 'Automatic publish withheld',
                     Message: 'Drift threshold exceeded',
                     Unread: false,
+                    ReadAt: null,
+                    CreatedAt: new Date().toISOString(),
+                    UpdatedAt: null,
+                    Priority: 'Normal',
+                    EffectivePriority: 'Normal',
+                    NeedsAction: false,
+                    ActionCompletedAt: null,
+                    NotificationTypeID: null,
+                    NotificationTypeName: 'Alert',
+                    NotificationTypeIcon: null,
+                    NotificationTypeColor: null,
+                    CardDriverClass: null,
+                    ResourceTypeID: null,
+                    ResourceTypeName: null,
+                    ResourceRecordID: null,
                     ResourceConfiguration: fakeNotification.ResourceConfiguration,
+                    SourceApplicationID: null,
+                    SourceApplicationName: 'Predictive Studio',
+                    SourceAgentID: null,
+                    SourceAgentName: null,
+                    SourceConversationDetailID: null,
+                    SourceInboxMessageID: null,
                 },
-                Date.now(),
-                triageMap,
-            ),
-        ).toBeNull();
+            }).ThreadKey,
+        ).toBe(notifId);
 
         // Save() returning false on MJ: User Settings throws with LatestResult.CompleteMessage
         fakeSetting.Save.mockResolvedValueOnce(false);
@@ -468,14 +502,37 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
             ResourceConfiguration: snoozeEntity.ResourceConfiguration,
         };
 
+        const reloadProvider = {
+            CurrentUser: { ID: 'user-88' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string }) =>
+                params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Success: true, Results: [{ ID: 'set-1', Value: fakeSetting.Value }] }
+                    : { Success: true, Results: [row] },
+            ),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
         // Hidden while snooze window is active
-        expect(MapUserNotificationToInboxThread(row, snoozedUntilMs - 1_000, triageMap)).toBeNull();
+        expect(
+            await LoadInboxThreadByIdFromMJ('notif-snooze-1', reloadProvider, undefined, snoozedUntilMs - 1_000),
+        ).toEqual({ Status: 'snoozed' });
 
         // Returns as unread once snoozedUntil passes
-        const resurfaced = MapUserNotificationToInboxThread(row, snoozedUntilMs + 1_000, triageMap);
-        expect(resurfaced).not.toBeNull();
-        expect(resurfaced?.ThreadKey).toBe('notif-snooze-1');
-        expect(resurfaced?.IsUnread).toBe(true);
+        const resurfaced = await LoadInboxThreadByIdFromMJ(
+            'notif-snooze-1',
+            reloadProvider,
+            undefined,
+            snoozedUntilMs + 1_000,
+        );
+        expect(resurfaced.Status).toBe('found');
+        if (resurfaced.Status === 'found') {
+            expect(resurfaced.Thread.ThreadKey).toBe('notif-snooze-1');
+            expect(resurfaced.Thread.IsUnread).toBe(true);
+        }
 
         // Expired snoozes are pruned cleanly
         expect(PruneExpiredInboxTriageEntries(triageMap, snoozedUntilMs + 1_000)).toEqual({});
@@ -2370,5 +2427,127 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         await foregroundRefresh2Promise;
         expect(store.GetSnapshot().MissingThreadNotice?.Reason).toBe('archived');
         expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+    });
+
+    it('uses Inbox.ListFeed and Inbox.GetNotification via RouteOperation while honoring mobile archive/snooze triage (Opus H4)', async () => {
+        const nowMs = Date.parse('2026-12-30T12:00:00.000Z');
+        const activeId = '11111111-1111-4111-8111-111111111111';
+        const archivedId = '22222222-2222-4222-8222-222222222222';
+        const snoozedId = '33333333-3333-4333-8333-333333333333';
+
+        const triageJson = JSON.stringify({
+            [archivedId]: { State: 'archived', ArchivedAt: '2026-12-29T12:00:00.000Z' },
+            [snoozedId]: { State: 'snoozed', SnoozedUntil: '2026-12-31T12:00:00.000Z' },
+        });
+
+        const makeFeedItem = (id: string, title: string) => ({
+            Kind: 'notification',
+            ID: id,
+            SortTimestamp: '2026-12-30T11:00:00.000Z',
+            IsUnread: true,
+            NeedsAction: true,
+            Bucket: 'needsYou',
+            Priority: 'High',
+            Title: title,
+            Snippet: 'Snippet',
+            SourceAppName: 'Finance',
+            IconClass: 'fa-solid fa-bell',
+            AccentColor: null,
+            CardDriverClass: null,
+            ActionCompletedAt: null,
+            Notification: {
+                ID: id,
+                UserID: 'user-ro-1',
+                Title: title,
+                Message: 'Review item',
+                Unread: true,
+                ReadAt: null,
+                CreatedAt: '2026-12-30T11:00:00.000Z',
+                UpdatedAt: null,
+                Priority: 'High',
+                EffectivePriority: 'High',
+                NeedsAction: true,
+                ActionCompletedAt: null,
+                NotificationTypeID: null,
+                NotificationTypeName: 'Approval',
+                NotificationTypeIcon: null,
+                NotificationTypeColor: null,
+                CardDriverClass: null,
+                ResourceTypeID: null,
+                ResourceTypeName: null,
+                ResourceRecordID: null,
+                ResourceConfiguration: null,
+                SourceApplicationID: null,
+                SourceApplicationName: 'Finance',
+                SourceAgentID: null,
+                SourceAgentName: null,
+                SourceConversationDetailID: null,
+                SourceInboxMessageID: null,
+            },
+        });
+
+        const routeOperation = vi.fn(async (opKey: string, input: Record<string, unknown>) => {
+            if (opKey === 'Inbox.ListFeed') {
+                return {
+                    Success: true,
+                    Output: {
+                        ItemsJSON: JSON.stringify([
+                            makeFeedItem(activeId, 'Active item'),
+                            makeFeedItem(archivedId, 'Archived item'),
+                            makeFeedItem(snoozedId, 'Snoozed item'),
+                        ]),
+                        TotalCount: 3,
+                        HasMore: false,
+                        ViewCountsJSON: '{}',
+                    },
+                };
+            }
+            if (opKey === 'Inbox.GetNotification') {
+                const requestedId = String(input['NotificationID'] ?? '');
+                if (requestedId === activeId) {
+                    return {
+                        Success: true,
+                        Output: { Found: true, ItemJSON: JSON.stringify(makeFeedItem(activeId, 'Active item')) },
+                    };
+                }
+                if (requestedId === archivedId) {
+                    return {
+                        Success: true,
+                        Output: { Found: true, ItemJSON: JSON.stringify(makeFeedItem(archivedId, 'Archived item')) },
+                    };
+                }
+                return { Success: true, Output: { Found: false, Reason: 'not_found_or_forbidden' } };
+            }
+            return { Success: false, ErrorMessage: 'Unexpected op' };
+        });
+
+        const roProvider = {
+            CurrentUser: { ID: 'user-ro-1' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string }) =>
+                params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Success: true, Results: [{ ID: 'set-ro-1', Value: triageJson }] }
+                    : { Success: true, Results: [] },
+            ),
+            RouteOperation: routeOperation,
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const listRes = await LoadInboxThreadsFromMJ(roProvider, undefined, nowMs);
+        expect(listRes.Available).toBe(true);
+        expect(listRes.Threads.map((t) => t.ThreadKey)).toEqual([activeId]);
+        expect(routeOperation).toHaveBeenCalledWith('Inbox.ListFeed', expect.any(Object), expect.any(Object));
+
+        const archivedLookup = await LoadInboxThreadByIdFromMJ(archivedId, roProvider, undefined, nowMs);
+        expect(archivedLookup).toEqual({ Status: 'archived' });
+
+        const activeLookup = await LoadInboxThreadByIdFromMJ(activeId, roProvider, undefined, nowMs);
+        expect(activeLookup.Status).toBe('found');
+        if (activeLookup.Status === 'found') {
+            expect(activeLookup.Thread.ThreadKey).toBe(activeId);
+        }
     });
 });

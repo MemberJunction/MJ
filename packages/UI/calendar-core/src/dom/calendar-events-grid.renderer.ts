@@ -444,12 +444,41 @@ function buildTimedDayColumn(
   const laidOut = LayoutTimedEventsForDay(VisibleEvents, dayKey, startH, endH);
   for (const item of laidOut) {
     const evt = item.Event;
-    const card = CreateBtn(Doc, 'mj-cal-event-card', '', `cal-event-${evt.ExternalEventID}`);
+    const isNarrow = item.ColumnCount >= 2;
+    const cardClasses = ['mj-cal-event-card'];
+    if (item.CardDensity === 'short') {
+      cardClasses.push('mj-cal-event--short');
+    } else if (item.CardDensity === 'compact') {
+      cardClasses.push('mj-cal-event--compact');
+    }
+    if (isNarrow) {
+      cardClasses.push('mj-cal-event--narrow');
+    }
+    const card = CreateBtn(Doc, cardClasses.join(' '), '', `cal-event-${evt.ExternalEventID}`);
     card.dataset['eventKey'] = evt.ID;
     card.dataset['slot'] = evt.ColorSlot;
+    card.dataset['density'] = item.CardDensity;
+    card.dataset['narrow'] = String(isNarrow);
     card.dataset['selected'] = String(CalendarIdsEqual(selectedEvent?.ID, evt.ID));
     card.dataset['conflict'] = String(params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0);
     card.dataset['rsvp'] = evt.ResponseStatus;
+    const shortStartClock = FormatShortClock(evt.StartIso);
+    const shortEndClock = FormatShortClock(evt.EndIso);
+    const statusNotes: string[] = [];
+    if (params.ShowConflictIndicators && (evt.ConflictEventIDs?.length ?? 0) > 0) {
+      statusNotes.push('Overlaps another meeting');
+    } else if (params.ShowRsvpIndicators) {
+      if (evt.ResponseStatus === 'Accepted') statusNotes.push('Accepted');
+      else if (evt.ResponseStatus === 'Tentative') statusNotes.push('Tentative');
+      else if (evt.ResponseStatus === 'None' && !evt.IsOrganizer) statusNotes.push('Response pending');
+    }
+    const accessibleLabel = [
+      evt.Subject,
+      `${shortStartClock} – ${shortEndClock}`,
+      ...statusNotes,
+    ].join(', ');
+    card.setAttribute('aria-label', accessibleLabel);
+    card.title = accessibleLabel;
     card.style.top = `${item.TopPercent}%`;
     card.style.height = `${item.HeightPercent}%`;
     const colWidth = 100 / item.ColumnCount;
@@ -458,9 +487,13 @@ function buildTimedDayColumn(
 
     card.appendChild(CreateEl(Doc, 'div', 'mj-cal-event-title', evt.Subject));
     const meta = CreateEl(Doc, 'div', 'mj-cal-event-meta');
-    meta.appendChild(CreateEl(Doc, 'span', '', FormatShortClock(evt.StartIso)));
-    appendEventMetaBadges(Doc, meta, evt, params.ShowConflictIndicators, params.ShowRsvpIndicators, item.ColumnCount > 1);
+    meta.appendChild(CreateEl(Doc, 'span', 'mj-cal-event-time-inline', shortStartClock));
+    appendEventMetaBadges(Doc, meta, evt, params.ShowConflictIndicators, params.ShowRsvpIndicators, isNarrow);
     card.appendChild(meta);
+    const trimmedLocation = evt.Location?.trim();
+    if (item.CardDensity === 'standard' && trimmedLocation) {
+      card.appendChild(CreateEl(Doc, 'div', 'mj-cal-event-location', trimmedLocation));
+    }
 
     Listeners.Add(card, 'click', (e) => {
       e.stopPropagation();

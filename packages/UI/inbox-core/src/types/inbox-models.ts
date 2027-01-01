@@ -1,11 +1,12 @@
 import type { RecordPreviewData } from '@memberjunction/record-preview-core';
+import type { ChannelSubscriptionConfig } from '../engines/channel-subscription.engine.js';
 
 /**
  * Pure L0 Unified Inbox data models (zero framework, zero DOM, zero MJ runtime deps).
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
+export type InboxViewKey = 'inbox' | 'needsYou' | 'notifications' | 'unread' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -381,11 +382,33 @@ export interface InboxAccountModel {
   AccountScope: 'Personal' | 'OrgShared' | 'NativeVirtual';
   HealthStatus: InboxAccountHealth;
   LastSyncedAt?: string | null;
+  /** Timestamp of the most recent scheduled background sync attempt for this account. */
+  LastBackgroundSyncAt?: string | null;
+  /** Next scheduled UTC timestamp when background sync will evaluate this account. */
+  NextBackgroundSyncAt?: string | null;
+  /** Sanitized diagnostic error from the most recent failed sync attempt, if any. */
+  LastSyncError?: string | null;
+  /** Count of consecutive failed sync attempts driving exponential backoff. */
+  ConsecutiveSyncErrors?: number;
+  /** Timestamp when the owner was notified of a required re-authentication. */
+  ReauthNotifiedAt?: string | null;
+  /** Optional per-account background sync interval override in minutes (null = org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
+  /** Organization default background sync interval in minutes (Inbox.BackgroundSyncDefaultIntervalMinutes). */
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  /** Admin-enforced minimum background sync interval in minutes (Inbox.BackgroundSyncMinIntervalMinutes). */
+  BackgroundSyncMinIntervalMinutes?: number;
+  /** Whether organization policy allows users to override per-account background sync intervals. */
+  BackgroundSyncAllowUserOverride?: boolean;
+  /** Whether the server-side Unified Inbox Background Sync scheduled job is currently Active. */
+  BackgroundSyncJobEnabled?: boolean;
   IsActive: boolean;
   /** Optional display group label override configured via `SyncPolicyJSON.GroupLabel` / `DisplayName`. */
   GroupLabel?: string | null;
   /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
   IncludedFolders?: string[];
+  /** Configured channel subscription (for channel-based providers such as Teams Channels and Slack). */
+  ChannelSubscription?: ChannelSubscriptionConfig;
   /** Whether MJ tags/categories mirror back to the source channel (e.g. Outlook categories). */
   SyncTagsToSource?: boolean;
   /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
@@ -398,6 +421,10 @@ export interface InboxAccountModel {
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Optional per-channel reaction capabilities for multi-source accounts. */
   ReactionCapabilitiesByChannel?: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
+  /** When non-null, this Inbox account is owned by an AI Agent and appears in the dedicated Agent Inboxes rail section. */
+  AgentID?: string | null;
+  /** Display name of the owning AI Agent (projected from `MJ: Inbox Accounts.Agent`). */
+  AgentName?: string | null;
 }
 
 /** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
@@ -406,6 +433,22 @@ export interface InboxSyncAccountResult {
   AccountID: string;
   SyncedThreads: number;
   SyncedMessages: number;
+  /** True when another worker or tab already held the atomic DB sync lease for this account. */
+  AlreadyInProgress?: boolean;
+  /** Updated account health status after the sync attempt. */
+  HealthStatus?: InboxAccountHealth;
+  /** Optional provider Retry-After delay in seconds when HTTP 429 throttled. */
+  RetryAfterSeconds?: number;
+  /** True when a once-only reauth notification was dispatched for this failure. */
+  ReauthNotified?: boolean;
+  /** Next scheduled background sync timestamp after this attempt. */
+  NextBackgroundSyncAt?: string | null;
+  /** True when the provider lacks tenant-admin-consented OAuth scopes (e.g. Teams `ChannelMessage.Read.All`). */
+  AdminConsentRequired?: boolean;
+  /** Missing delegated OAuth scopes reported during graceful scope degradation. */
+  MissingScopes?: string[];
+  /** Human-readable scope degradation message (non-fatal; does not mark sibling channels broken). */
+  ScopeStatusMessage?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -456,6 +499,8 @@ export interface InboxUpdateAccountSyncPolicyRequest {
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
+  /** Optional per-account background sync interval override in minutes (null restores org default). */
+  BackgroundSyncIntervalMinutes?: number | null;
 }
 
 /** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
@@ -468,6 +513,10 @@ export interface InboxUpdateAccountSyncPolicyResult {
   WriteCorrelationIdToSource?: boolean;
   SyncLookbackDays?: number;
   MaxSyncLookbackDays?: number;
+  BackgroundSyncIntervalMinutes?: number | null;
+  BackgroundSyncMinIntervalMinutes?: number;
+  BackgroundSyncDefaultIntervalMinutes?: number;
+  BackgroundSyncAllowUserOverride?: boolean;
   ErrorMessage?: string | null;
 }
 
@@ -590,6 +639,11 @@ export const INBOX_AUTO_MARK_READ_DELAY_PRESETS: ReadonlyArray<number> = Object.
 export const DEFAULT_INBOX_SYNC_LOOKBACK_DAYS = 30; // balances fast onboarding sync with a full month of context
 /** Standard preset lookback windows (days) offered per account in Account & Sync settings. */
 export const INBOX_SYNC_LOOKBACK_PRESET_DAYS: ReadonlyArray<number> = Object.freeze([7, 30, 90, 365]);
+
+/** Default org background sync interval in minutes when unset in application settings. */
+export const DEFAULT_INBOX_BACKGROUND_SYNC_INTERVAL_MINUTES = 5; // 5-minute default cadence across connected Inbox accounts
+/** Preset per-account background sync intervals (minutes) offered when org policy allows user overrides. */
+export const INBOX_BACKGROUND_SYNC_INTERVAL_PRESET_MINUTES: ReadonlyArray<number> = [1, 5, 10, 15, 30, 60];
 
 /** Default width of the slide-in side-by-side Document Preview Pane in pixels. */
 export const DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX = 480; // balanced side-by-side document reading width alongside the thread
@@ -787,6 +841,9 @@ export function NormalizeInboxLayoutPrefs(
 function isInboxViewKey(value: unknown): value is InboxViewKey {
   return (
     value === 'inbox' ||
+    value === 'needsYou' ||
+    value === 'notifications' ||
+    value === 'unread' ||
     value === 'needsReply' ||
     value === 'starred' ||
     value === 'snoozed' ||
@@ -1436,6 +1493,12 @@ export interface InboxParticipantModel {
 export interface InboxMessageReactionUserModel {
   ID?: string;
   Name: string;
+  /** Optional email address or handle for secondary display and avatar lookup. */
+  Email?: string;
+  /** Stable self-identity flag indicating the current viewer/user. */
+  IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this reaction was added. */
+  ReactedAt?: string;
 }
 
 /** Video conferencing provider inferred from a meeting join URL. */
@@ -1684,6 +1747,75 @@ export interface InboxAttachmentModel {
   SourceLabel?: string | null;
 }
 
+/** Well-known built-in channel type ID for native MemberJunction Notifications. */
+export const INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID = 'mj-native-notifications';
+
+/** Well-known driver class for the built-in native Notifications channel plugin. */
+export const INBOX_NOTIFICATIONS_DRIVER_CLASS = 'MJNotifications';
+
+/** Well-known synthetic account ID attached to native notification items inside Unified Inbox. */
+export const INBOX_NOTIFICATIONS_ACCOUNT_ID = 'mj-native-notifications-account';
+
+/** Return true when `thread` represents a native MemberJunction Notification inside the unified stream. */
+export function IsNotificationThread(
+  thread: Pick<InboxThreadModel, 'ItemKind' | 'ChannelDriverClass'> | null | undefined,
+): boolean {
+  if (!thread) return false;
+  return (
+    thread.ItemKind === 'notification' ||
+    thread.ChannelDriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS
+  );
+}
+
+/** Return true when `channel` represents the built-in native Notifications channel plugin. */
+export function IsNotificationsChannel(
+  channel: Pick<InboxChannelTypeModel, 'ID' | 'DriverClass'> | null | undefined,
+): boolean {
+  if (!channel) return false;
+  return (
+    channel.DriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS ||
+    channel.ID.trim().toLowerCase() === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID
+  );
+}
+
+/** Return true when a channel identifier string refers to the built-in Notifications channel (`'notifications'` or `INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID`). */
+export function IsNotificationsChannelID(channelId: string | null | undefined): boolean {
+  const norm = (channelId ?? '').trim().toLowerCase();
+  return norm === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID || norm === 'notifications';
+}
+
+/** Build the always-active built-in native Notifications channel plugin descriptor. */
+export function BuildNativeNotificationsChannelType(): InboxChannelTypeModel {
+  return {
+    ID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+    Name: 'Notifications',
+    DisplayName: 'Notifications',
+    DriverClass: INBOX_NOTIFICATIONS_DRIVER_CLASS,
+    Category: 'FirstParty',
+    AuthMode: 'Native',
+    Icon: 'fa-solid fa-bell',
+    IsActive: true,
+    Capabilities: {
+      Shape: 'Ticket',
+      SupportsRichHtml: false,
+      SupportsRichFormatting: false,
+      SupportsArchive: false,
+      SupportsSnooze: false,
+      SupportsStar: false,
+      SupportsTags: false,
+      SupportsThreads: false,
+      SupportsAttachments: false,
+      SupportsOutboundAttachments: false,
+      SupportsNewConversation: false,
+      SupportsCalendar: false,
+      SupportsQuoteReply: false,
+      ReadStateMode: 'LocalOnly',
+      CachePolicy: 'NoCache',
+      ExternalAudienceAware: false,
+    },
+  };
+}
+
 /** Individual channel source kind for multi-source threads and messages. */
 export type InboxSourceChannelKind =
   | 'Email'
@@ -1697,6 +1829,7 @@ export type InboxSourceChannelKind =
   | 'Community'
   | 'Portal'
   | 'Ticket'
+  | 'Notifications'
   | 'Other';
 
 /** Canonical Inbox channel type used by provider capability contracts. */
@@ -1745,11 +1878,41 @@ export interface InboxMessageModel extends InboxRecordSources {
   Reactions?: InboxMessageReactionModel[];
   /** Normalized provider-agnostic meeting invite metadata (`MetadataJSON.meetingInvite`). */
   MeetingInvite?: InboxMeetingInviteModel | null;
+  /** Sender/content trust classification set by the inbound security gate (`MJ: Inbox Messages.TrustState`). */
+  TrustState?: 'Trusted' | 'Untrusted' | 'Quarantined' | null;
+  /** Inbound sanitizer outcome (`MJ: Inbox Messages.SanitizerStatus`). */
+  SanitizerStatus?: 'Clean' | 'Sanitized' | 'Flagged' | 'Held' | null;
+  /** JSON summary of stripped/flagged elements from the inbound sanitizer. */
+  SanitizerSummaryJSON?: string | null;
+  /** Timestamp when the owning AI Agent finished handling this message (kept separate from human `IsRead`). */
+  AgentHandledAt?: string | null;
+  /** AI Agent Run ID that handled this message (`MJ: Inbox Messages.AgentHandledByRunID`). */
+  AgentHandledByRunID?: string | null;
+  /** JSON record of which channel policy rule matched and what decision was taken. */
+  RuleEvaluationJSON?: string | null;
 }
 
-/** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
+/** Thread or native Notification item rendered in the unified stream and detail pane. */
 export interface InboxThreadModel extends InboxRecordSources {
   ID: string;
+  /** Item discriminator (`'thread'` default; `'notification'` for native MemberJunction Notifications). */
+  ItemKind?: 'thread' | 'notification';
+  /** True when the item requires action from the user and belongs in the pinned `Needs you` section. */
+  NeedsAction?: boolean;
+  /** ISO timestamp when a notification's action was completed (moves item out of `Needs you`). */
+  ActionCompletedAt?: string | null;
+  /** Underlying `MJ: User Notifications.ID` when `ItemKind === 'notification'`. */
+  NotificationID?: string | null;
+  /** Font Awesome icon class for the notification row avatar (e.g. `fa-solid fa-comment-dots`). */
+  NotificationIconClass?: string | null;
+  /** Validated hex accent color from `MJ: User Notification Types.Color` (e.g. `#EA580C`). */
+  NotificationColor?: string | null;
+  /** Source application label shown on notification rows (e.g. `AI`, `Data Explorer`, `Admin`). */
+  NotificationSourceAppName?: string | null;
+  /** Notification type label (e.g. `Agent Feedback Request`, `Resource Shared`). */
+  NotificationTypeName?: string | null;
+  /** Normalized notification priority (`'Low' | 'Normal' | 'High'`). */
+  NotificationPriority?: 'Low' | 'Normal' | 'High' | null;
   AccountID: string;
   ChannelTypeID: string;
   ChannelDisplayName: string;
@@ -2374,6 +2537,14 @@ export interface InboxWorkspaceViewCounts {
   Inbox: number;
   /** Authoritative unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
   InboxUnread?: number;
+  /** Authoritative open Needs you count across threads and notifications. */
+  NeedsYou?: number;
+  /** Authoritative total notification count. */
+  Notifications?: number;
+  /** Authoritative unread notification count (drives Notifications left-rail badge). */
+  NotificationsUnread?: number;
+  /** Authoritative combined unread count across threads and notifications. */
+  Unread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
@@ -2415,8 +2586,17 @@ export interface InboxWorkspaceData {
   InitialView?: InboxViewKey;
   InitialUserViewID?: string | null;
   InitialChannelID?: string | null;
+  InitialAccountID?: string | null;
   InitialThreadID?: string | null;
+  /** When true, native MemberJunction Notifications are enabled so the 3-pane workspace always renders even with 0 external accounts connected. */
+  NotificationsEnabled?: boolean;
+  /** When true, renders the calm, dismissible "Connect Email & Teams" invitation banner inside the standard 3-pane shell. */
+  ShowConnectAccountsBanner?: boolean;
+  /** When true, a deep-linked `?notification=<id>` could not be found or is forbidden and the reading pane shows the fail-closed unavailable card. */
+  NotificationDeepLinkUnavailable?: boolean;
   IsLoading?: boolean;
+  /** True while a stale-while-revalidate refresh is in flight over already-rendered data (never flashes skeletons). */
+  IsRefreshing?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */
   LoadingThreadID?: string | null;
   LoadError?: string | null;

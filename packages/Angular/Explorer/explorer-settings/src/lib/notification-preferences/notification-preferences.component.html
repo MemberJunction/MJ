@@ -6,6 +6,135 @@
             <!-- OS-level Desktop & Browser Notifications status and permission control -->
             <mj-os-notification-permission-banner Mode="settings"></mj-os-notification-permission-banner>
 
+            <!-- Quiet Hours, Lock-Screen Privacy Mode & Smart Cross-Device Suppression -->
+            <section class="delivery-ergonomics-card" aria-label="Quiet hours, privacy, and smart suppression settings">
+                <div class="ergonomics-header">
+                    <div>
+                        <h4>Delivery, Privacy &amp; Quiet Hours</h4>
+                        <p class="ergonomics-subtitle">Control when OS and mobile alerts interrupt you and what appears on lock screens.</p>
+                    </div>
+                    <div class="ergonomics-snooze">
+                        @if (IsAlertsPaused) {
+                            <button type="button" mjButton variant="outline" (click)="OnResumeAlerts()">
+                                <i class="fa-solid fa-play" aria-hidden="true"></i>
+                                <span>Resume Alerts</span>
+                            </button>
+                        } @else {
+                            <button type="button" mjButton variant="outline" (click)="OnPauseForOneHour()">
+                                <i class="fa-solid fa-moon" aria-hidden="true"></i>
+                                <span>Pause 1h</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <div class="ergonomics-grid">
+                    <div class="ergonomics-field">
+                        <label for="notif-privacy-mode">Lock-screen &amp; OS banner privacy</label>
+                        <select id="notif-privacy-mode"
+                                class="ergonomics-select"
+                                [(ngModel)]="DeliveryPrefs.PrivacyMode"
+                                (ngModelChange)="OnDeliveryPrefsChange()">
+                            <option value="Full">Full (Title + message preview)</option>
+                            <option value="TitleOnly">Title only (Hide message details)</option>
+                            <option value="Generic">Generic ("You have a new notification")</option>
+                        </select>
+                        @if (OrgMinPrivacyMode !== 'Full') {
+                            <span class="ergonomics-hint">
+                                Organization policy enforces a minimum privacy mode of <strong>{{ OrgMinPrivacyMode }}</strong>.
+                            </span>
+                        }
+                    </div>
+
+                    <div class="ergonomics-field">
+                        <label class="ergonomics-checkbox">
+                            <input type="checkbox"
+                                   [(ngModel)]="DeliveryPrefs.QuietHours.Enabled"
+                                   (ngModelChange)="OnDeliveryPrefsChange()">
+                            <span>Enable Quiet Hours (in-app inbox still records everything)</span>
+                        </label>
+                        @if (DeliveryPrefs.QuietHours.Enabled) {
+                            <div class="quiet-hours-row">
+                                <label>
+                                    <span>From</span>
+                                    <input type="time"
+                                           class="ergonomics-input"
+                                           [(ngModel)]="DeliveryPrefs.QuietHours.StartLocalTime"
+                                           (ngModelChange)="OnDeliveryPrefsChange()">
+                                </label>
+                                <label>
+                                    <span>To</span>
+                                    <input type="time"
+                                           class="ergonomics-input"
+                                           [(ngModel)]="DeliveryPrefs.QuietHours.EndLocalTime"
+                                           (ngModelChange)="OnDeliveryPrefsChange()">
+                                </label>
+                            </div>
+                            <label class="ergonomics-checkbox">
+                                <input type="checkbox"
+                                       [(ngModel)]="DeliveryPrefs.QuietHours.AllowHighPriorityBypass"
+                                       (ngModelChange)="OnDeliveryPrefsChange()">
+                                <span>Allow urgent (High / Needs you) alerts to bypass Quiet Hours</span>
+                            </label>
+                        }
+                    </div>
+
+                    <div class="ergonomics-field">
+                        <label class="ergonomics-checkbox">
+                            <input type="checkbox"
+                                   [(ngModel)]="DeliveryPrefs.SmartActiveDeviceSuppression.Enabled"
+                                   (ngModelChange)="OnDeliveryPrefsChange()">
+                            <span>Smart cross-device suppression (quiet mobile push while active on Desktop/Browser)</span>
+                        </label>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Registered Push Devices -->
+            <section class="registered-devices-card" aria-label="Registered push notification devices">
+                <div class="ergonomics-header">
+                    <div>
+                        <h4>Registered Devices</h4>
+                        <p class="ergonomics-subtitle">Browsers and mobile devices registered to receive push notifications for your account.</p>
+                    </div>
+                </div>
+                @if (RegisteredDevices.length === 0) {
+                    <p class="devices-empty">No active push devices registered yet.</p>
+                } @else {
+                    <div class="devices-list">
+                        @for (device of RegisteredDevices; track device.ID) {
+                            <div class="device-row">
+                                <div class="device-info">
+                                    <i [class]="GetDevicePlatformIcon(device.Platform)" aria-hidden="true"></i>
+                                    <div>
+                                        <div class="device-name">{{ device.DeviceName || (device.Platform + ' Device') }}</div>
+                                        <div class="device-meta">{{ device.Platform }} · {{ device.Provider }}</div>
+                                    </div>
+                                </div>
+                                <div class="device-controls">
+                                    <select class="ergonomics-select ergonomics-select--compact"
+                                            [attr.aria-label]="'Privacy mode for ' + (device.DeviceName || device.Platform)"
+                                            [ngModel]="device.NotificationPrivacyMode || ''"
+                                            (ngModelChange)="OnDevicePrivacyChange(device, $event)">
+                                        <option value="">Inherit global</option>
+                                        <option value="Full">Full</option>
+                                        <option value="TitleOnly">Title only</option>
+                                        <option value="Generic">Generic</option>
+                                    </select>
+                                    <button type="button"
+                                            mjButton
+                                            variant="outline"
+                                            [disabled]="RevokingDeviceId === device.ID"
+                                            (click)="OnRevokeDevice(device)">
+                                        {{ RevokingDeviceId === device.ID ? 'Revoking...' : 'Revoke' }}
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </section>
+
             @if (viewModels.length === 0) {
                 <mj-empty-state
                     Icon="fa-solid fa-bell-slash"
@@ -67,12 +196,22 @@
 
                                         <label class="channel-checkbox">
                                             <input type="checkbox"
+                                                   [(ngModel)]="vm.desktopOSEnabled"
+                                                   (change)="onChannelChange(vm)"
+                                                   [disabled]="!getAllowUserPreference(vm.type)"
+                                                   [attr.aria-label]="'Enable desktop and browser OS notifications for ' + vm.type.Name">
+                                            <i class="fa-solid fa-desktop" aria-hidden="true"></i>
+                                            <span>Desktop / Browser OS</span>
+                                        </label>
+
+                                        <label class="channel-checkbox">
+                                            <input type="checkbox"
                                                    [(ngModel)]="vm.pushEnabled"
                                                    (change)="onChannelChange(vm)"
                                                    [disabled]="!getAllowUserPreference(vm.type)"
-                                                   [attr.aria-label]="'Enable push notifications for ' + vm.type.Name">
+                                                   [attr.aria-label]="'Enable mobile push notifications for ' + vm.type.Name">
                                             <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                                            <span>Push</span>
+                                            <span>Mobile Push</span>
                                         </label>
 
                                         @if (ShowChatApps) {

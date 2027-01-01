@@ -17,15 +17,18 @@ import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-bas
 import { BaseAction } from '@memberjunction/actions';
 import {
     CanonDreamingCycleService,
+    GetPromptUsagePolicy,
     CanonGovernanceError,
     DreamingCycleExecutionError,
     EnsureProviderScopedAICatalog,
     GetProviderScopedAIEngine,
     type RunDreamingCycleResult,
 } from '@memberjunction/ai-agents';
-import { RegisterClass } from '@memberjunction/global';
+import { RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, UUIDSet } from '@memberjunction/global';
 import {
     CheckCrossUserScopeAuthorization,
+    IsOwnerOrSystemAdmin,
     CheckLearningCycleAuthorization,
     LogAndSanitizeStepError,
     MapGovernanceErrorToWorkflowCode,
@@ -44,6 +47,8 @@ export interface RunCanonDreamingCycleActionResult extends ActionResultSimple {
 
 @RegisterClass(BaseAction, 'Run Canon Dreaming Cycle')
 export class RunCanonDreamingCycleAction extends BaseAction {
+    public static readonly AuthorizesCaller = true;
+
     protected async InternalRunAction(params: RunActionParams): Promise<RunCanonDreamingCycleActionResult> {
         try {
             const user = params.ContextUser;
@@ -97,7 +102,8 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 };
             }
 
-            const aiConfigName = GetGraphActionString(params, 'AIConfigurationName');
+            const allowOverrides = IsOwnerOrSystemAdmin(user);
+            const aiConfigName = allowOverrides ? GetGraphActionString(params, 'AIConfigurationName') : undefined;
             let aiConfigId: string | null = null;
             if (aiConfigName) {
                 await EnsureProviderScopedAICatalog(provider, user);
@@ -123,7 +129,8 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                 };
             }
 
-            const parsedMaxCost = ParseStrictOptionalNumber(params, 'MaxCostUSD', { Min: 0 });
+            const parsedMaxCost = allowOverrides ? ParseStrictOptionalNumber(params, 'MaxCostUSD', { Min: 0 })
+                : { Valid: true as const, Value: undefined };
             const parsedMinGateProb = ParseStrictOptionalNumber(params, 'MinGateProbability', { Min: 0, Max: 1 });
             const parsedMaxSamples = ParseStrictOptionalNumber(params, 'MaxSamples', { Min: 1, Integer: true });
             const parsedMaxSampleScanRows = ParseStrictOptionalNumber(params, 'MaxSampleScanRows', {
@@ -145,7 +152,7 @@ export class RunCanonDreamingCycleAction extends BaseAction {
             }
 
             const service = new CanonDreamingCycleService();
-            const result = await service.RunCycle(
+            const result = await RunWithPromptUsage(user, provider, () => service.RunCycle(
                 {
                     AgentID: agentId,
                     CompanyID: GetGraphActionString(params, 'CompanyID') ?? null,
@@ -155,15 +162,15 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                     MaxSamples: parsedMaxSamples.Valid ? parsedMaxSamples.Value : undefined,
                     MaxSampleScanRows: parsedMaxSampleScanRows.Valid ? parsedMaxSampleScanRows.Value : undefined,
                     AIConfigurationID: aiConfigId,
-                    ProposerModelID: GetGraphActionString(params, 'ProposerModelID') ?? null,
-                    FalsifierModelID: GetGraphActionString(params, 'FalsifierModelID') ?? null,
+                    ProposerModelID: allowOverrides ? GetGraphActionString(params, 'ProposerModelID') ?? null : null,
+                    FalsifierModelID: allowOverrides ? GetGraphActionString(params, 'FalsifierModelID') ?? null : null,
                     RequestForUserID: requestForUserId,
                     DryRun: dryRun,
                     AbortSignal: params.AbortSignal,
                 },
                 user,
                 provider,
-            );
+            ));
 
             // H8 / R2-M8 / Opus R4-M12: Serialize an allowlisted, privacy-safe summary into ResultJSON
             // (including ProposalID + Kept only — omitting candidate titles, critiques, and note excerpts)
@@ -287,6 +294,59 @@ export class RunCanonDreamingCycleAction extends BaseAction {
                     : 'ERROR',
                 Message: sanitized.SafeMessage,
             };
+        }
+    }
+}
+
+interface LearningUsage {
+    readonly PromptRunIDs: readonly string[];
+    readonly TotalCostUSD: number;
+    readonly StoppedForUnknownCost?: boolean;
+}
+
+/** The learning services return aggregate spend and prompt IDs. Token counts live on the prompt rows. */
+async function promptTokens(ids: readonly string[], user: UserInfo, provider: IMetadataProvider): Promise<number> {
+    if (!ids.length) return 0;
+    try {
+        const runs = await RunView.FromMetadataProvider(provider).RunView<{ TokensUsed: number | null }>({
+            EntityName: 'MJ: AI Prompt Runs',
+            ExtraFilter: `ID IN (${[...new UUIDSet(ids)].map(id => `'${EscapeSQLString(id)}'`).join(',')})`,
+            Fields: ['TokensUsed'], ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true,
+        }, user);
+        if (runs.Success) return runs.Results.reduce((sum, run) => sum + (run.TokensUsed ?? 0), 0);
+    } catch {
+        // Preserve the service's reported spend even when token counts are unavailable.
+    }
+    return 0;
+}
+
+export async function RunWithPromptUsage<T extends LearningUsage>(
+    user: UserInfo, provider: IMetadataProvider, run: () => Promise<T>
+): Promise<T> {
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) return run();
+    const reservation = await GetPromptUsagePolicy().Reserve({ Kind: 'SimplePrompt', User: user, Provider: provider });
+    const started = Date.now();
+    let usage: LearningUsage | undefined;
+    try {
+        const result = await run();
+        usage = result;
+        return result;
+    } catch (error) {
+        if (error instanceof DreamingCycleExecutionError) {
+            usage = { ...error, TotalCostUSD: error.SpentCostUSD };
+        } else if (error instanceof CanonGovernanceError) {
+            usage = { PromptRunIDs: [], TotalCostUSD: error.AccruedCostUSD ?? 0, StoppedForUnknownCost: error.HasUnknownCost };
+        }
+        throw error;
+    } finally {
+        if (usage && (usage.PromptRunIDs.length || usage.TotalCostUSD > 0 || usage.StoppedForUnknownCost)) {
+            await reservation.Complete({
+                CostUsd: usage.TotalCostUSD, DurationMs: Date.now() - started,
+                TokensUsed: await promptTokens(usage.PromptRunIDs, user, provider),
+                PromptRunID: usage.PromptRunIDs[0], UnpricedUnits: usage.StoppedForUnknownCost ? 1 : 0,
+            });
+        } else {
+            await reservation.Release();
         }
     }
 }

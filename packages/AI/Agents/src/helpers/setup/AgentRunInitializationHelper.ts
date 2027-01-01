@@ -35,6 +35,7 @@ import { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordin
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
+import { ApplyCapabilityEnvelopeTaint, IsCleanContextEnvelope, LoadConversationCapabilityEnvelopeRaw, ResolveAndApplyCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
@@ -44,6 +45,7 @@ import { GetProviderScopedAgentTypes, GetProviderScopedAIEngine, IsEngineBoundTo
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
  */
 export class AgentRunInitializationHelper {
+
     public InitializeArtifactToolWorkspace(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         const inputArtifacts = params.inputArtifacts;
         const workspaceEnabled = !IsUntrustedExternalSenderRun(params);
@@ -74,7 +76,8 @@ export class AgentRunInitializationHelper {
         ctx.ActionSpilloverManager.Clear();
         ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
         ctx.Hooks.SeedTaintFromParentRun(params);
-        if (IsUntrustedExternalSenderRun(params) && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
+        const capEnv = ApplyCapabilityEnvelopeTaint(ctx, params);
+        if ((IsUntrustedExternalSenderRun(params) || capEnv?.IsolationMode === 'CleanContext') && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
             ctx.ArtifactToolManager.Initialize([], {
                 contextUser: params.contextUser,
                 provider: ctx.ProviderToUse,
@@ -87,6 +90,10 @@ export class AgentRunInitializationHelper {
     }
 
     public async PreloadAgentData(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<void> {
+        if (IsCleanContextEnvelope(ctx, params)) {
+            ctx.Hooks.LogStatus('[CapabilityEnvelope] IsolationMode=CleanContext: skipping MJ: AI Agent Data Sources preloading', true, params);
+            return;
+        }
         if (params.disableDataPreloading === true) {
             ctx.Hooks.LogStatus(`⏭️  Data preloading disabled for agent '${params.agent.Name}'`, true, params);
             return;
@@ -372,7 +379,7 @@ export class AgentRunInitializationHelper {
         ctx.Hooks.AssertLastRunIdIsUUID(params.lastRunId);
 
         let modifiedParams = params;
-        let preloadedLastRun: { LastRunID?: string | null } | null | undefined;
+        let preloadedLastRun: { LastRunID?: string | null; CapabilityEnvelopeJSON?: string | null } | null | undefined;
         let inheritedSubstrateCheckpoint: Record<string, unknown> | undefined;
         if (params.lastRunId) {
             const rv = new RunView();
@@ -382,13 +389,14 @@ export class AgentRunInitializationHelper {
                 Status?: string | null;
                 FinalPayload?: string | null;
                 Data?: string | null;
+                CapabilityEnvelopeJSON?: string | null;
             }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
                     // Load LastRunID (chain validation), Status (restrict checkpoint inheritance to
                     // AwaitingFeedback runs), and Data; include FinalPayload when needed.
-                    Fields: loadPayload ? ['LastRunID', 'Status', 'FinalPayload', 'Data'] : ['LastRunID', 'Status', 'Data'],
+                    Fields: loadPayload ? ['LastRunID', 'Status', 'FinalPayload', 'Data', 'CapabilityEnvelopeJSON'] : ['LastRunID', 'Status', 'Data', 'CapabilityEnvelopeJSON'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -506,6 +514,14 @@ export class AgentRunInitializationHelper {
         agentRun.ParentRunID = params.parentRun?.ID ?? null;
         agentRun.ContinuationDepth = params.continuationDepth ?? 0;
 
+        const conversationCapRaw = await LoadConversationCapabilityEnvelopeRaw(params.provider ?? ctx.ActiveProvider, params.contextUser, params.conversationId ?? agentRun.ConversationID);
+        ResolveAndApplyCapabilityEnvelope({
+            ctx, params, targetRun: agentRun,
+            parentRunRaw: params.parentRun?.CapabilityEnvelopeJSON,
+            priorRunRaw: preloadedLastRun?.CapabilityEnvelopeJSON,
+            conversationRaw: conversationCapRaw,
+            contextLabel: 'run initialization',
+        });
         if (params.boundActionParams) {
             const serialized = JSON.stringify(params.boundActionParams, (_key, value) =>
                 value === undefined ? null : value
@@ -791,8 +807,21 @@ export class AgentRunInitializationHelper {
         // overrides), preserving caller-requested `planMode: true` stored on `AgentRun.PlanMode`
         // and checking the prior run (`LastRunID`, where the approved Plan Mode request lives)
         // before falling back to the paused run's own ID.
+        const persistedConvId = ctx.AgentRun.ConversationID?.trim() || null;
+        const suppliedConvId = params.conversationId?.trim() || null;
+        if (persistedConvId && suppliedConvId && !UUIDsEqual(persistedConvId, suppliedConvId)) {
+            throw new Error(`Refusing checkpoint resume fail-closed: supplied conversationId '${suppliedConvId}' does not match persisted run ConversationID '${persistedConvId}'.`);
+        }
+        const resumeConvCapRaw = await LoadConversationCapabilityEnvelopeRaw(params.provider ?? ctx.ActiveProvider, params.contextUser, persistedConvId ?? suppliedConvId);
+        const restoredEnv = ResolveAndApplyCapabilityEnvelope({
+            ctx, params, targetRun: ctx.AgentRun,
+            storedRunRaw: ctx.AgentRun.CapabilityEnvelopeJSON,
+            conversationRaw: resumeConvCapRaw,
+            contextLabel: 'checkpoint resume',
+        });
         const resumedPlanGate = await ctx.Hooks.ResolvePlanModeGate({
             ...params,
+            ...(restoredEnv ? { CapabilityEnvelope: restoredEnv } : {}),
             planMode: params.planMode ?? (ctx.AgentRun.PlanMode === true ? true : undefined),
             lastRunId: params.lastRunId ?? ctx.AgentRun.LastRunID ?? ctx.AgentRun.ID,
         });

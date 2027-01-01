@@ -328,4 +328,27 @@ describe('BrandKitOverviewWidgetComponent collapsible sections (DOM)', () => {
         second.componentInstance.ToggleSection('assets');
         expect(second.componentInstance.CollapsedSections).toEqual(['assets']);
     });
+
+    it('renders ExternalURL preview for nullable-FileID assets without minting', async () => {
+        mintMock.mockClear();
+        const fixture = render({
+            Assets: [
+                {
+                    ID: 'asset-ext-overview',
+                    BrandKitID: KIT_ID,
+                    Name: 'External CDN Mark',
+                    AssetType: 'LogoMark',
+                    FileID: null,
+                    ExternalURL: 'https://cdn.example.com/overview-mark.png',
+                    IsPrimary: true,
+                    Sequence: 1,
+                    Configuration: null,
+                } as unknown as MJBrandKitAssetEntity,
+            ],
+        });
+        await settle(fixture);
+        expect(fixture.componentInstance.AssetCards).toHaveLength(1);
+        expect(fixture.componentInstance.AssetCards[0].PreviewUrl).toBe('https://cdn.example.com/overview-mark.png');
+        expect(mintMock).not.toHaveBeenCalled();
+    });
 });

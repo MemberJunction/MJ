@@ -25,7 +25,8 @@ export class MJAuthorizationFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAuditLogs', sectionName: 'Audit Logs', isExpanded: false },
             { sectionKey: 'mJAuthorizationRoles', sectionName: 'Authorization Roles', isExpanded: false },
             { sectionKey: 'mJAuthorizations', sectionName: 'Authorizations', isExpanded: false },
-            { sectionKey: 'mJMLModelScoringBindings', sectionName: 'ML Model Scoring Bindings', isExpanded: false }
+            { sectionKey: 'mJMLModelScoringBindings', sectionName: 'ML Model Scoring Bindings', isExpanded: false },
+            { sectionKey: 'mJRemoteOperations', sectionName: 'Remote Operations', isExpanded: false }
         ]);
     }
 }

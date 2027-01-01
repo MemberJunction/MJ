@@ -1,0 +1,552 @@
+[
+  {
+    "fields": {
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
+      "Name": "Get My Agent Setup Summary",
+      "Description": "Reads the signed-in user own personal derived agents, assigned email/phone addresses, and channel policy rules in plain English (never reads inbox messages or other users agents).",
+      "Type": "Custom",
+      "DriverClass": "Get My Agent Setup Summary",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-robot"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional own agent ID; omit to list all personal agents owned by the signed-in user.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D88311A4-1955-4B41-B132-E58A236A20D1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SummaryJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON string containing own agent setup summary and plain-English channel rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C71F89AC-3D96-4B9D-8F8B-71AC3E05E5EF"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Summary loaded."
+          },
+          "primaryKey": {
+            "ID": "A1C946A3-C67D-4BC1-93BF-A983A57B2AA4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OWN_AGENT_ONLY_DENIED",
+            "IsSuccess": false,
+            "Description": "Requested agent is not owned by the caller."
+          },
+          "primaryKey": {
+            "ID": "FFD727E6-6C4B-4ED1-A250-272AEFDD4EC0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER_CONTEXT",
+            "IsSuccess": false,
+            "Description": "Authenticated user context is required."
+          },
+          "primaryKey": {
+            "ID": "1A746308-C7DC-44E8-9F83-94B0A8D11E01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Failed to load setup summary."
+          },
+          "primaryKey": {
+            "ID": "1A746308-C7DC-44E8-9F83-94B0A8D11E02"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FD61E195-6E83-4542-AD37-1414D81675C0"
+    }
+  },
+  {
+    "fields": {
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
+      "Name": "Draft Agent Setup Change",
+      "Description": "Validates and drafts a proposed email address, rule preset, or custom channel rule for the signed-in user own agent without persisting changes until the user clicks Save.",
+      "Type": "Custom",
+      "DriverClass": "Draft Agent Setup Change",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-pen-ruler"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Target own agent ID."
+          },
+          "primaryKey": {
+            "ID": "897C32C0-F303-4573-B19C-C769A1B59DC5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposalKind",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "email_address, rule_preset, or custom_rule."
+          },
+          "primaryKey": {
+            "ID": "3AA003EB-4DF7-499E-A00F-7CA7FEA1EA08"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EmailLocalPart",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Proposed email local-part when ProposalKind is email_address."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EmailDomain",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Agent email subdomain when ProposalKind is email_address."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E02"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PresetKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Ready-made starter preset key (owner-private-tasks, owner-draft-review, or owner-triage-only)."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E03"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RuleName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Human-readable rule name when ProposalKind is custom_rule."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E04"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FilterJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Allowlisted CompositeFilterDescriptor JSON when ProposalKind is custom_rule."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E05"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowedActionIDsJSON",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "JSON array of allowed Action UUIDs when ProposalKind is custom_rule."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RequiresApproval",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether external side effects require approval (defaults to true)."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E07"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AllowExternalSend",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether external replies may send automatically (defaults to false)."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E08"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftProposalJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Serialized JSON draft-only proposal (Persisted: false)."
+          },
+          "primaryKey": {
+            "ID": "35E9CCD3-08B3-4445-B6CA-670D562ABB6D"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Draft proposal validated."
+          },
+          "primaryKey": {
+            "ID": "51E297A7-84DC-4182-84CE-2E96EFFE0EB0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OWN_AGENT_ONLY_DENIED",
+            "IsSuccess": false,
+            "Description": "Requested agent is not owned by the caller."
+          },
+          "primaryKey": {
+            "ID": "95DFEC58-8E69-4C3C-B25F-2719E5945A76"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VALIDATION_ERROR",
+            "IsSuccess": false,
+            "Description": "Proposal inputs failed validation."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E09"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER_CONTEXT",
+            "IsSuccess": false,
+            "Description": "Authenticated user context is required."
+          },
+          "primaryKey": {
+            "ID": "2B846308-C7DC-44E8-9F83-94B0A8D11E10"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Unexpected error while preparing the setup draft proposal."
+          },
+          "primaryKey": {
+            "ID": "E9B8C7D6-2222-4B3C-8D4E-5F6A7B8C9D05"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B1B76069-8DA0-4399-8230-F4231A2D47F0"
+    }
+  },
+  {
+    "fields": {
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
+      "Name": "Simulate Agent Channel Message",
+      "Description": "Simulates how an inbound message would be evaluated against the signed-in user own agent channel policy rules in memory and explains which rules match and what actions remain allowed.",
+      "Type": "Custom",
+      "DriverClass": "Simulate Agent Channel Message",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flask"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Target own agent ID."
+          },
+          "primaryKey": {
+            "ID": "726854DD-6D8F-42D3-877C-AA8C52DFDC46"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SenderAddress",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Sample sender email address."
+          },
+          "primaryKey": {
+            "ID": "6DFDE472-1699-49B6-BEEA-4EDF784BB79D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SenderTrustLevel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "owner, colleague, or external."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParticipantCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of participants in the simulated thread."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E02"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasExternalParticipants",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether external recipients are present on the thread."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E03"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasQuotedOrForwardedText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether the simulated message includes quoted or forwarded external content."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E04"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Channel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Channel type to simulate (e.g. email or sms)."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E05"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Subject",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Sample message subject."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SenderAuthVerified",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether sender DKIM/SPF/DMARC authentication passed."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E07"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasAttachments",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether the simulated message includes attachments."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E08"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SimulationJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "JSON string containing matched rules, intersected allowlist, and plain-English explanation."
+          },
+          "primaryKey": {
+            "ID": "5518C3D4-1091-4C64-987C-3071F99C1E2C"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Simulation completed."
+          },
+          "primaryKey": {
+            "ID": "993384BC-D760-4DE7-815C-B9B9830CD6E9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OWN_AGENT_ONLY_DENIED",
+            "IsSuccess": false,
+            "Description": "Requested agent is not owned by the caller."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E09"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VALIDATION_ERROR",
+            "IsSuccess": false,
+            "Description": "AgentID is required."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E10"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ERROR",
+            "IsSuccess": false,
+            "Description": "Failed to load policy rules."
+          },
+          "primaryKey": {
+            "ID": "3C846308-C7DC-44E8-9F83-94B0A8D11E11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_USER_CONTEXT",
+            "IsSuccess": false,
+            "Description": "User context is required to simulate agent channel routing."
+          },
+          "primaryKey": {
+            "ID": "F0C9D8E7-3333-4C4D-8E5F-6A7B8C9D0E06"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "28D6BAF2-ACA5-40F1-B2D9-5232AF5B1C10"
+    }
+  }
+]

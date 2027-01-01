@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "Name": "IT: No Permission Rows Skill Fixture",
+      "Description": "Inert fixture with no AI skill permission rows, created by a seeded user who is not the system user, so the catalog backfill leaves it without rows. permission-engine PE7 proves a non-owner can neither see nor run it. Pending: never activated. (mj-integration-test — safe to delete)",
+      "Instructions": "Inert integration-test fixture. Never activated.",
+      "Status": "Pending",
+      "ActivationMode": "RequestedOnly",
+      "Category": "Integration Test",
+      "IconClass": "fa-solid fa-vial",
+      "CreatedByUserID": "@lookup:MJ: Users.Email=it-permission-fixture-owner@integration.test"
+    },
+    "primaryKey": {
+      "ID": "C6D9AEE8-EF62-4415-BC06-5C681BCEB875"
+    }
+  }
+]

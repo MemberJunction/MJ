@@ -253,7 +253,7 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
         a.InstantiationMode !== 'Required'
     );
 
-    // Filter by user's 'run' permission — respects open-by-default + explicit permissions
+    // Filter by user's 'run' permission — owner, Everyone, User and Role grants
     const runnable = await this.filterAgentsByRunPermission(candidateAgents, currentUser);
     return {
       agents: runnable.filter(a => !a.IsRestricted),
@@ -551,8 +551,8 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Filter agents to only those the current user has 'run' permission for.
-   * Agents with no permission records are open to everyone (canRun = true).
-   * Agents with explicit permission records are checked against the user.
+   * An agent with no permission records is runnable only by its owner (and Owners / the system user);
+   * otherwise the user needs Run through an Everyone, User or Role record.
    */
   private async filterAgentsByRunPermission(
     agents: MJAIAgentEntityExtended[],
@@ -574,8 +574,8 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Filter Active skills to those the current user has 'run' permission for.
-   * Skills with no permission records are open to everyone (canRun = true);
-   * skills with explicit records are checked against the user (open-by-default).
+   * A skill with no permission records is runnable only by its creator (and Owners / the system user);
+   * otherwise the user needs Run through an Everyone, User or Role record.
    */
   private async filterSkillsByRunPermission(user: UserInfo): Promise<MJAISkillEntity[]> {
     try {

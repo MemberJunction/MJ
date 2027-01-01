@@ -17,3 +17,4 @@ export * from './NotetakerAudioRetentionJanitorDriver';
 export * from './WorkActivityAttentionPassDriver';
 export * from './WorkSurfacePollScheduledJob';
 export * from './TelemetryShareScheduledJobDriver';
+export * from './InboxBackgroundSyncScheduledJobDriver';

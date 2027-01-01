@@ -183,7 +183,40 @@ export {
     RedactEncryptedConflictValues,
     WithoutEchoedOpaqueValues,
 } from './concurrency/fieldConflictDetector.js';
+export {
+    ComputeRLSCachePosture,
+    GetMemoizedEffectiveReadClause,
+} from './rlsCachePosture.js';
+export type {
+    RLSCachePostureKind,
+    RLSCachePostureResult,
+    ComputeRLSCachePostureInput,
+} from './rlsCachePosture.js';
+export {
+    RLSViewGraph,
+    BuildRLSViewGraph,
+    ContainsSessionOrVolatileFunction,
+    MatchPostgreSQLHierarchyFunction,
+    NormalizeCatalogObjectKey,
+    ToSnakeCaseIdentifier,
+} from './rlsViewGraph.js';
+export type {
+    RLSViewGraphEdgeRow,
+    RLSViewGraphPolicyRow,
+    RLSViewGraphAnnotationRow,
+    RLSViewGraphRawData,
+    RLSViewGraphResolution,
+    RLSViewGraphDiagnostics,
+} from './rlsViewGraph.js';
 export type {
     ConflictDiagnosticEntry,
     FieldConcurrencyCheckResult,
 } from './concurrency/fieldConflictDetector.js';
+export {
+    ReadLimits,
+    ReadLimitError,
+    RunWithReadLimitsBudget,
+    GetOrCreateReadLimits,
+    GetEnforcedReadLimits,
+    GetInternalQueryFailureMessage,
+} from './ReadLimits.js';

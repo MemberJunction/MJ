@@ -17,6 +17,7 @@
  * withdrawn while the run is in flight stops it the same way at the next batch, with no record counted failed.
  */
 import { LogError, RunView, type BaseEntity, type EntityFieldInfo, type EntityInfo } from '@memberjunction/core';
+import { RunPredictiveUnboundedRead } from '../util/unbounded-read';
 import type { MJFeatureValueEntity, MJMLModelEntity, MJMLModelScoringBindingEntity, MJMLScoringRunEntity, MJMLTrainingPipelineEntity } from '@memberjunction/core-entities';
 import type { ModelValueRow, RecordModelValuesParams } from '@memberjunction/feature-pipelines';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
@@ -371,10 +372,10 @@ export class ScoringService {
     const entity = this.entityOf(scope.entity);
     const keyField = entity.FirstPrimaryKey.Name; // first-pk-ok: Feature Value RecordIDs are the bare single-column key
     if (scope.kind === 'record-ids') return { RecordIDs: [...new Set(scope.ids.map((id) => id.trim()).filter((id) => id.length > 0))], KeyField: keyField };
-    const read = await RunView.FromMetadataProvider(this.ctx.Provider).RunView<Record<string, string>>({
+    const read = await RunPredictiveUnboundedRead(() => RunView.FromMetadataProvider(this.ctx.Provider).RunView<Record<string, string>>({
       EntityName: entity.Name, Fields: [keyField], ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true,
       ...(scope.kind === 'view' ? { ViewID: scope.userViewId } : { ExtraFilter: scope.extraFilter }),
-    }, this.ctx.ContextUser);
+    }, this.ctx.ContextUser));
     if (!read.Success) throw new Error(`ScoringService: reading the scope of ${entity.Name} failed: ${read.ErrorMessage}`);
     if (read.TotalRowCount > read.Results.length) return { kind: 'assembly-refused', refusal: { kind: 'truncated-read', entity: entity.Name, rowsExpected: read.TotalRowCount, rowsRead: read.Results.length } };
     return { RecordIDs: read.Results.map((r) => String(r[keyField])), KeyField: keyField };

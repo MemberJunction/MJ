@@ -743,7 +743,7 @@ describe('Epic 3 Acceptance Suite (Rhythms Model Tiers, Policy Gating, Burst Coa
             fromAddress: 'dave@example.com',
             subject: 'Wake up please',
             senderAuthVerified: true,
-                systemContextUser: systemUser,
+            systemContextUser: systemUser,
             metadataProvider: provider,
             identities: [utilityIdentity],
             users: [daveUser],

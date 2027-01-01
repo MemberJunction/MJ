@@ -37,9 +37,7 @@ export * from './lib/single-dashboard/Components/delete-item/delete-item.compone
 export * from './lib/single-dashboard/Components/edit-dashboard/edit-dashboard.component'
 export * from './lib/single-list-detail/single-list-detail.component'
 export * from './lib/user-profile/user-profile.component'
-export * from './lib/user-notifications/user-notifications.component';
 export * from './lib/user-notifications/notification-action.helpers';
-export * from './lib/shell/components/header/notification-popover.component';
 export * from './lib/guards/auth-guard.service';
 export * from './lib/guards/app-lock-guard.service';
 export * from './lib/guards/entities.guard';
@@ -90,7 +88,24 @@ export * from './module';
 export * from './lib/omnibar/index';
 export * from './lib/public-guest/public-artifact-guest.component';
 export * from './lib/public-guest/public-meeting-guest.component';
+export * from './lib/public-guest/public-booking-guest.component';
 // Guided Tours Host
 export * from './lib/tours/explorer-tour-host.service';
 export * from './lib/resource-wrappers/file-browser-resource.component';
+export {
+  BaseMeetingFollowUpTaskWriter,
+  CORE_MEETING_FOLLOW_UP_TASK_WRITER_KEY,
+  DEFAULT_MEETING_FOLLOW_UP_TASK_WRITER_LAZY_KEY,
+  CoreMeetingFollowUpTaskWriter,
+  ExecuteMeetProposedActionAsTask,
+  MEET_ACTION_TASK_TYPE_NAMES,
+  MEET_PROPOSAL_DECISIONS_SETTING_PREFIX,
+  MeetProposedActionLedger,
+  ResolveMeetingFollowUpTaskWriter,
+  ResolveMeetingFollowUpTaskWriterAsync,
+  type IBaseMeetingFollowUpTaskWriter,
+  type MeetActionExecutionResult,
+  type MeetingFollowUpTaskInput,
+  type MeetProposalSettingsStore,
+} from './lib/resource-wrappers/meet-ai-memory-operations';
 export * from './lib/shell/components/meet-floating-pip/meet-floating-pip.component';

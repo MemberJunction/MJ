@@ -10,9 +10,12 @@
  * Membership itself is L1 inclusion + L2 ranker + L3 `MJ: Form Chrome Rules`
  * + L4 user order. `BaseFormPolicy.DecorateChrome` is cosmetics only.
  *
- * Expand by adding a property here — no schema migration. Anything the engine
+ * Expand by adding a property here — no schema migration. A *setting* the engine
  * filters, sorts, or joins on stays a **column** on `Entity`. Anything the UI
- * consumes at render time belongs in this bag.
+ * consumes at render time belongs in this bag, as do the declarations CodeGen
+ * reads to shape the database: a column declared under
+ * {@link IEntityAdditionalSchemaInfo.NewColumns} sits in this JSON, but the
+ * column it produces is a real view (or table) column.
  *
  * @see guides/FORMS_ARCHITECTURE_GUIDE.md §7d
  */
@@ -126,6 +129,234 @@ export interface IEntityConfiguration {
      *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
      */
     UserAuditColumnsNullable?: boolean;
+
+    /**
+     * Schema declarations CodeGen applies to this entity: extra view columns, field
+     * settings, and the sections of `additionalSchemaInfo.json`. Written only by a
+     * metadata push.
+     */
+    AdditionalSchemaInfo?: IEntityAdditionalSchemaInfo;
+}
+
+/**
+ * Schema declarations for one entity. CodeGen merges them, entry by entry, with what
+ * the external `additionalSchemaInfo.json` file declares for the same table; for the
+ * same entry, this wins.
+ */
+export interface IEntityAdditionalSchemaInfo {
+    /** Columns CodeGen adds to the base view (or, with `Computed`, to the table). */
+    NewColumns?: IDeclaredColumn[];
+    /** Properties to set on fields the entity already has. */
+    Fields?: IFieldSettings[];
+    /** Soft primary key. A single entry: it replaces the file's. */
+    PrimaryKey?: ISoftPrimaryKeyDeclaration[];
+    /** Soft foreign keys, one per field. */
+    ForeignKeys?: ISoftForeignKeyDeclaration[];
+    /** Organic keys, one per name. */
+    OrganicKeys?: IOrganicKeyDeclaration[];
+    /** Soft value lists, one per field. */
+    ValueLists?: ISoftValueListDeclaration[];
+    /** Proposed indexes, one per name. */
+    ProposedIndexes?: IProposedIndexDeclaration[];
+    /** Name of the IS-A parent entity. Replaces an `ISARelationships` entry. */
+    ParentEntity?: string;
+    /** Materialize this entity's base view. Replaces a `MaterializedBaseViews` entry. */
+    MaterializedBaseView?: IMaterializedBaseViewDeclaration;
+}
+
+/** A column declared on an entity and defined by an SQL expression. */
+export interface IDeclaredColumn {
+    Name: string;
+    /**
+     * The expression, with the SQL language it is written in. The first entry is the
+     * main one; the rest are alternatives for other databases.
+     */
+    Expressions: IColumnExpression[];
+    /** Make it a real computed column on the table instead of calculating it in the view. */
+    Computed?: boolean;
+    /** What the expression reads. Needed only when CodeGen cannot work it out. */
+    Sources?: IColumnSource[];
+    /** Any `EntityField` property. */
+    Field?: IDeclaredColumnField;
+}
+
+export interface IColumnExpression {
+    /** The keys of MJ's `DatabasePlatform`. */
+    Platform: 'sqlserver' | 'postgresql';
+    SQL: string;
+}
+
+/** One field an expression reads. */
+export interface IColumnSource {
+    Entity: string;
+    Field: string;
+}
+
+/** Properties to set on a field the entity already has. */
+export interface IFieldSettings {
+    Name: string;
+    /** Any `EntityField` property, as for a new column. */
+    Field: IDeclaredColumnField;
+}
+
+/**
+ * `EntityField` properties a declaration can set. `EntityID` and `Name` come from the
+ * entry itself. A test compares this list with the generated `MJEntityFieldEntity`.
+ *
+ * `Type`, `Length`, `Precision`, `Scale`, `AllowsNull`, `Sequence`, `IsVirtual`,
+ * `IsComputed` and `AllowUpdateAPI` describe the column the view really has: CodeGen
+ * fills them in, and fails the run when a declared value disagrees. To change a type,
+ * use `CAST` in the expression.
+ */
+export interface IDeclaredColumnField {
+    ID?: string;
+    Sequence?: number;
+    DisplayName?: string | null;
+    Description?: string | null;
+    AutoUpdateDescription?: boolean;
+    IsPrimaryKey?: boolean;
+    IsUnique?: boolean;
+    Category?: string | null;
+    Type?: string;
+    Length?: number | null;
+    Precision?: number | null;
+    Scale?: number | null;
+    AllowsNull?: boolean;
+    DefaultValue?: string | null;
+    AutoIncrement?: boolean;
+    ValueListType?: 'List' | 'ListOrUserEntry' | 'None';
+    ExtendedType?: 'Code' | 'Color' | 'Email' | 'FaceTime' | 'Geo' | 'GeoAddress' | 'GeoCity' | 'GeoCountry' | 'GeoLatitude' | 'GeoLongitude' | 'GeoPostalCode' | 'GeoStateProvince' | 'HTML' | 'Icon' | 'Image' | 'JSON' | 'MSTeams' | 'Markdown' | 'Other' | 'SIP' | 'SMS' | 'Skype' | 'Tel' | 'URL' | 'WhatsApp' | 'ZoomMtg' | null;
+    CodeType?: 'CSS' | 'HTML' | 'JavaScript' | 'Other' | 'SQL' | 'TypeScript' | null;
+    DefaultInView?: boolean;
+    ViewCellTemplate?: string | null;
+    DefaultColumnWidth?: number | null;
+    AllowUpdateAPI?: boolean;
+    AllowUpdateInView?: boolean;
+    IncludeInUserSearchAPI?: boolean;
+    FullTextSearchEnabled?: boolean;
+    UserSearchParamFormatAPI?: string | null;
+    IncludeInGeneratedForm?: boolean;
+    GeneratedFormSection?: 'Category' | 'Details' | 'Top';
+    IsVirtual?: boolean;
+    IsNameField?: boolean;
+    RelatedEntityID?: string | null;
+    RelatedEntityFieldName?: string | null;
+    IncludeRelatedEntityNameFieldInBaseView?: boolean;
+    RelatedEntityNameFieldMap?: string | null;
+    RelatedEntityDisplayType?: string;
+    EntityIDFieldName?: string | null;
+    ScopeDefault?: string | null;
+    AutoUpdateRelatedEntityInfo?: boolean;
+    ValuesToPackWithSchema?: 'All' | 'Auto' | 'None';
+    Status?: 'Active' | 'Deprecated' | 'Disabled';
+    AutoUpdateIsNameField?: boolean;
+    AutoUpdateDefaultInView?: boolean;
+    AutoUpdateCategory?: boolean;
+    AutoUpdateDisplayName?: boolean;
+    AutoUpdateIncludeInUserSearchAPI?: boolean;
+    Encrypt?: boolean;
+    EncryptionKeyID?: string | null;
+    AllowDecryptInAPI?: boolean;
+    SendEncryptedValue?: boolean;
+    IsSoftPrimaryKey?: boolean;
+    IsSoftForeignKey?: boolean;
+    /** Written to the column as JSON text. */
+    RelatedEntityJoinFields?: IDeclaredRelatedJoinFields | null;
+    JSONType?: string | null;
+    JSONTypeIsArray?: boolean;
+    JSONTypeDefinition?: string | null;
+    UserSearchPredicateAPI?: 'BeginsWith' | 'Contains' | 'EndsWith' | 'Exact';
+    AutoUpdateUserSearchPredicate?: boolean;
+    AutoUpdateFullTextSearch?: boolean;
+    AutoUpdateExtendedType?: boolean;
+    IsComputed?: boolean;
+    /** Written to the column as JSON text. */
+    EmbeddedRecord?: Record<string, unknown> | null;
+    /** Keys of `EntityField.Configuration` other than `DeclaredColumn`, merged into the stored value. */
+    Configuration?: Record<string, unknown> | null;
+    RelatedEntityFilter?: string | null;
+    RelatedEntityOrderBy?: string | null;
+}
+
+/** The value of `EntityField.RelatedEntityJoinFields`. */
+export interface IDeclaredRelatedJoinFields {
+    mode?: 'extend' | 'override' | 'disable';
+    fields?: Array<{ field: string; alias?: string }>;
+}
+
+export interface ISoftPrimaryKeyDeclaration {
+    FieldName: string;
+    Description?: string;
+}
+
+export interface ISoftForeignKeyDeclaration {
+    FieldName: string;
+    SchemaName?: string;
+    RelatedTable: string;
+    RelatedField: string;
+    Description?: string;
+}
+
+export interface ISoftValueListDeclaration {
+    FieldName: string;
+    ValueListType: 'List' | 'ListOrUserEntry';
+    PossibleValues: string[];
+    Description?: string;
+    Confidence?: number;
+}
+
+export interface IProposedIndexDeclaration {
+    Name: string;
+    Columns: string[];
+    IncludeColumns?: string[];
+    IsUnique?: boolean;
+    Description?: string;
+    Reason?: string;
+}
+
+export interface IMaterializedBaseViewDeclaration {
+    /** Optional cron expression for scheduled refresh; omit for manual-only. */
+    RefreshSchedule?: string;
+    /** What this snapshot is good for. */
+    IntendedWorkload?: string;
+}
+
+export interface IOrganicKeyTransitiveViewDeclaration {
+    /** The name for the view (e.g. "vwSubscriberCampaignSendBridge"). */
+    Name: string;
+    /** Defaults to the related entity's schema. */
+    SchemaName?: string;
+    /** The SELECT of the view body, in the target platform's dialect. */
+    SQL: string;
+}
+
+export interface IOrganicKeyRelatedEntityDeclaration {
+    SchemaName: string;
+    TableName: string;
+    /** Direct match: field names in the related entity, aligned with `MatchFieldNames`. */
+    RelatedFieldNames?: string[];
+    /** Transitive match: schema-qualified name of a bridge view or table. */
+    TransitiveObject?: string;
+    TransitiveMatchFieldNames?: string[];
+    TransitiveOutputFieldName?: string;
+    RelatedEntityJoinFieldName?: string;
+    /** CodeGen creates the view and sets `TransitiveObject`. */
+    TransitiveView?: IOrganicKeyTransitiveViewDeclaration;
+    DisplayName?: string;
+    DisplayLocation?: 'After Field Tabs' | 'Before Field Tabs';
+    Sequence?: number;
+}
+
+export interface IOrganicKeyDeclaration {
+    Name: string;
+    Description?: string;
+    MatchFieldNames: string[];
+    /** Default: 'LowerCaseTrim'. */
+    NormalizationStrategy?: 'LowerCaseTrim' | 'Trim' | 'ExactMatch' | 'Custom';
+    /** SQL expression when `NormalizationStrategy` is 'Custom'. Uses `{{FieldName}}`. */
+    CustomNormalizationExpression?: string;
+    Sequence?: number;
+    RelatedEntities: IOrganicKeyRelatedEntityDeclaration[];
 }
 
 /**

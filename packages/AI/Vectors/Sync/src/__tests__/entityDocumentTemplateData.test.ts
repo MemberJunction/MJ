@@ -20,6 +20,7 @@ import { EntityDocumentTemplateDataBuilder } from '../models/EntityDocumentTempl
 
 const INDIVIDUALS = {
     Name: 'Individuals',
+    GetRecordNameDerivedFieldNames: () => new Set<string>(),
     FirstPrimaryKey: { Name: 'individual_id', NeedsQuotes: true },
 } as unknown as EntityInfo;
 
@@ -78,6 +79,7 @@ describe('EntityDocumentTemplateDataBuilder', () => {
         it('renders a related row\'s date-only field as its stored day, as the main record\'s is', async () => {
             const jobs = {
                 Name: 'Jobs',
+                GetRecordNameDerivedFieldNames: () => new Set<string>(),
                 Fields: [
                     { Name: 'individual_id', Type: 'nvarchar' },
                     { Name: 'StartDate', Type: 'date' },
@@ -131,6 +133,7 @@ describe('EntityDocumentTemplateDataBuilder', () => {
         it('renders a date-only field as its stored day and a timestamp as ISO 8601', () => {
             const people = {
                 Name: 'People',
+                GetRecordNameDerivedFieldNames: () => new Set<string>(),
                 FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
                 Fields: [
                     { Name: 'ID', Type: 'uniqueidentifier' },
@@ -152,6 +155,7 @@ describe('EntityDocumentTemplateDataBuilder', () => {
         it('gives a Scalar param that names a date field the stored day', () => {
             const people = {
                 Name: 'People',
+                GetRecordNameDerivedFieldNames: () => new Set<string>(),
                 FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
                 Fields: [{ Name: 'ID', Type: 'uniqueidentifier' }, { Name: 'DateOfBirth', Type: 'date' }],
             } as unknown as EntityInfo;

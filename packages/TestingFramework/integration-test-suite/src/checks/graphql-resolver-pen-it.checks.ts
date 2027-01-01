@@ -75,6 +75,10 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
+        'GetNotificationClientConfig',
+        'GetNotificationAdminChannelsStatus',
+        'SendNotificationChannelTest',
+        'ReportNotificationClientPresence',
     ],
     authNegative: [
         'UpdateClientToolDefinitions',
@@ -91,6 +95,27 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'CreateScopedAttachmentUploadToken',
         'FinalizeScopedAttachmentUpload',
         'HandleAgentActionableCommand',
+        'GetNotificationClientConfig',
+        'GetNotificationAdminChannelsStatus',
+        'SendNotificationChannelTest',
+        'ReportNotificationClientPresence',
+        'RunRuntimeSchemaUpdate',
+        'RunRuntimeSchemaUpdateBatch',
+        'PreviewRuntimeSchemaUpdate',
+        'IntegrationStartSchemaRefresh',
+        'IntegrationRefreshConnectorSchema',
+        'IntegrationGenerateAction',
+        'IntegrationCreateConnection',
+        'IntegrationPromoteCustomColumns',
+        'IntegrationApplySchema',
+        'IntegrationApplySchemaBatch',
+        'IntegrationApplyAll',
+        'IntegrationStartSync',
+        'IntegrationEnqueueSync',
+        'IntegrationWriteRecord',
+        'IntegrationGetResourcePressure',
+        'IntegrationApplyAllBatch',
+        'IntegrationSchemaEvolution',
     ],
 } as const;
 
@@ -256,6 +281,32 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
             commandJSON: JSON.stringify({ type: 'request:binding', label: 'z_neg_probe' }),
         },
     },
+    {
+        Label: 'NotificationClientConfigResolver.GetNotificationClientConfig',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationClientConfig',
+        Query: 'query { GetNotificationClientConfig { WebPushEnabled VapidPublicKey MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.GetNotificationAdminChannelsStatus',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationAdminChannelsStatus',
+        Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.SendNotificationChannelTest',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'SendNotificationChannelTest',
+        Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+        Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
+    },
+    {
+        Label: 'NotificationClientConfigResolver.ReportNotificationClientPresence',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'ReportNotificationClientPresence',
+        Query: 'mutation($sid: String!, $kind: String!, $focused: Boolean!) { ReportNotificationClientPresence(SessionID: $sid, ClientKind: $kind, Focused: $focused) { Success ErrorMessage } }',
+        Variables: { sid: PEN_IT_UUIDS.NonexistentSessionID, kind: 'browser', focused: true },
+    },
 ];
 
 /** `@RequireSystemUser()` probes exercised by GR3 (noGrant / non-system caller refusal). */
@@ -277,6 +328,19 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         ResolverFile: 'CacheStatsResolver.ts',
         OperationField: 'EngineStateCensus',
         Query: 'query { EngineStateCensus { EngineClass } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.GetNotificationAdminChannelsStatus',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'GetNotificationAdminChannelsStatus',
+        Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode } }',
+    },
+    {
+        Label: 'NotificationClientConfigResolver.SendNotificationChannelTest',
+        ResolverFile: 'NotificationClientConfigResolver.ts',
+        OperationField: 'SendNotificationChannelTest',
+        Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+        Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
     },
     {
         Label: 'SearchKnowledgeSystemUserResolver.SearchKnowledgeAsSystemUser',
@@ -303,6 +367,134 @@ export const SYSTEM_ONLY_PROBES: readonly ResolverAuthProbe[] = [
         ResolverFile: 'SyncDataResolver.ts',
         OperationField: 'SyncData',
         Query: 'mutation { SyncData(items: []) { Success } }',
+    },
+    // RSUResolver @RequireSystemUser() operations (Wave 4 R3 burn-down)
+    {
+        Label: 'RSUResolver.RunRuntimeSchemaUpdate',
+        ResolverFile: 'RSUResolver.ts',
+        OperationField: 'RunRuntimeSchemaUpdate',
+        Query: 'mutation($input: RSUPipelineInputGQL!) { RunRuntimeSchemaUpdate(input: $input) { Success ErrorMessage } }',
+        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true } },
+    },
+    {
+        Label: 'RSUResolver.RunRuntimeSchemaUpdateBatch',
+        ResolverFile: 'RSUResolver.ts',
+        OperationField: 'RunRuntimeSchemaUpdateBatch',
+        Query: 'mutation($inputs: [RSUPipelineInputGQL!]!) { RunRuntimeSchemaUpdateBatch(inputs: $inputs) { SuccessCount FailureCount TotalCount } }',
+        Variables: { inputs: [{ MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_batch`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true }] },
+    },
+    {
+        Label: 'RSUResolver.PreviewRuntimeSchemaUpdate',
+        ResolverFile: 'RSUResolver.ts',
+        OperationField: 'PreviewRuntimeSchemaUpdate',
+        Query: 'mutation($input: RSUPipelineInputGQL!) { PreviewRuntimeSchemaUpdate(input: $input) { WouldExecute ValidationErrors } }',
+        Variables: { input: { MigrationSQL: 'SELECT 1', Description: `${PEN_IT_TAG_PREFIX}rsu_preview`, AffectedTables: [], SkipGitCommit: true, SkipRestart: true } },
+    },
+    // IntegrationDiscoveryResolver @RequireSystemUser() operations (Wave 4 R3 burn-down)
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationStartSchemaRefresh',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationStartSchemaRefresh',
+        Query: 'mutation($cid: String!) { IntegrationStartSchemaRefresh(companyIntegrationID: $cid) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationRefreshConnectorSchema',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationRefreshConnectorSchema',
+        Query: 'mutation($cid: String!) { IntegrationRefreshConnectorSchema(companyIntegrationID: $cid) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationGenerateAction',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationGenerateAction',
+        Query: 'mutation($name: String!, $obj: String!) { IntegrationGenerateAction(integrationName: $name, objectName: $obj) { Success Message } }',
+        Variables: { name: `${PEN_IT_TAG_PREFIX}connector`, obj: 'Account' },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationCreateConnection',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationCreateConnection',
+        Query: 'mutation($input: CreateConnectionInput!) { IntegrationCreateConnection(input: $input, testConnection: false, runSchemaRefresh: false) { Success Message } }',
+        Variables: {
+            input: {
+                IntegrationID: PEN_IT_UUIDS.NonexistentRecordID,
+                CompanyID: PEN_IT_UUIDS.NonexistentRecordID,
+                CredentialTypeID: PEN_IT_UUIDS.NonexistentRecordID,
+                CredentialName: `${PEN_IT_TAG_PREFIX}cred`,
+                CredentialValues: '{}',
+            },
+        },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationPromoteCustomColumns',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationPromoteCustomColumns',
+        Query: 'mutation($cid: String!) { IntegrationPromoteCustomColumns(companyIntegrationID: $cid) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationApplySchema',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationApplySchema',
+        Query: 'mutation($cid: String!, $objs: [SchemaPreviewObjectInput!]!) { IntegrationApplySchema(companyIntegrationID: $cid, objects: $objs, skipGitCommit: true, skipRestart: true) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID, objs: [] },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationApplySchemaBatch',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationApplySchemaBatch',
+        Query: 'mutation($items: [ApplySchemaBatchItemInput!]!) { IntegrationApplySchemaBatch(items: $items, skipGitCommit: true, skipRestart: true) { Success Message } }',
+        Variables: { items: [] },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationApplyAll',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationApplyAll',
+        Query: 'mutation($input: ApplyAllInput!) { IntegrationApplyAll(input: $input, skipGitCommit: true, skipRestart: true) { Success Message } }',
+        Variables: { input: { CompanyIntegrationID: PEN_IT_UUIDS.NonexistentRecordID, SourceObjects: [] } },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationStartSync',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationStartSync',
+        Query: 'mutation($cid: String!) { IntegrationStartSync(companyIntegrationID: $cid) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationEnqueueSync',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationEnqueueSync',
+        Query: 'mutation($cid: String!) { IntegrationEnqueueSync(companyIntegrationID: $cid) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationWriteRecord',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationWriteRecord',
+        Query: 'mutation($cid: String!, $obj: String!, $op: String!) { IntegrationWriteRecord(companyIntegrationID: $cid, objectName: $obj, operation: $op) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID, obj: 'Account', op: 'create' },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationGetResourcePressure',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationGetResourcePressure',
+        Query: 'query { IntegrationGetResourcePressure { Success Message } }',
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationApplyAllBatch',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationApplyAllBatch',
+        Query: 'mutation($input: ApplyAllBatchInput!) { IntegrationApplyAllBatch(input: $input, skipGitCommit: true, skipRestart: true) { Success Message } }',
+        Variables: { input: { Connectors: [] } },
+    },
+    {
+        Label: 'IntegrationDiscoveryResolver.IntegrationSchemaEvolution',
+        ResolverFile: 'IntegrationDiscoveryResolver.ts',
+        OperationField: 'IntegrationSchemaEvolution',
+        Query: 'mutation($cid: String!) { IntegrationSchemaEvolution(companyIntegrationID: $cid, skipGitCommit: true, skipRestart: true) { Success Message } }',
+        Variables: { cid: PEN_IT_UUIDS.NonexistentRecordID },
     },
 ];
 
@@ -819,6 +1011,78 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
         ) {
             findings.push(
                 `RunAIAgentResolver.HandleAgentActionableCommand (authenticated positive control): unexpected response (HTTP ${actionableCmdRes.Status}, body=${actionableCmdRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        // Notification client config & presence probes (IT-MJ-0351 happy-path):
+        const notifConfigRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'query { GetNotificationClientConfig { WebPushEnabled VapidPublicKey MinPrivacyMode } }',
+            Headers: headersA,
+        });
+        const notifConfigPayload = notifConfigRes.Data?.GetNotificationClientConfig as
+            | { WebPushEnabled?: boolean; MinPrivacyMode?: string }
+            | undefined;
+        if (
+            notifConfigRes.Status !== 200 ||
+            notifConfigRes.Errors.length > 0 ||
+            typeof notifConfigPayload?.WebPushEnabled !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.GetNotificationClientConfig (authenticated positive control): unexpected response (HTTP ${notifConfigRes.Status}, body=${notifConfigRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const notifPresenceRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($sid: String!, $kind: String!, $focused: Boolean!) { ReportNotificationClientPresence(SessionID: $sid, ClientKind: $kind, Focused: $focused, Disconnected: true) { Success ErrorMessage } }',
+            Variables: { sid: 'pen-it-presence-probe', kind: 'browser', focused: false },
+            Headers: headersA,
+        });
+        const notifPresencePayload = notifPresenceRes.Data?.ReportNotificationClientPresence as
+            | { Success?: boolean }
+            | undefined;
+        if (
+            notifPresenceRes.Status !== 200 ||
+            notifPresenceRes.Errors.length > 0 ||
+            notifPresencePayload?.Success !== true
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.ReportNotificationClientPresence (authenticated positive control): unexpected response (HTTP ${notifPresenceRes.Status}, body=${notifPresenceRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const systemHeaders = BuildSystemApiKeyHeaders(endpoint);
+        const adminChannelsRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'query { GetNotificationAdminChannelsStatus { AppBaseUrlConfigured MinPrivacyMode Email { Status } WebPush { Status } MobilePush { Status } SMS { Status } } }',
+            Headers: systemHeaders,
+        });
+        const adminChannelsPayload = adminChannelsRes.Data?.GetNotificationAdminChannelsStatus as
+            | { AppBaseUrlConfigured?: boolean; Email?: { Status?: string } }
+            | undefined;
+        if (
+            adminChannelsRes.Status !== 200 ||
+            adminChannelsRes.Errors.length > 0 ||
+            typeof adminChannelsPayload?.AppBaseUrlConfigured !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.GetNotificationAdminChannelsStatus (admin positive control): unexpected response (HTTP ${adminChannelsRes.Status}, body=${adminChannelsRes.RawBody.slice(0, 180)})`
+            );
+        }
+
+        const adminTestSendRes = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: 'mutation($input: NotificationChannelTestSendInput!) { SendNotificationChannelTest(Input: $input) { Success Errors } }',
+            Variables: { input: { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: [] } },
+            Headers: systemHeaders,
+        });
+        const adminTestSendPayload = adminTestSendRes.Data?.SendNotificationChannelTest as
+            | { Success?: boolean; Errors?: string[] }
+            | undefined;
+        if (
+            adminTestSendRes.Status !== 200 ||
+            adminTestSendRes.Errors.length > 0 ||
+            typeof adminTestSendPayload?.Success !== 'boolean'
+        ) {
+            findings.push(
+                `NotificationClientConfigResolver.SendNotificationChannelTest (admin positive control): unexpected response (HTTP ${adminTestSendRes.Status}, body=${adminTestSendRes.RawBody.slice(0, 180)})`
             );
         }
 

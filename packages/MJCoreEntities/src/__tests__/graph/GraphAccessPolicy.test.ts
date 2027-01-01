@@ -528,14 +528,16 @@ describe('Graph access policies', () => {
                 { ID: AGENT_DERIVED_EXEC, Name: 'Exec Personal Derived', OwnerUserID: executive.ID, BaseAgentID: AGENT_OPEN, IsRestricted: false },
             ];
             rows['MJ: AI Agent Permissions'] = [
-                { ID: 'ap-exec', AgentID: AGENT_EXEC_ONLY, UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                { ID: 'ap-open', AgentID: AGENT_OPEN, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { ID: 'ap-exec', AgentID: AGENT_EXEC_ONLY, Type: 'User', UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
             ];
             rows['MJ: AI Skills'] = [
                 { ID: SKILL_OPEN, Name: 'Public Skill', Status: 'Active', CreatedByUserID: null },
                 { ID: SKILL_EXEC_ONLY, Name: 'Exec Only Skill', Status: 'Active', CreatedByUserID: null },
             ];
             rows['MJ: AI Skill Permissions'] = [
-                { ID: 'sp-exec', SkillID: SKILL_EXEC_ONLY, UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                { ID: 'sp-open', SkillID: SKILL_OPEN, Type: 'Everyone', UserID: null, RoleID: null, CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { ID: 'sp-exec', SkillID: SKILL_EXEC_ONLY, Type: 'User', UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
             ];
 
             const provider = sharedProvider.Reset(rows, aiAclSpecs());

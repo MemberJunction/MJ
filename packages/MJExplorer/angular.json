@@ -38,6 +38,11 @@
                 "glob": "pdf.worker.min.mjs",
                 "input": "node_modules/pdfjs-dist/build",
                 "output": "/assets"
+              },
+              {
+                "glob": "mj-push-sw.js",
+                "input": "node_modules/@memberjunction/ng-explorer-service-worker",
+                "output": "/"
               }
             ],
             "styles": ["src/styles.scss"],
@@ -56,8 +61,8 @@
               "budgets": [
                 {
                   "type": "initial",
-                  "maximumWarning": "60mb",
-                  "maximumError": "80mb"
+                  "maximumWarning": "3mb",
+                  "maximumError": "5mb"
                 },
                 {
                   "type": "anyComponentStyle",

@@ -14,7 +14,7 @@
 import cors from 'cors';
 import { default as BodyParser } from 'body-parser';
 import express, { type Application, type RequestHandler, type Router } from 'express';
-import { LogError, Metadata } from '@memberjunction/core';
+import { LogError, LogWarning, Metadata } from '@memberjunction/core';
 import { REALTIME_SDP_EXCHANGE_PATH } from '@memberjunction/ai';
 import type { ServerExtensionLoader } from '@memberjunction/server-extensions-core';
 import { configInfo } from './config.js';
@@ -52,6 +52,10 @@ import {
     BOOKING_PAGE_MOUNT_PATH,
 } from './booking/index.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
+import { CreateExternalOpsAuthMiddleware } from './externalOps/ExternalOpsAuthMiddleware.js';
+import { CreateExternalOpsRESTRouter } from './externalOps/ExternalOpsRESTRouter.js';
+import { EXTERNAL_OPS_REST_MOUNT_PATH } from './externalOps/ExternalOpsConstants.js';
+import type { DataSourceInfo } from './types.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import {
@@ -128,7 +132,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     log.LogIf('verbose', `[Comms] Public webhook/tracking/unsubscribe routes registered at ${ApiRoute('/comms')}`);
 
     mountPagesPublic(app, log);
-    mountBookingPublic(app, log);
+    mountBookingPublic(app, publicUrl, log);
 
     // The `?token=` query param is the capability; an <audio>/<video> element can't send Authorization headers.
     app.use(ApiRoute('/media'), cors<cors.CorsRequest>(), CreateMediaStreamRouter({
@@ -196,14 +200,23 @@ function mountPagesPublic(app: Application, log: RouteLog): void {
  * Strictly separated from `/meet/*` (guest meeting join routes). Anonymous slot reads query ONLY
  * the Stored Busy Projection (`MJ: Calendar Availability Projections`), never live Graph/Google APIs.
  */
-function mountBookingPublic(app: Application, log: RouteLog): void {
+function mountBookingPublic(app: Application, publicUrl: string, log: RouteLog): void {
     // Composition root (Opus 5.6 H10): register live CommunicationEngine-backed calendar & OTP/approval adapters at startup
     RegisterLiveSchedulingAdapters();
+    const originPolicy = collectBookingOriginPolicy(publicUrl);
+    if (originPolicy.AllowedOrigins.length === 0 && !originPolicy.AllowAnyLoopbackOrigin) {
+        LogWarning(
+            '[Booking] Cross-origin /booking/v1/* allowlist is empty. Set MJ_EXPLORER_URL, MJ_EXPLORER_PUBLIC_URL, ' +
+                'MJ_BOOKING_ALLOWED_ORIGINS, or explicit cors.allowedOrigins if Explorer and MJAPI are served on different origins.',
+        );
+    }
     const bookingOpts = {
         ApiBaseUrl: ApiRoute(BOOKING_API_MOUNT_PATH),
         PublicBookingBaseUrl: ApiRoute(BOOKING_PAGE_MOUNT_PATH, { absolute: true }),
         TurnstileSiteKey: process.env['MJ_TURNSTILE_SITE_KEY']?.trim() || undefined,
         ContextUserForLookup: process.env['MJ_SCHEDULING_PUBLIC_USER'] ?? process.env['MJ_PAGES_CONTEXT_USER'],
+        AllowedOrigins: originPolicy.AllowedOrigins,
+        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
     };
     app.use(ApiRoute(BOOKING_PAGE_MOUNT_PATH), CreateBookingPageRouter(bookingOpts));
     app.use(ApiRoute(BOOKING_API_MOUNT_PATH), CreateBookingApiRouter(bookingOpts));
@@ -211,6 +224,42 @@ function mountBookingPublic(app: Application, log: RouteLog): void {
         'verbose',
         `[Booking] Public booking routes registered at ${ApiRoute(BOOKING_PAGE_MOUNT_PATH)}/:profile/:event and ${ApiRoute(BOOKING_API_MOUNT_PATH)}/v1/*`,
     );
+}
+
+/**
+ * Collects explicit cross-origin frontend origins permitted to call `/booking/v1/*`
+ * (Explorer frontend origins plus optional comma-separated `MJ_BOOKING_ALLOWED_ORIGINS`).
+ * Never reflects `*` wildcards; enables loopback dev origins only in non-production wildcard dev mode
+ * when no explicit booking/Explorer origin allowlist was supplied.
+ */
+function collectBookingOriginPolicy(publicUrl: string): ConnectedAccountOriginPolicy {
+    const basePolicy = collectConnectedAccountOriginPolicy(publicUrl);
+    const origins = new Set<string>(basePolicy.AllowedOrigins);
+    const extraRaw = process.env['MJ_BOOKING_ALLOWED_ORIGINS'] ?? '';
+    let hasExplicitBookingOrigin = false;
+    for (const part of extraRaw.split(',')) {
+        const trimmed = part.trim();
+        if (!trimmed || trimmed === '*') {
+            continue;
+        }
+        hasExplicitBookingOrigin = true;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                origins.add(parsed.origin);
+            }
+        } catch (error) {
+            LogError(
+                `[Booking] Ignoring unparseable MJ_BOOKING_ALLOWED_ORIGINS entry: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+        }
+    }
+    return {
+        AllowedOrigins: Array.from(origins),
+        AllowAnyLoopbackOrigin: hasExplicitBookingOrigin ? false : basePolicy.AllowAnyLoopbackOrigin,
+    };
 }
 
 function mountLocalDevAuthPublic(app: Application, publicUrl: string, log: RouteLog): void {
@@ -508,4 +557,38 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
         app.use(ApiRoute(WIDGET_MOUNT_PATH), cors<cors.CorsRequest>(), routers.Widget);
         log.LogIf('verbose', `[Widget] Authenticated route registered at ${ApiRoute(WIDGET_MOUNT_PATH)}/resolve-identity`);
     }
+}
+
+/**
+ * Mounts the hardened external Remote Operations REST surface (`ApiRoute(restPath)`, default
+ * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. Returns the mounted path or `undefined`
+ * when disabled. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware} so both
+ * `PublicAnonymous` and authenticated external operations are served cleanly while invalid
+ * credentials still fail closed with 401.
+ */
+export function MountExternalOpsRESTRoute(
+    app: Application,
+    dataSources: DataSourceInfo[],
+    log: RouteLog,
+): string | undefined {
+    const extConfig = configInfo.externalOpsSurface;
+    if (!extConfig?.enabled) {
+        return undefined;
+    }
+    const restPath = extConfig.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
+    const mountPath = ApiRoute(restPath);
+    const authMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
+    const restRouter = CreateExternalOpsRESTRouter({
+        ResolveProvider: async () => CreateIsolatedProvider(),
+        Config: {
+            RestPath: restPath,
+            DefaultMaxInputBytes: extConfig.defaultMaxInputBytes,
+            AllowedOrigins: extConfig.allowedOrigins,
+            EnforceOriginCheck: extConfig.enforceOriginCheck,
+            PublicUrl: configInfo.publicUrl,
+        },
+    });
+    app.use(mountPath, authMiddleware, restRouter);
+    log.LogIf('verbose', `[ExternalOps] External REST operations surface registered at ${mountPath}/:opName`);
+    return mountPath;
 }

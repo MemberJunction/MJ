@@ -1,4 +1,6 @@
 import {
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     LogError,
     RunView,
     WellKnownUserSource,
@@ -55,7 +57,7 @@ export type AIAgentPermissionAccessRow = Pick<
     MJAIAgentPermissionEntityType,
     'AgentID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
 > &
-    Partial<Pick<MJAIAgentPermissionEntityType, 'CanInstantiate'>>;
+    Partial<Pick<MJAIAgentPermissionEntityType, 'Type' | 'CanInstantiate'>>;
 
 /** Minimal `MJ: AI Skills` columns required to evaluate permissions (shared with `AISkillPermissionHelper`). */
 export type AISkillAccessRow = WithID & Pick<MJAISkillEntityType, 'CreatedByUserID'>;
@@ -64,16 +66,16 @@ export type AISkillAccessRow = WithID & Pick<MJAISkillEntityType, 'CreatedByUser
 export type AISkillPermissionAccessRow = Pick<
     MJAISkillPermissionEntityType,
     'SkillID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
->;
+> &
+    Partial<Pick<MJAISkillPermissionEntityType, 'Type'>>;
 
 /**
- * Single source of truth for direct `MJ: AI Agents` 2x2 RBAC permission evaluation, shared by
- * `AIAgentPermissionHelper` (`@memberjunction/ai-engine-base`) and graph access policies (Finding 308):
- * - `OwnerUserID === principal.ID` -> all permissions (`isOwner: true`).
- * - 0 ACL rows for `agent.ID`: root catalog agents (`BaseAgentID == null`) are open (`canView + canRun`);
- *   derived agents (`BaseAgentID != null`) are private to `OwnerUserID`.
- * - >=1 ACL rows for `agent.ID`: OR-aggregated across matching `UserID`/`RoleID` rows with hierarchy
- *   `Delete -> Edit -> Run -> View`.
+ * Single source of truth for direct `MJ: AI Agents` default-deny RBAC permission evaluation:
+ * - Absent principal -> all false.
+ * - `IsOwnerOrSystemUser(principal)` or `OwnerUserID === principal.ID` -> all permissions.
+ * - 0 ACL rows for `agent.ID` -> default-deny (all false) for both root and derived agents.
+ * - >=1 ACL rows for `agent.ID` -> OR-aggregated across matching `Everyone` (non-anonymous only),
+ *   `UserID`, and `RoleID` rows with hierarchy `Delete -> Edit -> Run -> View`.
  */
 export function ComputeDirectAIAgentPermissions(
     agent: AIAgentPermissionSubject,
@@ -81,37 +83,36 @@ export function ComputeDirectAIAgentPermissions(
     principal: UserInfo,
     principalRoleIds?: UUIDSet,
 ): EffectiveDirectAIAgentPermissions {
-    const isOwner = Boolean(agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID));
-    if (isOwner) {
+    if (!principal) {
+        return {
+            canView: false,
+            canRun: false,
+            canEdit: false,
+            canDelete: false,
+            canInstantiate: false,
+            isOwner: false,
+        };
+    }
+    const isRecordOwner = Boolean(agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID));
+    if (isRecordOwner || IsOwnerOrSystemUser(principal)) {
         return {
             canView: true,
             canRun: true,
             canEdit: true,
             canDelete: true,
             canInstantiate: true,
-            isOwner: true,
+            isOwner: isRecordOwner,
         };
     }
 
     const agentPermissions = allPermissions.filter((p) => UUIDsEqual(p.AgentID, agent.ID));
     if (agentPermissions.length === 0) {
-        const isDerived = agent.BaseAgentID != null && String(agent.BaseAgentID).trim().length > 0;
-        if (isDerived) {
-            return {
-                canView: false,
-                canRun: false,
-                canEdit: false,
-                canDelete: false,
-                canInstantiate: false,
-                isOwner: false,
-            };
-        }
         return {
-            canView: true,
-            canRun: true,
+            canView: false,
+            canRun: false,
             canEdit: false,
             canDelete: false,
-            canInstantiate: true,
+            canInstantiate: false,
             isOwner: false,
         };
     }
@@ -121,12 +122,12 @@ export function ComputeDirectAIAgentPermissions(
 }
 
 /**
- * Single source of truth for `MJ: AI Skills` permission evaluation, shared by
- * `AISkillPermissionHelper` (`@memberjunction/ai-engine-base`) and graph access policies (Finding 308):
- * - `CreatedByUserID === principal.ID` -> all permissions (`isOwner: true`).
- * - 0 ACL rows for `skill.ID` -> open by default (`canView + canRun`, `canEdit/canDelete: false`).
- * - >=1 ACL rows for `skill.ID` -> OR-aggregated across matching `UserID`/`RoleID` rows with hierarchy
- *   `Delete -> Edit -> Run -> View`.
+ * Single source of truth for `MJ: AI Skills` default-deny permission evaluation:
+ * - Absent principal -> all false.
+ * - `IsOwnerOrSystemUser(principal)` or `CreatedByUserID === principal.ID` -> all permissions.
+ * - 0 ACL rows for `skill.ID` -> default-deny (all false).
+ * - >=1 ACL rows for `skill.ID` -> OR-aggregated across matching `Everyone` (non-anonymous only),
+ *   `UserID`, and `RoleID` rows with hierarchy `Delete -> Edit -> Run -> View`.
  */
 export function ComputeDirectAISkillPermissions(
     skill: AISkillAccessRow,
@@ -134,22 +135,31 @@ export function ComputeDirectAISkillPermissions(
     principal: UserInfo,
     principalRoleIds?: UUIDSet,
 ): EffectiveDirectAIPermissions {
-    const isOwner = Boolean(skill.CreatedByUserID && UUIDsEqual(skill.CreatedByUserID, principal.ID));
-    if (isOwner) {
+    if (!principal) {
+        return {
+            canView: false,
+            canRun: false,
+            canEdit: false,
+            canDelete: false,
+            isOwner: false,
+        };
+    }
+    const isRecordOwner = Boolean(skill.CreatedByUserID && UUIDsEqual(skill.CreatedByUserID, principal.ID));
+    if (isRecordOwner || IsOwnerOrSystemUser(principal)) {
         return {
             canView: true,
             canRun: true,
             canEdit: true,
             canDelete: true,
-            isOwner: true,
+            isOwner: isRecordOwner,
         };
     }
 
     const skillPermissions = allPermissions.filter((p) => UUIDsEqual(p.SkillID, skill.ID));
     if (skillPermissions.length === 0) {
         return {
-            canView: true,
-            canRun: true,
+            canView: false,
+            canRun: false,
             canEdit: false,
             canDelete: false,
             isOwner: false,
@@ -158,6 +168,14 @@ export function ComputeDirectAISkillPermissions(
 
     const roleIds = principalRoleIds ?? collectPrincipalRoleIds(principal);
     return aggregateHierarchyPermissions(skillPermissions, principal, roleIds);
+}
+
+function readPermissionType(perm: Pick<AIAgentPermissionAccessRow, 'Type'>): AIAgentPermissionAccessRow['Type'] {
+    try {
+        return perm.Type;
+    } catch {
+        return undefined;
+    }
 }
 
 function aggregateAgentHierarchyPermissions(
@@ -170,8 +188,10 @@ function aggregateAgentHierarchyPermissions(
     let hasRun = false;
     let hasView = false;
     let hasInstantiate = false;
+    const isAnon = IsAnonymousPrincipal(principal);
     for (const perm of rows) {
         const matchesPrincipal =
+            (readPermissionType(perm) === 'Everyone' && !isAnon) ||
             (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
             (perm.RoleID != null && roleIds.Has(perm.RoleID));
         if (!matchesPrincipal) {
@@ -194,7 +214,7 @@ function aggregateAgentHierarchyPermissions(
 }
 
 function aggregateHierarchyPermissions(
-    rows: readonly Pick<AIAgentPermissionAccessRow, 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'>[],
+    rows: readonly Pick<AIAgentPermissionAccessRow, 'Type' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'>[],
     principal: UserInfo,
     roleIds: UUIDSet,
 ): EffectiveDirectAIPermissions {
@@ -202,8 +222,10 @@ function aggregateHierarchyPermissions(
     let hasEdit = false;
     let hasRun = false;
     let hasView = false;
+    const isAnon = IsAnonymousPrincipal(principal);
     for (const perm of rows) {
         const matchesPrincipal =
+            (readPermissionType(perm) === 'Everyone' && !isAnon) ||
             (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
             (perm.RoleID != null && roleIds.Has(perm.RoleID));
         if (!matchesPrincipal) {
@@ -314,7 +336,7 @@ export async function FilterViewableAIAgentIds(
     const aclRows = await readAclRowsInBatches<AIAgentPermissionAccessRow>(
         provider,
         AI_AGENT_PERMISSIONS_ENTITY,
-        ['ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
+        ['ID', 'AgentID', 'Type', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete', 'CanInstantiate'],
         'AgentID',
         needAclIds,
     );
@@ -374,7 +396,7 @@ export async function FilterViewableAISkillIds(
     const aclRows = await readAclRowsInBatches<AISkillPermissionAccessRow>(
         provider,
         AI_SKILL_PERMISSIONS_ENTITY,
-        ['ID', 'SkillID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
+        ['ID', 'SkillID', 'Type', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
         'SkillID',
         needAclIds,
     );

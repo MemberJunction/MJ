@@ -1,0 +1,601 @@
+<div class="mj-sched-panel-bar">
+  <div class="mj-sched-panel-tabs" role="tablist" aria-label="Scheduling workspace views">
+    <button
+      type="button"
+      role="tab"
+      class="mj-sched-panel-tab"
+      data-testid="sched-subtab-team"
+      [class.active]="ActiveSubView === 'team'"
+      [attr.aria-selected]="ActiveSubView === 'team'"
+      (click)="SelectSubView('team')"
+    >
+      <i class="fa-solid fa-calendar-check" aria-hidden="true"></i>
+      Unified Availability &amp; Team Scheduler
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="mj-sched-panel-tab"
+      data-testid="sched-subtab-booking"
+      [class.active]="ActiveSubView === 'booking'"
+      [attr.aria-selected]="ActiveSubView === 'booking'"
+      (click)="SelectSubView('booking')"
+    >
+      <i class="fa-solid fa-link" aria-hidden="true"></i>
+      Public &amp; Team Booking Links (/book)
+    </button>
+  </div>
+  <div class="mj-sched-panel-meta">
+    <span
+      class="mj-sched-live-badge"
+      [class.mj-sched-live-badge--live]="IsLiveBadgeActive"
+      data-testid="sched-data-source-badge"
+    >
+      <i class="fa-solid fa-signal" aria-hidden="true"></i>
+      {{ DataSourceBadge }}
+    </span>
+  </div>
+</div>
+
+<!-- SUB-TAB 1: UNIFIED AVAILABILITY & TEAM SCHEDULER -->
+<div class="mj-sched-panel-view" [hidden]="ActiveSubView !== 'team'" data-scheduling-view="team">
+  <div class="mj-sched-live-toolbar">
+    <div class="mj-sched-toolbar-group">
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        aria-label="Previous day"
+        (click)="ShiftSelectedDate(-1)"
+      >
+        <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+      </button>
+      <input
+        type="date"
+        class="mj-sched-date-input"
+        aria-label="Availability date"
+        data-testid="sched-date-input"
+        [value]="SelectedDateIso"
+        (change)="OnDateInputChanged($event)"
+      />
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        (click)="JumpToToday()"
+      >
+        Today
+      </button>
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        aria-label="Next day"
+        (click)="ShiftSelectedDate(1)"
+      >
+        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+      </button>
+
+      <div class="mj-sched-colleague-picker">
+        <i class="fa-solid fa-user-plus mj-sched-search-icon" aria-hidden="true"></i>
+        <input
+          type="search"
+          class="mj-sched-search-input"
+          placeholder="Add MJ colleague…"
+          aria-label="Search MJ colleagues"
+          data-testid="sched-colleague-search"
+          [value]="ColleagueSearchQuery"
+          (input)="OnColleagueSearchInput($event)"
+        />
+        @if (ColleagueSearchResults.length > 0) {
+          <div class="mj-sched-search-dropdown" role="listbox" aria-label="Colleague search results">
+            @for (user of ColleagueSearchResults; track user.ID) {
+              <button
+                type="button"
+                role="option"
+                class="mj-sched-search-item"
+                (click)="AddColleague(user)"
+              >
+                <span class="mj-sched-search-item-name">{{ user.Name }}</span>
+                <span class="mj-sched-search-item-email">{{ user.Email }}</span>
+              </button>
+            }
+          </div>
+        }
+      </div>
+
+      @if (SelectedColleagues.length > 0) {
+        <div class="mj-sched-chip-list">
+          @for (colleague of SelectedColleagues; track colleague.ID) {
+            <span class="mj-sched-chip" data-testid="sched-colleague-chip">
+              {{ colleague.Name }}
+              <button
+                type="button"
+                class="mj-sched-chip-remove"
+                [attr.aria-label]="'Remove ' + colleague.Name"
+                (click)="RemoveColleague(colleague.ID)"
+              >
+                &times;
+              </button>
+            </span>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="mj-sched-toolbar-group">
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        data-testid="sched-refresh-availability-btn"
+        [disabled]="IsLoadingAvailability"
+        (click)="RefreshLiveAvailability()"
+      >
+        <i
+          class="fa-solid fa-arrows-rotate"
+          [class.fa-spin]="IsRefreshingAvailability"
+          aria-hidden="true"
+        ></i>
+        Refresh
+      </button>
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        data-testid="sched-toolbar-connect-btn"
+        (click)="RequestConnectCalendarAccount('ChannelRegistry')"
+      >
+        <i class="fa-solid fa-plug" aria-hidden="true"></i>
+        Connect Calendar
+      </button>
+    </div>
+  </div>
+
+  @if (ColleagueConsentWarning) {
+    <div class="mj-sched-banner mj-sched-banner--warning" role="status" data-testid="sched-consent-warning">
+      <span>
+        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        {{ ColleagueConsentWarning }}
+      </span>
+    </div>
+  }
+
+  @if (DiscoverableAccounts.length > 0 && !IsInitialLoadingAvailability) {
+    <div class="mj-sched-discover-card" data-testid="sched-discoverable-accounts">
+      <div class="mj-sched-discover-header">
+        <span class="mj-sched-discover-title">
+          <i class="fa-solid fa-calendar-plus" aria-hidden="true"></i>
+          Connected Accounts Ready for Unified Availability
+        </span>
+      </div>
+      <div class="mj-sched-discover-list">
+        @for (acct of DiscoverableAccounts; track acct.ProviderKey + ':' + acct.AccountIdentifier) {
+          <div class="mj-sched-discover-row">
+            <div class="mj-sched-discover-info">
+              <span class="mj-sched-discover-name">{{ acct.DisplayName }}</span>
+              <span class="mj-sched-discover-meta">{{ acct.AccountIdentifier }} &middot; {{ acct.SourceLabel }}</span>
+            </div>
+            <button
+              type="button"
+              class="mj-sched-btn mj-sched-btn--primary mj-sched-btn--sm"
+              [disabled]="EnablingAccountIdentifier === acct.AccountIdentifier"
+              (click)="EnableDiscoveredCalendarAccount(acct)"
+            >
+              <i class="fa-solid fa-check" aria-hidden="true"></i>
+              {{ EnablingAccountIdentifier === acct.AccountIdentifier ? 'Enabling…' : 'Enable in Unified Availability' }}
+            </button>
+          </div>
+        }
+      </div>
+    </div>
+  }
+
+  @if (IsInitialLoadingAvailability) {
+    <div class="mj-sched-skeleton-grid" data-testid="sched-availability-skeleton" aria-busy="true" aria-label="Loading unified availability">
+      <div class="mj-sched-skeleton-card">
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--title"></div>
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+      </div>
+      <div class="mj-sched-skeleton-card">
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--title"></div>
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--wide"></div>
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+        <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+      </div>
+    </div>
+  } @else if (AvailabilityError) {
+    <div class="mj-sched-banner mj-sched-banner--error" role="alert" data-testid="sched-availability-error">
+      <span>{{ AvailabilityError }}</span>
+      <button type="button" class="mj-sched-btn mj-sched-btn--sm" (click)="RefreshLiveAvailability()">
+        Retry
+      </button>
+    </div>
+  } @else if (!HasLiveAvailabilityAccounts && DiscoverableAccounts.length === 0) {
+    <div class="mj-sched-empty-state" data-testid="sched-availability-empty">
+      <div class="mj-sched-empty-icon">
+        <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
+      </div>
+      <h3 class="mj-sched-empty-title">No calendars connected for unified availability</h3>
+      <p class="mj-sched-empty-copy">
+        Connect a Microsoft 365 or Google Calendar account to compute real privacy-stripped free/busy
+        availability across all of your calendars and schedule with teammates.
+      </p>
+      <div class="mj-sched-empty-actions">
+        <button
+          type="button"
+          class="mj-sched-btn mj-sched-btn--primary"
+          data-testid="sched-empty-connect-btn"
+          (click)="RequestConnectCalendarAccount('EmptyOnboarding')"
+        >
+          <i class="fa-solid fa-plug" aria-hidden="true"></i>
+          Connect Calendar Account
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (ShowLiveTeamScheduler) {
+    <div class="mj-sched-dispatch-bar" data-testid="sched-dispatch-inputs">
+      <div class="mj-sched-form-field">
+        <label class="mj-sched-form-label" for="mj-sched-dispatch-title">Meeting Title</label>
+        <input
+          id="mj-sched-dispatch-title"
+          type="text"
+          class="mj-sched-form-input"
+          placeholder="Team Sync"
+          [value]="DispatchTitle"
+          (input)="OnDispatchFieldInput('Title', $event)"
+        />
+      </div>
+      <div class="mj-sched-form-field">
+        <label class="mj-sched-form-label" for="mj-sched-dispatch-name">Invitee Name</label>
+        <input
+          id="mj-sched-dispatch-name"
+          type="text"
+          class="mj-sched-form-input"
+          placeholder="Invitee full name"
+          [value]="DispatchInviteeName"
+          (input)="OnDispatchFieldInput('InviteeName', $event)"
+        />
+      </div>
+      <div class="mj-sched-form-field">
+        <label class="mj-sched-form-label" for="mj-sched-dispatch-email">Invitee Email</label>
+        <input
+          id="mj-sched-dispatch-email"
+          type="email"
+          class="mj-sched-form-input"
+          placeholder="colleague@company.com"
+          [value]="DispatchInviteeEmail"
+          (input)="OnDispatchFieldInput('InviteeEmail', $event)"
+        />
+      </div>
+    </div>
+  }
+
+  <div
+    #teamHost
+    class="mj-sched-panel-host"
+    data-scheduling-host="team"
+    [hidden]="!ShowLiveTeamScheduler"
+  ></div>
+</div>
+
+<!-- SUB-TAB 2: PUBLIC & TEAM BOOKING LINKS (/book) -->
+<div class="mj-sched-panel-view" [hidden]="ActiveSubView !== 'booking'" data-scheduling-view="booking">
+  <div class="mj-sched-links-header">
+    <div>
+      <h3 class="mj-sched-links-title">Public &amp; Team Booking Links</h3>
+      <p class="mj-sched-links-sub">
+        Share <code>/book/&lt;profile&gt;/&lt;event&gt;</code> links backed by your live stored busy projection.
+      </p>
+    </div>
+    <div class="mj-sched-toolbar-group">
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--sm"
+        data-testid="sched-refresh-booking-links-btn"
+        [disabled]="IsLoadingBookingLinks"
+        (click)="LoadBookingLinks()"
+      >
+        <i
+          class="fa-solid fa-arrows-rotate"
+          [class.fa-spin]="IsRefreshingBookingLinks"
+          aria-hidden="true"
+        ></i>
+        Refresh
+      </button>
+      <button
+        type="button"
+        class="mj-sched-btn mj-sched-btn--primary mj-sched-btn--sm"
+        data-testid="sched-new-booking-link-btn"
+        (click)="OpenCreateBookingLinkForm()"
+      >
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        New Booking Link
+      </button>
+    </div>
+  </div>
+
+  @if (ShowCreateLinkForm) {
+    <div class="mj-sched-create-card" data-testid="sched-create-booking-form">
+      <h4 class="mj-sched-links-title">Create Booking Link</h4>
+      <div class="mj-sched-create-grid">
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-name">Event Name</label>
+          <input
+            id="mj-sched-link-name"
+            type="text"
+            class="mj-sched-form-input"
+            placeholder="30-Min Intro Call"
+            data-testid="sched-create-name-input"
+            [value]="NewLinkDraft.Name"
+            (input)="OnNewLinkNameInput($event)"
+          />
+        </div>
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-profile">Profile Slug</label>
+          <input
+            id="mj-sched-link-profile"
+            type="text"
+            class="mj-sched-form-input"
+            placeholder="amith"
+            data-testid="sched-create-profile-input"
+            [value]="NewLinkDraft.ProfileSlug"
+            (input)="OnNewLinkFieldInput('ProfileSlug', $event)"
+          />
+        </div>
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-event">Event Slug</label>
+          <input
+            id="mj-sched-link-event"
+            type="text"
+            class="mj-sched-form-input"
+            placeholder="30-min-intro-call"
+            data-testid="sched-create-event-input"
+            [value]="NewLinkDraft.EventSlug"
+            (input)="OnNewLinkEventSlugInput($event)"
+          />
+        </div>
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-duration">Duration</label>
+          <select
+            id="mj-sched-link-duration"
+            class="mj-sched-form-select"
+            data-testid="sched-create-duration-select"
+            [value]="'' + NewLinkDraft.DurationMinutes"
+            (change)="OnNewLinkDurationChange($event)"
+          >
+            <option value="15" [selected]="NewLinkDraft.DurationMinutes === 15">15 minutes</option>
+            <option value="30" [selected]="NewLinkDraft.DurationMinutes === 30">30 minutes</option>
+            <option value="45" [selected]="NewLinkDraft.DurationMinutes === 45">45 minutes</option>
+            <option value="60" [selected]="NewLinkDraft.DurationMinutes === 60">60 minutes</option>
+          </select>
+        </div>
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-mode">Host Mode</label>
+          <select
+            id="mj-sched-link-mode"
+            class="mj-sched-form-select"
+            data-testid="sched-create-hostmode-select"
+            [value]="NewLinkDraft.HostMode"
+            (change)="OnNewLinkHostModeChange($event)"
+          >
+            <option value="OneOnOne" [selected]="NewLinkDraft.HostMode === 'OneOnOne'">One-on-One</option>
+            <option value="Collective" [selected]="NewLinkDraft.HostMode === 'Collective'">Collective (All Hosts Free)</option>
+            <option value="RoundRobin" [selected]="NewLinkDraft.HostMode === 'RoundRobin'">Round-Robin Pool</option>
+          </select>
+        </div>
+        <div class="mj-sched-form-field">
+          <label class="mj-sched-form-label" for="mj-sched-link-location">Location Mode</label>
+          <select
+            id="mj-sched-link-location"
+            class="mj-sched-form-select"
+            data-testid="sched-create-location-select"
+            [value]="NewLinkDraft.LocationMode"
+            (change)="OnNewLinkLocationModeChange($event)"
+          >
+            <option value="AutoConference" [selected]="NewLinkDraft.LocationMode === 'AutoConference'">Video Conference (Auto)</option>
+            <option value="Teams" [selected]="NewLinkDraft.LocationMode === 'Teams'">Microsoft Teams</option>
+            <option value="GoogleMeet" [selected]="NewLinkDraft.LocationMode === 'GoogleMeet'">Google Meet</option>
+            <option value="MJMeet" [selected]="NewLinkDraft.LocationMode === 'MJMeet'">MJ Meet</option>
+            <option value="InPerson" [selected]="NewLinkDraft.LocationMode === 'InPerson'">In-Person</option>
+            <option value="Phone" [selected]="NewLinkDraft.LocationMode === 'Phone'">Phone Call</option>
+            <option value="Custom" [selected]="NewLinkDraft.LocationMode === 'Custom'">Custom</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="mj-sched-form-field">
+        <label class="mj-sched-form-label" for="mj-sched-link-desc">Description (optional)</label>
+        <input
+          id="mj-sched-link-desc"
+          type="text"
+          class="mj-sched-form-input"
+          placeholder="Brief context shown to visitors on your booking page"
+          [value]="NewLinkDraft.Description"
+          (input)="OnNewLinkFieldInput('Description', $event)"
+        />
+      </div>
+
+      <div class="mj-sched-create-url-preview">
+        Public URL: {{ BuildBookingLinkUrl(NewLinkDraft.ProfileSlug || 'profile', NewLinkDraft.EventSlug || 'event') }}
+      </div>
+
+      @if (CreateLinkError) {
+        <div class="mj-sched-banner mj-sched-banner--error" role="alert">
+          <span>{{ CreateLinkError }}</span>
+        </div>
+      }
+
+      <div class="mj-sched-create-footer">
+        <button
+          type="button"
+          class="mj-sched-btn mj-sched-btn--primary"
+          data-testid="sched-create-submit-btn"
+          [disabled]="IsCreatingLink"
+          (click)="SubmitCreateBookingLink()"
+        >
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          {{ IsCreatingLink ? 'Creating…' : 'Create Booking Link' }}
+        </button>
+        <button
+          type="button"
+          class="mj-sched-btn"
+          data-testid="sched-create-cancel-btn"
+          [disabled]="IsCreatingLink"
+          (click)="CancelCreateBookingLink()"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (IsInitialLoadingBookingLinks) {
+    <div class="mj-sched-skeleton-card" data-testid="sched-booking-skeleton" aria-busy="true" aria-label="Loading booking links">
+      <div class="mj-sched-skeleton-line mj-sched-skeleton-line--title"></div>
+      <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+      <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block"></div>
+    </div>
+  } @else if (BookingLinksError) {
+    <div class="mj-sched-banner mj-sched-banner--error" role="alert" data-testid="sched-booking-error">
+      <span>{{ BookingLinksError }}</span>
+      <button type="button" class="mj-sched-btn mj-sched-btn--sm" (click)="LoadBookingLinks()">
+        Retry
+      </button>
+    </div>
+  } @else if (BookingLinks.length === 0 && !ShowCreateLinkForm) {
+    <div class="mj-sched-empty-state" data-testid="sched-booking-empty">
+      <div class="mj-sched-empty-icon">
+        <i class="fa-solid fa-link" aria-hidden="true"></i>
+      </div>
+      <h3 class="mj-sched-empty-title">No booking links yet</h3>
+      <p class="mj-sched-empty-copy">
+        No booking links yet &mdash; create your first <code>/book</code> link so people can schedule
+        against your unified availability across all connected calendars.
+      </p>
+      <div class="mj-sched-empty-actions">
+        <button
+          type="button"
+          class="mj-sched-btn mj-sched-btn--primary"
+          data-testid="sched-empty-create-link-btn"
+          (click)="OpenCreateBookingLinkForm()"
+        >
+          <i class="fa-solid fa-plus" aria-hidden="true"></i>
+          Create Booking Link
+        </button>
+      </div>
+    </div>
+  } @else if (BookingLinks.length > 0) {
+    <div
+      class="mj-sched-sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="sched-copy-status"
+    >{{ CopyStatusAnnouncement }}</div>
+    <div class="mj-sched-links-grid" data-testid="sched-booking-links-list">
+      @for (link of BookingLinks; track link.ID) {
+        <div
+          class="mj-sched-link-card"
+          [class.mj-sched-link-card--selected]="IsBookingLinkSelected(link)"
+          data-testid="sched-booking-link-card"
+        >
+          <div class="mj-sched-link-top">
+            <div>
+              <h4 class="mj-sched-link-name">{{ link.Name }}</h4>
+              <div class="mj-sched-link-url">{{ BuildBookingLinkUrl(link.ProfileSlug, link.EventSlug) }}</div>
+            </div>
+            <span
+              class="mj-sched-pill"
+              [class.mj-sched-pill--success]="link.Status === 'Published'"
+              [class.mj-sched-pill--warning]="link.Status === 'Paused' || link.Status === 'Draft'"
+            >
+              {{ link.Status }}
+            </span>
+          </div>
+
+          @if (link.Description) {
+            <p class="mj-sched-link-desc">{{ link.Description }}</p>
+          }
+
+          <div class="mj-sched-link-pills">
+            <span class="mj-sched-pill mj-sched-pill--brand">
+              <i class="fa-regular fa-clock" aria-hidden="true"></i>
+              {{ link.DefaultDurationMinutes }} min
+            </span>
+            <span class="mj-sched-pill">{{ link.HostMode }}</span>
+            <span class="mj-sched-pill">{{ link.LocationMode }}</span>
+          </div>
+
+          <div class="mj-sched-link-actions">
+            <button
+              type="button"
+              class="mj-sched-btn mj-sched-btn--sm"
+              [class.mj-sched-btn--copied]="IsBookingLinkCopied(link)"
+              data-testid="sched-copy-link-btn"
+              [attr.aria-label]="'Copy ' + link.Name + ' booking link'"
+              (click)="CopyBookingLink(link)"
+            >
+              @if (IsBookingLinkCopied(link)) {
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                Copied!
+              } @else {
+                <i class="fa-regular fa-copy" aria-hidden="true"></i>
+                Copy Link
+              }
+            </button>
+            <button
+              type="button"
+              class="mj-sched-btn mj-sched-btn--sm"
+              data-testid="sched-toggle-status-btn"
+              [disabled]="IsTogglingBookingLink(link)"
+              (click)="ToggleBookingLinkStatus(link)"
+            >
+              <i class="fa-solid" [class.fa-pause]="link.Status === 'Published'" [class.fa-play]="link.Status !== 'Published'" aria-hidden="true"></i>
+              {{ link.Status === 'Published' ? 'Pause' : 'Publish' }}
+            </button>
+            <button
+              type="button"
+              class="mj-sched-btn mj-sched-btn--sm"
+              [class.mj-sched-btn--primary]="IsBookingLinkSelected(link)"
+              data-testid="sched-preview-link-btn"
+              (click)="SelectBookingLinkForPreview(link)"
+            >
+              <i class="fa-regular fa-eye" aria-hidden="true"></i>
+              {{ IsBookingLinkSelected(link) ? 'Previewing' : 'Live Preview' }}
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  }
+
+  <div class="mj-sched-preview-shell" [hidden]="!SelectedBookingLink" data-testid="sched-booking-preview-shell">
+    @if (SelectedBookingLink) {
+      <div class="mj-sched-preview-head">
+        <div>
+          <div class="mj-sched-panel-title">
+            Live Booking Preview &middot; {{ SelectedBookingLink.Name }}
+          </div>
+          <div class="mj-sched-panel-sub">
+            {{ BuildBookingLinkUrl(SelectedBookingLink.ProfileSlug, SelectedBookingLink.EventSlug) }}
+          </div>
+        </div>
+        <button
+          type="button"
+          class="mj-sched-btn mj-sched-btn--sm"
+          (click)="CloseBookingLinkPreview()"
+        >
+          Close Preview
+        </button>
+      </div>
+    }
+    @if (ShowPreviewSlotsSkeleton) {
+      <div class="mj-sched-skeleton-line mj-sched-skeleton-line--block" aria-busy="true"></div>
+    }
+    <div
+      #bookingHost
+      class="mj-sched-panel-host"
+      data-scheduling-host="booking"
+      [hidden]="!SelectedBookingLink || ShowPreviewSlotsSkeleton"
+    ></div>
+  </div>
+</div>

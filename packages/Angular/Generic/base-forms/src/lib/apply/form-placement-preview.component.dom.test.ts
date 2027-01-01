@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { TestBed } from '@angular/core/testing';
-import { CompositeKey, RunView, type EntityInfo, type IMetadataProvider } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, RunView, type IMetadataProvider } from '@memberjunction/core';
 import { renderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { MjFormPlacementPreviewComponent } from './form-placement-preview.component';
 import { FormStateService } from '../form-state.service';
@@ -26,11 +26,14 @@ class FormHostStub {
     public readonly State = inject(FormStateService);
 }
 
-const ENTITY = {
+const ENTITY = new EntityInfo({
+    ID: 'e-courses',
     Name: 'MoreCheese: Courses',
-    NameField: { Name: 'Name' },
-    PrimaryKeys: [{ Name: 'ID' }],
-} as unknown as EntityInfo;
+    EntityFields: [
+        { ID: 'f-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-name', Name: 'Name', Sequence: 2, IsNameField: true },
+    ],
+});
 
 const PROVIDER = {
     CurrentUser: { ID: 'user-me' },
@@ -69,6 +72,15 @@ describe('MjFormPlacementPreviewComponent (DOM) — the sample record', () => {
         await settle(f);
         expect(runView).toHaveBeenCalledTimes(1);
         expect(f.componentInstance.RecordLabel).toBe('Showing “Algebra”, a sample record');
+    });
+
+    it('neither asks for nor sorts by a name hidden from the user, which the server would refuse', async () => {
+        const runView = stubSampleLookup();
+        vi.spyOn(ENTITY, 'IsFieldReadableByUser').mockImplementation((field) => field !== 'Name');
+        const f = render({ EntityName: ENTITY.Name, RecordKey: null });
+        await settle(f);
+        expect(runView).toHaveBeenCalledWith(expect.objectContaining({ Fields: ['ID'], OrderBy: '__mj_CreatedAt DESC' }), PROVIDER.CurrentUser);
+        expect(f.componentInstance.RecordLabel).toBe('Showing the first record, a sample record');
     });
 
     it('does not look one up for the record the user has open', async () => {

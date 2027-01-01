@@ -1,3 +1,4 @@
+import type { AgentCapabilityEnvelope } from './agent-capability-envelope';
 /**
  * @fileoverview Type definitions for AI Agent execution results.
  *
@@ -2110,8 +2111,8 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * treats these as pre-activation hints: at run start each requested skill is activated
      * (its Instructions appended + bundled Actions/sub-agents surfaced) **only if it survives
      * the guard** — it must be in the set the agent accepts ({@link MJAIAgentEntityExtended.AcceptsSkills}
-     * gate) AND the requesting user must have Run permission on it (open-by-default via
-     * `AISkillPermissionHelper`). Requested skills that fail either check are silently dropped,
+     * gate) AND the requesting user must have Run permission on it (through
+     * `AISkillPermissionHelper`: creator, Everyone, User or Role grant). Requested skills that fail either check are silently dropped,
      * never surfaced to the model — so a client can never smuggle in a skill the user or agent
      * isn't entitled to. Root-agent only (skills don't cascade to sub-agents). Defaults to none.
      *
@@ -2264,6 +2265,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * ```
      */
     disableDataPreloading?: boolean;
+
+    /** Optional opt-out to skip injecting the owner-only Agent Inbox prompt digest for this run. */
+    disableInboxDigest?: boolean;
 
     /**
      * Optional absolute maximum number of iterations (steps) for the agent run.
@@ -2538,7 +2542,15 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      *
      * @since 6.2.0
      */
-    boundActionParams?: BoundActionParams;  // case-violation-ok-legacy-back-compat: named to match its siblings actionChanges and subAgentChanges, which predate the rule, and the plan (#4789 § 2) that names it
+    boundActionParams?: BoundActionParams;
+    /**
+     * First-class persisted capability envelope restricting allowed actions, sub-agents, skills,
+     * bound parameters, taint, and context isolation (`CleanContext` vs `HomeThread`).
+     * Persisted to `MJ: AI Agent Runs.CapabilityEnvelopeJSON` and monotonically narrowed on resume
+     * and sub-agent delegation so capabilities can never widen.
+     */
+    CapabilityEnvelope?: AgentCapabilityEnvelope;
+  // case-violation-ok-legacy-back-compat: named to match its siblings actionChanges and subAgentChanges, which predate the rule, and the plan (#4789 § 2) that names it
 
     /**
      * Optional agent-type-specific execution parameters.

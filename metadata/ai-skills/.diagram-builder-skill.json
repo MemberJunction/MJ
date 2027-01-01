@@ -13,6 +13,24 @@
     },
     "primaryKey": {
       "ID": "65B995F8-3097-4A0F-89CB-8415208C3DF9"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "A079C221-0037-413F-927F-2DFFB968E303"
+          }
+        }
+      ]
     }
   }
 ]

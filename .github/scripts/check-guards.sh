@@ -36,7 +36,9 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/PlatformStringCompliance.test.ts \
   src/__tests__/StaticNumericLiteralCompliance.test.ts \
   src/__tests__/RawSqlPoolCompliance.test.ts \
-  src/__tests__/PromptRunWriterCompliance.test.ts || status=1
+  src/__tests__/PromptRunWriterCompliance.test.ts \
+  src/__tests__/NotificationWriterCompliance.test.ts \
+  src/__tests__/RemoteOperationSurfaceCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
@@ -84,6 +86,9 @@ node .github/scripts/sweep-limits-literals.mjs --check-standards || status=1
 # GraphPermissionProvider seam guard: ensures production code resolves via GetGraphPermissionProvider().
 node .github/scripts/check-graph-permission-provider-seam.mjs || status=1
 
+# Orphaned *.check.mjs integration check guard: ensures every check file is registered in test-harnesses/integration.mjs and wired in CI.
+node .github/scripts/check-unwired-integration-checks.mjs || status=1
+
 if [ "$status" -ne 0 ]; then
   echo ""
   echo "check:guards failed. The rules behind each scanner:"
@@ -93,6 +98,7 @@ if [ "$status" -ne 0 ]; then
   echo "  primary-key assumptions         -> .claude/rules/data-access.md (Primary keys: never assume a column named ID)"
   echo "  entity serialization at egress  -> guides/FIELD_LEVEL_SECURITY_GUIDE.md (Building on field-level security)"
   echo "  AI Prompt Run written as a user -> build it with GetPromptRunLogEntityObject (@memberjunction/ai-core-plus), MJ#7634"
+  echo "  direct MJ: User Notifications   -> route through NotificationEngine.Instance.SendNotification (@memberjunction/notifications)"
   echo "  raw SQL Server pool.request()   -> route SQL through SQLServerDataProvider.ExecuteSQL / ExecuteSQLWithPool (never bypass executeSQLCore)"
   echo "  platform-name branch (SQL path) -> read the fact from the dialect's facets (@memberjunction/sql-dialect)"
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"
@@ -105,6 +111,7 @@ if [ "$status" -ne 0 ]; then
   echo "  shipped Entity Document unfit   -> give it an index, or its own type (metadata/entity-document-types); see .github/scripts/check-entity-documents.mjs"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"
   echo "  direct GraphPermissionProvider  -> use GetGraphPermissionProvider() from @memberjunction/core-entities"
+  echo "  orphaned *.check.mjs file       -> register in test-harnesses/integration.mjs CHECK_REGISTRY (.github/scripts/check-unwired-integration-checks.mjs)"
 fi
 
 exit "$status"

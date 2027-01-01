@@ -22,13 +22,15 @@
  * @module @memberjunction/inbox-server
  */
 
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { AgentChannelSafetyGuard } from '@memberjunction/ai-agents';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import {
   AgentExecutionContext,
   LogStatus,
   LogWarning,
+  RunView,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
@@ -243,6 +245,34 @@ function matchesVipIndicator(
   return tags.some((tag) => VIP_WORD_REGEX.test(tag));
 }
 
+async function resolveActualTriageCostUsd(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  result: { PromptRunID?: string | null; TotalCost?: number | null; Cost?: number | null } | null | undefined,
+  fallbackEstimateUsd: number,
+): Promise<number> {
+  const inlineCost = typeof result?.TotalCost === 'number' ? result.TotalCost : typeof result?.Cost === 'number' ? result.Cost : null;
+  if (inlineCost !== null && Number.isFinite(inlineCost) && inlineCost >= 0) return inlineCost;
+  const runId = result?.PromptRunID?.trim();
+  if (runId) {
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<{ TotalCost?: number | null }>({
+        EntityName: 'MJ: AI Prompt Runs',
+        Fields: ['TotalCost'],
+        ExtraFilter: `ID = '${EscapeSQLString(runId)}'`,
+        MaxRows: 1,
+        ResultType: 'simple',
+      }, user);
+      const dbCost = res.Success ? res.Results?.[0]?.TotalCost : null;
+      if (typeof dbCost === 'number' && Number.isFinite(dbCost) && dbCost >= 0) return dbCost;
+    } catch { /* fall back to conservative estimate */ }
+  }
+  return fallbackEstimateUsd;
+}
+
+const ESTIMATED_TIER2_TRIAGE_COST_USD = 0.002; // Conservative per-message reservation for fast Tier-2 decision model spend tracking
+const ESTIMATED_TIER3_TRIAGE_COST_USD = 0.01; // Conservative per-message reservation for deep Tier-3 triage model spend tracking
 const MAX_FAST_DECISION_LOG_ERROR_CHARS = 240; // bounds sanitized Tier 2 failure diagnostics in server warning logs
 
 function sanitizeFastDecisionLogError(raw: string): string {
@@ -268,6 +298,17 @@ export function ResolveAuthoritativeTriageSkipPolicy(
   readonly SkipForCommittedCore: boolean;
   readonly SkipForNoCache: boolean;
 } {
+  // Non-overridable Agent Inbox safety denial (quarantine/held, pause, spend cap, malformed config):
+  // enforced even on ManualReTriage so zero paid AI calls occur after a safety denial.
+  if (triageContext.AgentSafetyDenialReason) {
+    return {
+      SkipAI: true,
+      SkipForRule: false,
+      SkipForPolicy: true,
+      SkipForCommittedCore: false,
+      SkipForNoCache: false,
+    };
+  }
   const skipForNoCache = triageContext.CachePolicy !== 'EncryptedBodyCache';
   if (triggerSource === 'ManualReTriage') {
     return {
@@ -852,6 +893,7 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.LoadContext)
 export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -962,6 +1004,7 @@ export class InboxLoadTriageContextAction extends InboxTriageWorkflowBaseAction 
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.EvaluateRules)
 export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1065,6 +1108,7 @@ export class InboxEvaluateDeterministicRulesAction extends InboxTriageWorkflowBa
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.FastDecision)
 export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1291,6 +1335,51 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     ctx: InboxTriageStepExecutionContext,
     input: InboxFastDecisionStepInput,
   ): Promise<InboxFastDecisionResult> {
+    if (input.TriageContext.AgentSafetyDenialReason) {
+      return {
+        Skipped: true,
+        SkipReason: input.TriageContext.AgentSafetyDenialReason,
+        Succeeded: false,
+        NeedsDeepLLM: false,
+        EscalationReasons: [],
+        Confidence: null,
+      };
+    }
+    const spendGuard = input.TriageContext.AgentTriageSpendGuard ?? null;
+    const tier2TurnId = spendGuard
+      ? `triage:${spendGuard.ThreadKey}:${spendGuard.MessageID ?? 'latest'}:tier2`
+      : undefined;
+    let tier2Reserved = false;
+    if (spendGuard) {
+      const safetyGuard = new AgentChannelSafetyGuard();
+      const reservation = await safetyGuard.TryReserveTurnSlot({
+        Provider: ctx.Provider,
+        ContextUser: ctx.ContextUser,
+        AgentID: spendGuard.AgentID,
+        OwnerUserID: spendGuard.OwnerUserID,
+        ChannelKey: spendGuard.ChannelKey,
+        ThreadKey: spendGuard.ThreadKey,
+        SenderKey: spendGuard.SenderKey,
+        TurnID: tier2TurnId,
+        EstimatedTurnCostUSD: ESTIMATED_TIER2_TRIAGE_COST_USD,
+        Limits: {
+          PerSenderDailySpendCapUSD: spendGuard.PerSenderDailySpendCapUSD,
+          AgentDailySpendCapUSD: spendGuard.AgentDailySpendCapUSD,
+          OrgDailySpendCapUSD: spendGuard.OrgDailySpendCapUSD,
+        },
+      });
+      if (!reservation.Allowed) {
+        return {
+          Skipped: true,
+          SkipReason: reservation.Reason || 'Daily spend cap reached for Agent inbox Tier-2 triage.',
+          Succeeded: false,
+          NeedsDeepLLM: false,
+          EscalationReasons: [],
+          Confidence: null,
+        };
+      }
+      tier2Reserved = true;
+    }
     const canForceEnableAI =
       input.TriggerSource === 'ManualReTriage' &&
       (ctx.InsideAuthorizedWorkflowScope || ctx.EffectiveAgentID === null);
@@ -1309,7 +1398,7 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
     const shadowMode = this.GetFastDecisionMode(input) === 'Shadow';
 
     try {
-      return await ctx.Service.AIService.EvaluateFastDecision(
+      const tier2Result = await ctx.Service.AIService.EvaluateFastDecision(
         ctx.Provider,
         ctx.ContextUser,
         effectivePolicy,
@@ -1322,6 +1411,22 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
           CancellationToken: ctx.AbortSignal,
         }),
       );
+      if (spendGuard && tier2Reserved) {
+        const safetyGuard = new AgentChannelSafetyGuard();
+        await safetyGuard.RecordTurnUsage({
+          Provider: ctx.Provider,
+          ContextUser: ctx.ContextUser,
+          AgentID: spendGuard.AgentID,
+          OwnerUserID: spendGuard.OwnerUserID,
+          ChannelKey: spendGuard.ChannelKey,
+          ThreadKey: spendGuard.ThreadKey,
+          SenderKey: spendGuard.SenderKey,
+          TurnID: tier2TurnId,
+          ActualSpendUSD: await resolveActualTriageCostUsd(ctx.Provider, ctx.ContextUser, tier2Result as { PromptRunID?: string | null; TotalCost?: number | null; Cost?: number | null }, ESTIMATED_TIER2_TRIAGE_COST_USD),
+          ReservedSpendUSD: ESTIMATED_TIER2_TRIAGE_COST_USD,
+        });
+      }
+      return tier2Result;
     } catch (err: unknown) {
       const escalation = EvaluateInboxFastDecisionEscalation({
         Succeeded: false,
@@ -1399,6 +1504,7 @@ export class InboxFastDecisionTriageAction extends InboxTriageWorkflowBaseAction
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.AIClassify)
 export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1530,6 +1636,47 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
     ctx: InboxTriageStepExecutionContext,
     input: InboxAIClassifyThreadInput,
   ): Promise<InboxTriageResult> {
+    if (input.TriageContext.AgentSafetyDenialReason) {
+      return {
+        Skipped: true,
+        SkipCode: 'PolicyDisabled',
+        SkipReason: input.TriageContext.AgentSafetyDenialReason,
+        SuggestedTags: [],
+      };
+    }
+    const spendGuard = input.TriageContext.AgentTriageSpendGuard ?? null;
+    const tier3TurnId = spendGuard
+      ? `triage:${spendGuard.ThreadKey}:${spendGuard.MessageID ?? 'latest'}:tier3`
+      : undefined;
+    let tier3Reserved = false;
+    if (spendGuard) {
+      const safetyGuard = new AgentChannelSafetyGuard();
+      const reservation = await safetyGuard.TryReserveTurnSlot({
+        Provider: ctx.Provider,
+        ContextUser: ctx.ContextUser,
+        AgentID: spendGuard.AgentID,
+        OwnerUserID: spendGuard.OwnerUserID,
+        ChannelKey: spendGuard.ChannelKey,
+        ThreadKey: spendGuard.ThreadKey,
+        SenderKey: spendGuard.SenderKey,
+        TurnID: tier3TurnId,
+        EstimatedTurnCostUSD: ESTIMATED_TIER3_TRIAGE_COST_USD,
+        Limits: {
+          PerSenderDailySpendCapUSD: spendGuard.PerSenderDailySpendCapUSD,
+          AgentDailySpendCapUSD: spendGuard.AgentDailySpendCapUSD,
+          OrgDailySpendCapUSD: spendGuard.OrgDailySpendCapUSD,
+        },
+      });
+      if (!reservation.Allowed) {
+        return {
+          Skipped: true,
+          SkipCode: 'PolicyDisabled',
+          SkipReason: reservation.Reason || 'Daily spend cap reached for Agent inbox Tier-3 triage.',
+          SuggestedTags: [],
+        };
+      }
+      tier3Reserved = true;
+    }
     const canForceEnableAI =
       input.TriggerSource === 'ManualReTriage' &&
       (ctx.InsideAuthorizedWorkflowScope || ctx.EffectiveAgentID === null);
@@ -1549,7 +1696,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
     );
 
     try {
-      return await ctx.Service.AIService.TriageMessage(ctx.Provider, ctx.ContextUser, effectivePolicy, {
+      const tier3Result = await ctx.Service.AIService.TriageMessage(ctx.Provider, ctx.ContextUser, effectivePolicy, {
         ChannelKind: input.TriageContext.ChannelKind,
         IsExternalAudience: input.TriageContext.IsExternalAudience,
         SenderName: input.TriageContext.SenderName,
@@ -1567,6 +1714,22 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
           this.tryPublishClassification(ctx, baseline, true);
         },
       });
+      if (spendGuard && tier3Reserved) {
+        const safetyGuard = new AgentChannelSafetyGuard();
+        await safetyGuard.RecordTurnUsage({
+          Provider: ctx.Provider,
+          ContextUser: ctx.ContextUser,
+          AgentID: spendGuard.AgentID,
+          OwnerUserID: spendGuard.OwnerUserID,
+          ChannelKey: spendGuard.ChannelKey,
+          ThreadKey: spendGuard.ThreadKey,
+          SenderKey: spendGuard.SenderKey,
+          TurnID: tier3TurnId,
+          ActualSpendUSD: await resolveActualTriageCostUsd(ctx.Provider, ctx.ContextUser, tier3Result as { PromptRunID?: string | null; TotalCost?: number | null; Cost?: number | null }, ESTIMATED_TIER3_TRIAGE_COST_USD),
+          ReservedSpendUSD: ESTIMATED_TIER3_TRIAGE_COST_USD,
+        });
+      }
+      return tier3Result;
     } catch (err) {
       return {
         Skipped: false,
@@ -1584,6 +1747,7 @@ export class InboxAIClassifyThreadAction extends InboxTriageWorkflowBaseAction {
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.ApplyOutcomes)
 export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {
@@ -1793,6 +1957,7 @@ export class InboxApplyTriageOutcomesAction extends InboxTriageWorkflowBaseActio
  */
 @RegisterClass(BaseAction, INBOX_TRIAGE_ACTION_NAMES.HandleUrgentEscalation)
 export class InboxHandleUrgentEscalationAction extends InboxTriageWorkflowBaseAction {
+  public static readonly AuthorizesCaller = true;
   protected override async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const threadId = (this.GetParamValue<string>(params, 'ThreadID') ?? '').trim();
     if (!threadId) {

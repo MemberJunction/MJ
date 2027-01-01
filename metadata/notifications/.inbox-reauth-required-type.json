@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "Name": "Inbox Reauth Required",
+    "Description": "Sent once to a Unified Inbox account owner when background or foreground sync detects an expired, revoked, or unauthorized provider token (HTTP 401/403) so the owner can reconnect the account. Suppressed until the account is re-authenticated or completes a successful sync.",
+    "DefaultInApp": true,
+    "DefaultEmail": false,
+    "DefaultSMS": false,
+    "AllowUserPreference": true,
+    "Icon": "fa-solid fa-plug-circle-exclamation",
+    "Color": "#B45309",
+    "AutoExpireDays": 30,
+    "Priority": 10,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "WrapInBrandKit": true
+  },
+  "primaryKey": {
+    "ID": "656F1FDC-6D4E-4C3B-ACDA-7A127446A924"
+  },
+  "sync": {
+    "lastModified": "2026-12-31T00:24:43.699Z",
+    "checksum": "ef36504f4ebccf6b32d6976355231e63063521f7969fdecf26e3b9842f7dbb86"
+  }
+}
