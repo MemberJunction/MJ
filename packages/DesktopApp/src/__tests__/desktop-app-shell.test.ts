@@ -1076,4 +1076,109 @@ describe('DesktopAppShell windows whose page is still loading', () => {
         expect(winMain.IsDestroyed()).toBe(true);
         winShell.Dispose();
     });
+
+    it('sets explicit Resizable: true and documented Electron titleBarStyle/Frame chrome across main, secondary, and tear-off windows, and keeps local connect header draggable', async () => {
+        const stateStore = new InMemoryDesktopStateStore();
+        const registry = new WorkspaceRegistry({ StateStore: stateStore });
+        await registry.Upsert({
+            Name: 'Drag UX Workspace',
+            ExplorerUrl: 'https://drag-ux.example.com',
+            SetActive: true,
+        });
+
+        // 1. macOS Connected Explorer: main, additional, and tear-off URL windows set Frame: true + hiddenInset + Resizable: true
+        const macFactory = new FakeBrowserWindowFactory();
+        const macShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0-edge.8'),
+            WindowFactory: macFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+        });
+        await macShell.Start();
+        const macMain = macFactory.CreatedWindows[0]!;
+        expect(macMain.Options.Frame).toBe(true);
+        expect(macMain.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macMain.Options.Resizable).toBe(true);
+        expect(macMain.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION);
+
+        const macAdditional = (await macShell.OpenAdditionalWindow()) as FakeBrowserWindow;
+        expect(macAdditional.Options.Frame).toBe(true);
+        expect(macAdditional.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macAdditional.Options.Resizable).toBe(true);
+
+        expect(await macShell.TearOffUrl('/app/crm/accounts', 'Accounts')).toBe(true);
+        const macTearOff = macFactory.CreatedWindows.at(-1)!;
+        expect(macTearOff.Options.Frame).toBe(true);
+        expect(macTearOff.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macTearOff.Options.Resizable).toBe(true);
+        expect(macTearOff.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_TEAR_OFF_TRAFFIC_LIGHT_POSITION);
+        macShell.Dispose();
+
+        // 2. macOS Local Connect Screen & local TearOffDashboard set Frame: true + hiddenInset + Resizable: true
+        const macLocalFactory = new FakeBrowserWindowFactory();
+        const macLocalShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0-edge.8'),
+            WindowFactory: macLocalFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        await macLocalShell.Start();
+        expect(macLocalFactory.CreatedWindows[0]!.Options.Frame).toBe(true);
+        expect(macLocalFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macLocalFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+
+        const macLocalDash = (await macLocalShell.TearOffDashboard('dash-1')) as FakeBrowserWindow;
+        expect(macLocalDash.Options.Frame).toBe(true);
+        expect(macLocalDash.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macLocalDash.Options.Resizable).toBe(true);
+        macLocalShell.Dispose();
+
+        // 3. Windows Connected Explorer sets Frame: true + titleBarStyle: 'hidden' + TitleBarOverlay + Resizable: true
+        const winConnectedFactory = new FakeBrowserWindowFactory();
+        const winConnectedShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('win32', '6.3.0-edge.8'),
+            WindowFactory: winConnectedFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+        });
+        await winConnectedShell.Start();
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.Frame).toBe(true);
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hidden');
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.TitleBarOverlay).toBeDefined();
+        expect(winConnectedFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+        winConnectedShell.Dispose();
+
+        // 4. Windows Local Connect Screen renders custom HTML window controls so it stays Frame: false + Resizable: true
+        const winLocalFactory = new FakeBrowserWindowFactory();
+        const winLocalShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('win32', '6.3.0-edge.8'),
+            WindowFactory: winLocalFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        await winLocalShell.Start();
+        expect(winLocalFactory.CreatedWindows[0]!.Options.Frame).toBe(false);
+        expect(winLocalFactory.CreatedWindows[0]!.Options.TitleBarStyle).toBe('hidden');
+        expect(winLocalFactory.CreatedWindows[0]!.Options.TitleBarOverlay).toBeUndefined();
+        expect(winLocalFactory.CreatedWindows[0]!.Options.Resizable).toBe(true);
+        winLocalShell.Dispose();
+
+        // 5. Local renderer titlebar keeps header-left draggable and sets both unprefixed app-region & -webkit-app-region
+        const rendererComponent = readFileSync(
+            resolve(pkgRoot, 'renderer-app', 'app', 'desktop-shell-app.component.ts'),
+            'utf8'
+        );
+        const rendererStyles = readFileSync(resolve(pkgRoot, 'renderer-app', 'styles.scss'), 'utf8');
+        expect(rendererComponent).not.toContain('mj-desk-header-left mj-desk-no-drag');
+        expect(rendererStyles).toMatch(/(?:^|[\s;{])app-region\s*:\s*drag;/m);
+        expect(rendererStyles).toContain('-webkit-app-region: drag;');
+        expect(rendererStyles).toMatch(/(?:^|[\s;{])app-region\s*:\s*no-drag;/m);
+        expect(rendererStyles).toContain('-webkit-app-region: no-drag;');
+    });
 });

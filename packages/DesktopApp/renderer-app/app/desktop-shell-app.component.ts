@@ -120,7 +120,7 @@ export type DesktopWindowSurfaceMode =
               [class.platform-darwin]="state.Platform === 'darwin'"
               data-testid="desktop-titlebar"
             >
-              <div class="mj-desk-header-left mj-desk-no-drag">
+              <div class="mj-desk-header-left">
                 <mj-desktop-brand-logo
                   [Logos]="state.EffectiveLogos"
                   [Theme]="state.Theme"

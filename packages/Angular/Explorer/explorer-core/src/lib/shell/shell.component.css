@@ -1791,7 +1791,9 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
 .mj-desktop-drag-region,
 .shell-container[data-desktop-host="true"] > .shell-header,
 .shell-container[data-desktop-host="true"] > .shell-region-top {
+  app-region: drag;
   -webkit-app-region: drag;
+  user-select: none;
 }
 
 .shell-container[data-desktop-host="true"] > .shell-region-top {
@@ -1800,25 +1802,129 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   box-sizing: border-box;
 }
 
-.shell-container[data-desktop-host="true"] .shell-header button,
-.shell-container[data-desktop-host="true"] .shell-header a,
-.shell-container[data-desktop-host="true"] .shell-header input,
-.shell-container[data-desktop-host="true"] .shell-header select,
-.shell-container[data-desktop-host="true"] .shell-header textarea,
-.shell-container[data-desktop-host="true"] .shell-header [role="button"],
-.shell-container[data-desktop-host="true"] .shell-header mj-app-switcher,
-.shell-container[data-desktop-host="true"] .shell-header mj-app-nav,
-.shell-container[data-desktop-host="true"] .shell-header mj-records-hub-pill,
-.shell-container[data-desktop-host="true"] .shell-header .header-actions,
-.shell-container[data-desktop-host="true"] .shell-header .shell-search-bar,
-.shell-container[data-desktop-host="true"] .shell-header .nav-bar-apps,
-.shell-container[data-desktop-host="true"] .shell-region-top button,
-.shell-container[data-desktop-host="true"] .shell-region-top a,
-.shell-container[data-desktop-host="true"] .shell-region-top input,
-.shell-container[data-desktop-host="true"] .shell-region-top select,
-.shell-container[data-desktop-host="true"] .shell-region-top textarea,
-.shell-container[data-desktop-host="true"] .shell-region-top [role="button"] {
+/* Disable header dragging while any modal dialog, app launcher, omnibar,
+   mobile drawer, search popup, or modal backdrop is open so backdrop clicks
+   in the top 60px dismiss the overlay instead of initiating a window drag.
+   Rely only on explicit conditionally-mounted backdrop/overlay classes and
+   native dialog[open] — never generic [role="dialog"][aria-modal="true"] — so
+   always-mounted CSS-hidden slide-out panels cannot permanently disable drag. */
+:host-context(:root:has(
+  dialog[open],
+  .mj-dialog-backdrop,
+  .slideout-backdrop,
+  .mobile-nav-overlay,
+  .search-popup-overlay,
+  .pin-progress-backdrop,
+  .omnibar-overlay,
+  .mjt-modal-backdrop,
+  .cdk-overlay-backdrop-showing
+)) .shell-container[data-desktop-host="true"] > .shell-header,
+:host-context(:root:has(
+  dialog[open],
+  .mj-dialog-backdrop,
+  .slideout-backdrop,
+  .mobile-nav-overlay,
+  .search-popup-overlay,
+  .pin-progress-backdrop,
+  .omnibar-overlay,
+  .mjt-modal-backdrop,
+  .cdk-overlay-backdrop-showing
+)) .shell-container[data-desktop-host="true"] > .shell-region-top {
+  app-region: no-drag;
   -webkit-app-region: no-drag;
+}
+
+/* Opt ONLY interactive controls, inputs, tabs, and anchored dropdowns/drawers
+   out of window dragging — never wrapper layout containers like mj-app-nav
+   (which spans flex: 1 across the middle of the header), .header-actions, or
+   .nav-bar-apps — so open space across the full top bar stays draggable.
+   ::ng-deep pierces Angular's emulated encapsulation into child header
+   components (mj-app-nav, mj-app-switcher, mj-records-hub-pill,
+   mj-notetaker-recording-pill, mj-search-composite, custom TopRegionType). */
+.shell-container[data-desktop-host="true"] > .shell-header ::ng-deep :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  dialog,
+  [role="button"],
+  [role="link"],
+  [role="menuitem"],
+  [role="tab"],
+  [role="combobox"],
+  [role="listbox"],
+  [role="menu"],
+  [role="dialog"],
+  [contenteditable="true"],
+  .app-switcher-button,
+  .nav-item,
+  .records-pill,
+  .shell-search-bar,
+  .activity-drawer,
+  .user-context-menu,
+  .tours-launcher-popover,
+  .nav-more-dropdown,
+  .mj-desktop-no-drag
+),
+.shell-container[data-desktop-host="true"] > .shell-region-top ::ng-deep :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  dialog,
+  [role="button"],
+  [role="link"],
+  [role="menuitem"],
+  [role="tab"],
+  [role="combobox"],
+  [role="listbox"],
+  [role="menu"],
+  [role="dialog"],
+  [contenteditable="true"],
+  .mj-desktop-no-drag
+),
+/* Floating non-modal overlays (toasts, tour popovers/beacons, Meet PiP, omnibar)
+   that can overlap the top 60px must declare no-drag because Electron computes
+   drag hit-test geometry independently of z-index. */
+.shell-container[data-desktop-host="true"] ::ng-deep .toast,
+.shell-container[data-desktop-host="true"] ~ :is(.pin-progress-backdrop, .shell-loading, mj-meet-floating-pip),
+.shell-container[data-desktop-host="true"] ~ * ::ng-deep :is(
+  .omnibar-overlay,
+  .omnibar-palette,
+  .mjt-modal-backdrop,
+  .mjt-dialog,
+  .mjt-beacon,
+  .mjt-offer-card,
+  [role="dialog"]
+) {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Restore text selection inside header inputs and popovers/drawers (activity
+   errors, user email, tour copy, search previews) while keeping open header
+   drag space non-selectable. */
+.shell-container[data-desktop-host="true"] > .shell-header ::ng-deep :is(
+  input,
+  textarea,
+  [contenteditable="true"],
+  .shell-search-bar,
+  .activity-drawer,
+  .user-context-menu,
+  .tours-launcher-popover
+),
+.shell-container[data-desktop-host="true"] > .shell-region-top ::ng-deep :is(
+  input,
+  textarea,
+  [contenteditable="true"]
+) {
+  user-select: text;
 }
 
 .desktop-update-pill {

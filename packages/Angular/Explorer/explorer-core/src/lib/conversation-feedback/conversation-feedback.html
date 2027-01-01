@@ -217,7 +217,7 @@
   <aside class="slideout-panel"
          [class.open]="!!selectedRow"
          role="dialog"
-         aria-modal="true"
+         [attr.aria-modal]="selectedRow ? 'true' : null"
          aria-labelledby="slideout-title">
     @if (selectedRow; as r) {
       <div class="slideout-header">
