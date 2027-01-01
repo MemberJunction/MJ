@@ -59,6 +59,7 @@ import {
   ResolveAdjacentThreadID,
   ResolveThreadAttachmentCount,
   SelectVisibleThreads,
+  ThreadMatchesListFilter,
   ThreadMatchesView,
   type InboxStreamFilterState,
   type InboxViewCounts,
@@ -591,7 +592,8 @@ export class MJInboxWorkspaceController {
   private topbarInboxCountEl: HTMLElement | null = null;
   private topbarCalendarModeBtn: HTMLButtonElement | null = null;
   private topbarSchedulingModeBtn: HTMLButtonElement | null = null;
-  private topbarSearchBtn: HTMLButtonElement | null = null;
+  private topbarSettingsBtn: HTMLButtonElement | null = null;
+  private isSettingsMenuOpen = false;
   private topbarRightEl: HTMLElement | null = null;
   private topbarStructuralKey: string | null = null;
   private syncAllBtnEl: HTMLButtonElement | null = null;
@@ -1633,7 +1635,8 @@ export class MJInboxWorkspaceController {
     this.topbarInboxCountEl = null;
     this.topbarCalendarModeBtn = null;
     this.topbarSchedulingModeBtn = null;
-    this.topbarSearchBtn = null;
+    this.topbarSettingsBtn = null;
+    this.isSettingsMenuOpen = false;
     this.topbarRightEl = null;
     this.topbarStructuralKey = null;
     this.railListeners.Clear();
@@ -1754,13 +1757,16 @@ export class MJInboxWorkspaceController {
     const clearUnread = state.UnreadOnly && thread.IsRead;
     const clearAttachments =
       Boolean(state.HasAttachmentsOnly) && ResolveThreadAttachmentCount(thread) <= 0;
-    if (!clearUnread && !clearAttachments) {
+    const clearListFilter =
+      Boolean(state.ListFilterQuery?.trim()) && !ThreadMatchesListFilter(thread, state.ListFilterQuery);
+    if (!clearUnread && !clearAttachments && !clearListFilter) {
       return state;
     }
     return {
       ...state,
       UnreadOnly: clearUnread ? false : state.UnreadOnly,
       HasAttachmentsOnly: clearAttachments ? false : state.HasAttachmentsOnly,
+      ListFilterQuery: clearListFilter ? '' : state.ListFilterQuery,
     };
   }
 
@@ -2479,6 +2485,11 @@ export class MJInboxWorkspaceController {
     const isNotificationsChannelActive = IsNotificationsChannelID(this.streamState.ChannelTypeID);
     const showNeedsYouSection = this.shouldShowNeedsYouSection();
     const effectiveCountsForList = this.getEffectiveViewCounts();
+    const unreadUntriagedCount = this.callbacks.OnTriageThread
+      ? visibleThreads.filter(
+          (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
+        ).length
+      : 0;
 
     this.threadListCtrl?.Update({
       Threads: visibleThreads,
@@ -2490,6 +2501,24 @@ export class MJInboxWorkspaceController {
       ScrollToSelectedSeq: this.scrollToSelectedSeq,
       UnreadOnly: this.streamState.UnreadOnly,
       HasAttachmentsOnly: Boolean(this.streamState.HasAttachmentsOnly),
+      ListFilterQuery: this.streamState.ListFilterQuery ?? '',
+      OnListFilterQueryChange: (query: string) => {
+        this.explicitDeepLinkThreadID = null;
+        this.pinnedReadThreadIDInUnreadView = null;
+        this.streamState = { ...this.streamState, ListFilterQuery: query };
+        this.ensureValidSelection();
+        this.syncView(true);
+      },
+      OnBatchTriageUnread: this.callbacks.OnTriageThread
+        ? () => {
+            void this.handleBatchTriageUnread();
+          }
+        : undefined,
+      UnreadUntriagedCount: unreadUntriagedCount,
+      IsBatchTriagingUnread: this.isBatchTriagingUnread,
+      BatchTriageProgressLabel: this.batchTriageProgressLabel,
+      IsBatchTriageDisabled: Boolean(this.data.LoadError),
+      MaxBatchTriageUnread: MAX_BATCH_TRIAGE_UNREAD,
       Density: this.streamState.Density,
       ActiveChannelLabel: activeChannel
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
@@ -3133,13 +3162,15 @@ export class MJInboxWorkspaceController {
           loaded && !ThreadMatchesView(loaded, this.streamState.ActiveView)
             ? this.resolveViewForThread(loaded)
             : this.streamState.ActiveView;
-        this.streamState = {
+        const baseState: InboxStreamFilterState = {
           ...this.streamState,
           ActiveView: nextView,
           ChannelTypeID: null,
-          UnreadOnly: loaded && this.streamState.UnreadOnly && loaded.IsRead ? false : this.streamState.UnreadOnly,
           SelectedThreadID: threadID,
         };
+        this.streamState = loaded
+          ? this.relaxStreamFiltersForDeepLinkedThread(baseState, loaded)
+          : { ...baseState, ListFilterQuery: '' };
         if (loaded) {
           this.handleUserThreadSelectionChange(previousThreadId, threadID, 'pointer', false);
         } else {
@@ -3250,12 +3281,9 @@ export class MJInboxWorkspaceController {
     InboxUnread: number;
     ActiveAccountCount: number;
     CanCreateCalendarEvent: boolean;
-    HasTriageCallback: boolean;
     TodayCount: number;
-    UnreadUntriagedCount: number;
   } {
     const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
-    const hasTriageCallback = Boolean(this.callbacks.OnTriageThread);
     const isSchedulingActive = this.schedulingActive;
     const isCalendarView = !isSchedulingActive && this.streamState.ActiveView === 'calendar';
     const isInboxActive = !isSchedulingActive && !isCalendarView;
@@ -3277,12 +3305,6 @@ export class MJInboxWorkspaceController {
       (s) => s.Capabilities.SupportsCalendarWrite && s.CanEdit && s.HealthStatus === 'Healthy',
     );
     const canCreateCalendarEvent = Boolean(this.callbacks.OnCreateCalendarEvent) && hasWritableCalendar;
-    const unreadUntriagedCount =
-      hasTriageCallback && !isCalendarView && !isSchedulingActive
-        ? SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).filter(
-            (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
-          ).length
-        : 0;
     const rightFingerprint = JSON.stringify([
       isSchedulingActive,
       isCalendarView,
@@ -3291,10 +3313,6 @@ export class MJInboxWorkspaceController {
       todayCount,
       canCreateCalendarEvent,
       activeAccountCount === 0 || Boolean(this.data.LoadError),
-      hasTriageCallback,
-      unreadUntriagedCount,
-      this.isBatchTriagingUnread,
-      this.batchTriageProgressLabel ?? '',
       Boolean(this.data.LoadError),
     ]);
     const fingerprint = JSON.stringify([
@@ -3316,9 +3334,7 @@ export class MJInboxWorkspaceController {
       InboxUnread: inboxUnread,
       ActiveAccountCount: activeAccountCount,
       CanCreateCalendarEvent: canCreateCalendarEvent,
-      HasTriageCallback: hasTriageCallback,
       TodayCount: todayCount,
-      UnreadUntriagedCount: unreadUntriagedCount,
     };
   }
 
@@ -3349,6 +3365,9 @@ export class MJInboxWorkspaceController {
       !this.topbarHostEl.contains(this.topbarEl) ||
       this.topbarStructuralKey !== structuralKey
     ) {
+      if (this.isSettingsMenuOpen) {
+        this.contextMenuCtrl?.Close(false);
+      }
       this.topbarListeners.Clear();
       this.topbarRightListeners.Clear();
       ClearEl(this.topbarHostEl);
@@ -3358,7 +3377,7 @@ export class MJInboxWorkspaceController {
       this.topbarInboxCountEl = null;
       this.topbarCalendarModeBtn = null;
       this.topbarSchedulingModeBtn = null;
-      this.topbarSearchBtn = null;
+      this.topbarSettingsBtn = null;
 
       const topbar = CreateEl(doc, 'header', 'mj-inbox-topbar');
       const left = CreateEl(doc, 'div', 'mj-inbox-topbar-left');
@@ -3437,27 +3456,16 @@ export class MJInboxWorkspaceController {
         left.appendChild(brand);
       }
 
-      const searchBtn = CreateBtn(doc, 'mj-inbox-search-trigger', '', 'inbox-open-search-btn');
-      searchBtn.setAttribute('aria-label', 'Search messages and records');
-      const searchLeft = CreateEl(doc, 'span', 'mj-inbox-search-trigger-left', 'Search messages, people, records...');
-      const kbd = CreateEl(doc, 'span', 'mj-inbox-kbd', '⌘K');
-      searchBtn.append(searchLeft, kbd);
-      this.topbarListeners.Add(searchBtn, 'click', () => this.OpenSearchModal());
-      this.topbarSearchBtn = searchBtn;
-
       const right = CreateEl(doc, 'div', 'mj-inbox-topbar-right');
-      topbar.append(left, searchBtn, right);
+      topbar.append(left, right);
       this.topbarHostEl.appendChild(topbar);
       this.topbarEl = topbar;
       this.topbarRightEl = right;
     }
 
-    // Update persistent left-side switcher, search trigger & nav-restore state in place
+    // Update persistent left-side switcher & nav-restore state in place
     if (this.topbarNavRestoreEl) {
       this.topbarNavRestoreEl.hidden = !isInboxActive || this.layoutPrefs.NavMode !== 'hidden';
-    }
-    if (this.topbarSearchBtn) {
-      this.topbarSearchBtn.hidden = isSchedulingActive;
     }
     if (this.topbarInboxModeBtn) {
       this.topbarInboxModeBtn.setAttribute('aria-pressed', String(isInboxActive));
@@ -3497,12 +3505,15 @@ export class MJInboxWorkspaceController {
       }
     }
 
-    // Refresh contextual right-side controls (+ Compose vs + New Event, My Day, AI Triage, Settings, Shortcuts)
+    // Refresh contextual right-side controls (My Day, + Compose / + New Event, Settings & Help menu)
     // only when right-side state actually changes so unread badge updates never tear down live buttons.
     const right = this.topbarRightEl;
     if (!right) return;
     if (this.lastTopbarRightFingerprint === state.RightFingerprint && right.childElementCount > 0) {
       return;
+    }
+    if (this.isSettingsMenuOpen) {
+      this.contextMenuCtrl?.Close(false);
     }
     this.lastTopbarRightFingerprint = state.RightFingerprint;
     this.topbarRightListeners.Clear();
@@ -3511,7 +3522,6 @@ export class MJInboxWorkspaceController {
     const activeAccountCount = state.ActiveAccountCount;
     const canCreateCalendarEvent = state.CanCreateCalendarEvent;
     const todayCount = state.TodayCount;
-    const unreadUntriagedCount = state.UnreadUntriagedCount;
 
     if (!isSchedulingActive && hasCalendarIntegration && !isCalendarView) {
       const myDayBtn = CreateBtn(doc, 'mj-cal-myday-toggle', '', 'inbox-my-day-toggle-btn');
@@ -3524,26 +3534,6 @@ export class MJInboxWorkspaceController {
       }
       this.topbarRightListeners.Add(myDayBtn, 'click', () => this.ToggleMyDayRail());
       right.appendChild(myDayBtn);
-    }
-
-    if (!isSchedulingActive && state.HasTriageCallback && !isCalendarView) {
-      const triageAllBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', 'inbox-triage-unread-btn');
-      const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
-      sparkIcon.setAttribute('aria-hidden', 'true');
-      const labelText = this.isBatchTriagingUnread
-        ? (this.batchTriageProgressLabel ?? 'Triaging...')
-        : 'AI Triage Unread';
-      triageAllBtn.append(sparkIcon, doc.createTextNode(labelText));
-      triageAllBtn.disabled =
-        this.isBatchTriagingUnread || unreadUntriagedCount === 0 || Boolean(this.data.LoadError);
-      triageAllBtn.title =
-        unreadUntriagedCount > 0
-          ? `Run AI triage on ${Math.min(unreadUntriagedCount, MAX_BATCH_TRIAGE_UNREAD)} unread conversation${unreadUntriagedCount === 1 ? '' : 's'}`
-          : 'No untriaged unread threads in the current view';
-      this.topbarRightListeners.Add(triageAllBtn, 'click', () => {
-        void this.handleBatchTriageUnread();
-      });
-      right.appendChild(triageAllBtn);
     }
 
     // Contextual right-side primary CTA (+ Compose in Inbox, + New Event in Calendar; omitted cleanly in Scheduling)
@@ -3566,16 +3556,63 @@ export class MJInboxWorkspaceController {
     const govBtn = CreateInboxIconButton(
       doc,
       'fa-solid fa-gear',
-      'Inbox Settings',
+      'Settings & help',
       'inbox-open-governance-btn',
     );
-    this.topbarRightListeners.Add(govBtn, 'click', () => this.OpenSettings('display'));
+    govBtn.setAttribute('aria-haspopup', 'menu');
+    govBtn.setAttribute('aria-expanded', 'false');
+    govBtn.dataset['skipAutoMarkRead'] = 'true';
+    this.topbarSettingsBtn = govBtn;
+    this.topbarRightListeners.Add(govBtn, 'click', () => this.toggleSettingsMenu(govBtn));
 
-    const shortcutsBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '?', 'inbox-open-shortcuts-btn');
-    shortcutsBtn.setAttribute('aria-label', 'Keyboard shortcuts');
-    this.topbarRightListeners.Add(shortcutsBtn, 'click', () => this.rulesCtrl?.Open('shortcuts'));
+    right.appendChild(govBtn);
+  }
 
-    right.append(govBtn, shortcutsBtn);
+  private toggleSettingsMenu(triggerBtn: HTMLButtonElement): void {
+    if (!this.contextMenuCtrl) return;
+    if (this.isSettingsMenuOpen && this.contextMenuCtrl.GetIsOpen()) {
+      this.contextMenuCtrl.Close(true);
+      return;
+    }
+    const rect = triggerBtn.getBoundingClientRect();
+    const win = triggerBtn.ownerDocument.defaultView;
+    const anchorRight = rect.right > 0 ? rect.right : (win?.innerWidth || 1280) - 16;
+    const anchorTop = rect.bottom > 0 ? rect.bottom + 6 : 52;
+    this.isSettingsMenuOpen = true;
+    triggerBtn.setAttribute('aria-expanded', 'true');
+    this.contextMenuCtrl.Open({
+      X: anchorRight,
+      Y: anchorTop,
+      AlignRightToX: true,
+      AnchorTriggerEl: triggerBtn,
+      AriaLabel: 'Settings and help',
+      TestId: 'inbox-settings-menu',
+      ReturnFocusEl: triggerBtn,
+      OnClose: () => {
+        this.isSettingsMenuOpen = false;
+        this.topbarSettingsBtn?.setAttribute('aria-expanded', 'false');
+      },
+      Items: [
+        {
+          Kind: 'action',
+          ID: 'preferences',
+          Label: 'Preferences',
+          IconClass: 'fa-solid fa-sliders',
+          TestId: 'inbox-settings-menu-preferences',
+          OnSelect: () => this.OpenSettings('display'),
+        },
+        { Kind: 'separator', ID: 'settings-menu-sep' },
+        {
+          Kind: 'action',
+          ID: 'shortcuts',
+          Label: 'Keyboard Shortcuts',
+          IconClass: 'fa-regular fa-circle-question',
+          ShortcutHint: '?',
+          TestId: 'inbox-settings-menu-shortcuts',
+          OnSelect: () => this.rulesCtrl?.Open('shortcuts'),
+        },
+      ],
+    });
   }
 
   private buildLoadErrorState(doc: Document, errorMessage: string): HTMLElement {
@@ -5122,7 +5159,7 @@ export class MJInboxWorkspaceController {
 
   private async handleBatchTriageUnread(): Promise<void> {
     if (this.isBatchTriagingUnread || !this.callbacks.OnTriageThread) return;
-    const targets = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState)
+    const targets = this.selectVisibleThreadsForStream(this.getActiveAccountThreads())
       .filter((t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority)
       .slice(0, MAX_BATCH_TRIAGE_UNREAD);
     if (targets.length === 0) return;
@@ -5133,7 +5170,7 @@ export class MJInboxWorkspaceController {
       for (let i = 0; i < targets.length; i++) {
         if (this.isDestroyed) break;
         this.batchTriageProgressLabel = `Triaging ${i + 1}/${targets.length}...`;
-        if (this.container) this.renderTopbar(this.container.ownerDocument);
+        this.syncBatchTriageListState();
         const res = await this.runTriageForThread(targets[i]!.ID);
         if (res.Success) succeeded++;
       }
@@ -5146,10 +5183,25 @@ export class MJInboxWorkspaceController {
     } finally {
       this.isBatchTriagingUnread = false;
       this.batchTriageProgressLabel = null;
-      if (!this.isDestroyed && this.container) {
-        this.renderTopbar(this.container.ownerDocument);
+      if (!this.isDestroyed) {
+        this.syncBatchTriageListState();
       }
     }
+  }
+
+  private syncBatchTriageListState(): void {
+    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
+    const unreadUntriagedCount = this.callbacks.OnTriageThread
+      ? visible.filter(
+          (t) => !IsNotificationThread(t) && !t.IsRead && !t.TriageSummary && !t.TriagePriority,
+        ).length
+      : 0;
+    this.threadListCtrl?.Update({
+      UnreadUntriagedCount: unreadUntriagedCount,
+      IsBatchTriagingUnread: this.isBatchTriagingUnread,
+      BatchTriageProgressLabel: this.batchTriageProgressLabel,
+      IsBatchTriageDisabled: Boolean(this.data.LoadError),
+    });
   }
 
   private buildProjectsFilterSection(

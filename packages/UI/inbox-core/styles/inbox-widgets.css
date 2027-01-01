@@ -104,41 +104,8 @@
     font-size: 12px;
   }
 
-  .mj-inbox-search-trigger {
-    flex: 1;
-    max-width: 440px;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 0 10px 0 11px;
-    border-radius: var(--mj-inbox-radius-md);
-    border: 1px solid var(--mj-inbox-border-hairline);
-    background: var(--mj-inbox-bg-surface);
-    color: var(--mj-inbox-text-muted);
-    font-size: 12.5px;
-    transition: border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
-  }
-
-  .mj-inbox-search-trigger[hidden],
   .mj-inbox-nav-restore[hidden] {
     display: none;
-  }
-
-  .mj-inbox-search-trigger:hover {
-    border-color: var(--mj-inbox-border-subtle);
-    color: var(--mj-inbox-text-secondary);
-  }
-
-  .mj-inbox-search-trigger-left {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .mj-inbox-kbd {
@@ -252,7 +219,8 @@
   }
 
   .mj-inbox-btn-subtle[data-active='true'],
-  .mj-inbox-btn-subtle[aria-pressed='true'] {
+  .mj-inbox-btn-subtle[aria-pressed='true'],
+  .mj-inbox-list-filter-toggle[aria-expanded='true'] {
     background: var(--mj-inbox-accent-soft);
     border-color: var(--mj-inbox-accent-border);
     color: var(--mj-inbox-accent);
@@ -279,6 +247,12 @@
   .mj-inbox-icon-btn:hover {
     background: var(--mj-inbox-bg-hover);
     color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-icon-btn[aria-expanded='true'] {
+    background: var(--mj-inbox-accent-soft);
+    border-color: var(--mj-inbox-accent-border);
+    color: var(--mj-inbox-accent);
   }
 
   /* =========================================================================
@@ -634,6 +608,101 @@
     height: 26px;
     padding: 0 8px;
     font-size: 11.5px;
+  }
+
+  .mj-inbox-stream-controls .mj-inbox-list-filter-toggle {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .mj-inbox-list-filter-bar {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-rail);
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-list-filter-bar[hidden] {
+    display: none;
+  }
+
+  .mj-inbox-list-filter-field {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 8px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-input);
+    color: var(--mj-inbox-text-muted);
+    transition: border-color var(--mj-inbox-transition-ms) ease, box-shadow var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-list-filter-field:focus-within {
+    border-color: var(--mj-inbox-border-focus);
+    box-shadow: var(--mj-focus-ring);
+    color: var(--mj-inbox-text-secondary);
+  }
+
+  .mj-inbox-list-filter-icon {
+    font-size: 11px;
+    flex-shrink: 0;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-list-filter-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--mj-inbox-text-primary);
+    font-size: 12px;
+    line-height: 1.3;
+    padding: 0;
+    outline: none;
+  }
+
+  .mj-inbox-list-filter-input:focus-visible {
+    outline: none;
+  }
+
+  .mj-inbox-list-filter-input::placeholder {
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-list-filter-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  .mj-inbox-list-filter-clear {
+    width: 18px;
+    height: 18px;
+    border: none;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: transparent;
+    color: var(--mj-inbox-text-muted);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    padding: 0;
+    font-size: 11px;
+    transition: background var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-list-filter-clear:hover {
+    background: var(--mj-inbox-bg-hover);
+    color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-list-filter-clear[hidden] {
+    display: none;
   }
 
   .mj-inbox-filter-bar {

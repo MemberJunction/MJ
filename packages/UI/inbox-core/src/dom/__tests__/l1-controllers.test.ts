@@ -5860,6 +5860,7 @@ describe('Canvas workspace layout and connected records', () => {
       expect(host.querySelectorAll('.mj-inbox-msg-card')).toHaveLength(4);
       element(host, 'inbox-msg-html-toggle-msg-1').click();
       element(host, 'inbox-open-governance-btn').click();
+      element(host, 'inbox-settings-menu-preferences').click();
       element(host, 'inbox-view-mode-timeline').click();
       expect(host.querySelectorAll('.mj-inbox-timeline .mj-inbox-msg-card')).toHaveLength(4);
       expect(host.querySelector('[data-testid="inbox-msg-msg-1"] iframe')).toBeNull();
@@ -6201,8 +6202,9 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       // 8. Lazy avatar resolver called
       expect(resolveAvatar).toHaveBeenCalled();
 
-      // 9. Unified 4-tab Settings Slide-In Drawer (Display & Layout, AI & Categories, Rules, Governance)
+      // 9. Unified 4-tab Settings Slide-In Drawer (Display & Layout, AI & Categories, Rules, Governance) via Settings menu
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       expect(host.querySelector('[data-testid="inbox-settings-drawer"]')).toBeTruthy();
       expect(host.querySelector('[data-testid="inbox-tab-display"]')).toBeTruthy();
       expect(host.querySelector('[data-testid="inbox-tab-ai"]')).toBeTruthy();
@@ -6399,11 +6401,12 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     });
     ctrl.Mount(host);
     try {
-      // 1. Gear icon Settings button (no word "Settings")
+      // 1. Gear icon Settings & help menu button (no word "Settings")
       const settingsBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!;
       expect(settingsBtn.textContent?.trim()).toBe('');
       expect(settingsBtn.querySelector('i.fa-solid.fa-gear')).not.toBeNull();
-      expect(settingsBtn.getAttribute('aria-label')).toBe('Inbox Settings');
+      expect(settingsBtn.getAttribute('aria-label')).toBe('Settings & help');
+      expect(settingsBtn.getAttribute('aria-haspopup')).toBe('menu');
 
       // 2. Inactive account and empty channel group ("ICF Demo") are hidden from left rail, visible in Accounts & Plugins
       const rail = host.querySelector('.mj-inbox-rail')!;
@@ -6429,6 +6432,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
 
       // 4. Settings -> Display & Layout lets user toggle External Confirmation ON and configure Undo Send Delay
       settingsBtn.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-ext-confirm-on"]')!.click();
       expect(host.querySelector('[data-testid="inbox-external-guardrail"]')).not.toBeNull();
 
@@ -6517,6 +6521,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
 
       // 4. Settings -> AI & Categories shows both global Source Tag & Correlation Sync toggles and calls OnUpdateAccountSyncPolicy
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
       expect(host.querySelector('[data-testid="inbox-source-sync-section"]')).not.toBeNull();
 

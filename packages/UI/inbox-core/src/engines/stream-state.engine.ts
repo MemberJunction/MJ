@@ -111,6 +111,8 @@ export interface InboxStreamFilterState {
   ProjectID?: string | null;
   UnreadOnly: boolean;
   HasAttachmentsOnly?: boolean;
+  /** Optional ephemeral client-side text filter applied to the currently loaded thread list. */
+  ListFilterQuery?: string;
   Density: InboxDensity;
   SelectedThreadID: string | null;
   BusyChatCollapseThreshold: number;
@@ -188,6 +190,7 @@ export function CreateInitialStreamState(
     ProjectID: overrides?.ProjectID ?? null,
     UnreadOnly: overrides?.UnreadOnly ?? false,
     HasAttachmentsOnly: overrides?.HasAttachmentsOnly ?? false,
+    ListFilterQuery: overrides?.ListFilterQuery ?? '',
     Density: overrides?.Density ?? 'comfortable',
     SelectedThreadID: overrides?.SelectedThreadID ?? null,
     BusyChatCollapseThreshold:
@@ -361,6 +364,49 @@ export function ResolveThreadSortTimestampMs(
   return Number.isFinite(latestInboundMs) ? latestInboundMs : safeActivityMs;
 }
 
+/**
+ * Case-insensitive substring matcher for the middle-column inline thread list filter.
+ * Filters the currently loaded list across subject, sender, snippet, channel, tags,
+ * participants, and active linked MJ record names.
+ */
+export function ThreadMatchesListFilter(
+  thread: InboxThreadModel,
+  query: string | null | undefined,
+): boolean {
+  const needle = (query ?? '').trim().toLowerCase();
+  if (!needle) return true;
+  if ((thread.Subject ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SenderName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SenderAddress ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.Snippet ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.ChannelDisplayName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.ContainerName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.SubContainerName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.NotificationSourceAppName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.NotificationTypeName ?? '').toLowerCase().includes(needle)) return true;
+  if ((thread.Tags ?? []).some((tag) => (tag ?? '').toLowerCase().includes(needle))) return true;
+  if (
+    (thread.Participants ?? []).some(
+      (p) =>
+        (p.Name ?? '').toLowerCase().includes(needle) ||
+        (p.Address ?? '').toLowerCase().includes(needle),
+    )
+  ) {
+    return true;
+  }
+  if (
+    (thread.EntityLinks ?? []).some(
+      (link) =>
+        link.State !== 'Dismissed' &&
+        link.State !== 'Retracted' &&
+        (link.DisplayName ?? '').toLowerCase().includes(needle),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Filter and sort threads for the current stream state. */
 export function SelectVisibleThreads(
   threads: ReadonlyArray<InboxThreadModel>,
@@ -393,6 +439,9 @@ export function SelectVisibleThreads(
       return false;
     }
     if (state.HasAttachmentsOnly && ResolveThreadAttachmentCount(thread) <= 0) {
+      return false;
+    }
+    if (state.ListFilterQuery && !ThreadMatchesListFilter(thread, state.ListFilterQuery)) {
       return false;
     }
     return true;
