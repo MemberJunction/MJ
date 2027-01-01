@@ -56,6 +56,14 @@ export interface IViewTypeDescriptor extends IViewTypeMetadataDescriptor {
    * waterfall and transient empty-state flash.
    */
   readonly RequiresAllRecords?: boolean;
+
+  /**
+   * Optional: narrows the wire payload (`RunViewParams.Fields`) to the minimum set of columns
+   * required by this view type and its persisted configuration BEFORE any renderer mounts
+   * (including when rendering through `<mj-data-viewer>`). Returning `null` preserves full
+   * non-binary fields (e.g. for unconfigured auto-detect mode).
+   */
+  GetRequiredFields?(entity: EntityInfo, config: Record<string, unknown>): string[] | null;
 }
 
 /**
@@ -401,6 +409,15 @@ export abstract class BaseViewTypeDescriptor implements IViewTypeDescriptor {
    */
   async EnsureAvailabilityData(_provider?: IMetadataProvider): Promise<void> {
     // no-op by default
+  }
+
+  /**
+   * Default: return `null` (request full non-binary fields unless the mounted renderer overrides
+   * `GetRequiredFields`). Override in analytical view types (e.g. Chart, Pivot) to narrow wire
+   * payloads before any renderer mounts.
+   */
+  GetRequiredFields(_entity: EntityInfo, _config: Record<string, unknown>): string[] | null {
+    return null;
   }
 }
 

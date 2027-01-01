@@ -440,4 +440,20 @@ describe('ViewerQueryPlanner', () => {
     expect(aggReplaced.Filter).toEqual(ruleFilter);
     expect(aggReplaced.ExtraFilter).toBeUndefined();
   });
+
+  it('narrows DataParams.Fields strictly when ExplicitFields is supplied without expanding DefaultInView columns', () => {
+    const entity = makeEntity({ deniedRead: ['Salary'], hasBinary: true });
+    const user = new UserInfo({ ID: 'U1', Name: 'Reader', Email: 'reader@test.com' });
+
+    const plan = ViewerQueryPlanner.Plan({
+      EntityInfo: entity,
+      User: user,
+      ExplicitFields: ['Status', 'Salary', 'Photo', 'NonExistent'],
+    });
+
+    // Strictly PK + valid non-denied non-binary explicit fields (Name is DefaultInView but NOT requested!)
+    expect(plan.DataParams.Fields).toEqual(['ID', 'Status']);
+    expect(plan.DataParams.Fields).not.toContain('Name');
+    expect(plan.OmittedFields).toEqual(expect.arrayContaining(['Salary', 'Photo']));
+  });
 });
