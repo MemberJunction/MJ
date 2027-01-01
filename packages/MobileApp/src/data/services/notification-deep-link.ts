@@ -36,7 +36,7 @@ export type MobileDeepLinkTarget =
     | {
           readonly IsPluginRoute?: false;
           readonly Pathname: '/(tabs)/(inbox)/inbox';
-          readonly Params?: { readonly notificationId?: string; readonly threadKey?: string };
+          readonly Params?: { readonly NotificationId?: string; readonly ThreadKey?: string };
       }
     | { readonly IsPluginRoute: true; readonly Pathname: string; readonly Params?: Readonly<Record<string, string>> };
 
@@ -250,9 +250,9 @@ function matchPathRoute(
         if (rest.length > 1) {
             return null;
         }
-        const params: { readonly notificationId?: string; readonly threadKey?: string } = {
-            ...(notificationId ? { notificationId } : {}),
-            ...(threadKey ? { threadKey } : {}),
+        const params: { readonly NotificationId?: string; readonly ThreadKey?: string } = {
+            ...(notificationId ? { NotificationId: notificationId } : {}),
+            ...(threadKey ? { ThreadKey: threadKey } : {}),
         };
         return {
             Pathname: '/(tabs)/(inbox)/inbox',
@@ -489,7 +489,7 @@ export function ResolveMobileRouteFromDeepLink(
     if (fallbackNotificationId && isSafeRouteSegment(fallbackNotificationId)) {
         return {
             Pathname: '/(tabs)/(inbox)/inbox',
-            Params: { notificationId: fallbackNotificationId },
+            Params: { NotificationId: fallbackNotificationId },
         };
     }
 

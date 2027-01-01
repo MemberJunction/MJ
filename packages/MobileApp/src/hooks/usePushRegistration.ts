@@ -42,13 +42,21 @@ function navigateToDeepLinkTarget(target: MobileDeepLinkTarget): void {
         return;
     }
     switch (target.Pathname) {
-        case '/(tabs)/(inbox)/inbox':
+        case '/(tabs)/(inbox)/inbox': {
+            const inboxParams: Record<string, string> = {};
+            if (target.Params?.NotificationId) {
+                inboxParams.notificationId = target.Params.NotificationId;
+            }
+            if (target.Params?.ThreadKey) {
+                inboxParams.threadKey = target.Params.ThreadKey;
+            }
             router.push(
-                (target.Params && Object.keys(target.Params).length > 0
-                    ? { pathname: '/(tabs)/(inbox)/inbox', params: { ...target.Params } }
+                (Object.keys(inboxParams).length > 0
+                    ? { pathname: '/(tabs)/(inbox)/inbox', params: inboxParams }
                     : { pathname: '/(tabs)/(inbox)/inbox' }) as Href,
             );
             break;
+        }
         case '/chat/[id]':
             router.push({ pathname: '/chat/[id]', params: { id: target.Params.Id } });
             break;

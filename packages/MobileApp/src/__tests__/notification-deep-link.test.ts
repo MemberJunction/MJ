@@ -259,19 +259,25 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
                 ResolveMobileRouteFromDeepLink({ Url: `https://app.example.com/app/inbox?notification=${notifId}` }),
             ).toEqual({
                 Pathname: '/(tabs)/(inbox)/inbox',
-                Params: { notificationId: notifId },
+                Params: { NotificationId: notifId },
             });
             expect(
                 ResolveMobileRouteFromDeepLink({ Route: `/app/inbox?notification=${notifId}` }),
             ).toEqual({
                 Pathname: '/(tabs)/(inbox)/inbox',
-                Params: { notificationId: notifId },
+                Params: { NotificationId: notifId },
             });
             expect(
                 ResolveMobileRouteFromDeepLink({ Url: `memberjunction://inbox?notification=${notifId}` }),
             ).toEqual({
                 Pathname: '/(tabs)/(inbox)/inbox',
-                Params: { notificationId: notifId },
+                Params: { NotificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: `/app/inbox/thr-42?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { NotificationId: notifId, ThreadKey: 'thr-42' },
             });
             const flatInbox = ExtractDeepLinkFromNotificationData({
                 notificationId: notifId,
@@ -279,14 +285,14 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
             });
             expect(ResolveMobileRouteFromDeepLink(flatInbox)).toEqual({
                 Pathname: '/(tabs)/(inbox)/inbox',
-                Params: { notificationId: notifId },
+                Params: { NotificationId: notifId },
             });
             const idOnly = ExtractDeepLinkFromNotificationData({
                 notificationId: notifId,
             });
             expect(ResolveMobileRouteFromDeepLink(idOnly)).toEqual({
                 Pathname: '/(tabs)/(inbox)/inbox',
-                Params: { notificationId: notifId },
+                Params: { NotificationId: notifId },
             });
         });
 
