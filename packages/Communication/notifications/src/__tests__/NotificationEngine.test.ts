@@ -897,16 +897,23 @@ describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch
         To: 'ExponentPushToken[user2-ios]',
         Subject: 'Task finished',
         Body: 'Your summary is ready.',
-        ContextData: {
-          pushData: {
+        ContextData: expect.objectContaining({
+          pushPriority: 'default',
+          pushChannelId: 'mj-default',
+          pushSound: 'default',
+          pushInterruptionLevel: 'active',
+          pushCollapseId: 'mj-notif:notif-99',
+          pushData: expect.objectContaining({
             notificationType: 'Agent Completion',
             notificationTypeId: 'type-push-1',
             notificationId: 'notif-99',
+            priority: 'Normal',
+            needsAction: false,
             resourceEntityName: 'MJ: Conversations',
             resourceRecordId: 'conv-42',
             resourceConfiguration: { tab: 'artifacts' },
-          },
-        },
+          }),
+        }),
       }),
       undefined,
       false,

@@ -28,8 +28,16 @@ const state = vi.hoisted(() => ({
     deletedKeys: [] as string[],
 }));
 
+const notifMocks = vi.hoisted(() => ({
+    setNotificationChannelAsync: vi.fn().mockResolvedValue(undefined),
+    setBadgeCountAsync: vi.fn().mockResolvedValue(true),
+    getPresentedNotificationsAsync: vi.fn().mockResolvedValue([]),
+    dismissNotificationAsync: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('expo-constants', () => ({
     default: {
+        deviceName: "Amith's iPhone 16 Pro",
         expoConfig: {
             slug: 'mj-mobile',
             version: '6.3.0',
@@ -49,7 +57,12 @@ vi.mock('@/data/preferences', () => {
 
 vi.mock('expo-notifications', () => ({
     IosAuthorizationStatus: { NOT_DETERMINED: 0, DENIED: 1, AUTHORIZED: 2, PROVISIONAL: 3, EPHEMERAL: 4 },
+    AndroidImportance: { LOW: 2, DEFAULT: 3, HIGH: 4 },
     setNotificationHandler: vi.fn(),
+    setNotificationChannelAsync: notifMocks.setNotificationChannelAsync,
+    setBadgeCountAsync: notifMocks.setBadgeCountAsync,
+    getPresentedNotificationsAsync: notifMocks.getPresentedNotificationsAsync,
+    dismissNotificationAsync: notifMocks.dismissNotificationAsync,
     getPermissionsAsync: () => Promise.resolve(state.perm),
     requestPermissionsAsync: () => Promise.resolve(state.requestPerm),
     getExpoPushTokenAsync: () =>
@@ -128,10 +141,17 @@ vi.mock('@memberjunction/core-entities', () => {
 });
 
 import {
+    ANDROID_CHANNEL_DEFAULT,
+    ANDROID_CHANNEL_HIGH,
+    ANDROID_CHANNEL_LOW,
+    EnsureAndroidNotificationChannels,
     GetExpoPushToken,
+    HandleSilentNotificationSync,
     RegisterDeviceToken,
     RegisterForPushNotifications,
     RequestNotificationPermission,
+    SetAppBadgeCount,
+    SILENT_NOTIFICATION_SYNC_TYPE,
     UnregisterDeviceToken,
 } from '@/data/services/notifications';
 import { ParsePushTokenMap } from '@/data/services/push-token-store';
@@ -339,5 +359,48 @@ describe('MJ: User Push Devices persistence (Slice 0B + 2B)', () => {
 
         expect(await UnregisterDeviceToken()).toBe(true);
         expect(state.pushDevices[0].IsActive).toBe(false);
+    });
+
+    it('stamps DeviceName, updates app badge count, and handles silent notification sync dismissal (PR 4)', async () => {
+        notifMocks.setBadgeCountAsync.mockClear();
+        notifMocks.dismissNotificationAsync.mockClear();
+        expect(await RegisterDeviceToken('ExponentPushToken[named]')).toBe(true);
+        expect(state.pushDevices[0].DeviceName).toBe("Amith's iPhone 16 Pro");
+
+        await SetAppBadgeCount(5);
+        expect(notifMocks.setBadgeCountAsync).toHaveBeenCalledWith(5);
+
+        notifMocks.getPresentedNotificationsAsync.mockResolvedValueOnce([
+            {
+                request: {
+                    identifier: 'os-req-1',
+                    content: { data: { notificationId: '11111111-1111-4111-8111-111111111111' } },
+                },
+            },
+            {
+                request: {
+                    identifier: 'os-req-2',
+                    content: { data: { notificationId: '22222222-2222-4222-8222-222222222222' } },
+                },
+            },
+        ]);
+
+        const handled = await HandleSilentNotificationSync({
+            type: SILENT_NOTIFICATION_SYNC_TYPE,
+            clearNotificationId: '11111111-1111-4111-8111-111111111111',
+            unreadCount: 1,
+        });
+        expect(handled).toBe(true);
+        expect(notifMocks.setBadgeCountAsync).toHaveBeenLastCalledWith(1);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledTimes(1);
+        expect(notifMocks.dismissNotificationAsync).toHaveBeenCalledWith('os-req-1');
+
+        // Constants verified for Android channel registration
+        expect([ANDROID_CHANNEL_HIGH, ANDROID_CHANNEL_DEFAULT, ANDROID_CHANNEL_LOW]).toEqual([
+            'mj-high',
+            'mj-default',
+            'mj-low',
+        ]);
+        await EnsureAndroidNotificationChannels();
     });
 });

@@ -252,5 +252,42 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
             // Disabled plugin does not match
             expect(ResolveMobileRouteFromDeepLink(urlLink, [])).toBeNull();
         });
+
+        it('routes /app/inbox?notification=<id>, memberjunction://inbox?notification=<id>, and flat notificationId push payloads straight to Mobile Inbox (PR 4)', () => {
+            const notifId = '11111111-1111-4111-8111-111111111111';
+            expect(
+                ResolveMobileRouteFromDeepLink({ Url: `https://app.example.com/app/inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { notificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: `/app/inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { notificationId: notifId },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Url: `memberjunction://inbox?notification=${notifId}` }),
+            ).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { notificationId: notifId },
+            });
+            const flatInbox = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+                inboxUrl: `https://app.example.com/app/inbox?notification=${notifId}`,
+            });
+            expect(ResolveMobileRouteFromDeepLink(flatInbox)).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { notificationId: notifId },
+            });
+            const idOnly = ExtractDeepLinkFromNotificationData({
+                notificationId: notifId,
+            });
+            expect(ResolveMobileRouteFromDeepLink(idOnly)).toEqual({
+                Pathname: '/(tabs)/(inbox)/inbox',
+                Params: { notificationId: notifId },
+            });
+        });
     });
 });

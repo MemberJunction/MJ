@@ -54,6 +54,97 @@ interface ResolvedExpoPushCredentials {
   accessToken: string;
 }
 
+const EXPO_PUSH_REQUEST_TIMEOUT_MS = 10_000; // 10s network timeout so stalled Expo Push API calls cannot hang notification workers
+const EXPO_RECEIPTS_MAX_BATCH_SIZE = 300; // Conservative batch chunk well below Expo's 1000-ticket per-request cap
+
+/** iOS 15+ notification interruption level supported by Expo Push -> APNs. */
+export type ExpoInterruptionLevel = 'passive' | 'active' | 'time-sensitive' | 'critical';
+
+/** Single async delivery receipt returned by Expo's `/push/getReceipts` API. */
+export interface ExpoPushReceipt {
+  status: 'ok' | 'error';
+  message?: string;
+  details?: Record<string, unknown>;
+}
+
+/** Result returned by {@link GetExpoPushReceipts}. */
+export interface ExpoPushReceiptsResult {
+  Success: boolean;
+  Receipts: Record<string, ExpoPushReceipt>;
+  ErrorMessage?: string;
+}
+
+/**
+ * Queries Expo's Push Receipts API (`/push/getReceipts`) for previously returned push ticket IDs,
+ * chunking large batches safely and returning per-ticket delivery outcomes (such as async
+ * `DeviceNotRegistered` errors from APNs/FCM).
+ */
+export async function GetExpoPushReceipts(
+  ticketIds: readonly string[],
+  credentials?: ExpoPushCredentials,
+): Promise<ExpoPushReceiptsResult> {
+  const uniqueIds = Array.from(
+    new Set(ticketIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter((id) => id.length > 0)),
+  );
+  if (uniqueIds.length === 0) {
+    return { Success: true, Receipts: {} };
+  }
+
+  const disableFallback = credentials?.disableEnvironmentFallback ?? false;
+  const accessToken = resolveCredentialValue(credentials?.accessToken, Config.EXPO_ACCESS_TOKEN, disableFallback) || '';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    'Accept-Encoding': 'gzip, deflate',
+  };
+  if (accessToken) {
+    headers['Authorization'] = `Bearer ${accessToken}`;
+  }
+
+  const receipts: Record<string, ExpoPushReceipt> = {};
+  try {
+    for (let i = 0; i < uniqueIds.length; i += EXPO_RECEIPTS_MAX_BATCH_SIZE) {
+      const batch = uniqueIds.slice(i, i + EXPO_RECEIPTS_MAX_BATCH_SIZE);
+      const response = await fetch(Config.EXPO_PUSH_RECEIPTS_API_URL, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ids: batch }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(EXPO_PUSH_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        return {
+          Success: false,
+          Receipts: receipts,
+          ErrorMessage: `Expo Push Receipts API returned HTTP ${response.status} ${response.statusText}`,
+        };
+      }
+      const json = (await response.json()) as {
+        data?: Record<string, ExpoPushReceipt>;
+        errors?: ExpoPushRequestError[];
+      };
+      if (json.errors && json.errors.length > 0) {
+        const errorText = json.errors.map((e) => e.message || e.code || 'Unknown error').join('; ');
+        return {
+          Success: false,
+          Receipts: receipts,
+          ErrorMessage: `Expo Push Receipts API error: ${errorText}`,
+        };
+      }
+      if (json.data && typeof json.data === 'object') {
+        for (const [id, receipt] of Object.entries(json.data)) {
+          receipts[id] = receipt;
+        }
+      }
+    }
+    return { Success: true, Receipts: receipts };
+  } catch (error: unknown) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    LogError(`[ExpoPushProvider] GetExpoPushReceipts failed: ${errorMessage}`);
+    return { Success: false, Receipts: receipts, ErrorMessage: errorMessage };
+  }
+}
+
 /**
  * The JSON payload sent to the Expo Push API for a single notification.
  * Mirrors the shape documented at https://docs.expo.dev/push-notifications/sending-notifications/.
@@ -63,18 +154,26 @@ interface ExpoPushPayload {
   to: string;
   /** The notification title (mapped from the framework message subject). */
   title?: string;
-  /** The notification body text (mapped from the framework message body). */
-  body: string;
+  /** The notification body text (omitted for silent `_contentAvailable` pushes). */
+  body?: string;
   /** Arbitrary JSON data delivered alongside the notification. */
   data?: Record<string, unknown>;
   /** Optional sound to play on iOS/Android (e.g. `'default'`). */
   sound?: string;
   /** Optional iOS unread badge count. */
   badge?: number;
-  /** Optional Android notification channel ID. */
+  /** Optional Android notification channel ID (`mj-high` | `mj-default` | `mj-low`). */
   channelId?: string;
   /** Optional delivery priority (`'default' | 'normal' | 'high'`). */
   priority?: 'default' | 'normal' | 'high';
+  /** Optional iOS 15+ interruption level (`passive` | `active` | `time-sensitive` | `critical`). */
+  interruptionLevel?: ExpoInterruptionLevel;
+  /** Optional iOS/Android interactive notification category identifier. */
+  categoryId?: string;
+  /** When `true`, sends an iOS `content-available: 1` silent background data push. */
+  _contentAvailable?: boolean;
+  /** Optional collapse/deduplication identifier (`apns-collapse-id` / FCM collapse key). */
+  collapseId?: string;
 }
 
 /**
@@ -157,17 +256,25 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
    * (`sound`, `badge`, `channelId`, `priority`) only when explicitly supplied in `ContextData`.
    */
   private buildPayload(message: ProcessedMessage): ExpoPushPayload {
-    const payload: ExpoPushPayload = {
-      to: message.To,
-      title: message.ProcessedSubject || message.Subject || undefined,
-      body: message.ProcessedBody || message.Body || '',
-      data: this.extractData(message)
-    };
     const context = message.ContextData as Record<string, unknown> | undefined;
+    const isSilentContentAvailable = context?.pushContentAvailable === true;
+
+    const payload: ExpoPushPayload = isSilentContentAvailable
+      ? {
+          to: message.To,
+          _contentAvailable: true,
+          data: this.extractData(message),
+        }
+      : {
+          to: message.To,
+          title: message.ProcessedSubject || message.Subject || undefined,
+          body: message.ProcessedBody || message.Body || '',
+          data: this.extractData(message),
+        };
     if (!context) {
       return payload;
     }
-    if (typeof context.pushSound === 'string' && context.pushSound.trim()) {
+    if (!isSilentContentAvailable && typeof context.pushSound === 'string' && context.pushSound.trim()) {
       payload.sound = context.pushSound;
     }
     if (typeof context.pushBadge === 'number' && Number.isFinite(context.pushBadge) && context.pushBadge >= 0) {
@@ -178,6 +285,21 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
     }
     if (context.pushPriority === 'default' || context.pushPriority === 'normal' || context.pushPriority === 'high') {
       payload.priority = context.pushPriority;
+    }
+    if (
+      !isSilentContentAvailable &&
+      (context.pushInterruptionLevel === 'passive' ||
+        context.pushInterruptionLevel === 'active' ||
+        context.pushInterruptionLevel === 'time-sensitive' ||
+        context.pushInterruptionLevel === 'critical')
+    ) {
+      payload.interruptionLevel = context.pushInterruptionLevel;
+    }
+    if (typeof context.pushCategoryId === 'string' && context.pushCategoryId.trim()) {
+      payload.categoryId = context.pushCategoryId.trim();
+    }
+    if (typeof context.pushCollapseId === 'string' && context.pushCollapseId.trim()) {
+      payload.collapseId = context.pushCollapseId.trim();
     }
     return payload;
   }
@@ -254,7 +376,9 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
       const response = await fetch(Config.EXPO_PUSH_API_URL, {
         method: 'POST',
         headers: this.buildHeaders(creds),
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(EXPO_PUSH_REQUEST_TIMEOUT_MS),
       });
 
       if (!response.ok) {
@@ -299,6 +423,13 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
         };
       }
 
+      if (ticket.id) {
+        const ctx = (message.ContextData && typeof message.ContextData === 'object'
+          ? message.ContextData
+          : {}) as Record<string, unknown>;
+        ctx.expoPushTicketId = ticket.id;
+        message.ContextData = ctx;
+      }
       LogStatus(`Push notification sent via Expo (receipt ID: ${ticket.id ?? 'n/a'})`);
       return {
         Message: message,

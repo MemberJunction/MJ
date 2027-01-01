@@ -65,6 +65,8 @@ export type InboxTriageCommitHandler = (
 export interface MobileInboxScreenProps {
     /** Optional deep-linked thread key (`/inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
+    /** Optional deep-linked notification ID (`/inbox?notificationId=<id>`), opening the notification immediately. */
+    readonly InitialNotificationId?: string | null;
     /** Optional injected threads for deterministic unit/component testing (bypasses live store). */
     readonly InitialThreads?: readonly InboxThreadItem[];
     /** Optional commit callback used alongside injected `InitialThreads`. */
@@ -141,6 +143,7 @@ const SURFACE_TABS: ReadonlyArray<{
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
+    InitialNotificationId = null,
     InitialThreads,
     OnCommitTriage,
     OnMarkRead,
@@ -177,7 +180,7 @@ export function MobileInboxScreen({
     );
     const [fixtureHasAttachmentsOnly, setFixtureHasAttachmentsOnly] = useState<boolean>(false);
     const [fixtureDensity, setFixtureDensity] = useState<InboxDensity>('comfortable');
-    const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
+    const [openThreadKey, setOpenThreadKey] = useState<string | null>(InitialNotificationId ?? null);
     const [searchQuery, setSearchQuery] = useState<string>(InitialSearchQuery);
     const [activeMode, setActiveMode] = useState<MobileInboxSurfaceMode>(
         InitialActiveMode ?? 'inbox',
@@ -194,6 +197,22 @@ export function MobileInboxScreen({
             void MobileInboxStore.Instance.EnsureThreadVisible(InitialThreadKey);
         }
     }, [isFixtureMode, InitialThreadKey]);
+
+    // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source,
+    // ensure the exact notification is loaded, and open its detail card immediately.
+    useEffect(() => {
+        if (!InitialNotificationId) {
+            return;
+        }
+        setActiveMode('inbox');
+        setOpenThreadKey(InitialNotificationId);
+        if (!isFixtureMode) {
+            void (async () => {
+                await MobileInboxStore.Instance.SetActiveSource('notifications');
+                await MobileInboxStore.Instance.EnsureThreadVisible(InitialNotificationId);
+            })();
+        }
+    }, [isFixtureMode, InitialNotificationId]);
 
     // Sync persisted `ActiveView` & `SchedulingOpen` from `UserInfoEngine.Instance` when no explicit initial mode/deep-link was forced.
     useEffect(() => {
@@ -218,7 +237,7 @@ export function MobileInboxScreen({
         : {
               ...storeSnapshot.State,
               AiExtensionEnabled: AiExtensionEnabled || storeSnapshot.State.AiExtensionEnabled,
-              SelectedThreadKey: InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
+              SelectedThreadKey: InitialNotificationId ?? InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
           };
 
     const commitFixturePending = useCallback(

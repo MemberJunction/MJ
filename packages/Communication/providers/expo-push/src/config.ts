@@ -15,6 +15,15 @@ export const EXPO_PUSH_API_URL = env
   .asString();
 
 /**
+ * The Expo Push Receipts API endpoint used to poll asynchronous APNs/FCM delivery
+ * receipts (`DeviceNotRegistered` etc.) for previously issued push tickets.
+ */
+export const EXPO_PUSH_RECEIPTS_API_URL = env
+  .get('EXPO_PUSH_RECEIPTS_API_URL')
+  .default('https://exp.host/--/api/v2/push/getReceipts')
+  .asString();
+
+/**
  * Optional Expo access token. When configured, it is sent as a Bearer token to
  * raise Expo's rate limits and enable enhanced push security. The provider
  * degrades gracefully (still sends) when this is not set.

@@ -13,13 +13,22 @@ import * as Notifications from 'expo-notifications';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import type { RuntimeValue } from '@memberjunction/interactive-component-types';
 import { PrefsStorage, PrefKeys } from '@/data/preferences';
+import { MobileInboxStore } from '@/inbox/inbox-store';
 import { useMJ } from '@/providers/mj-provider';
 import {
     ExtractDeepLinkFromNotificationData,
     ResolveMobileRouteFromDeepLink,
     type MobileDeepLinkTarget,
 } from '@/data/services/notification-deep-link';
-import { ConfigureNotificationHandler, RegisterForPushNotifications } from '@/data/services/notifications';
+import {
+    ConfigureNotificationHandler,
+    EnsureAndroidNotificationChannels,
+    GetExpoPushToken,
+    HandleSilentNotificationSync,
+    RegisterDeviceToken,
+    RegisterForPushNotifications,
+    SetAppBadgeCount,
+} from '@/data/services/notifications';
 
 function navigateToDeepLinkTarget(target: MobileDeepLinkTarget): void {
     if (target.IsPluginRoute === true) {
@@ -31,6 +40,13 @@ function navigateToDeepLinkTarget(target: MobileDeepLinkTarget): void {
         return;
     }
     switch (target.Pathname) {
+        case '/(tabs)/(inbox)/inbox':
+            router.push(
+                (target.Params && Object.keys(target.Params).length > 0
+                    ? { pathname: '/(tabs)/(inbox)/inbox', params: { ...target.Params } }
+                    : { pathname: '/(tabs)/(inbox)/inbox' }) as Href,
+            );
+            break;
         case '/chat/[id]':
             router.push({ pathname: '/chat/[id]', params: { id: target.Params.Id } });
             break;
@@ -96,10 +112,63 @@ export function UsePushRegistration(): void {
         [],
     );
 
-    // Foreground handler should be active regardless of registration state.
+    // Foreground handler + Android priority channels should be active regardless of registration state.
     useEffect(() => {
         ConfigureNotificationHandler();
+        void EnsureAndroidNotificationChannels();
     }, []);
+
+    // Keep native iOS/Android app icon badge synchronized whenever Inbox refreshes or marks read.
+    useEffect(() => {
+        let lastBadge: number | null = null;
+        const syncBadge = (): void => {
+            const snap = MobileInboxStore.Instance.GetSnapshot();
+            if (!snap.Loaded) {
+                return;
+            }
+            if (snap.NotificationsUnreadCount !== lastBadge) {
+                lastBadge = snap.NotificationsUnreadCount;
+                void SetAppBadgeCount(snap.NotificationsUnreadCount);
+            }
+        };
+        syncBadge();
+        return MobileInboxStore.Instance.Subscribe(syncBadge);
+    }, []);
+
+    // Incoming notification listener handles silent badge/dismissal sync pushes (`mj:notification-sync`).
+    useEffect(() => {
+        if (typeof Notifications.addNotificationReceivedListener !== 'function') {
+            return;
+        }
+        const subscription = Notifications.addNotificationReceivedListener((notification) => {
+            const rawData = notification?.request?.content?.data;
+            void HandleSilentNotificationSync(rawData);
+        });
+        return () => {
+            subscription?.remove?.();
+        };
+    }, []);
+
+    // OS push token rotation listener: re-mint and persist the Expo push token when APNs/FCM rotates credentials.
+    useEffect(() => {
+        if (status !== 'ready' || !pushOn) {
+            return;
+        }
+        if (typeof Notifications.addPushTokenListener !== 'function') {
+            return;
+        }
+        const subscription = Notifications.addPushTokenListener(() => {
+            void (async () => {
+                const rotatedToken = await GetExpoPushToken();
+                if (rotatedToken) {
+                    await RegisterDeviceToken(rotatedToken);
+                }
+            })();
+        });
+        return () => {
+            subscription?.remove?.();
+        };
+    }, [status, pushOn]);
 
     // Warm-start / background tap listener.
     useEffect(() => {
