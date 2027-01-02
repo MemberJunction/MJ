@@ -34,9 +34,19 @@ function makeMockProvider(): IMetadataProvider {
 }
 
 describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column + right pane parity)', () => {
+  let activeProvider: IMetadataProvider | null = null;
+
+  function createTrackedProvider(): IMetadataProvider {
+    activeProvider = makeMockProvider();
+    return activeProvider;
+  }
+
   afterEach(() => {
     vi.restoreAllMocks();
-    InboxEngine.Invalidate();
+    if (activeProvider) {
+      InboxEngine.Invalidate(activeProvider, { IncludeAvatars: true });
+      activeProvider = null;
+    }
     document.body.innerHTML = '';
   });
 
@@ -211,7 +221,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     );
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
 
     // Verify unhydrated thread summaries preserve SenderExternalUserID
@@ -418,7 +428,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     } as Awaited<ReturnType<InboxGetThreadOperation['Execute']>>);
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
     const hydrated = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['northstar.example']);
 
