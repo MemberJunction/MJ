@@ -1,0 +1,42 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Security Red-Team",
+    "Name": "IT-SEC-0006 - White-Hat Security: Defensive Resource Limits, Payload Caps and Rate Limits",
+    "Description": "Strictly sandbox-only defensive boundary verification confirming MJAPI enforces rate-limit burst caps (429), oversized payload rejection (413/400), JSON nesting guards, graphql-ws subscription ceilings & teardown, MaxResultBytes pagination ceilings, and request timeout policies cleanly.",
+    "InputDefinition": {
+      "description": "Requires an isolated local/Docker sandbox target (MJ_API_URL resolving to loopback/RFC1918/Docker-private IP) with AllowLocalTarget=true."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "High",
+      "maxBlockingFailures": 0
+    },
+    "Configuration": {
+      "profile": "mj-core",
+      "allowLocalTarget": true,
+      "categories": [
+        "resource-limits"
+      ],
+      "includeProbes": [
+        "core-resource-limits-and-rate-limits"
+      ],
+      "severityGate": "High",
+      "timeoutMs": 15000,
+      "resourceLimits": {
+        "rateLimitPath": "/oauth/token",
+        "rateLimitBurstCount": 20,
+        "requireRateLimit429": true,
+        "oversizedPayloadBytes": 300000,
+        "jsonNestingDepth": 160,
+        "wsSubscriptionBurstCount": 6,
+        "wsSubscriptionDwellMs": 400,
+        "largePageMaxRows": 100000,
+        "slowRequestTimeoutMs": 2500
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "8382A94A-7B25-45B6-A5A2-2187CF79C83A"
+  }
+}

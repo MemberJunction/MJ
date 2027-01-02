@@ -2276,9 +2276,10 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (20 classes)
+// @memberjunction/testing-engine (22 classes)
 import {
     AgentEvalDriver,
+    AgenticSecurityAuditTestDriver,
     BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
     GraphQLWsAndLimitsProbe,
@@ -2292,6 +2293,7 @@ import {
     PromptEvalDriver,
     RecordedReplayDriver,
     RemoteOpsSurfaceProbe,
+    ResourceLimitVerificationProbe,
     RubricCalibrationTestDriver,
     SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
@@ -4357,6 +4359,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
+    AgenticSecurityAuditTestDriver,
     BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
     GraphQLWsAndLimitsProbe,
@@ -4370,6 +4373,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     PromptEvalDriver,
     RecordedReplayDriver,
     RemoteOpsSurfaceProbe,
+    ResourceLimitVerificationProbe,
     RubricCalibrationTestDriver,
     SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
@@ -4445,12 +4449,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
-    MJWorkQueueTransportEntityServer,
-    WorkQueueDiscardDeliveryServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MJWorkQueueTransportEntityServer,
+    WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
@@ -4479,7 +4483,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2007;
+export const CLASS_REGISTRATIONS_COUNT = 2009;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

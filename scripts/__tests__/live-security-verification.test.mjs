@@ -38,4 +38,14 @@ describe('live-security-verification CLI argument parser', () => {
         expect(() => parseArgs(['--api-url', 'https://staging.example.com', '--timeout-ms', 'abc'])).toThrow(/timeout-ms/i);
         expect(() => parseArgs(['--api-url', 'https://staging.example.com', '--timeout-ms', '0'])).toThrow(/timeout-ms/i);
     });
+
+    it('parses --require-isolated-sandbox flag', () => {
+        const parsed = parseArgs([
+            '--api-url', 'http://mjapi:4000',
+            '--allow-local-target',
+            '--require-isolated-sandbox',
+        ]);
+        expect(parsed.allowLocalTarget).toBe(true);
+        expect(parsed.requireIsolatedSandbox).toBe(true);
+    });
 });

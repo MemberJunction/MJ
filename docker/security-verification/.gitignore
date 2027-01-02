@@ -1,0 +1,3 @@
+results/
+.env.security
+!.env.security.example

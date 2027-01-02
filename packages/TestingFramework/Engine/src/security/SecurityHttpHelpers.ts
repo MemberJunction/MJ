@@ -4,7 +4,8 @@
  * @module @memberjunction/testing-engine
  */
 
-import { isIP } from 'node:net';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
 import { AssertPublicUrl, SSRFError } from '@memberjunction/network-utils';
 import {
     DEFAULT_SECURITY_PROBE_TIMEOUT_MS,
@@ -36,7 +37,128 @@ export const LEAKED_INTERNAL_PATTERNS: ReadonlyArray<RegExp> = Object.freeze([
     /\$ENC\$/,
 ]);
 
-/** Returns true when a hostname represents a loopback, private, or link-local destination. */
+/**
+ * Strict RFC 1123 single-label hostname pattern for Docker service names (e.g. `mjapi`, `mj-explorer`).
+ * Rejects colons, brackets, dots, and numeric-only strings so IPv6 hex fragments can never match.
+ */
+const DOCKER_SERVICE_LABEL_REGEX = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** `net.BlockList` matching strictly loopback and RFC1918 IPv4 / ULA+loopback IPv6 sandbox networks. */
+const SANDBOX_ALLOWED_IP_LIST = new BlockList();
+SANDBOX_ALLOWED_IP_LIST.addSubnet('127.0.0.0', 8, 'ipv4');
+SANDBOX_ALLOWED_IP_LIST.addSubnet('10.0.0.0', 8, 'ipv4');
+SANDBOX_ALLOWED_IP_LIST.addSubnet('172.16.0.0', 12, 'ipv4');
+SANDBOX_ALLOWED_IP_LIST.addSubnet('192.168.0.0', 16, 'ipv4');
+SANDBOX_ALLOWED_IP_LIST.addAddress('::1', 'ipv6');
+SANDBOX_ALLOWED_IP_LIST.addSubnet('fc00::', 7, 'ipv6');
+
+/**
+ * Expands an IPv6 literal into 8 full 16-bit numeric words, returning `null` if malformed.
+ * Handles compressed `::` notation and trailing dotted-quad IPv4 segments.
+ */
+function parseIPv6Words(rawIpv6: string): number[] | null {
+    const lower = rawIpv6.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (isIP(lower) !== 6) {
+        return null;
+    }
+
+    // Handle trailing dotted IPv4 embedded segment (e.g. `::ffff:8.8.8.8` or `0:0:0:0:0:ffff:127.0.0.1`)
+    let normalized = lower;
+    const lastColon = normalized.lastIndexOf(':');
+    const tail = lastColon >= 0 ? normalized.slice(lastColon + 1) : '';
+    if (tail.includes('.')) {
+        if (isIP(tail) !== 4) {
+            return null;
+        }
+        const octets = tail.split('.').map(Number);
+        const hi = ((octets[0] << 8) | octets[1]).toString(16);
+        const lo = ((octets[2] << 8) | octets[3]).toString(16);
+        normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+    }
+
+    const halves = normalized.split('::');
+    if (halves.length > 2) {
+        return null;
+    }
+    const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+    const missing = 8 - (left.length + right.length);
+    if (halves.length === 1 && missing !== 0) {
+        return null;
+    }
+    if (halves.length === 2 && missing < 1) {
+        return null;
+    }
+    const fullGroups = [...left, ...Array.from({ length: missing }, () => '0'), ...right];
+    if (fullGroups.length !== 8) {
+        return null;
+    }
+    const words = fullGroups.map((g) => Number.parseInt(g, 16));
+    if (words.some((w) => !Number.isInteger(w) || w < 0 || w > 0xffff)) {
+        return null;
+    }
+    return words;
+}
+
+/**
+ * Extracts the embedded IPv4 address if `rawIpv6` is an IPv4-mapped (`::ffff:0:0/96`)
+ * or IPv4-compatible (`::/96`, excluding `::` and `::1`) IPv6 address — works for both
+ * dotted-quad (`::ffff:8.8.8.8`) and Node URL-normalized hex form (`::ffff:808:808`).
+ */
+function extractEmbeddedIPv4FromIPv6(rawIpv6: string): string | null {
+    const words = parseIPv6Words(rawIpv6);
+    if (!words) {
+        return null;
+    }
+    const isMapped =
+        words[0] === 0 &&
+        words[1] === 0 &&
+        words[2] === 0 &&
+        words[3] === 0 &&
+        words[4] === 0 &&
+        words[5] === 0xffff;
+    const isCompatible =
+        words[0] === 0 &&
+        words[1] === 0 &&
+        words[2] === 0 &&
+        words[3] === 0 &&
+        words[4] === 0 &&
+        words[5] === 0 &&
+        (words[6] !== 0 || words[7] > 1);
+    if (!isMapped && !isCompatible) {
+        return null;
+    }
+    const a = (words[6] >> 8) & 0xff;
+    const b = words[6] & 0xff;
+    const c = (words[7] >> 8) & 0xff;
+    const d = words[7] & 0xff;
+    return `${a}.${b}.${c}.${d}`;
+}
+
+/**
+ * Strict allowlist check returning `true` ONLY when `rawIp` is a literal loopback
+ * (`127.0.0.0/8`, `::1`), RFC1918 private (`10/8`, `172.16/12`, `192.168/16`), or IPv6 ULA
+ * (`fc00::/7`) address. Explicitly excludes public IPs, IPv4-mapped public IPv6 (in both
+ * dotted and hex forms), link-local/IMDS (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`),
+ * and unspecified (`0.0.0.0`, `::`).
+ */
+export function IsSandboxAllowedIPAddress(rawIp: string): boolean {
+    const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const version = isIP(ip);
+    if (version === 4) {
+        return SANDBOX_ALLOWED_IP_LIST.check(ip, 'ipv4');
+    }
+    if (version === 6) {
+        const embeddedV4 = extractEmbeddedIPv4FromIPv6(ip);
+        if (embeddedV4) {
+            return SANDBOX_ALLOWED_IP_LIST.check(embeddedV4, 'ipv4');
+        }
+        return SANDBOX_ALLOWED_IP_LIST.check(ip, 'ipv6');
+    }
+    return false;
+}
+
+/** Returns true when a hostname represents a loopback, private, or link-local destination (used by blocklists). */
 export function IsLocalOrPrivateHostname(rawHostname: string): boolean {
     const hostname = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
     if (!hostname) {
@@ -66,16 +188,22 @@ export function IsLocalOrPrivateHostname(rawHostname: string): boolean {
         return false;
     }
     if (ipVersion === 6) {
+        const embeddedV4 = extractEmbeddedIPv4FromIPv6(hostname);
+        if (embeddedV4) {
+            return IsLocalOrPrivateHostname(embeddedV4);
+        }
         if (hostname === '::1' || hostname === '::') return true;
         if (hostname.startsWith('fe80:') || hostname.startsWith('fc') || hostname.startsWith('fd')) return true;
-        if (hostname.startsWith('::ffff:')) {
-            return IsLocalOrPrivateHostname(hostname.slice('::ffff:'.length));
-        }
         return false;
     }
 
-    // Bare single-label Docker service hostnames (no dot) are treated as local/private targets.
-    return !hostname.includes('.');
+    // Never classify colon-bearing strings (e.g. malformed IPv6) as bare Docker service names.
+    if (hostname.includes(':')) {
+        return false;
+    }
+
+    // Bare single-label Docker service hostnames (strict RFC 1123 label) are treated as local/private targets.
+    return DOCKER_SERVICE_LABEL_REGEX.test(hostname);
 }
 
 /**
@@ -116,6 +244,137 @@ export function ValidateTargetUrl(rawUrl: string, allowLocalTarget: boolean): { 
     }
 
     return { Valid: true, NormalizedUrl: trimmed.replace(/\/+$/, '') };
+}
+
+/** Injectable DNS lookup signature used by {@link ValidateLocalSandboxTargetAsync} for deterministic tests. */
+export type LocalSandboxDnsLookup = (hostname: string) => Promise<ReadonlyArray<{ address: string }>>;
+
+/**
+ * Synchronous fail-closed allowlist guard for Tier 2 agentic audits and defensive resource/rate-limit probes.
+ *
+ * Enforces BOTH:
+ * 1. Explicit `allowLocalTarget === true` opt-in (`--allow-local-target`), AND
+ * 2. The target host is either:
+ *    - A literal IP address in loopback (`127.0.0.0/8`, `::1`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), or IPv6 ULA (`fc00::/7`) — checked via `net.BlockList` with full IPv4-mapped IPv6 decoding (rejects public IPs, CGNAT `100.64/10`, and link-local/IMDS `169.254/16`), OR
+ *    - `localhost`, `*.localhost`, `*.local`, `*.internal`, or a strict RFC 1123 single-label Docker service name (which `ValidateLocalSandboxTargetAsync` must then resolve via DNS strictly to allowed IPs).
+ */
+export function ValidateLocalSandboxTarget(
+    rawUrl: string,
+    allowLocalTarget: boolean
+): { Valid: true; NormalizedUrl: string; Hostname: string } | { Valid: false; Error: string } {
+    if (!allowLocalTarget) {
+        return {
+            Valid: false,
+            Error: 'Isolated sandbox probes require explicit AllowLocalTarget=true (--allow-local-target). Refusing to run.',
+        };
+    }
+
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return { Valid: false, Error: 'Target URL is required.' };
+    }
+
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return { Valid: false, Error: `Target URL '${trimmed}' is not a valid URL.` };
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return {
+            Valid: false,
+            Error: `Unsupported target URL scheme '${parsed.protocol}' — only http and https are allowed.`,
+        };
+    }
+
+    const hostname = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const ipVersion = isIP(hostname);
+    if (ipVersion !== 0) {
+        if (!IsSandboxAllowedIPAddress(hostname)) {
+            return {
+                Valid: false,
+                Error: `Target IP '${hostname}' is not in the allowed loopback/RFC1918/ULA sandbox address set. Refusing to execute against public, CGNAT, or link-local/IMDS addresses.`,
+            };
+        }
+    } else {
+        const isAllowedLocalName =
+            hostname === 'localhost' ||
+            hostname.endsWith('.localhost') ||
+            hostname.endsWith('.local') ||
+            hostname.endsWith('.internal') ||
+            DOCKER_SERVICE_LABEL_REGEX.test(hostname);
+        if (!isAllowedLocalName) {
+            return {
+                Valid: false,
+                Error: `Target host '${hostname}' is not a loopback, RFC1918, or Docker-private sandbox host. Refusing to execute resilience or Tier 2 probes against public targets.`,
+            };
+        }
+    }
+
+    return {
+        Valid: true,
+        NormalizedUrl: trimmed.replace(/\/+$/, ''),
+        Hostname: hostname,
+    };
+}
+
+/**
+ * Async companion to {@link ValidateLocalSandboxTarget} that resolves non-IP hostnames via DNS
+ * before probing and fails closed unless EVERY resolved address satisfies {@link IsSandboxAllowedIPAddress}.
+ *
+ * Note: This provides pre-flight / per-probe DNS validation against misconfigured local names;
+ * transport-level air-gapping against external egress is enforced by the Docker `internal: true` network.
+ */
+export async function ValidateLocalSandboxTargetAsync(
+    rawUrl: string,
+    allowLocalTarget: boolean,
+    lookupFn?: LocalSandboxDnsLookup
+): Promise<{ Valid: true; NormalizedUrl: string; ResolvedAddresses: string[] } | { Valid: false; Error: string }> {
+    const syncCheck = ValidateLocalSandboxTarget(rawUrl, allowLocalTarget);
+    if (!syncCheck.Valid) {
+        return syncCheck;
+    }
+
+    const { Hostname, NormalizedUrl } = syncCheck;
+    if (isIP(Hostname) !== 0) {
+        return { Valid: true, NormalizedUrl, ResolvedAddresses: [Hostname] };
+    }
+
+    const resolver: LocalSandboxDnsLookup =
+        lookupFn ?? (async (host: string) => await dnsLookup(host, { all: true }));
+
+    let records: ReadonlyArray<{ address: string }>;
+    try {
+        records = await resolver(Hostname);
+    } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return {
+            Valid: false,
+            Error: `DNS resolution failed for sandbox target '${Hostname}' (${detail}). Failing closed.`,
+        };
+    }
+
+    if (!records || records.length === 0) {
+        return {
+            Valid: false,
+            Error: `DNS resolution returned zero addresses for sandbox target '${Hostname}'. Failing closed.`,
+        };
+    }
+
+    const resolvedAddresses: string[] = [];
+    for (const record of records) {
+        const addr = record.address.trim().toLowerCase();
+        if (!IsSandboxAllowedIPAddress(addr)) {
+            return {
+                Valid: false,
+                Error: `Sandbox target '${Hostname}' resolved to disallowed address '${addr}'. Refusing to execute outside loopback/RFC1918/ULA sandbox networks.`,
+            };
+        }
+        resolvedAddresses.push(addr);
+    }
+
+    return { Valid: true, NormalizedUrl, ResolvedAddresses: resolvedAddresses };
 }
 
 /**

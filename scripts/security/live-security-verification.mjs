@@ -53,6 +53,7 @@ export function parseArgs(argv) {
         mcpUrl: process.env.MJ_MCP_SERVER_URL || '',
         a2aUrl: process.env.MJ_A2A_SERVER_URL || '',
         allowLocalTarget: isTruthyEnv(process.env.MJ_SECURITY_ALLOW_LOCAL_TARGET),
+        requireIsolatedSandbox: isTruthyEnv(process.env.MJ_SECURITY_REQUIRE_ISOLATED_SANDBOX),
         allowStateChangingProbes: isTruthyEnv(process.env.MJ_SECURITY_ALLOW_STATE_CHANGING_PROBES),
         profile: process.env.MJ_SECURITY_PROFILE || 'mj-core',
         categories: parseCsv(process.env.MJ_SECURITY_CATEGORIES || ''),
@@ -89,6 +90,10 @@ export function parseArgs(argv) {
         const flag = argv[i];
         if (flag === '--allow-local-target') {
             args.allowLocalTarget = true;
+            continue;
+        }
+        if (flag === '--require-isolated-sandbox') {
+            args.requireIsolatedSandbox = true;
             continue;
         }
         if (flag === '--allow-state-changing-probes') {
@@ -167,6 +172,22 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     const engine = await loadTestingEngine();
+
+    // Enforce fail-closed local/private-network DNS isolation whenever isolated sandbox mode
+    // or defensive resource-limit probes are requested.
+    const needsSandboxIsolation =
+        args.requireIsolatedSandbox ||
+        args.categories.some((c) => c.toLowerCase() === 'resource-limits') ||
+        args.includeProbes.includes('core-resource-limits-and-rate-limits');
+    if (needsSandboxIsolation) {
+        const urlsToValidate = [args.apiUrl, args.explorerUrl].filter(Boolean);
+        for (const targetUrl of urlsToValidate) {
+            const check = await engine.ValidateLocalSandboxTargetAsync(targetUrl, args.allowLocalTarget);
+            if (!check.Valid) {
+                throw new Error(`Isolated sandbox gate refused target '${targetUrl}': ${check.Error}`);
+            }
+        }
+    }
 
     // Load any optional downstream OpenApp probe modules so their @RegisterClass(BaseSecurityProbe, ...) classes register.
     for (const modPath of args.loadModules) {

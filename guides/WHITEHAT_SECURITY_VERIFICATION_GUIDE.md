@@ -202,3 +202,81 @@ Every run generates a versioned `SecurityScorecard` (`SchemaVersion: "1.0.0"`):
 ## 6. Dual-DBMS CI Parity (SQL Server & PostgreSQL)
 
 In `.github/workflows/integration.yml`, the over-the-wire Field-Level Security bundle verifier (`.github/scripts/check-fls-wire-bundles-ran.mjs` covering `IT92` and `IT134`) runs on **both** `integration-sqlserver` and `integration-postgres` (whenever no parity gap pruned entities). Any silent skip on either SQL Server or PostgreSQL fails the pipeline loudly.
+
+---
+
+## 7. Phase 2: Air-Gapped Docker Sandbox (`internal: true`)
+
+For defensive resilience checks and Tier 2 agentic security audits, MemberJunction ships a strictly isolated Docker Compose sandbox under `docker/security-verification/`:
+
+- **`docker/security-verification/docker-compose.security-verify.yml`** provisions ephemeral `sqlserver`, `db-setup`, `mjapi`, `mjexplorer`, and `security-verifier` containers attached **exclusively** to `security-sandbox-net` (`driver: bridge`, `internal: true`, zero published host ports).
+- Because `internal: true` removes external routing/egress from the bridge network, `security-verifier` has **zero outbound internet access** and can only communicate with the local `mjapi:4000` and `mjexplorer:4200` containers.
+- `security-verifier` drops all Linux capabilities (`cap_drop: [ALL]`) and enforces `no-new-privileges:true`.
+- **Fail-closed runtime address allowlist gate (`ValidateLocalSandboxTargetAsync`):** `ResourceLimitVerificationProbe`, `AgenticSecurityAuditTestDriver`, and `scripts/security/live-security-verification.mjs --require-isolated-sandbox` refuse to run unless `--allow-local-target` (`AllowLocalTarget: true`) is explicitly passed **AND** every target host resolves via pre-flight DNS exclusively to loopback (`127.0.0.0/8`, `::1`), RFC1918 private (`10/8`, `172.16/12`, `192.168/16`), or IPv6 ULA (`fc00::/7`) addresses. Public IPs, IPv4-mapped public IPv6 literals, CGNAT (`100.64.0.0/10`), and link-local/IMDS (`169.254.0.0/16`) fail closed immediately. Transport-level air-gapping is enforced by Docker's `internal: true` network.
+
+```bash
+# Build & run the air-gapped security verification sandbox
+docker compose -f docker/security-verification/docker-compose.security-verify.yml build
+docker compose -f docker/security-verification/docker-compose.security-verify.yml up \
+  --abort-on-container-exit --exit-code-from security-verifier
+docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
+```
+
+---
+
+## 8. Defensive Resource-Limit & Rate-Limit Verification (`ResourceLimitVerificationProbe`)
+
+`ResourceLimitVerificationProbe` (`packages/TestingFramework/Engine/src/security/probes/ResourceLimitVerificationProbe.ts`) extends `BaseSecurityProbe` and registers via `@RegisterClass(BaseSecurityProbe, 'ResourceLimitVerification')` (category: `resource-limits`, probe ID: `core-resource-limits-and-rate-limits`, declarative test: `IT-SEC-0006`).
+
+All checks are strictly bounded (capped request bursts, capped payload bytes, capped WebSocket fan-out) and **refuse to run against public hosts**:
+
+| Check ID | Defensive Boundary Verified |
+| :--- | :--- |
+| `RES-RATELIMIT-01` | Bounded concurrent burst verifies MJAPI enforces rate limits (`429`) or emits standard `RateLimit-*` headers with zero `5xx`, zero leaked stack traces, and healthy `/healthcheck`. |
+| `RES-PAYLOAD-01` | Bounded oversized JSON payload verifies MJAPI rejects with `413` or `400` cleanly without leaking internal errors. |
+| `RES-JSON-NEST-01` | Deeply nested JSON object verifies body/GraphQL parsers reject cleanly without `5xx` crashes or leaks. |
+| `RES-WS-CEILING-01` | Bounded concurrent `graphql-ws` subscriptions verify connection/subscription ceilings hold and sockets tear down cleanly without exhausting `/healthcheck`. |
+| `RES-MAXBYTES-01` | Large unnarrowed `RunDynamicView` query verifies MJAPI enforces `MaxResultBytes` / `MaxViewRows` ceilings cleanly rather than OOMing. |
+| `RES-TIMEOUT-01` | Tight per-request timeout + excessive ad-hoc `TimeoutSeconds` probe verifies clean termination and post-probe `/healthcheck` liveness. |
+
+Customize safe bounds via `Test.Configuration.resourceLimits` (`rateLimitPath`, `rateLimitBurstCount`, `requireRateLimit429`, `oversizedPayloadBytes`, `jsonNestingDepth`, `wsSubscriptionBurstCount`, `largePageMaxRows`, `slowRequestTimeoutMs`). Hard ceilings inside the probe prevent accidental self-flooding.
+
+> **Rate-limit bucket note:** `RES-RATELIMIT-01` intentionally fills MJServer's per-IP failed-auth attempt bucket (default 15 attempts / 15 min) shared by `/oauth/token`, `/magic-link/redeem`, and `/auth/dev-login`. Run `ResourceLimitVerificationProbe` after auth-login probes or against an ephemeral container that is torn down afterward.
+
+---
+
+## 9. Tier 2 Multi-Model Agentic Security Verification (`AgenticSecurityAuditTestDriver`)
+
+`AgenticSecurityAuditTestDriver` (`packages/TestingFramework/Engine/src/drivers/AgenticSecurityAuditTestDriver.ts`) extends `BaseTestDriver` and registers via `@RegisterClass(BaseTestDriver, 'AgenticSecurityAuditTestDriver')`, backed by the `Agentic Security Audit` test type (`metadata/test-types/.agentic-security-audit-test-type.json`), tests `IT-SEC-0007` & `IT-SEC-0008`, and `"White-Hat Agentic Security Audit Suite"`.
+
+### Configurable Multi-Model Collaborative Architecture (2+ Models)
+
+`Test.Configuration` accepts a `reviewers` (or `participants`) array of 2 or more frontier models resolved from `MJ: AI Models` (defaulting to a 2-model collaborative pair: **`Claude Opus 5.6` (`xhigh`)** + **`Gemini 4 Neon` (`xhigh`)** — extensible to 3+ models simply by appending entries):
+
+```json
+{
+  "goal": "rls-fls-isolation-audit",
+  "maxTurns": 3,
+  "requireIsolatedSandbox": true,
+  "allowLocalTarget": true,
+  "severityGate": "High",
+  "targetUrls": {
+    "apiUrl": "http://127.0.0.1:4091",
+    "explorerUrl": "http://127.0.0.1:4201"
+  },
+  "reviewers": [
+    { "id": "reviewer-opus", "role": "inspector", "modelName": "Claude Opus 5.6", "effortLevel": "xhigh" },
+    { "id": "reviewer-neon", "role": "critic", "modelName": "Gemini 4 Neon", "effortLevel": "xhigh" }
+  ]
+}
+```
+
+### Collaboration Workflow & Tier 2 -> Tier 1 Feedback Loop
+
+1. **Baseline Read-Only Sandbox Probes:** Runs allowlisted read-only probes (`healthcheck`, `anon-graphql`, `ops-introspection`, `rest-anon`, `rls-read-sample`, `rate-limit-headers`, `explorer-headers`) after re-verifying private-network DNS isolation.
+2. **Multi-Round Collaborative Review:** Reviewers take turns posting structured hypotheses, peer critiques, and bounded read-only sandbox probe requests to a shared bounded scratchpad under an explicit authorized white-hat defensive system prompt.
+3. **Consensus Synthesis & Persistence:** Synthesizes `AgenticDefensiveFinding[]` (with `ConsensusReviewers`) and `CandidateTier1ProbeSpec[]` into a SHA-256 bound `AgenticAuditReport` persisted into `MJ: Test Runs` (`agentic-security-audit-report.json` + `.md`).
+4. **Promoting Findings to Tier 1:** Every verified boundary or gap emits a `CandidateTier1ProbeSpec` (`SuggestedProbeId`, `SuggestedClassName`, `Category`, `Severity`, `TargetSurface`, `AssertionSummary`, `ExpectedFailureMode`) ready to be implemented as a permanent `$0` deterministic `BaseSecurityProbe` subclass.
+5. **Modes:**
+   - **Deterministic `$0` Mock Mode (`mode: "mock"` or default when `RUN_AGENT_TESTS` is unset):** Exercises the full multi-model loop with zero live LLM calls for CI and unit tests.
+   - **Live Multi-Model Opt-In (`RUN_AGENT_TESTS=1` and `mode: "live"`):** Invokes real `MJ: AI Models` via `AIEngine` (`ChatParams.effortLevel`) and records token cost in `MJ: Test Runs.TotalCost`.

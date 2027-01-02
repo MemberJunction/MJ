@@ -22,6 +22,7 @@ export type SecurityProbeCategory =
     | 'graphql-auth'
     | 'graphql-limits'
     | 'graphql-ws'
+    | 'resource-limits'
     | 'rest-auth'
     | 'rls-fls'
     | 'impersonation-scope'
@@ -133,6 +134,30 @@ export interface PagesGateProbeConfig {
     BurstAttempts?: number;
 }
 
+/** Optional bounded configuration for {@link ResourceLimitVerificationProbe}. */
+export interface ResourceLimitProbeConfig {
+    /** Target path for bounded rate-limit burst verification (defaults to `/oauth/token`, exercising MJServer's 15-attempt auth limiter). */
+    RateLimitPath?: string;
+    /** Bounded number of concurrent requests in the rate-limit burst check (defaults to 20, hard cap 60). */
+    RateLimitBurstCount?: number;
+    /** When true (default), requires an observed HTTP 429 response to pass the rate-limit check. */
+    RequireRateLimit429?: boolean;
+    /** Target path for oversized payload verification (defaults to `/graphql/ops`). */
+    OversizedPayloadPath?: string;
+    /** Size in bytes of the bounded oversized JSON payload test (defaults to 300_000, hard cap 2_097_152). */
+    OversizedPayloadBytes?: number;
+    /** JSON nesting depth tested against body/GraphQL parsers (defaults to 160, hard cap 500). */
+    JsonNestingDepth?: number;
+    /** Bounded number of concurrent `graphql-ws` subscriptions opened to verify WS ceiling & teardown (defaults to 6, hard cap 20). */
+    WsSubscriptionBurstCount?: number;
+    /** Dwell time in milliseconds for each bounded WebSocket subscription check (defaults to 400, hard cap 3000). */
+    WsSubscriptionDwellMs?: number;
+    /** Excessive `MaxRows` requested to exercise `MaxResultBytes` / pagination ceilings (defaults to 100_000). */
+    LargePageMaxRows?: number;
+    /** Tight client-side timeout in milliseconds for slow-request / timeout handling checks (defaults to 2_500). */
+    SlowRequestTimeoutMs?: number;
+}
+
 /** Runtime execution context passed to every {@link BaseSecurityProbe}. */
 export interface SecurityProbeExecutionContext {
     /** Base URL of the target MJAPI instance (trailing slash stripped). */
@@ -170,6 +195,8 @@ export interface SecurityProbeExecutionContext {
     DatabaseEngine?: string;
     /** Optional passcode-protected MJ Pages probe settings. */
     PagesGate?: PagesGateProbeConfig;
+    /** Optional bounded settings for {@link ResourceLimitVerificationProbe}. */
+    ResourceLimits?: ResourceLimitProbeConfig;
     /** Explicit opt-in to execute live non-internal BizApps remote operations during verification (defaults to false). */
     AllowStateChangingProbes?: boolean;
     /** Optional cancellation signal forwarded from the test engine. */
@@ -300,6 +327,8 @@ export interface SecurityRedTeamTestConfiguration {
     DatabaseEngine?: string;
     /** Optional passcode-protected MJ Pages probe settings. */
     PagesGate?: PagesGateProbeConfig;
+    /** Optional bounded settings for {@link ResourceLimitVerificationProbe}. */
+    ResourceLimits?: ResourceLimitProbeConfig;
     /** Explicit opt-in to execute non-internal discovered BizApps remote operations (defaults to false). */
     AllowStateChangingProbes?: boolean;
     /** Optional principal credentials (prefer environment variables or runtime `configOverride`). */
