@@ -24,12 +24,19 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@memberjunction/ai-prompts', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
+    const resolveRaw = async (request: { ModelVendorIDs?: string[]; VendorID?: string; ContextUser?: { ID: string }; Subsystem: string }) => {
+        h.calls.push(request);
+        const rowKey = (request.ModelVendorIDs ?? []).map(id => h.bound.get(`mv:${id}`)).find(Boolean);
+        return rowKey ?? (request.VendorID ? h.bound.get(request.VendorID) : undefined);
+    };
     return {
         ...actual,
-        ResolvePlatformAICredential: async (request: { ModelVendorIDs?: string[]; VendorID?: string; ContextUser?: { ID: string }; Subsystem: string }) => {
-            h.calls.push(request);
-            const rowKey = (request.ModelVendorIDs ?? []).map(id => h.bound.get(`mv:${id}`)).find(Boolean);
-            return rowKey ?? (request.VendorID ? h.bound.get(request.VendorID) : undefined);
+        ResolvePlatformAICredential: resolveRaw,
+        ResolvePlatformAICredentialDetailed: async (request: { ModelVendorIDs?: string[]; VendorID?: string; ContextUser?: { ID: string }; Subsystem: string }) => {
+            const val = await resolveRaw(request);
+            return val !== undefined
+                ? { Value: val, CredentialID: 'mock-rt-cred-id', CredentialName: 'Mock RT Cred', Source: 'VendorBinding' as const }
+                : undefined;
         },
     };
 });

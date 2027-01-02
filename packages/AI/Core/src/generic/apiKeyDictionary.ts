@@ -15,6 +15,13 @@ export interface AIAPIKey {
      * The API key value for the specified driver class
      */
     apiKey: string;
+
+    /**
+     * Optional `MJ: Credentials.ID` associated with this runtime key.
+     * When supplied, AI privacy evaluation resolves the linked `AIVendorAgreement`
+     * for this credential instead of falling back to the vendor's `Standard` agreement.
+     */
+    credentialId?: string;
 }
 
 /**

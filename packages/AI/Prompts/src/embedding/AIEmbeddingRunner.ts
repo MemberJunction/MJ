@@ -1,6 +1,6 @@
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseEntitySaveQueue, Metadata } from '@memberjunction/core';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
 import {
   AIErrorInfo,
   BaseEmbeddings,
@@ -9,6 +9,7 @@ import {
   BaseResult,
   ErrorAnalyzer,
   ModelUsage,
+  RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
 import {
   MJAIPromptEntityExtended,
@@ -365,8 +366,10 @@ export class AIEmbeddingRunner extends BaseModelRunner {
     candidates: ModelVendorCandidate[],
     promptParams: AIPromptParams
   ): EmbeddingSelection | string {
-    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
       candidates,
+      prompt,
+      promptParams,
       c => this.HasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, promptParams),
       true
     );
@@ -411,7 +414,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
    */
   private probeDriverRequiresAPIKey(driverClass: string): boolean {
     try {
-      return this.createDriver(driverClass, '')?.RequiresAPIKey ?? true;
+      return RunWithAuthorizedPrivacyDriver(undefined, () => this.createDriver(driverClass, ''))?.RequiresAPIKey ?? true;
     } catch {
       return true;
     }
@@ -575,15 +578,15 @@ export class AIEmbeddingRunner extends BaseModelRunner {
       return this.cancelledCall(startTime);
     }
     let apiKey = '';
+    let requirementIds: ReadonlyArray<string> | undefined;
     try {
-      apiKey = await this.ResolveCredentialForExecution(
-        candidate.driverClass,
-        prompt.ID,
-        candidate.model.ID,
-        candidate.vendorId,
-        promptParams
-      );
+      const verified = await this.ResolveAndVerifyDriverCredential(candidate, prompt, promptParams, true);
+      apiKey = verified.apiKey;
+      requirementIds = verified.requirementIds;
     } catch (err: unknown) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
+      }
       const error = err instanceof Error ? err : new Error(String(err));
       const res = new EmbeddingInternalResult(false, startTime, new Date());
       res.errorMessage = error.message;
@@ -592,7 +595,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
       return res;
     }
 
-    const embeddingInstance = this.createDriver(candidate.driverClass, apiKey);
+    const embeddingInstance = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate.driverClass, apiKey));
     if (!embeddingInstance) {
       const res = new EmbeddingInternalResult(false, startTime, new Date());
       res.errorMessage = `Failed to create BaseEmbeddings driver for '${candidate.driverClass}'`;

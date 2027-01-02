@@ -20,7 +20,8 @@
 
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import { LogError, UserInfo } from '@memberjunction/core';
-import { BaseReranker as AIBaseReranker, RerankParams, RerankResult, GetAIAPIKey } from '@memberjunction/ai';
+import { AIEngine } from '@memberjunction/aiengine';
+import { BaseReranker as AIBaseReranker, RerankParams, RerankResult, GetAIAPIKey, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import { BaseReRanker } from '../generic/BaseReRanker';
 import { SearchResultItem } from '../generic/search.types';
 
@@ -184,8 +185,20 @@ export class CohereReRanker extends BaseReRanker {
         config?: Record<string, unknown>,
     ): Promise<SearchResultItem[]> {
         if (topN <= 0 || candidates.length === 0) return [];
+        const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
+            ? await AIEngine.Instance.AssertPrivacyCompliance({
+                DriverClass: 'CohereReranker',
+                CredentialSource: 'Environment',
+                Subsystem: 'SearchEngine.CohereReRanker',
+                ContextUser: contextUser,
+            })
+            : { requirement: null };
+        const privacyReq = privacyResult.requirement;
         this.currentAIReranker = null;
-        const apiReranker = this.getAIReranker(config, contextUser) as CohereScopeAIReranker | null;
+        const apiReranker = RunWithAuthorizedPrivacyDriver(
+            privacyReq?.SourceRequirements.map((r) => r.ID),
+            () => this.getAIReranker(config, contextUser) as CohereScopeAIReranker | null
+        );
         try {
             if (!apiReranker) {
                 return candidates.slice(0, topN);

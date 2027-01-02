@@ -1,0 +1,50 @@
+[
+  {
+    "fields": {
+      "Name": "True ZDR",
+      "Description": "Zero data retention on the vendor's own infrastructure: 0-day retention, memory-only prefix caching at most, no training, never human-reviewed, no vendor content rights, no partner-hosted or proxied endpoints, and no provider-hosted add-on features.",
+      "Status": "Active",
+      "MaxRetentionDays": 0,
+      "MaxCacheStorage": "Memory Only",
+      "AllowTraining": false,
+      "MaxHumanReview": "Never",
+      "AllowContentRights": false,
+      "AllowPartnerHosted": false,
+      "AllowProxied": false,
+      "AllowVendorAddOnFeatures": false,
+      "RequireCredentialAgreement": false,
+      "MaxTermAgeDays": null,
+      "Configuration": {
+        "StaleTermWarningDays": 90,
+        "AuditTag": "true-zdr"
+      }
+    },
+    "primaryKey": {
+      "ID": "90a19a80-bea3-403a-a3a7-4f701c495075"
+    }
+  },
+  {
+    "fields": {
+      "Name": "No Training",
+      "Description": "Prohibits the vendor from training models on submitted data or claiming content rights, while permitting any retention period, cache storage, human review, or hosting topology.",
+      "Status": "Active",
+      "MaxRetentionDays": null,
+      "MaxCacheStorage": null,
+      "AllowTraining": false,
+      "MaxHumanReview": null,
+      "AllowContentRights": false,
+      "AllowPartnerHosted": true,
+      "AllowProxied": true,
+      "AllowVendorAddOnFeatures": true,
+      "RequireCredentialAgreement": false,
+      "MaxTermAgeDays": null,
+      "Configuration": {
+        "StaleTermWarningDays": 180,
+        "AuditTag": "no-training"
+      }
+    },
+    "primaryKey": {
+      "ID": "270d1e5b-486e-48b0-aaf2-804373c38007"
+    }
+  }
+]

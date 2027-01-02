@@ -1432,7 +1432,10 @@ export class EntityVectorSyncer extends VectorBase {
   private legacyEmbeddingAccessor(driverClass: string, apiKey: string): () => BaseEmbeddings | undefined {
     let driver: BaseEmbeddings | undefined;
     return () => {
-      driver ??= MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(BaseEmbeddings, driverClass, apiKey) ?? undefined;
+      if (!driver) {
+        // L0 BaseModel privacy guard automatically enforces any active AsyncLocalStorage privacy scope
+        driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(BaseEmbeddings, driverClass, apiKey) ?? undefined;
+      }
       return driver;
     };
   }

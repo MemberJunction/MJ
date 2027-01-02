@@ -5,7 +5,7 @@
  */
 
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
 import {
   AIErrorType,
   BaseImageGenerator,
@@ -15,6 +15,7 @@ import {
   ImageGenerationParams,
   ImageGenerationResult,
   ModelUsage,
+  RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
 import {
   AIModelSelectionInfo,
@@ -227,8 +228,10 @@ export class AIImageGenerationRunner extends BaseModelRunner {
     candidates: ModelVendorCandidate[],
     promptParams: AIPromptParams
   ): ImageSelection | string {
-    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
       candidates,
+      prompt,
+      promptParams,
       c => this.HasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, promptParams),
       true
     );
@@ -288,12 +291,18 @@ export class AIImageGenerationRunner extends BaseModelRunner {
       return this.cancelledImage();
     }
     let apiKey: string;
+    let requirementIds: ReadonlyArray<string> | undefined;
     try {
-      apiKey = await this.ResolveCredentialForExecution(candidate.driverClass, prompt.ID, candidate.model.ID, candidate.vendorId, promptParams);
+      const verified = await this.ResolveAndVerifyDriverCredential(candidate, prompt, promptParams, true);
+      apiKey = verified.apiKey;
+      requirementIds = verified.requirementIds;
     } catch (err: unknown) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
+      }
       return this.failedImage(err instanceof Error ? err.message : String(err), 'Authentication');
     }
-    const driver = this.createDriver(candidate, apiKey);
+    const driver = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate, apiKey));
     if (typeof driver === 'string') {
       return this.failedImage(driver, 'ModelError');
     }

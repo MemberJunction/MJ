@@ -1,5 +1,6 @@
 import { SummarizeParams, SummarizeResult } from "./summarize.types";
 import { BaseModel, ModelUsage } from "./baseModel";
+import { AssertBaseModelPrivacyGuard } from "./privacyGuard";
 import { ChatMessage, ChatMessageRole, ChatParams, ChatResult, ChatToolCall, StreamingChatCallbacks, ParallelChatCompletionsCallbacks, ChatCompletionMessage, ValidateToolConversation } from "./chat.types";
 import { ClassifyParams, ClassifyResult } from "./classify.types";
 import { ErrorAnalyzer } from "./errorAnalyzer";
@@ -149,6 +150,7 @@ export abstract class BaseLLM extends BaseModel {
      * this will route to the streaming implementation.
      */
     public async ChatCompletion(params: ChatParams): Promise<ChatResult> {
+        AssertBaseModelPrivacyGuard(this, 'ChatCompletion');
         if (params.enableCaching === undefined) {
             params.enableCaching = true; // default to true            
         }

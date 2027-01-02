@@ -10,9 +10,9 @@
 
 import { IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, BaseSingleton } from '@memberjunction/global';
-import { AIEngine, ExampleMatchResult, NoteMatchResult } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError, ExampleMatchResult, NoteMatchResult } from '@memberjunction/aiengine';
 import { MJAIAgentExampleEntity, MJAIAgentNoteEntity } from '@memberjunction/core-entities';
-import { BaseReranker, RerankDocument, GetAIAPIKey } from '@memberjunction/ai';
+import { BaseReranker, RerankDocument, GetAIAPIKey, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import type { RerankResponse } from '@memberjunction/ai';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
@@ -237,6 +237,18 @@ export class RerankerService extends BaseSingleton<RerankerService> {
             return null;
         }
 
+        // Enforce AI privacy compliance before instantiating direct reranker driver
+        const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
+            ? await AIEngine.Instance.AssertPrivacyCompliance({
+                Model: model,
+                DriverClass: driverClass,
+                CredentialSource: IsPromptBackedReranker(driverClass) ? 'Keyless' : 'Environment',
+                Subsystem: 'RerankerService.GetReranker',
+                ContextUser: contextUser,
+            })
+            : { requirement: null };
+        const reqIds = privacyResult.requirement?.SourceRequirements.map((r) => r.ID);
+
         // Create the reranker instance
         try {
             let reranker: BaseReranker | null = null;
@@ -248,13 +260,15 @@ export class RerankerService extends BaseSingleton<RerankerService> {
                     LogError(`RerankerService: ${driverClass} requires a promptID`);
                     return null;
                 }
-                reranker = MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
-                    BaseReranker,
-                    driverClass,
-                    '', // No API key for a prompt-backed reranker
-                    apiName || model.APIName || '',
-                    promptToRun,
-                    contextUser
+                reranker = RunWithAuthorizedPrivacyDriver(reqIds, () =>
+                    MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
+                        BaseReranker,
+                        driverClass,
+                        '', // No API key for a prompt-backed reranker
+                        apiName || model.APIName || '',
+                        promptToRun,
+                        contextUser
+                    )
                 );
             } else {
                 // Standard reranker (Cohere, etc.)
@@ -262,11 +276,13 @@ export class RerankerService extends BaseSingleton<RerankerService> {
                     LogError(`RerankerService: No API key available for ${driverClass}`);
                     return null;
                 }
-                reranker = MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
-                    BaseReranker,
-                    driverClass,
-                    apiKey,
-                    apiName || model.APIName || ''
+                reranker = RunWithAuthorizedPrivacyDriver(reqIds, () =>
+                    MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
+                        BaseReranker,
+                        driverClass,
+                        apiKey,
+                        apiName || model.APIName || ''
+                    )
                 );
             }
 

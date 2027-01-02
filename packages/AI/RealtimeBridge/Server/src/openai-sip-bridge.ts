@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { RegisterClass } from '@memberjunction/global';
+import { AssertBaseModelPrivacyGuard } from '@memberjunction/ai';
 import {
     BaseRealtimeBridge,
     BaseDetachedMediaBridge,
@@ -197,6 +198,8 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
             this.agentNumber = (config['toNumber'] ?? config['to']) as string;
 
             const acceptSession = config['session'] as BridgeConfigurationRecord | undefined;
+            AssertBaseModelPrivacyGuard(this, 'OpenAISipBridge.Connect');
+
             let didAccept = false;
             if (acceptSession && !this._accepted) {
                 await this._restClient.accept(sessionId, acceptSession);

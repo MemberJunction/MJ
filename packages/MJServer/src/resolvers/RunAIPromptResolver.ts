@@ -935,13 +935,14 @@ export class RunAIPromptResolver extends ResolverBase {
                 };
             }
             
-            // Create LLM instance from the VENDOR's driver — the one the key was matched on.
-            const apiKey = GetAIAPIKey(choice.DriverClass);
-            const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
-                BaseLLM,
-                choice.DriverClass,
-                apiKey
-            );
+            // Create LLM instance through AIEngine's privacy-governed driver gateway
+            const { driver: llm } = await AIEngine.Instance.CreateGovernedAIDriver<BaseLLM>({
+                Model: model,
+                DriverClass: choice.DriverClass,
+                BaseClass: BaseLLM,
+                Subsystem: 'MJServer.ExecuteSimplePrompt',
+                ContextUser: currentUser,
+            });
             
             if (!llm) {
                 return {

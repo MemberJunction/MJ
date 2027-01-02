@@ -21,7 +21,7 @@ import { UserInfo, LogError, LogStatus, IsVerboseLoggingEnabled } from '@memberj
 import { AIAPIKeyResolver, AICredentialScope, CredentialScopeAllows } from '@memberjunction/ai';
 import { NormalizeUUID } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
-import { ResolvePlatformAICredential } from '@memberjunction/ai-prompts';
+import { ResolvePlatformAICredentialDetailed, type PlatformCredentialSource, type ResolvedPlatformAICredential } from '@memberjunction/ai-prompts';
 import { ListRealtimeVendorsForModel, RealtimeVendorSelection } from './realtime-vendor-resolution';
 
 /** The credential-access subsystem name realtime sessions record. */
@@ -36,9 +36,9 @@ export class RealtimePlatformCredentials {
     public static readonly None = new RealtimePlatformCredentials(new Map());
 
     /**
-     * @param byModelVendor Credential values keyed by normalized `MJ: AI Model Vendors` row id.
+     * @param byModelVendor Resolved credentials keyed by normalized `MJ: AI Model Vendors` row id.
      */
-    constructor(private readonly byModelVendor: ReadonlyMap<string, string>) {}
+    constructor(private readonly byModelVendor: ReadonlyMap<string, ResolvedPlatformAICredential>) {}
 
     /** The number of model-vendor rows a platform credential resolved for. */
     public get Count(): number {
@@ -46,24 +46,34 @@ export class RealtimePlatformCredentials {
     }
 
     /**
-     * The platform credential for a model's vendor with this driver class, or `undefined`. The
-     * model's Active vendor rows are tried in selection order, so the answer is the credential of the
-     * row that selection would pick for that driver class.
-     *
-     * @param modelID The `MJ: AI Models` row id.
-     * @param driverClass The vendor's `DriverClass`.
+     * Returns the full identity-preserving platform credential for a model's vendor with this
+     * driver class (including `CredentialID` and `Source` for privacy evaluation & audit logging).
      */
-    public KeyFor(modelID: string, driverClass: string): string | undefined {
+    public CredentialFor(modelID: string, driverClass: string): ResolvedPlatformAICredential | undefined {
         if (this.byModelVendor.size === 0) {
             return undefined;
         }
         for (const vendor of ListRealtimeVendorsForModel(modelID)) {
             if (vendor.DriverClass === driverClass) {
-                const key = this.byModelVendor.get(NormalizeUUID(vendor.ModelVendorID));
-                if (key) return key;
+                const resolved = this.byModelVendor.get(NormalizeUUID(vendor.ModelVendorID));
+                if (resolved) return resolved;
             }
         }
         return undefined;
+    }
+
+    /**
+     * Returns the full identity-preserving platform credential by `AIModelVendor.ID`.
+     */
+    public CredentialForModelVendor(modelVendorID: string): ResolvedPlatformAICredential | undefined {
+        return this.byModelVendor.get(NormalizeUUID(modelVendorID));
+    }
+
+    /**
+     * The platform credential value for a model's vendor with this driver class, or `undefined`.
+     */
+    public KeyFor(modelID: string, driverClass: string): string | undefined {
+        return this.CredentialFor(modelID, driverClass)?.Value;
     }
 
     /**
@@ -78,17 +88,6 @@ export class RealtimePlatformCredentials {
     }
 }
 
-/**
- * Resolves the platform credential of every Active vendor of the given realtime models. Vendor-level
- * results are shared across models, so one Vendor binding is read once however many models it serves.
- * Never throws: a failure is logged and the vendor (or, if the credential engine itself fails, every
- * vendor) falls back to the run's keys and the environment.
- *
- * @param modelIDs The `MJ: AI Models` row ids a session may resolve to.
- * @param contextUser The user the credentials are read as.
- * @param scope The run's credential scope; `'RuntimeOnly'` resolves nothing.
- * @returns The resolved credentials ({@link RealtimePlatformCredentials.None} when there are none).
- */
 export async function ResolveRealtimePlatformCredentials(
     modelIDs: string[],
     contextUser: UserInfo | undefined,
@@ -97,29 +96,24 @@ export async function ResolveRealtimePlatformCredentials(
     if (!CredentialScopeAllows(scope, 'PlatformCredential')) {
         return RealtimePlatformCredentials.None;
     }
-    const byModelVendor = new Map<string, string>();
-    const shared = new Map<string, Promise<string | undefined>>();
+    const byModelVendor = new Map<string, ResolvedPlatformAICredential>();
+    const shared = new Map<string, Promise<ResolvedPlatformAICredential | undefined>>();
     for (const modelID of modelIDs) {
         for (const vendor of ListRealtimeVendorsForModel(modelID)) {
-            const key = await resolveVendorCredential(vendor, contextUser, shared);
-            if (key) {
-                byModelVendor.set(NormalizeUUID(vendor.ModelVendorID), key);
+            const resolved = await resolveVendorCredential(vendor, contextUser, shared);
+            if (resolved) {
+                byModelVendor.set(NormalizeUUID(vendor.ModelVendorID), resolved);
             }
         }
     }
     return byModelVendor.size > 0 ? new RealtimePlatformCredentials(byModelVendor) : RealtimePlatformCredentials.None;
 }
 
-/**
- * One vendor row's platform credential. Skips the credential engine entirely when the metadata shows
- * nothing to resolve (no binding on the row or the vendor, and no vendor credential type). A row with
- * its own ModelVendor binding is resolved on its own; otherwise the result is shared per vendor.
- */
 async function resolveVendorCredential(
     vendor: RealtimeVendorSelection,
     contextUser: UserInfo | undefined,
-    shared: Map<string, Promise<string | undefined>>
-): Promise<string | undefined> {
+    shared: Map<string, Promise<ResolvedPlatformAICredential | undefined>>
+): Promise<ResolvedPlatformAICredential | undefined> {
     try {
         const hasRowBinding = AIEngine.Instance.HasCredentialBindings('ModelVendor', vendor.ModelVendorID);
         if (!hasRowBinding && !vendorMayHaveCredential(vendor.VendorID)) {
@@ -128,7 +122,7 @@ async function resolveVendorCredential(
         const shareKey = hasRowBinding ? `ModelVendor:${NormalizeUUID(vendor.ModelVendorID)}` : `Vendor:${NormalizeUUID(vendor.VendorID)}`;
         let pending = shared.get(shareKey);
         if (!pending) {
-            pending = ResolvePlatformAICredential({
+            pending = ResolvePlatformAICredentialDetailed({
                 ModelVendorIDs: [vendor.ModelVendorID],
                 VendorID: vendor.VendorID || undefined,
                 ContextUser: contextUser,
@@ -147,6 +141,8 @@ async function resolveVendorCredential(
         return undefined;
     }
 }
+
+export type { PlatformCredentialSource, ResolvedPlatformAICredential };
 
 /** Whether the vendor has a Vendor binding or declares a credential type (whose default may apply). */
 function vendorMayHaveCredential(vendorID: string): boolean {

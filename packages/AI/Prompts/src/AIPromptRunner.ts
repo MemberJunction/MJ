@@ -1,7 +1,7 @@
 import { ChildPromptsDepthFirst, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressError, PIIEgressInterceptor } from './PIIEgressInterceptor.js';
 import { GetPIIAudit } from './PIIPromptMessages.js';
 import { randomUUID } from 'node:crypto';
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, RunWithAuthorizedPrivacyDriver, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -24,7 +24,7 @@ import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
 import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
-import { AIEngine, CreateRegisteredLLMInstance } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError, CreateRegisteredLLMInstance, type CandidatePrivacyEvaluation } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
 import {
@@ -1237,6 +1237,7 @@ export class AIPromptRunner extends BaseModelRunner {
       );
 
       // Create execution plan using the modelSelectionPrompt for model configurations
+      const effectiveParallelPrivacyReq = this.ResolveEffectivePrivacyRequirementForRun(modelSelectionPrompt, params);
       executionTasks = this._executionPlanner.createExecutionPlan(
         modelSelectionPrompt,
         promptModels,
@@ -1246,6 +1247,8 @@ export class AIPromptRunner extends BaseModelRunner {
         params.configurationId,
         params.conversationMessages,
         params.templateMessageRole || 'system',
+        effectiveParallelPrivacyReq,
+        params
       );
     }
 
@@ -2061,7 +2064,7 @@ export class AIPromptRunner extends BaseModelRunner {
       // }
 
       // Select the first candidate with available credentials and track all attempts
-      const { selected, consideredModels, credentialAvailability } = await this.selectModelWithAPIKeyTracked(candidates, prompt.ID, params);
+      const { selected, consideredModels, credentialAvailability } = await this.selectModelWithAPIKeyTracked(candidates, prompt.ID, params, prompt);
 
       // Merge considered models into our tracking
       modelsConsidered.push(...consideredModels);
@@ -2199,7 +2202,8 @@ export class AIPromptRunner extends BaseModelRunner {
   private async selectModelWithAPIKeyTracked(
     candidates: ModelVendorCandidate[],
     promptId: string,
-    params?: AIPromptParams
+    params?: AIPromptParams,
+    prompt?: MJAIPromptEntityExtended
   ): Promise<{
     selected: ModelVendorCandidate | null;
     consideredModels: Array<{
@@ -2219,35 +2223,66 @@ export class AIPromptRunner extends BaseModelRunner {
      */
     credentialAvailability: Map<string, boolean>;
   }> {
-    // DECISION (performance): candidates are ordered by priority, and we only need the
-    // highest-priority candidate that has working credentials. So once we find that first
-    // hit, we STOP credential-probing the remaining candidates and record them as
-    // "not-evaluated" rather than running a `HasCredentialsAvailable` check (which does
-    // env-var lookups + binding scans) for every configured model on every prompt run.
-    // The remaining candidates are still kept in `consideredModels` (and in the returned
-    // `allCandidates` from selectModel, which is the FULL ordered list) so failover and the
-    // ordering are unaffected — only the per-candidate availability *telemetry* for the tail
-    // is skipped. Callers that need a complete availability report (e.g. an admin diagnostic)
-    // can set `AIPromptParams.forceFullModelEvaluation = true` to probe every candidate.
     const forceFullEval = params?.forceFullModelEvaluation === true;
-    const { Candidate: selectedCandidate, CredentialAvailability: credentialCache } = this.SelectCandidate(
+    const effectivePrivacyReq = this.ResolveEffectivePrivacyRequirementForRun(prompt ?? params?.prompt, params);
+    const hasVendorAddOnFeatures = this.DetectVendorAddOnFeatures(params);
+    const privacyEvaluations = new Map<string, CandidatePrivacyEvaluation>();
+    const rawCredentialAvailability = new Map<string, boolean>();
+
+    const { Candidate: selectedCandidate, CredentialAvailability: selectionProbeMap } = this.SelectCandidate(
       candidates,
-      c => this.HasCredentialsAvailable(c.driverClass, promptId, c.model.ID, c.vendorId, params),
+      c => {
+        const key = this.CandidateKey(c);
+        const hasCreds = this.HasCredentialsAvailable(c.driverClass, promptId, c.model.ID, c.vendorId, params);
+        rawCredentialAvailability.set(key, hasCreds);
+        if (!hasCreds) {
+          return false;
+        }
+        if (effectivePrivacyReq) {
+          const evalResult = this.EvaluateCandidatePrivacy(c, promptId, params, effectivePrivacyReq, undefined, hasVendorAddOnFeatures);
+          privacyEvaluations.set(key, evalResult);
+          return evalResult.Allowed;
+        }
+        return true;
+      },
       forceFullEval
     );
+
     const consideredModels = candidates.map(candidate => {
-      const available = credentialCache.get(this.CandidateKey(candidate));
+      const key = this.CandidateKey(candidate);
+      const available = selectionProbeMap.get(key);
+      const privacyEval = privacyEvaluations.get(key);
+      let unavailableReason: string | undefined;
+      if (available === undefined) {
+        unavailableReason = AIPromptRunner.NOT_EVALUATED_REASON;
+      } else if (!available) {
+        if (privacyEval && !privacyEval.Allowed && effectivePrivacyReq) {
+          const detail = privacyEval.Failures.map(f => `${f.Field} (required ${f.Required}, actual ${f.Actual})`).join('; ');
+          unavailableReason = `Refused by privacy requirement "${effectivePrivacyReq.DisplayName}": ${detail}`;
+        } else {
+          unavailableReason = `No credentials configured for driver ${candidate.driverClass}`;
+        }
+      }
       return {
         model: candidate.model,
         vendor: candidate.vendorId ? AIEngine.Instance.VendorsByID.get(NormalizeUUID(candidate.vendorId)) : undefined,
         driverClass: candidate.driverClass,
         priority: candidate.priority,
         available: available === true,
-        unavailableReason: available === undefined
-          ? AIPromptRunner.NOT_EVALUATED_REASON
-          : available ? undefined : `No credentials configured for driver ${candidate.driverClass}`
+        unavailableReason
       };
     });
+
+    // Fail closed immediately if a privacy requirement is active and rejected all credentialed candidates!
+    if (!selectedCandidate && effectivePrivacyReq) {
+      const rejected = [...privacyEvaluations.values()].filter(e => !e.Allowed);
+      if (rejected.length > 0) {
+        throw new AIPrivacyViolationError(effectivePrivacyReq, rejected, 'model selection');
+      }
+    }
+
+    // Preserve raw credential availability for failover (failover runs Check #2 privacy independently)
+    const credentialCache = effectivePrivacyReq ? rawCredentialAvailability : selectionProbeMap;
 
     if (selectedCandidate) {
       const validCount = consideredModels.filter(m => m.available).length;
@@ -3071,13 +3106,24 @@ export class AIPromptRunner extends BaseModelRunner {
         }
       }
 
-      // Resolve credentials using hierarchical resolution (Credentials system with legacy fallback)
-      const apiKey = await this.ResolveCredentialForExecution(
+      // Resolve credentials using hierarchical resolution (preserving CredentialID & Source for privacy audit)
+      const resolvedCredential = await this.ResolveCredentialForExecutionDetailed(
         driverClass,
         prompt.ID,
         model.ID,
         vendorId ?? undefined,
         params
+      );
+      const apiKey = resolvedCredential.Value;
+
+      // Check #2: Verify privacy compliance with the REAL resolved CredentialID immediately before driver creation
+      const { requirement: verifiedPrivacyReq } = this.VerifyPreCallPrivacyAndStampRun(
+        params,
+        prompt,
+        model,
+        vendorId,
+        driverClass,
+        resolvedCredential
       );
 
       const driverCapabilities = this.GetDriverCapabilities(driverClass);
@@ -3094,10 +3140,13 @@ export class AIPromptRunner extends BaseModelRunner {
         );
       }
 
-      // Create LLM instance with vendor-specific driver class (fail fast if provider registration is missing)
+      // Create LLM instance with vendor-specific driver class (stamped for L0 privacy guard)
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
       const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
-      llm = CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig);
+      llm = RunWithAuthorizedPrivacyDriver(
+        verifiedPrivacyReq?.SourceRequirements.map((r) => r.ID),
+        () => CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig)
+      );
 
       // Prepare chat parameters
       chatParams = new ChatParams();

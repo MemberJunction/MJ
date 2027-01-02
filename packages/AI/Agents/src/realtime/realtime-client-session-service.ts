@@ -118,10 +118,8 @@ import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
 import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
-import {
-    CollectDelegatedRunArtifacts,
-    ExtractDirectActionArtifacts,
-} from './realtime-artifact-helpers';
+import { ApplyRealtimePrivacyAuditFields, AssertRealtimePrivacyCompliance, type RealtimePrivacyAuditFields } from './realtime-privacy-guard';
+import { CollectDelegatedRunArtifacts, ExtractDirectActionArtifacts } from './realtime-artifact-helpers';
 import {
     ExtractRelayTicketId,
     InstanceBoundMintSnapshotKind,
@@ -1225,12 +1223,13 @@ export class RealtimeClientSessionService {
         }
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, sessionParams, undefined, contextUser, 'RealtimeClientSessionService.PrepareClientSession');
         const mintResult = await MintSessionWithParallelObservability({
             Mint: () => resolution.Model.CreateClientSession(sessionParams),
             CreateObservability: () => this.createCoAgentObservabilityRun(
                 coAgent, promptID, resolution.ModelID, resolution.VendorID,
                 input.UserID || contextUser?.ID, input.AgentSessionID,
-                contextUser, provider, input.ConversationID,
+                contextUser, provider, input.ConversationID, privacyAudit,
             ),
             OnMintFailedWithObs: (failedObs, errorMessage) => this.FinalizeCoAgentRun(
                 failedObs.CoAgentRunID!, failedObs.PromptRunID ?? null,
@@ -1743,10 +1742,11 @@ export class RealtimeClientSessionService {
         let localToolHandler: BridgeLocalToolHandler | undefined;
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, prep.SessionParams, undefined, contextUser, 'RealtimeClientSessionService.WireBridgeRealtimeSession');
         const obs = await this.createCoAgentObservabilityRun(
             coAgent, promptID, resolution.ModelID, resolution.VendorID,
             input.UserID || contextUser?.ID, input.AgentSessionID,
-            contextUser, provider, input.ConversationID,
+            contextUser, provider, input.ConversationID, privacyAudit,
         );
         this.logMissingCoAgentObservability(coAgent, promptID, obs, input.AgentSessionID, 'WireBridgeRealtimeSession');
         const usage = this.wireBridgeUsage(session, obs?.PromptRunID, contextUser, provider);
@@ -2401,14 +2401,11 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider,
         conversationID?: string,
+        privacyAudit?: RealtimePrivacyAuditFields,
     ): Promise<{ CoAgentRunID: string; PromptRunID?: string; CoAgentRunStepID?: string } | null> {
-        const coAgentRunID = await this.createCoAgentRun(
-            coAgent, userID, agentSessionID, conversationID, contextUser, provider,
-        );
-        if (!coAgentRunID) {
-            return null;
-        }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
+        const coAgentRunID = await this.createCoAgentRun(coAgent, userID, agentSessionID, conversationID, contextUser, provider);
+        if (!coAgentRunID) return null;
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID, privacyAudit);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -2520,6 +2517,7 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider,
         userID?: string,
+        privacyAudit?: RealtimePrivacyAuditFields,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
@@ -2535,6 +2533,7 @@ export class RealtimeClientSessionService {
             promptRun.RunAt = new Date();
             promptRun.RunType = 'Single';
             promptRun.Status = 'Running';
+            ApplyRealtimePrivacyAuditFields(promptRun, privacyAudit);
             if (await promptRun.Save()) {
                 return promptRun.ID;
             }

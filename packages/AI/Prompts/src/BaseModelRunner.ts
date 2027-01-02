@@ -53,13 +53,52 @@ import {
   AIPromptConfiguration,
   ModelUsage,
   CreateCancellationError,
-  IsCancellationErrorInfo
+  IsCancellationErrorInfo,
+  GetActiveAIPrivacyScope,
+  RunWithAIPrivacyScope,
+  RunWithAuthorizedPrivacyDriver
 } from '@memberjunction/ai';
-import { AIEngine } from '@memberjunction/aiengine';
+import {
+  AIEngine,
+  AIPrivacyViolationError,
+  type CandidatePrivacyEvaluation,
+  type EffectivePrivacyRequirement,
+  type PrivacyCredentialSource
+} from '@memberjunction/aiengine';
 import { AIEngineBase, type ResolvedVendorPreferenceConfig } from '@memberjunction/ai-engine-base';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
-import { ResolvePlatformAICredential, FindVendorDefaultCredential } from './PlatformCredentialResolver';
+import { ChildPromptsDepthFirst } from './PIIEgressInterceptor.js';
+import {
+  ResolvePlatformAICredential,
+  ResolvePlatformAICredentialDetailed,
+  PeekPlatformAICredentialIdentity,
+  FindVendorDefaultCredential,
+  type ResolvedPlatformAICredential
+} from './PlatformCredentialResolver';
+
+/** Identity-preserving credential resolution result returned by {@link BaseModelRunner.ResolveCredentialForExecutionDetailed}. */
+export interface ResolvedAICredential {
+  Value: string;
+  CredentialID: string | null;
+  CredentialName?: string;
+  Source: PrivacyCredentialSource;
+}
+
+/** Non-decrypting credential identity peek used during Check #1 candidate selection. */
+export interface PeekedAICredentialIdentity {
+  CredentialID: string | null;
+  Source: PrivacyCredentialSource;
+}
+
+/** Audit columns recorded on `MJ: AI Prompt Runs` for credential and privacy governance. */
+export interface PrivacyRunAuditFields {
+  CredentialID: string | null;
+  PrivacyRequirementID: string | null;
+  VendorAgreementTermID: string | null;
+  DeveloperAgreementTermID: string | null;
+  PrivacyEvaluationJSON: string | null;
+}
 
 /** What some drivers put in a failed result's `exception`: the SDK error, wrapped with more context. */
 interface DriverExceptionWrapper {
@@ -428,6 +467,77 @@ export abstract class BaseModelRunner {
    * @param params - The prompt execution parameters containing contextUser and optional credentialId
    * @returns The API key/configuration string to pass to the LLM constructor
    */
+  /**
+   * Resolves credentials using the hierarchical resolution system while preserving the
+   * `CredentialID`, `CredentialName`, and `Source` tier for AI privacy evaluation and run auditing.
+   */
+  protected async ResolveCredentialForExecutionDetailed(
+    driverClass: string,
+    promptId: string | undefined,
+    modelId: string | undefined,
+    vendorId: string | undefined,
+    params: AIPromptParams
+  ): Promise<ResolvedAICredential> {
+    // Respect subclasses and unit-test spies that override ResolveCredentialForExecution directly.
+    if (this.ResolveCredentialForExecution !== BaseModelRunner.prototype.ResolveCredentialForExecution) {
+      const value = await this.ResolveCredentialForExecution(driverClass, promptId, modelId, vendorId, params);
+      const caps = this.GetDriverCapabilities(driverClass);
+      return {
+        Value: value,
+        CredentialID: params.credentialId ?? null,
+        Source: params.credentialId
+          ? 'PerRequest'
+          : value
+            ? 'RuntimeKey'
+            : (!caps.RequiresAPIKey ? 'Keyless' : 'Environment'),
+      };
+    }
+
+    return this.resolveCredentialForExecutionDetailedCore(driverClass, promptId, modelId, vendorId, params);
+  }
+
+  private async resolveCredentialForExecutionDetailedCore(
+    driverClass: string,
+    promptId: string | undefined,
+    modelId: string | undefined,
+    vendorId: string | undefined,
+    params: AIPromptParams
+  ): Promise<ResolvedAICredential> {
+    const verbose = params.verbose === true || IsVerboseLoggingEnabled();
+
+    // Priority 1: Per-request override - no failover, explicit choice
+    if (params.credentialId) {
+      const value = await this.resolveCredentialById(params.credentialId, 'per-request override', params, verbose);
+      const cred = CredentialEngine.Instance.getCredentialById?.(params.credentialId);
+      return {
+        Value: value,
+        CredentialID: params.credentialId,
+        CredentialName: cred?.Name,
+        Source: 'PerRequest',
+      };
+    }
+
+    // Priorities 2-5: Platform MJ Credentials
+    if (CredentialScopeAllows(params.CredentialScope, 'PlatformCredential')) {
+      const platformCredential = await this.resolvePlatformCredentialDetailed(promptId, modelId, vendorId, params, verbose);
+      if (platformCredential) {
+        return {
+          Value: platformCredential.Value,
+          CredentialID: platformCredential.CredentialID,
+          CredentialName: platformCredential.CredentialName,
+          Source: platformCredential.Source,
+        };
+      }
+    }
+
+    if (verbose) {
+      this.logStatus(`   Using legacy API key resolution for driver ${driverClass}`, true, params);
+    }
+
+    // Priorities 6 & 7: Legacy apiKeys array (with optional credentialId), APIKeyResolver, or environment
+    return this.resolveLegacyAPIKeyDetailed(driverClass, params, verbose, modelId, vendorId);
+  }
+
   protected async ResolveCredentialForExecution(
     driverClass: string,
     promptId: string | undefined,
@@ -435,27 +545,255 @@ export abstract class BaseModelRunner {
     vendorId: string | undefined,
     params: AIPromptParams
   ): Promise<string> {
-    const verbose = params.verbose === true || IsVerboseLoggingEnabled();
+    const detailed = await this.resolveCredentialForExecutionDetailedCore(driverClass, promptId, modelId, vendorId, params);
+    return detailed.Value;
+  }
 
-    // Priority 1: Per-request override - no failover, explicit choice
-    if (params.credentialId) {
-      return await this.resolveCredentialById(params.credentialId, 'per-request override', params, verbose);
+  /**
+   * Non-decrypting pre-flight twin of {@link ResolveCredentialForExecutionDetailed}.
+   * Used during Check #1 candidate selection so privacy evaluation knows which credential
+   * (and therefore which linked `AIVendorAgreement`) a candidate would spend without decrypting keys.
+   */
+  protected PeekCredentialIdentityForCandidate(
+    driverClass: string,
+    promptId: string | undefined,
+    modelId: string | undefined,
+    vendorId: string | undefined,
+    params?: AIPromptParams
+  ): PeekedAICredentialIdentity {
+    if (params?.credentialId) {
+      return { CredentialID: params.credentialId, Source: 'PerRequest' };
     }
 
-    // Priorities 2-5 are the platform's MJ Credentials; a scope that rules them out skips straight
-    // to the caller's keys (and, if the scope allows it, the environment).
-    if (CredentialScopeAllows(params.CredentialScope, 'PlatformCredential')) {
-      const platformCredential = await this.resolvePlatformCredential(promptId, modelId, vendorId, params, verbose);
-      if (platformCredential) return platformCredential;
+    if (CredentialScopeAllows(params?.CredentialScope, 'PlatformCredential')) {
+      const promptModel = promptId && modelId
+        ? this.getPromptModelsForPromptId(promptId).find(pm => UUIDsEqual(pm.ModelID, modelId))
+        : undefined;
+      const peeked = PeekPlatformAICredentialIdentity({
+        PromptModelID: promptModel?.ID,
+        ModelVendorIDs: modelId && vendorId ? this.activeModelVendorRows(modelId, vendorId).map(mv => mv.ID) : [],
+        VendorID: vendorId,
+      });
+      if (peeked) {
+        return { CredentialID: peeked.CredentialID, Source: peeked.Source };
+      }
     }
 
-    // No credential bindings found - fall back to legacy methods
-    if (verbose) {
-      this.logStatus(`   Using legacy API key resolution for driver ${driverClass}`, true, params);
+    if (driverClass === 'OpenAICompatibleLLM') {
+      const config = this.ResolveOpenAICompatibleConfig(modelId, vendorId);
+      const envSuffix = config?.APIKeyEnvSuffix?.trim();
+      const explicitSuffixMatch = envSuffix
+        ? params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === envSuffix.toUpperCase())
+        : undefined;
+      if (explicitSuffixMatch) {
+        return { CredentialID: explicitSuffixMatch.credentialId ?? null, Source: 'RuntimeKey' };
+      }
+      const explicitDriverMatch = params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === driverClass.toUpperCase());
+      if (explicitDriverMatch) {
+        return { CredentialID: explicitDriverMatch.credentialId ?? null, Source: 'RuntimeKey' };
+      }
+      if (params?.APIKeyResolver && ((envSuffix && params.APIKeyResolver(envSuffix)) || params.APIKeyResolver(driverClass))) {
+        return { CredentialID: null, Source: 'RuntimeKey' };
+      }
+      return { CredentialID: null, Source: envSuffix ? 'Environment' : 'Keyless' };
     }
 
-    // Priority 6 & 7: Legacy apiKeys array (then the run's key resolver) and environment variables (the latter only if the scope allows)
-    return this.resolveLegacyAPIKey(driverClass, params, verbose, modelId, vendorId);
+    const explicitMatch = params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === driverClass.toUpperCase());
+    if (explicitMatch) {
+      return { CredentialID: explicitMatch.credentialId ?? null, Source: 'RuntimeKey' };
+    }
+    if (params?.APIKeyResolver?.(driverClass)) {
+      return { CredentialID: null, Source: 'RuntimeKey' };
+    }
+    const caps = this.GetDriverCapabilities(driverClass);
+    if (!caps.RequiresAPIKey) {
+      return { CredentialID: null, Source: 'Keyless' };
+    }
+    return { CredentialID: null, Source: 'Environment' };
+  }
+
+  /**
+   * Resolves the monotonic effective `AIPrivacyRequirement` for this run across every tier:
+   * Instance default ⊔ AIConfiguration chain ⊔ BaseAgent chain ⊔ Agent ⊔ Inherited/ALS Scope ⊔ Child Prompts ⊔ Prompt ⊔ Run.
+   * Returns `null` when no privacy requirement is set anywhere (zero-overhead fast path).
+   */
+  protected ResolveEffectivePrivacyRequirementForRun(
+    prompt?: MJAIPromptEntityExtended | null,
+    params?: AIPromptParams
+  ): EffectivePrivacyRequirement | null {
+    const evaluator = AIEngine.Instance?.PrivacyEvaluator;
+    if (!evaluator) {
+      return null;
+    }
+    const activeScope = GetActiveAIPrivacyScope();
+    const inheritedIds: string[] = [
+      ...(activeScope?.RequirementIDs ?? []),
+      ...(params?.InheritedPrivacyRequirementIDs ?? []),
+    ];
+    const childPrompts = params?.childPrompts ? [...ChildPromptsDepthFirst(params.childPrompts)] : [];
+
+    return evaluator.ResolveEffectiveRequirement({
+      ConfigurationId: params?.configurationId ?? activeScope?.ConfigurationId ?? null,
+      AgentId: params?.agentId ?? null,
+      Agent: params?.agent ?? null,
+      InheritedRequirementIds: inheritedIds,
+      ChildPrompts: childPrompts,
+      Prompt: prompt ?? params?.prompt ?? null,
+      RunPrivacyRequirementId: params?.PrivacyRequirementID ?? null,
+    });
+  }
+
+  /**
+   * Evaluates one candidate model-vendor against `requirement` using either the real resolved
+   * credential identity (Check #2) or a non-decrypting pre-flight peek (Check #1).
+   */
+  protected EvaluateCandidatePrivacy(
+    candidate: Pick<ModelVendorCandidate, 'model' | 'vendorId' | 'vendorName' | 'driverClass'>,
+    promptId: string | undefined,
+    params: AIPromptParams | undefined,
+    requirement: EffectivePrivacyRequirement,
+    credentialOverride?: PeekedAICredentialIdentity,
+    hasVendorAddOnFeatures?: boolean
+  ): CandidatePrivacyEvaluation {
+    const credIdentity =
+      credentialOverride ??
+      this.PeekCredentialIdentityForCandidate(candidate.driverClass, promptId, candidate.model.ID, candidate.vendorId, params);
+
+    const inferenceRow = candidate.vendorId
+      ? this.activeModelVendorRows(candidate.model.ID, candidate.vendorId).find(mv => this.IsInferenceProvider(mv))
+      : undefined;
+
+    return AIEngine.Instance.PrivacyEvaluator.EvaluateCandidate(
+      {
+        ModelID: candidate.model.ID,
+        ModelName: candidate.model.Name,
+        VendorID: candidate.vendorId ?? inferenceRow?.VendorID ?? null,
+        VendorName: candidate.vendorName,
+        ModelVendorID: inferenceRow?.ID ?? null,
+        ModelVendor: inferenceRow ?? null,
+        DriverClass: candidate.driverClass,
+        CredentialID: credIdentity.CredentialID,
+        CredentialSource: credIdentity.Source,
+        HasVendorAddOnFeatures: hasVendorAddOnFeatures,
+      },
+      requirement
+    );
+  }
+
+  /**
+   * Detects whether the prompt request enables provider-hosted add-on features (e.g., web search
+   * grounding, file search, code interpreter) whose data retention may differ from base model terms.
+   */
+  protected DetectVendorAddOnFeatures(params?: AIPromptParams): boolean {
+    const addl = params?.additionalParameters as Record<string, unknown> | undefined;
+    if (!addl || typeof addl !== 'object') {
+      return false;
+    }
+    if (addl['enableWebSearch'] === true || addl['webSearch'] === true || addl['web_search'] === true) {
+      return true;
+    }
+    if (addl['enableCodeInterpreter'] === true || addl['code_interpreter'] === true || addl['enableFileSearch'] === true || addl['file_search'] === true) {
+      return true;
+    }
+    if (addl['hasVendorAddOnFeatures'] === true) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Check #2 (immediately before driver instantiation): validates the exact `(Model, Vendor, Real CredentialID)`
+   * tuple against the effective privacy requirement, throws {@link AIPrivacyViolationError} on refusal,
+   * and records `CredentialID` + privacy audit basis for persistence on `MJ: AI Prompt Runs`.
+   */
+  protected VerifyPreCallPrivacyAndStampRun(
+    params: AIPromptParams,
+    prompt: MJAIPromptEntityExtended,
+    model: MJAIModelEntityExtended,
+    vendorId: string | null | undefined,
+    driverClass: string,
+    resolvedCred: ResolvedAICredential,
+    hasVendorAddOnFeatures?: boolean
+  ): {
+    requirement: EffectivePrivacyRequirement | null;
+    evaluation: CandidatePrivacyEvaluation | null;
+  } {
+    const effectiveRequirement = this.ResolveEffectivePrivacyRequirementForRun(prompt, params);
+    const hasAddOns = hasVendorAddOnFeatures ?? this.DetectVendorAddOnFeatures(params);
+
+    if (!effectiveRequirement) {
+      if (resolvedCred.CredentialID) {
+        this.recordRunPrivacyAuditFields(params, {
+          CredentialID: resolvedCred.CredentialID,
+          PrivacyRequirementID: null,
+          VendorAgreementTermID: null,
+          DeveloperAgreementTermID: null,
+          PrivacyEvaluationJSON: null,
+        });
+      }
+      return { requirement: null, evaluation: null };
+    }
+
+    const evaluation = this.EvaluateCandidatePrivacy(
+      { model, vendorId: vendorId ?? undefined, driverClass },
+      prompt.ID,
+      params,
+      effectiveRequirement,
+      { CredentialID: resolvedCred.CredentialID, Source: resolvedCred.Source },
+      hasAddOns
+    );
+
+    if (evaluation.ResolvedTerms.StalenessWarnings.length > 0) {
+      for (const warn of evaluation.ResolvedTerms.StalenessWarnings) {
+        this.logStatus(`   ⚠️ [AI Privacy] ${warn}`, true, params);
+      }
+    }
+
+    const snapshot = AIEngine.Instance.PrivacyEvaluator.BuildAuditSnapshot(effectiveRequirement, evaluation);
+    this.recordRunPrivacyAuditFields(params, {
+      CredentialID: resolvedCred.CredentialID,
+      PrivacyRequirementID: effectiveRequirement.PrimaryRequirementID,
+      VendorAgreementTermID: evaluation.ResolvedTerms.VendorTerm?.ID ?? null,
+      DeveloperAgreementTermID: evaluation.ResolvedTerms.DeveloperTermsApplied[0]?.ID ?? null,
+      PrivacyEvaluationJSON: JSON.stringify(snapshot),
+    });
+
+    if (!evaluation.Allowed) {
+      throw new AIPrivacyViolationError(effectiveRequirement, [evaluation], 'pre-call verification');
+    }
+
+    return { requirement: effectiveRequirement, evaluation };
+  }
+
+  private readonly _lastRunPrivacyAudit = new WeakMap<AIPromptParams, PrivacyRunAuditFields>();
+  private readonly _paramsToPromptRun = new WeakMap<AIPromptParams, MJAIPromptRunEntityExtended>();
+  private readonly _pendingPrivacyFields = new WeakMap<MJAIPromptRunEntityExtended, PrivacyRunAuditFields>();
+
+  private recordRunPrivacyAuditFields(params: AIPromptParams, audit: PrivacyRunAuditFields): void {
+    this._lastRunPrivacyAudit.set(params, audit);
+    const promptRun = this._paramsToPromptRun.get(params);
+    if (promptRun) {
+      this._pendingPrivacyFields.set(promptRun, audit);
+      this.applyPrivacyAuditFieldsToRun(promptRun, audit);
+    }
+  }
+
+  private applyPrivacyAuditFieldsToRun(promptRun: MJAIPromptRunEntityExtended, audit: PrivacyRunAuditFields): void {
+    if (audit.CredentialID !== undefined) {
+      promptRun.CredentialID = audit.CredentialID;
+    }
+    if (audit.PrivacyRequirementID !== undefined) {
+      promptRun.PrivacyRequirementID = audit.PrivacyRequirementID;
+    }
+    if (audit.VendorAgreementTermID !== undefined) {
+      promptRun.VendorAgreementTermID = audit.VendorAgreementTermID;
+    }
+    if (audit.DeveloperAgreementTermID !== undefined) {
+      promptRun.DeveloperAgreementTermID = audit.DeveloperAgreementTermID;
+    }
+    if (audit.PrivacyEvaluationJSON !== undefined) {
+      promptRun.PrivacyEvaluationJSON = audit.PrivacyEvaluationJSON;
+    }
   }
 
   /**
@@ -487,25 +825,25 @@ export abstract class BaseModelRunner {
    * (e.g. `'SubQ'` -> `AI_VENDOR_API_KEY__SUBQ`) and fails closed when absent — never colliding on
    * a shared `AI_VENDOR_API_KEY__OPENAICOMPATIBLELLM` or leaking `AI_VENDOR_API_KEY__OPENAILLM`.
    */
-  private resolveLegacyAPIKey(
+  private resolveLegacyAPIKeyDetailed(
     driverClass: string,
     params: AIPromptParams | undefined,
     verbose: boolean | undefined,
     modelId?: string,
     vendorId?: string
-  ): string | undefined {
+  ): ResolvedAICredential {
     if (driverClass === 'OpenAICompatibleLLM') {
       const config = this.ResolveOpenAICompatibleConfig(modelId, vendorId);
       const envSuffix = config?.APIKeyEnvSuffix?.trim();
       const explicitSuffixMatch = envSuffix
-        ? params?.apiKeys?.find(k => k.driverClass === envSuffix)
+        ? params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === envSuffix.toUpperCase())
         : undefined;
       if (explicitSuffixMatch) {
-        return explicitSuffixMatch.apiKey;
+        return { Value: explicitSuffixMatch.apiKey, CredentialID: explicitSuffixMatch.credentialId ?? null, Source: 'RuntimeKey' };
       }
-      const explicitDriverMatch = params?.apiKeys?.find(k => k.driverClass === driverClass);
+      const explicitDriverMatch = params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === driverClass.toUpperCase());
       if (explicitDriverMatch) {
-        return explicitDriverMatch.apiKey;
+        return { Value: explicitDriverMatch.apiKey, CredentialID: explicitDriverMatch.credentialId ?? null, Source: 'RuntimeKey' };
       }
       if (params?.APIKeyResolver) {
         const resolved = (envSuffix ? params.APIKeyResolver(envSuffix) : undefined)
@@ -514,46 +852,64 @@ export abstract class BaseModelRunner {
           if (verbose) {
             this.logStatus(`   Using the run's API key resolver for driver class: ${envSuffix ?? driverClass}`, true, params);
           }
-          return resolved;
+          return { Value: resolved, CredentialID: null, Source: 'RuntimeKey' };
         }
       }
-      // Fail closed if no per-vendor APIKeyEnvSuffix is configured (never fall back to OpenAILLM).
       if (!envSuffix) {
-        return undefined;
+        return { Value: undefined as unknown as string, CredentialID: null, Source: 'Keyless' };
       }
-      return GetAIAPIKey(envSuffix, params?.apiKeys, verbose, params?.CredentialScope);
+      const envVal = GetAIAPIKey(envSuffix, params?.apiKeys, verbose, params?.CredentialScope);
+      return { Value: envVal, CredentialID: null, Source: envVal ? 'Environment' : 'Keyless' };
     }
 
-    const hasExplicitKey = params?.apiKeys?.some(k => k.driverClass === driverClass) ?? false;
-    if (!hasExplicitKey && params?.APIKeyResolver) {
+    const explicitMatch = params?.apiKeys?.find(k => k.driverClass?.toUpperCase() === driverClass.toUpperCase());
+    if (explicitMatch) {
+      return { Value: explicitMatch.apiKey, CredentialID: explicitMatch.credentialId ?? null, Source: 'RuntimeKey' };
+    }
+    if (params?.APIKeyResolver) {
       const resolved = params.APIKeyResolver(driverClass);
       if (resolved) {
         if (verbose) {
           this.logStatus(`   Using the run's API key resolver for driver class: ${driverClass}`, true, params);
         }
-        return resolved;
+        return { Value: resolved, CredentialID: null, Source: 'RuntimeKey' };
       }
     }
-    return GetAIAPIKey(driverClass, params?.apiKeys, verbose, params?.CredentialScope);
+    const envVal = GetAIAPIKey(driverClass, params?.apiKeys, verbose, params?.CredentialScope);
+    const caps = this.GetDriverCapabilities(driverClass);
+    return {
+      Value: envVal,
+      CredentialID: null,
+      Source: envVal ? 'Environment' : (!caps.RequiresAPIKey ? 'Keyless' : 'Environment'),
+    };
+  }
+
+  private resolveLegacyAPIKey(
+    driverClass: string,
+    params: AIPromptParams | undefined,
+    verbose: boolean | undefined,
+    modelId?: string,
+    vendorId?: string
+  ): string | undefined {
+    return this.resolveLegacyAPIKeyDetailed(driverClass, params, verbose, modelId, vendorId).Value;
   }
 
   /**
-   * Priorities 2-5 of {@link ResolveCredentialForExecution}: the platform's MJ Credentials —
+   * Priorities 2-5 of {@link ResolveCredentialForExecutionDetailed}: the platform's MJ Credentials —
    * `AICredentialBinding`s on the prompt-model, the model-vendor and the vendor, then the vendor's
-   * default credential. `undefined` when none resolves. The walk itself is
-   * {@link ResolvePlatformAICredential}, which realtime voice sessions share.
+   * default credential. Preserves `CredentialID` and `Source`.
    */
-  private async resolvePlatformCredential(
+  private async resolvePlatformCredentialDetailed(
     promptId: string | undefined,
     modelId: string | undefined,
     vendorId: string | undefined,
     params: AIPromptParams,
     verbose: boolean
-  ): Promise<string | undefined> {
+  ): Promise<ResolvedPlatformAICredential | undefined> {
     const promptModel = promptId && modelId
       ? this.getPromptModelsForPromptId(promptId).find(pm => UUIDsEqual(pm.ModelID, modelId))
       : undefined;
-    return ResolvePlatformAICredential({
+    return ResolvePlatformAICredentialDetailed({
       PromptModelID: promptModel?.ID,
       ModelVendorIDs: modelId && vendorId ? this.activeModelVendorRows(modelId, vendorId).map(mv => mv.ID) : [],
       VendorID: vendorId,
@@ -570,6 +926,17 @@ export abstract class BaseModelRunner {
         })
       }
     });
+  }
+
+  private async resolvePlatformCredential(
+    promptId: string | undefined,
+    modelId: string | undefined,
+    vendorId: string | undefined,
+    params: AIPromptParams,
+    verbose: boolean
+  ): Promise<string | undefined> {
+    const detailed = await this.resolvePlatformCredentialDetailed(promptId, modelId, vendorId, params, verbose);
+    return detailed?.Value;
   }
 
   /**
@@ -2251,6 +2618,87 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Privacy-aware twin of {@link SelectCandidate} for all sibling `BaseModelRunner` subclasses
+   * (Embeddings, Image, Decision, Reranker, STT, TTS, Video). Applies Check #1 privacy filtering
+   * when an effective privacy requirement is active, throwing {@link AIPrivacyViolationError}
+   * immediately when all credentialed candidates fail privacy.
+   */
+  protected SelectCandidateWithPrivacy(
+    candidates: ModelVendorCandidate[],
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams,
+    hasCredentials: (candidate: ModelVendorCandidate) => boolean,
+    probeAll = false
+  ): { Candidate: ModelVendorCandidate | null; CredentialAvailability: Map<string, boolean> } {
+    const effectiveReq = this.ResolveEffectivePrivacyRequirementForRun(prompt, params);
+    if (!effectiveReq) {
+      return this.SelectCandidate(candidates, hasCredentials, probeAll);
+    }
+    const hasAddOns = this.DetectVendorAddOnFeatures(params);
+    const rawCredentialAvailability = new Map<string, boolean>();
+    const rejected: CandidatePrivacyEvaluation[] = [];
+
+    const { Candidate } = this.SelectCandidate(
+      candidates,
+      (c) => {
+        const key = this.CandidateKey(c);
+        const hasCred = hasCredentials(c);
+        rawCredentialAvailability.set(key, hasCred);
+        if (!hasCred) return false;
+        const evalResult = this.EvaluateCandidatePrivacy(c, prompt.ID, params, effectiveReq, undefined, hasAddOns);
+        if (!evalResult.Allowed) {
+          rejected.push(evalResult);
+          return false;
+        }
+        return true;
+      },
+      probeAll
+    );
+
+    if (!Candidate && rejected.length > 0) {
+      throw new AIPrivacyViolationError(effectiveReq, rejected, `model selection for "${prompt.Name}"`);
+    }
+
+    return { Candidate, CredentialAvailability: rawCredentialAvailability };
+  }
+
+  /**
+   * Combined credential resolution + Check #2 pre-call privacy verification helper for sibling
+   * `BaseModelRunner` subclasses. Resolves the real `CredentialID` (or records keyless when the
+   * driver needs no API key), verifies privacy, stamps `AIPromptRun` audit columns, and returns
+   * the API key plus authorized requirement IDs for `RunWithAuthorizedPrivacyDriver`.
+   */
+  protected async ResolveAndVerifyDriverCredential(
+    candidate: ModelVendorCandidate,
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams,
+    requiresCredentials = true
+  ): Promise<{ apiKey: string; requirementIds?: ReadonlyArray<string> }> {
+    const resolved: ResolvedAICredential = requiresCredentials
+      ? await this.ResolveCredentialForExecutionDetailed(
+          candidate.driverClass,
+          prompt.ID,
+          candidate.model.ID,
+          candidate.vendorId,
+          params
+        )
+      : { Value: '', CredentialID: null, Source: 'Keyless' };
+
+    const { requirement } = this.VerifyPreCallPrivacyAndStampRun(
+      params,
+      prompt,
+      candidate.model,
+      candidate.vendorId,
+      candidate.driverClass,
+      resolved
+    );
+    return {
+      apiKey: resolved.Value ?? '',
+      requirementIds: requirement?.SourceRequirements.map((r) => r.ID),
+    };
+  }
+
+  /**
    * Awaits all in-flight `MJAIPromptRunEntityExtended` INSERT and UPDATE operations queued on this
    * runner's internal {@link BaseEntitySaveQueue} (`_promptRunQueue`).
    *
@@ -2302,6 +2750,11 @@ export abstract class BaseModelRunner {
     const promptRun = await GetPromptRunLogEntityObject(provider, params.contextUser);
     try {
       promptRun.NewRecord();
+      this._paramsToPromptRun.set(params, promptRun);
+      const initialPrivacyAudit = this._lastRunPrivacyAudit.get(params);
+      if (initialPrivacyAudit) {
+        this.applyPrivacyAuditFieldsToRun(promptRun, initialPrivacyAudit);
+      }
 
       promptRun.PromptID = prompt.ID;
       promptRun.ModelID = model.ID;
@@ -2601,6 +3054,9 @@ export abstract class BaseModelRunner {
     // Track failover attempts
     const failoverAttempts: FailoverAttempt[] = [];
     let lastError: Error | null = null;
+    const effectivePrivacyReq = this.ResolveEffectivePrivacyRequirementForRun(prompt, params);
+    const hasVendorAddOnFeatures = this.DetectVendorAddOnFeatures(params);
+    const rejectedPrivacyCandidates: CandidatePrivacyEvaluation[] = [];
 
     // Cache credential availability per driver:model:vendor for the duration of this failover
     // scan so we don't repeat env-var / binding lookups while walking the candidate list.
@@ -2669,6 +3125,23 @@ export abstract class BaseModelRunner {
       if (!candidateHasCredentials(candidate)) {
         skippedForCredentials++;
         continue;
+      }
+
+      // Check #2 (failover / pre-call privacy gate): verify EVERY candidate before calling it so
+      // failover can NEVER silently downgrade to a non-compliant model or vendor!
+      if (effectivePrivacyReq) {
+        const privacyEval = this.EvaluateCandidatePrivacy(
+          candidate,
+          prompt.ID,
+          params,
+          effectivePrivacyReq,
+          undefined,
+          hasVendorAddOnFeatures
+        );
+        if (!privacyEval.Allowed) {
+          rejectedPrivacyCandidates.push(privacyEval);
+          continue;
+        }
       }
 
       // The model is decided; its prompt-model row's vendor serves it when that vendor has credentials.
@@ -2759,8 +3232,17 @@ export abstract class BaseModelRunner {
       try {
         this.logCandidateAttempt(prompt, candidate, i, allCandidates.length, failoverAttempts.length, skippedForCredentials);
 
-        // Execute the model with this candidate
-        const result = await executeOnCandidate(candidate);
+        // Execute the model with this candidate inside an active L0 privacy scope when required
+        const result = effectivePrivacyReq
+          ? await RunWithAIPrivacyScope(
+              {
+                RequirementIDs: effectivePrivacyReq.SourceRequirements.map((r) => r.ID),
+                ConfigurationId: params.configurationId,
+                DisplayName: effectivePrivacyReq.DisplayName,
+              },
+              () => executeOnCandidate(candidate)
+            )
+          : await executeOnCandidate(candidate);
 
         // A failure caused by the caller cancelling is the caller's decision, not the model's, so it
         // is neither failed over nor reported as a model failure. A result that already says it is
@@ -2850,6 +3332,14 @@ export abstract class BaseModelRunner {
         return result;
 
       } catch (error) {
+        // Privacy refusal during Check #2 (e.g. real resolved CredentialID linked to stricter/worse terms):
+        // record the rejected candidate and keep walking remaining candidates so a later compliant
+        // failover candidate can still succeed, or fail closed with the complete rejection report.
+        if (error instanceof AIPrivacyViolationError) {
+          rejectedPrivacyCandidates.push(...error.RejectedCandidates);
+          continue;
+        }
+
         lastError = this.asModelError(error as Error | ChatResult);
 
         // Analyze error to get error info
@@ -2899,9 +3389,25 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // All candidates failed
+    // All candidates failed or were refused by privacy policy
     if (promptRun && failoverAttempts.length > 0) {
       this.updatePromptRunWithFailoverFailure(promptRun, failoverAttempts);
+    }
+
+    if (effectivePrivacyReq && rejectedPrivacyCandidates.length > 0) {
+      const privacyErr = new AIPrivacyViolationError(
+        effectivePrivacyReq,
+        rejectedPrivacyCandidates,
+        failoverAttempts.length > 0
+          ? 'failover candidates did not satisfy privacy requirement (no silent downgrade)'
+          : 'no candidate satisfied privacy requirement'
+      );
+      if (promptRun) {
+        promptRun.Success = false;
+        promptRun.Status = 'Failed';
+        promptRun.ErrorMessage = privacyErr.message;
+      }
+      throw privacyErr;
     }
 
     // If every candidate was skipped for missing credentials we never attempted a call and
@@ -3598,6 +4104,11 @@ export abstract class BaseModelRunner {
     'OutputUnitsUsed',
     'ToolCallingMode',
     'Messages',
+    'CredentialID',
+    'PrivacyRequirementID',
+    'VendorAgreementTermID',
+    'DeveloperAgreementTermID',
+    'PrivacyEvaluationJSON',
   ];
 
   private static readonly INTERNAL_MOCK_KEYS: ReadonlySet<string> = new Set([
@@ -3650,6 +4161,8 @@ export abstract class BaseModelRunner {
 
     const pendingFailover = this._pendingFailoverFields.get(promptRun);
     this._pendingFailoverFields.delete(promptRun);
+    const pendingPrivacy = this._pendingPrivacyFields.get(promptRun);
+    this._pendingPrivacyFields.delete(promptRun);
 
     try {
       promptRun.CompletedAt = endTime;
@@ -3658,6 +4171,9 @@ export abstract class BaseModelRunner {
       promptRun.Status = success ? 'Completed' : 'Failed';
 
       pendingFailover?.(promptRun);
+      if (pendingPrivacy) {
+        this.applyPrivacyAuditFieldsToRun(promptRun, pendingPrivacy);
+      }
 
       applyResultFields(promptRun);
 

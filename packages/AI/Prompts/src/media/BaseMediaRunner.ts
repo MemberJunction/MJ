@@ -5,8 +5,8 @@
  */
 
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { AIEngine } from '@memberjunction/aiengine';
-import { AIErrorType, BaseModel, BaseResult, BuildCancellationErrorInfo, ErrorAnalyzer } from '@memberjunction/ai';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
+import { AIErrorType, BaseModel, BaseResult, BuildCancellationErrorInfo, ErrorAnalyzer, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import {
   AIModelSelectionInfo,
   AIPromptParams,
@@ -255,8 +255,10 @@ export abstract class BaseMediaRunner<
     candidates: ModelVendorCandidate[],
     promptParams: AIPromptParams
   ): MediaSelection | string {
-    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
       candidates,
+      prompt,
+      promptParams,
       c => this.HasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, promptParams),
       true
     );
@@ -329,12 +331,18 @@ export abstract class BaseMediaRunner<
       return this.cancelledCall();
     }
     let apiKey: string;
+    let requirementIds: ReadonlyArray<string> | undefined;
     try {
-      apiKey = await this.ResolveCredentialForExecution(candidate.driverClass, plan.Prompt.ID, candidate.model.ID, candidate.vendorId, plan.PromptParams);
+      const verified = await this.ResolveAndVerifyDriverCredential(candidate, plan.Prompt, plan.PromptParams, true);
+      apiKey = verified.apiKey;
+      requirementIds = verified.requirementIds;
     } catch (err: unknown) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
+      }
       return this.failedCall(err instanceof Error ? err.message : String(err), 'Authentication');
     }
-    const driver = this.createDriver(candidate, apiKey);
+    const driver = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate, apiKey));
     if (typeof driver === 'string') {
       return this.failedCall(driver, 'ModelError');
     }

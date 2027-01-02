@@ -3,6 +3,7 @@ import {
     type FetchFunction,
     type LongRunningFetchDispatcherOptions,
 } from './aiTransportManager';
+import { AssertBaseModelPrivacyGuard } from './privacyGuard';
 
 export {
     BaseParams,
@@ -47,6 +48,7 @@ export abstract class BaseModel {
             console.warn('BaseModel: API key is empty, this might cause issues with model execution');
 
         this._apiKey = apiKey;
+        AssertBaseModelPrivacyGuard(this, 'constructor');
     }
 
     /**
@@ -141,6 +143,7 @@ export abstract class BaseModel {
      * no custom transport is active or configured.
      */
     protected get CustomFetch(): FetchFunction | undefined {
+        AssertBaseModelPrivacyGuard(this, 'CustomFetch');
         return AITransportManager.Instance.ResolveFetch(this.ResolveTransportOverrides());
     }
 
@@ -154,7 +157,11 @@ export abstract class BaseModel {
      */
     protected get BoundFetch(): FetchFunction {
         if (!this._boundFetch) {
-            this._boundFetch = AITransportManager.Instance.CreateBoundFetch(() => this.ResolveTransportOverrides());
+            const innerFetch = AITransportManager.Instance.CreateBoundFetch(() => this.ResolveTransportOverrides());
+            this._boundFetch = ((input, init) => {
+                AssertBaseModelPrivacyGuard(this, 'fetch');
+                return innerFetch(input, init);
+            }) as FetchFunction;
         }
         return this._boundFetch;
     }
