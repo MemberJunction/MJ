@@ -251,7 +251,7 @@ jobs:
         run: echo "::warning::Run-scoped turbo cache miss — this shard will rebuild its own dependency subtree, which is slower but still correct."
 
       - name: Download generated host artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: generated-host-artifacts
 
@@ -400,7 +400,7 @@ jobs:
           echo "All release unit test lanes passed."
 
       - name: Download unit-test shard receipts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: unit-shard-receipt-${{ github.run_id }}-*
           path: /tmp/unit-shard-receipts

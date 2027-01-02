@@ -238,7 +238,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download estate matrix plan
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ needs.plan-matrix.outputs.plan_artifact_name }}
           path: ${{ runner.temp }}/plan
@@ -345,7 +345,7 @@ jobs:
       clearance_scope: ${{ steps.report.outputs.clearance_scope }}
     steps:
       - name: Download plan & per-consumer receipts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: ${{ runner.temp }}/estate-artifacts
 
