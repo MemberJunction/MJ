@@ -120,6 +120,7 @@ function createHarness(
     component.PolicySettingValidationErrors = {};
     component.PolicyChannelRows = [];
     component.PolicyProjectRows = [];
+    component.AccessibleProjects = [];
     component.DraftUntrustedSenders = { Email: 'Ignore', SMS: 'Ignore', Phone: 'Ignore' };
     component.DraftAllowInboxOrganization = false;
     component.Routines = [];
