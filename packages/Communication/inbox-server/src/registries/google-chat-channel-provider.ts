@@ -1,7 +1,7 @@
 import { LogError, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   ValidateReactionAgainstCapabilities,
   type InboxChannelType,
@@ -1886,8 +1886,9 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
         continue;
       }
 
+      const targetThreadIdSet = new UUIDSet([thread.ID]);
       const threadMessages = msgRes.Results.filter(
-        (m) => !m.ThreadID || UUIDsEqual(m.ThreadID, thread.ID),
+        (m) => !m.ThreadID || targetThreadIdSet.Has(m.ThreadID),
       );
 
       // Evaluate any persisted manual MarkUnread override on this thread before clearing unread state.
