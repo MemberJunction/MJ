@@ -40,7 +40,7 @@ describe('migration check checkout', () => {
 
     it('expands before migration-specific rules and before comparing any drift against the base', () => {
         const body = workflow.split('      - name: Check for migration file changes')[1];
-        const detect = body.split('      - name: Set up pnpm')[0];
+        const detect = body.split('      - name: Set up node')[0];
         expect(detect).toContain('git diff --name-only --no-renames');
         expect(detect.split('else')[0]).toMatch(/has_migrations=true[\s\S]+git sparse-checkout disable/);
         expect(body).toMatch(/git sparse-checkout disable\s+git worktree add --detach/);

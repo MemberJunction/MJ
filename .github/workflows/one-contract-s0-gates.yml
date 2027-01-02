@@ -33,6 +33,7 @@ jobs:
       - name: Setup workspace, pnpm, and Node.js
         uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build @memberjunction/ui-primitives-core and verify strict types

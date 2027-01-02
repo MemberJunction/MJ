@@ -3,6 +3,7 @@
 // local dependency here. The full checkout is the fallback for unfamiliar configurations.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, posix } from 'node:path';
 
 function expand(reason) {
     console.log(`Using the full checkout for lockfile validation (${reason}).`);
@@ -13,12 +14,12 @@ function expand(reason) {
 // patchedDependencies, includes, or workspace roots outside packages/.
 let section;
 for (const line of readFileSync('pnpm-workspace.yaml', 'utf8').split(/\r?\n/)) {
-    if (/^(?:#.*|(?:linkWorkspacePackages|enablePrePostScripts): (?:true|false)|minimumReleaseAge: \d+)$/.test(line) || !line) continue;
+    if (/^(?:\s*#.*|(?:linkWorkspacePackages|enablePrePostScripts): (?:true|false)|minimumReleaseAge: \d+)$/.test(line) || !line.trim()) continue;
     if (/^(?:minimumReleaseAgeExclude|onlyBuiltDependencies|packages):$/.test(line)) {
         section = line.slice(0, -1);
         continue;
     }
-    if (section === 'packages' ? /^  - 'packages\/[\w/*-]+'$/.test(line) : /^  - (?:'[@\w./*-]+'|[\w.-]+)$/.test(line)) continue;
+    if (section === 'packages' ? /^  - 'packages\/[\w/*-]+'$/.test(line) : /^  - (?:'[@\w./*-]+'|[@\w./*-]+)$/.test(line)) continue;
     expand('workspace configuration');
 }
 
@@ -46,13 +47,40 @@ function checkManifest(path) {
     }
 }
 
+const lockfileInputPath = /(^|\/)(?:package\.json5?|package\.yaml|\.pnpmfile\..*|\.npmrc)$|^(?:patches|vendor)\/|^pnpm-(?:lock|workspace)\.yaml$/;
 const tree = execFileSync('git', ['ls-tree', '-rz', 'HEAD'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const regularFiles = new Set();
+const symlinks = [];
 for (const entry of tree.split('\0').filter(Boolean)) {
-    const path = entry.slice(entry.indexOf('\t') + 1);
-    if (!entry.startsWith('100') || /(^|\/)(?:\.pnpmfile\..*|package\.json5|package\.yaml)$/.test(path)) expand('hook, link or alternate manifest');
+    const tab = entry.indexOf('\t');
+    const meta = entry.slice(0, tab);
+    const path = entry.slice(tab + 1);
+    if (meta.startsWith('100')) {
+        regularFiles.add(path);
+    } else if (meta.startsWith('120000 ')) {
+        const oid = meta.split(' ')[2];
+        symlinks.push({ path, oid });
+        continue;
+    } else {
+        expand('hook, link or alternate manifest');
+    }
+    if (/(^|\/)(?:\.pnpmfile\..*|package\.json5|package\.yaml)$/.test(path)) expand('hook, link or alternate manifest');
     const project = path.startsWith('packages/') || !path.includes('/');
     if (project && /(^|\/)\.npmrc$/.test(path)) expand('npm configuration');
     if (!/(^|\/)package\.json$|^(?:patches|vendor)\/|^pnpm-(?:lock|workspace)\.yaml$/.test(path)) continue;
     if (!existsSync(path)) expand('missing sparse input');
     if (project && /(^|\/)package\.json$/.test(path)) checkManifest(path);
+}
+
+// Allow symlinks only when neither the link nor its resolved target can influence pnpm
+// lockfile resolution (must resolve inside the repo to a tracked regular non-manifest file,
+// never a directory, external path, manifest, hook, patch, vendor archive, or .npmrc).
+for (const { path, oid } of symlinks) {
+    if (lockfileInputPath.test(path)) expand('hook, link or alternate manifest');
+    const rawTarget = execFileSync('git', ['cat-file', 'blob', oid], { encoding: 'utf8' }).trim();
+    if (!rawTarget || posix.isAbsolute(rawTarget)) expand('hook, link or alternate manifest');
+    const resolved = posix.normalize(posix.join(dirname(path), rawTarget));
+    if (resolved.startsWith('../') || resolved === '..' || !regularFiles.has(resolved) || lockfileInputPath.test(resolved)) {
+        expand('hook, link or alternate manifest');
+    }
 }

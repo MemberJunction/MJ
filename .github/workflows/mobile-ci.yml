@@ -65,6 +65,7 @@ jobs:
       - name: Set up pnpm, Node, and dependencies
         uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
@@ -316,6 +317,7 @@ jobs:
       - name: Set up pnpm, Node, and dependencies
         uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies
@@ -449,6 +451,7 @@ jobs:
         if: steps.creds.outputs.configured == 'true'
         uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build MobileApp workspace dependencies

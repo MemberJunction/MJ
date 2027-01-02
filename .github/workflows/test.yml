@@ -70,6 +70,7 @@ jobs:
       contents: read
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
+      explorer: ${{ steps.filter.outputs.explorer }}
       tested_base: ${{ steps.filter.outputs.tested_base }}
     steps:
       # The diff below reads commit and tree data only, so the job checks out .github/ and
@@ -89,6 +90,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # One glob per line; `#` lines are notes. A PR touching any matching path runs the lanes.
@@ -301,6 +303,7 @@ jobs:
              ! CHANGED="$(git diff --name-only --no-renames "$BASE" HEAD)"; then
             echo "::warning::Unverified merge or diff. Running the full suite."
             echo "relevant=true" >> "$GITHUB_OUTPUT"
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "tested_base=$BASE" >> "$GITHUB_OUTPUT"
@@ -310,6 +313,11 @@ jobs:
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
             echo "No unit-test paths changed: build and test lanes skip."
+          fi
+          if grep -qE '^(packages/(MJExplorer|Angular|UI)/|package\.json$|pnpm-lock\.yaml$|tsconfig[^/]*\.json$|turbo\.json$|\.github/workflows/test\.yml$|\.github/actions/(mj-setup|restore-pr-build-cache)/)' <<< "$CHANGED"; then
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "explorer=false" >> "$GITHUB_OUTPUT"
           fi
 
   # ---------------------------------------------------------------------------------------
@@ -340,6 +348,9 @@ jobs:
       # `typescript`), so they need node_modules. They still need no dist/, which is the point:
       # this job never waits on, and can never be silenced by, the build.
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+          create-explorer-env: 'false'
 
       # Fast pure-file guards (no build needed), all Phase-4 "keep tests honest" gates:
       # 1) A *.dom.test.ts placed inside __tests__/ is silently excluded from BOTH projects
@@ -754,7 +765,10 @@ jobs:
           digest=$(sha256sum < "$pack" | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/mj-setup
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
 
       # Assert the remote-cache env is coherent BEFORE anything expensive runs. Turbo prints
       # nothing when signing works, so without this the only evidence the cache is healthy is a
@@ -861,7 +875,7 @@ jobs:
         run: |
           if [ -n "$TURBO_FILTER" ]; then
             read -ra FILTERS <<< "$TURBO_FILTER"
-            npx turbo run build --log-order=stream "${FILTERS[@]}"
+            npx turbo run build --log-order=stream "${FILTERS[@]}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'
           else
             pnpm run build
           fi
@@ -1175,7 +1189,18 @@ jobs:
           fetch-depth: 1
           clean: ${{ steps.prime.outcome != 'success' }}
 
-      - uses: ./.github/actions/mj-setup
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+
+      - name: Rebuild isolated-vm for code-execution tests
+        if: >-
+          contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/code-execution,') ||
+          contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/code-execution:') ||
+          contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/core-actions,') ||
+          contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/core-actions:')
+        run: pnpm rebuild isolated-vm
 
       - name: Restore the build job's turbo cache
         id: shard_cache
@@ -1414,7 +1439,10 @@ jobs:
           # Same tested merge and its parents as the build job. Backstops never diff.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
-      - uses: ./.github/actions/mj-setup
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
 
       - name: Restore the build job's turbo cache
         uses: actions/cache/restore@v6
@@ -1443,7 +1471,7 @@ jobs:
         run: |
           if [ -n "$TURBO_FILTER" ]; then
             read -ra FILTERS <<< "$TURBO_FILTER"
-            npx turbo run build --log-order=stream "${FILTERS[@]}"
+            npx turbo run build --log-order=stream "${FILTERS[@]}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'
           else
             pnpm run build
           fi
@@ -1478,7 +1506,7 @@ jobs:
         if: needs.build.outputs.turbo_filter == ''
         env:
           MJ_CI_MANIFEST_CONCURRENCY: '3'
-        run: npx turbo run test:types --summarize
+        run: npx turbo run test:types --filter="@memberjunction*" --summarize
 
       - name: Type-check affected tests
         if: needs.build.outputs.turbo_filter != ''
@@ -1486,7 +1514,7 @@ jobs:
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
         run: |
           read -ra FILTERS <<< "$TURBO_FILTER"
-          npx turbo run test:types "${FILTERS[@]}"
+          npx turbo run test:types "${FILTERS[@]}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'
 
       # Include type-only build dependencies (e.g. mj_explorer) and warm hits.
       # Omit the root build already carried by turbo-v1 and stale prior hashes.
@@ -1552,13 +1580,109 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------------------
+  # Dedicated MJExplorer Angular production build. Runs in parallel with unit shards and
+  # esm-guard so `ng build` never stalls shard fan-out or test:types, while keeping full
+  # Explorer build verification on every Angular/UI/MJExplorer PR and every backstop run.
+  # ---------------------------------------------------------------------------------------
+  explorer-build:
+    name: Build MJExplorer
+    needs: [changes, build]
+    if: needs.build.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.explorer == 'true')
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+
+      - name: Restore the build job's turbo cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: ${{ needs.build.outputs.handoff || format('turbo-run-{0}-{1}', github.run_id, github.run_attempt) }}
+          restore-keys: |
+            turbo-run-${{ github.run_id }}-
+            turbo-v1-${{ runner.os }}-
+
+      - name: Restore next explorer build cache
+        id: restore_explorer
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/explorer-seed
+          key: turbo-explorer-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-explorer-v1-${{ runner.os }}-
+
+      - name: Merge cached explorer build
+        id: merge_explorer
+        if: steps.restore_explorer.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p .turbo/cache
+          printf '%s\n' .turbo/cache/*.tar.zst > "$RUNNER_TEMP/materialized.txt"
+          if [[ -d .turbo/explorer-seed ]]; then
+            mv .turbo/explorer-seed "$RUNNER_TEMP/prior-explorer"
+            cp -rn "$RUNNER_TEMP/prior-explorer/." .turbo/cache/
+          fi
+
+      - name: Download generated host artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: generated-host-artifacts
+
+      - name: Restore generated host artifacts
+        run: |
+          tar -xzf generated-host-artifacts.tar.gz
+          rm generated-host-artifacts.tar.gz
+
+      - name: Build MJExplorer
+        run: npx turbo run build --log-order=stream --filter=mj_explorer --summarize
+
+      - name: Collect explorer build cache entry
+        id: explorer_seed
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
+        continue-on-error: true
+        run: |
+          mkdir -p .turbo/explorer-seed
+          jq -er '
+            .tasks[] | select(.package == "mj_explorer" and .task == "build") | .hash
+          ' .turbo/runs/*.json > "$RUNNER_TEMP/explorer-hashes.txt"
+          while read -r hash; do
+            [[ "$hash" =~ ^[a-f0-9]{16}$ ]] || exit 1
+            cp ".turbo/cache/$hash.tar.zst" ".turbo/cache/$hash-meta.json" .turbo/explorer-seed/
+          done < "$RUNNER_TEMP/explorer-hashes.txt"
+
+      - name: Save next explorer build cache
+        if: steps.explorer_seed.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/explorer-seed
+          key: turbo-explorer-v1-${{ runner.os }}-${{ github.sha }}
+
+  # ---------------------------------------------------------------------------------------
   # The single check humans (and any future branch-protection rule) read. Every lane above
   # reports here. A successful build always requires ESM and spec validation.
   # ---------------------------------------------------------------------------------------
   unit-tests:
     name: Run unit tests
     if: ${{ always() && !cancelled() }}
-    needs: [changes, guards, build, test, esm-guard]
+    needs: [changes, guards, build, test, esm-guard, explorer-build]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     # issues:write so a red BACKSTOP run (push/schedule) can auto-file an alert issue.
@@ -1570,15 +1694,19 @@ jobs:
         id: verdict
         env:
           LANES: ${{ toJSON(needs) }}
+          EXPLORER_EXPECTED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.explorer == 'true' }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
-          # Docs can skip the build, and an empty test matrix can skip the shards.
-          # After a build, skipping ESM would also silently drop the type check.
-          BAD="$(jq -r '
+          # Docs can skip the build, an empty test matrix can skip the shards, and non-Angular
+          # PRs can skip explorer-build. After a build, skipping ESM or an expected Explorer
+          # build would silently drop validation.
+          BAD="$(jq -r --arg exp "$EXPLORER_EXPECTED" '
             .build.result as $build |
             [to_entries[] |
               select(.value.result != "success") |
-              select(.value.result != "skipped" or (.key == "esm-guard" and $build == "success")) |
+              select(.value.result != "skipped"
+                or (.key == "esm-guard" and $build == "success")
+                or (.key == "explorer-build" and $build == "success" and $exp == "true")) |
               .key
             ] | join(", ")
           ' <<< "$LANES")"
@@ -1642,7 +1770,7 @@ jobs:
   cleanup:
     name: Clean up run cache
     if: always() && needs.build.result != 'skipped'
-    needs: [build, test, esm-guard, unit-tests]
+    needs: [build, test, esm-guard, explorer-build, unit-tests]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
@@ -1774,7 +1902,7 @@ jobs:
           # --slurp cannot be combined with --jq, so page into a file and filter with jq.
           gh api --paginate --slurp "repos/$REPO/actions/caches?per_page=100" > /tmp/caches.json
 
-          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-types-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-" "turbo-pr-build-v1-"; do
+          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-types-v1-Linux-" "turbo-explorer-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-" "turbo-pr-build-v1-"; do
             keep=$KEEP
             if [ "$PREFIX" = "turbo-pr-build-v1-" ]; then keep=$KEEP_PRS; fi
             jq -r --arg p "$PREFIX" --argjson keep "$keep" '
@@ -1835,7 +1963,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/mj-setup
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+
+      - name: Rebuild isolated-vm for code-execution coverage
+        run: pnpm rebuild isolated-vm
 
       # Restore-only: this job never writes cache entries (the backstop's save is the
       # canonical writer). A warm restore makes the build below a near-total cache replay.

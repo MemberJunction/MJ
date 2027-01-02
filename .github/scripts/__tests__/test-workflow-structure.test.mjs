@@ -21,7 +21,7 @@ const WORKFLOW_TEXT = readWorkflow();
 /** The lanes whose outcome the gate must consume. */
 // `changes` is a lane too: when it fails, build/test/esm-guard skip, and only its own result
 // keeps the gate from reading those skips as a pass.
-const LANES = ['changes', 'guards', 'build', 'test', 'esm-guard'];
+const LANES = ['changes', 'guards', 'build', 'test', 'esm-guard', 'explorer-build'];
 
 describe('test.yml — job graph', () => {
     const jobs = readJobNames();
@@ -44,24 +44,27 @@ describe('test.yml — job graph', () => {
     });
 
     it.each([
-        ['skipped', 'skipped', 'skipped', 0],
-        ['success', 'skipped', 'success', 0],
-        ['success', 'success', 'success', 0],
-        ['success', 'success', 'skipped', 1],
-        ['success', 'skipped', 'failure', 1],
-        ['success', 'success', 'cancelled', 1],
-        ['success', 'failure', 'success', 1],
-        ['failure', 'skipped', 'skipped', 1],
-    ])('checks the verdict for build %s, shards %s and ESM %s', (build, test, esm, expected) => {
+        ['skipped', 'skipped', 'skipped', 'skipped', 'false', 0],
+        ['success', 'skipped', 'success', 'skipped', 'false', 0],
+        ['success', 'success', 'success', 'skipped', 'false', 0],
+        ['success', 'success', 'success', 'success', 'true', 0],
+        ['success', 'success', 'success', 'skipped', 'true', 1],
+        ['success', 'success', 'success', 'failure', 'true', 1],
+        ['success', 'success', 'skipped', 'skipped', 'false', 1],
+        ['success', 'skipped', 'failure', 'skipped', 'false', 1],
+        ['success', 'success', 'cancelled', 'skipped', 'false', 1],
+        ['success', 'failure', 'success', 'skipped', 'false', 1],
+        ['failure', 'skipped', 'skipped', 'skipped', 'true', 1],
+    ])('checks the verdict for build %s, shards %s, ESM %s and explorer %s (expected=%s)', (build, test, esm, explorer, exp, expected) => {
         const step = readJobSteps('unit-tests').find((s) => s.name === 'Collect lane results');
         const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
-        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm } };
+        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm }, 'explorer-build': { result: explorer } };
         const dir = mkdtempSync(join(tmpdir(), 'unit-verdict-'));
         try {
             const output = join(dir, 'result');
             const res = spawnSync('bash', ['-e', '-c', script], {
                 encoding: 'utf8',
-                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes), EXPLORER_EXPECTED: exp },
             });
             expect(res.status, res.stderr).toBe(expected);
             expect(readFileSync(output, 'utf8').trim()).toBe('failed=' + (expected === 1));
@@ -86,6 +89,7 @@ describe('test.yml — job graph', () => {
     it('the shards depend on the build that produces their dist/', () => {
         expect(readJobNeeds('test')).toContain('build');
         expect(readJobNeeds('esm-guard')).toContain('build');
+        expect(readJobNeeds('explorer-build')).toContain('build');
     });
 
     it('the cleanup job cannot be skipped by a failing lane', () => {
@@ -159,7 +163,7 @@ describe('test.yml — jobs get the dependencies their scripts need', () => {
     // DIFFERENT turbo version from the registry and computes different hashes — every cache
     // entry the build job wrote would miss.
     it('every turbo-running job installs first', () => {
-        for (const job of ['build', 'test', 'esm-guard', 'coverage']) {
+        for (const job of ['build', 'test', 'esm-guard', 'explorer-build', 'coverage']) {
             const block = readWorkflow().split(new RegExp(`^ {2}${job}:$`, 'm'))[1].split(/^ {2}[a-z-]+:$/m)[0];
             expect(block, `job "${job}"`).toMatch(/uses: \.\/\.github\/actions\/mj-setup/);
         }
@@ -181,7 +185,7 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         const buildBody = buildStep.body.join('\n');
 
         // Both branches identical: filtered path and full path.
-        const filtered = /read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run build --log-order=stream "\$\{FILTERS\[@\]\}"/;
+        const filtered = /read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run build --log-order=stream "\$\{FILTERS\[@\]\}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'/;
         expect(body).toMatch(filtered);
         expect(buildBody).toMatch(filtered);
         expect(body).toMatch(/^\s*pnpm run build$/m);
@@ -197,14 +201,14 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         const full = steps.find((s) => s.name === 'Type-check all tests').body.join('\n');
         expect(build).not.toContain('test:types');
         expect(full).toMatch(/^        if: needs.build.outputs.turbo_filter == ''$/m);
-        expect(full).toMatch(/^        run: npx turbo run test:types --summarize$/m);
+        expect(full).toMatch(/^        run: npx turbo run test:types --filter="@memberjunction\*" --summarize$/m);
         expect(full).not.toContain('continue-on-error');
         expect(steps.findIndex((s) => s.name === 'Type-check all tests')).toBeGreaterThan(
             steps.findIndex((s) => s.name === 'Materialize dist/ from the build cache')
         );
         expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
         expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
-        expect(check).toMatch(/read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run test:types "\$\{FILTERS\[@\]\}"$/m);
+        expect(check).toMatch(/read -ra FILTERS <<< "\$TURBO_FILTER"\n\s+npx turbo run test:types "\$\{FILTERS\[@\]\}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'$/m);
         expect(check).not.toContain('continue-on-error');
         expect(readJobNeeds('esm-guard')).toEqual(['changes', 'build']);
         expect(readJobNeeds('unit-tests')).toContain('esm-guard');
@@ -335,13 +339,15 @@ describe('test.yml — checkout cost', () => {
     });
 
     it.each([
-        ['merge refreshed head', 'packages/MJServer/test.ts', 'tested_base=refreshed\nrelevant=true'],
-        ['merge refreshed head', 'README.md', 'tested_base=refreshed\nrelevant=false'],
-        ['merge refreshed other', 'README.md', 'relevant=true'],
-        ['merge refreshed head extra', 'README.md', 'relevant=true'],
-        ['merge refreshed', 'README.md', 'relevant=true'],
-        ['other refreshed head', 'README.md', 'relevant=true'],
-        ['merge refreshed head', '', 'relevant=true'],
+        ['merge refreshed head', 'packages/MJServer/test.ts', 'tested_base=refreshed\nrelevant=true\nexplorer=false'],
+        ['merge refreshed head', 'packages/MJExplorer/src/app.ts', 'tested_base=refreshed\nrelevant=true\nexplorer=true'],
+        ['merge refreshed head', 'packages/Angular/Generic/foo/src/a.ts', 'tested_base=refreshed\nrelevant=true\nexplorer=true'],
+        ['merge refreshed head', 'README.md', 'tested_base=refreshed\nrelevant=false\nexplorer=false'],
+        ['merge refreshed other', 'README.md', 'relevant=true\nexplorer=true'],
+        ['merge refreshed head extra', 'README.md', 'relevant=true\nexplorer=true'],
+        ['merge refreshed', 'README.md', 'relevant=true\nexplorer=true'],
+        ['other refreshed head', 'README.md', 'relevant=true\nexplorer=true'],
+        ['merge refreshed head', '', 'relevant=true\nexplorer=true'],
     ])('verifies the tested merge before narrowing scope (%s, %s)', (parents, path, expected) => {
         const step = readJobSteps('changes').find((s) => s.name === 'Check changed paths');
         const script = step.body.slice(step.body.indexOf('        run: |') + 1)
@@ -435,8 +441,8 @@ describe('pnpm store cache', () => {
 });
 
 describe('test.yml — failed-job re-run cache fallback', () => {
-    it('shard and esm-guard cache restores fall back to attempt 1 and next build seed', () => {
-        for (const job of ['test', 'esm-guard']) {
+    it('shard, esm-guard and explorer-build cache restores fall back to attempt 1 and next build seed', () => {
+        for (const job of ['test', 'esm-guard', 'explorer-build']) {
             const step = readJobSteps(job).find((s) => s.name === "Restore the build job's turbo cache");
             expect(step, `${job} must restore the build handoff cache`).toBeDefined();
             const body = step.body.join('\n');
@@ -853,7 +859,7 @@ describe('build cache lifetime and isolation', () => {
         expect(body('Save next build seed index')).toContain("if: steps.verify_seed.outputs.cache-hit == 'true'");
         expect(body('Save turbo cache for the test shards')).toContain("if: steps.verify_seed.outputs.cache-hit != 'true'");
         expect(WORKFLOW_TEXT).toContain("handoff: ${{ steps.verify_seed.outputs.cache-hit == 'true' && steps.verify_seed.outputs.cache-matched-key || '' }}");
-        for (const job of ['test', 'esm-guard']) {
+        for (const job of ['test', 'esm-guard', 'explorer-build']) {
             const restore = readJobSteps(job).find(s => s.name === "Restore the build job's turbo cache");
             expect(restore.body.join('\n')).toContain("needs.build.outputs.handoff || format('turbo-run-{0}-{1}'");
         }

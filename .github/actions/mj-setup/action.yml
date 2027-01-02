@@ -26,6 +26,13 @@ inputs:
       postinstall hooks.
     required: false
     default: 'false'
+  skip-electron-download:
+    description: >-
+      Set ELECTRON_SKIP_BINARY_DOWNLOAD=1 during `pnpm install`. Defaults to 'true' so CI jobs
+      that never launch Electron skip downloading the ~110 MB binary; pass 'false' in DesktopApp
+      packaging workflows.
+    required: false
+    default: 'true'
   create-explorer-env:
     description: >-
       Synthesize the gitignored packages/MJExplorer/src/environments/environment.ts file. Set to
@@ -73,11 +80,21 @@ runs:
       shell: bash
       env:
         IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
+        CACHE_HIT: ${{ steps.pnpm-cache.outputs.cache-hit }}
+        ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.skip-electron-download == 'true' && '1' || '' }}
       run: |
         if [ "$IGNORE_SCRIPTS" = "true" ]; then
-          pnpm install --frozen-lockfile --ignore-scripts
+          if [ "$CACHE_HIT" = "true" ]; then
+            pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
+          else
+            pnpm install --frozen-lockfile --ignore-scripts
+          fi
         else
-          pnpm install --frozen-lockfile
+          if [ "$CACHE_HIT" = "true" ]; then
+            pnpm install --frozen-lockfile --prefer-offline
+          else
+            pnpm install --frozen-lockfile
+          fi
         fi
 
     - name: Save the pnpm store

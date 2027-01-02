@@ -42,6 +42,8 @@ jobs:
           fetch-tags: true
 
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
 
       - name: Validate package repository.url for npm provenance
         run: ./.github/scripts/validate-package-repository.sh

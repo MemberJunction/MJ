@@ -34,7 +34,7 @@ jobs:
     env:
       TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
       TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-      TURBO_API: ${{ secrets.TURBO_API }}
+      TURBO_API: ${{ vars.TURBO_API }}
       TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     steps:
       - name: Checkout repository
@@ -45,6 +45,7 @@ jobs:
       - name: Set up pnpm, Node, and dependencies
         uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build Browser Extension workspace dependencies

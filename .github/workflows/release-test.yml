@@ -115,6 +115,8 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
 
       # Restore-only (test.yml's backstop is the canonical writer). Without this
       # the job pays a ~11-minute cold build that pushed the old single-runner
@@ -145,7 +147,7 @@ jobs:
         run: pnpm run build
 
       - name: Spec type-check gate
-        run: npx turbo run test:types
+        run: npx turbo run test:types --filter="@memberjunction*"
 
       # The turbo cache carries declared task OUTPUTS (dist/, build/), never files a build writes
       # back into the SOURCE tree. The root postbuild's `mj:manifest` writes two gitignored host
@@ -235,6 +237,16 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+
+      - name: Rebuild isolated-vm for code-execution tests
+        if: >-
+          contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/code-execution,') ||
+          contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/code-execution:') ||
+          contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/core-actions,') ||
+          contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/core-actions:')
+        run: pnpm rebuild isolated-vm
 
       - name: Restore the build job's turbo cache
         id: shard_cache
