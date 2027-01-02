@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Unified Inbox Background Sync",
-      "Description": "Periodic bounded background synchronization for active Unified Inbox accounts whose channel drivers support live inbound sync (Outlook, shared mailboxes with an eligible execution principal, Teams, Gmail, Collaboration, and owner-backed Agent Inboxes; excludes Slack until live inbound Slack sync ships). Reuses InboxService.SyncAccount with atomic database leases, per-owner principal isolation, exponential backoff, Retry-After handling, and once-only re-authentication notifications. Shipped Active by default — admins can disable this job as the single org-wide switch.",
+      "Description": "Periodic bounded background synchronization for active Unified Inbox accounts whose channel drivers support live inbound sync (Outlook, shared mailboxes with an eligible execution principal, Teams, Gmail, Slack, Collaboration, and owner-backed Agent Inboxes). Reuses InboxService.SyncAccount with atomic database leases, per-owner principal isolation, exponential backoff, Retry-After handling, and once-only re-authentication notifications. Shipped Active by default — admins can disable this job as the single org-wide switch.",
       "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=InboxBackgroundSyncScheduledJobDriver",
       "CronExpression": "0 * * * * *",
       "Timezone": "UTC",
