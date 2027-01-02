@@ -828,6 +828,25 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
       expect(msgFailPerm.Success).toBe(false);
       expect(msgFailPerm.ErrorMessage).toContain('Failed to load thread messages');
       expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000020')?.DeletionState).toBe('Active');
+
+      // 4. Local-only failed-send thread deletes cleanly, while provider-backed inbound message missing ProviderMessageID fails closed
+      Tables['MJ: Inbox Threads'].push(
+        { ID: '70000000-0000-4000-8000-000000000022', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Failed Outbound Send', Status: 'Open', DeletionState: 'Active', IsArchived: false, IsRead: true, LastMessageAt: '2026-12-30T10:00:00.000Z' },
+        { ID: '70000000-0000-4000-8000-000000000023', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Inbound Missing ProviderID', Status: 'Open', DeletionState: 'Active', IsArchived: false, IsRead: false, LastMessageAt: '2026-12-30T10:00:00.000Z' },
+      );
+      Tables['MJ: Inbox Messages'].push(
+        { ID: '80000000-0000-4000-8000-000000000022', ThreadID: '70000000-0000-4000-8000-000000000022', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: null, Direction: 'Outbound', SourceChannelKind: 'Email', SenderName: 'Alice', SenderAddress: 'alice@contoso.test', IsRead: true, IsDraft: false, OutboxState: 'Failed' },
+        { ID: '80000000-0000-4000-8000-000000000023', ThreadID: '70000000-0000-4000-8000-000000000023', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: null, Direction: 'Inbound', SourceChannelKind: 'Email', SenderName: 'Bob', SenderAddress: 'bob@contoso.test', IsRead: false, IsDraft: false, OutboxState: 'None' },
+      );
+
+      const delFailedSend = await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000022');
+      expect(delFailedSend.Success).toBe(true);
+      expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000022')?.Status).toBe('Trash');
+
+      const delMissingId = await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000023');
+      expect(delMissingId.Success).toBe(false);
+      expect(delMissingId.ErrorMessage).toContain('missing provider message IDs');
+      expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000023')?.Status).toBe('Open');
     });
   });
 });

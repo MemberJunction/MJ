@@ -19818,7 +19818,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           },
           writeUser,
         );
-        if (localTrashRes.Success && Array.isArray(localTrashRes.Results)) {
+        if (!localTrashRes.Success) {
+          const msg = localTrashRes.ErrorMessage || 'Failed to query local Deleted threads.';
+          providerError = providerError ? `${providerError}; ${msg}` : msg;
+        } else if (Array.isArray(localTrashRes.Results)) {
           for (const thread of localTrashRes.Results) {
             thread.DeletionState = 'Purged';
             const saved = await RunInInboxServerWriteScope(writeUser.ID, ['MJ: Inbox Threads'], () => thread.Save());
@@ -20276,8 +20279,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           act.Action === 'Delete' || act.Action === 'Restore' || act.Action === 'PermanentDelete';
         const targetIds = isTrashLifecycleAction ? deleteRestoreEligibleProviderIds : providerMsgIds;
         if (isTrashLifecycleAction && targetIds.length === 0) {
-          const hasNonDraftMessages = syncedMessages.length > 0 || messages.some((m) => !m.IsDraft);
-          if (hasNonDraftMessages) {
+          // Only fail closed when a provider-backed message (OutboxState 'None' or 'Sent') lacks a usable ProviderMessageID.
+          // Local-only drafts and unsent/failed/cancelled outbox messages do not exist at the provider and can be deleted locally.
+          const hasProviderBackedMessageMissingId = messages.some(
+            (m) => !m.IsDraft && (m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+          );
+          if (hasProviderBackedMessageMissingId) {
             propagationErrors.push(
               `Cannot propagate ${act.Action}: thread messages are missing provider message IDs.`,
             );
