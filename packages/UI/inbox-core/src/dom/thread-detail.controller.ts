@@ -2073,12 +2073,64 @@ export class MJInboxThreadDetailController {
     }
 
     const quick = CreateEl(doc, 'div', 'mj-inbox-quick-actions');
-    quick.append(
-      this.makeActionBtn(doc, thread, thread.IsRead ? 'MarkUnread' : 'MarkRead', thread.IsRead ? 'Mark Unread' : 'Mark Read', 'inbox-action-read'),
-      this.makeActionBtn(doc, thread, thread.Status === 'Archived' ? 'Reopen' : 'Archive', thread.Status === 'Archived' ? 'Reopen' : 'Archive', 'inbox-action-archive'),
-      this.makeActionBtn(doc, thread, 'Snooze', 'Snooze', 'inbox-action-snooze'),
-      this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
-    );
+    if (thread.Status === 'Trash') {
+      if (caps.SupportsRestoreFromTrash) {
+        quick.appendChild(
+          this.makeActionBtn(doc, thread, 'Restore', 'Restore to Inbox', 'inbox-action-restore'),
+        );
+      }
+      if (caps.SupportsDelete || caps.SupportsTrash) {
+        const permDelBtn = this.makeActionBtn(
+          doc,
+          thread,
+          'PermanentDelete',
+          'Delete Permanently',
+          'inbox-action-permanent-delete',
+        );
+        permDelBtn.classList.add('mj-inbox-icon-btn--danger');
+        quick.appendChild(permDelBtn);
+      }
+    } else {
+      quick.appendChild(
+        this.makeActionBtn(
+          doc,
+          thread,
+          thread.IsRead ? 'MarkUnread' : 'MarkRead',
+          thread.IsRead ? 'Mark Unread' : 'Mark Read',
+          'inbox-action-read',
+        ),
+      );
+      if (caps.SupportsArchive) {
+        quick.appendChild(
+          this.makeActionBtn(
+            doc,
+            thread,
+            thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+            thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+            'inbox-action-archive',
+          ),
+        );
+      }
+      if (caps.SupportsDelete) {
+        const deleteBtn = this.makeActionBtn(doc, thread, 'Delete', 'Delete', 'inbox-action-delete');
+        deleteBtn.classList.add('mj-inbox-icon-btn--danger');
+        quick.appendChild(deleteBtn);
+      }
+      if (caps.SupportsSnooze) {
+        quick.appendChild(this.makeActionBtn(doc, thread, 'Snooze', 'Snooze', 'inbox-action-snooze'));
+      }
+      if (caps.SupportsStar) {
+        quick.appendChild(
+          this.makeActionBtn(
+            doc,
+            thread,
+            thread.IsStarred ? 'Unstar' : 'Star',
+            thread.IsStarred ? 'Unstar' : 'Star',
+            'inbox-action-star',
+          ),
+        );
+      }
+    }
     actions.appendChild(quick);
 
     if (isChannelThread) {
@@ -3772,6 +3824,7 @@ export class MJInboxThreadDetailController {
       MarkRead: 'fa-regular fa-envelope-open', MarkUnread: 'fa-regular fa-envelope',
       Archive: 'fa-solid fa-box-archive', Reopen: 'fa-solid fa-box-open',
       Snooze: 'fa-regular fa-clock', Star: 'fa-regular fa-star', Unstar: 'fa-solid fa-star',
+      Delete: 'fa-regular fa-trash-can', Restore: 'fa-solid fa-rotate-left', PermanentDelete: 'fa-solid fa-trash-can',
     };
     const btn = CreateInboxIconButton(doc, icons[action], label, testId);
     btn.dataset['skipAutoMarkRead'] = 'true';

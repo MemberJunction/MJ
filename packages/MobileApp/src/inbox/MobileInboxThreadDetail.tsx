@@ -33,6 +33,8 @@ import type {
     CalendarSuggestedTimeSlot,
 } from '@memberjunction/inbox-core/calendar';
 import {
+    CanArchiveInboxThread,
+    CanDeleteInboxThread,
     DeduplicateInboxLinkedEntities,
     DeduplicateInboxParticipants,
     FormatCompactParticipantSummary,
@@ -67,6 +69,8 @@ export interface MobileInboxThreadDetailProps {
     readonly OnToggleRead: (threadKey: string, nextIsRead: boolean) => void;
     /** Archives the thread (returns to list with Undo banner). */
     readonly OnArchive: (threadKey: string) => void;
+    /** Optional delete handler shown ONLY when the thread's provider declares `SupportsDelete: true`. */
+    readonly OnDelete?: (threadKey: string) => void;
     /** Optional handler for opening linked MJ entity records. */
     readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
     /** Optional injected messages (for fixture mode / deterministic tests). */
@@ -172,6 +176,7 @@ export function MobileInboxThreadDetail({
     OnBack,
     OnToggleRead,
     OnArchive,
+    OnDelete,
     OnOpenEntityRecord,
     InitialMessages,
     OnLoadMessages,
@@ -605,16 +610,30 @@ export function MobileInboxThreadDetail({
                             />
                         </Pressable>
                     ) : null}
-                    <Pressable
-                        testID="inbox-detail-archive"
-                        accessibilityRole="button"
-                        accessibilityLabel={`Archive ${Thread.Subject}`}
-                        onPress={() => OnArchive(Thread.ThreadKey)}
-                        style={styles.actionPill}
-                    >
-                        <Icons.Archive size={14} color={Colors.ink2} />
-                        <Text style={styles.actionPillText}>Archive</Text>
-                    </Pressable>
+                    {CanArchiveInboxThread(Thread) ? (
+                        <Pressable
+                            testID="inbox-detail-archive"
+                            accessibilityRole="button"
+                            accessibilityLabel={`Archive ${Thread.Subject}`}
+                            onPress={() => OnArchive(Thread.ThreadKey)}
+                            style={styles.actionPill}
+                        >
+                            <Icons.Archive size={14} color={Colors.ink2} />
+                            <Text style={styles.actionPillText}>Archive</Text>
+                        </Pressable>
+                    ) : null}
+                    {CanDeleteInboxThread(Thread) && OnDelete ? (
+                        <Pressable
+                            testID="inbox-detail-delete"
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete ${Thread.Subject}`}
+                            onPress={() => OnDelete(Thread.ThreadKey)}
+                            style={styles.actionPill}
+                        >
+                            <Icons.Trash size={14} color={Colors.danger} />
+                            <Text style={[styles.actionPillText, { color: Colors.danger }]}>Delete</Text>
+                        </Pressable>
+                    ) : null}
                 </View>
             </View>
 

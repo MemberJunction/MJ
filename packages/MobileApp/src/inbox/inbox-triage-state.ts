@@ -112,6 +112,15 @@ export interface InboxThreadMeetingInvite {
     readonly CanRespond?: boolean;
 }
 
+/** Provider-declared capability flags attached to a Mobile Inbox thread (zero hardcoded vendor checks). */
+export interface InboxThreadCapabilities {
+    readonly SupportsArchive: boolean;
+    readonly SupportsDelete?: boolean;
+    readonly SupportsTrash?: boolean;
+    readonly SupportsRestoreFromTrash?: boolean;
+    readonly SupportsEmptyTrash?: boolean;
+}
+
 /** One triageable inbox thread item (backed by `MJ: Inbox Threads` or `MJ: User Notifications`). */
 export interface InboxThreadItem {
     readonly ThreadKey: string;
@@ -146,6 +155,8 @@ export interface InboxThreadItem {
     readonly MeetingInvite?: InboxThreadMeetingInvite | null;
     /** Optional attachment preview items surfaced in the thread reader. */
     readonly Attachments?: readonly InboxAttachmentPreviewItem[];
+    /** Provider-declared capability flags controlling Archive/Delete/Trash affordances. */
+    readonly Capabilities?: InboxThreadCapabilities;
     /** Optional custom channel/team logo URL (`https://` or raster `data:image/*;base64,...`). */
     readonly ChannelIconUrl?: string | null;
     /** Canonical alias for custom thread/chat avatar logo URL. */
@@ -156,6 +167,30 @@ export interface InboxThreadItem {
     readonly ContainerName?: string | null;
     /** Optional sub-container / channel name without leading `#`. */
     readonly SubContainerName?: string | null;
+}
+
+/**
+ * Returns `true` when the thread's provider capability metadata permits archiving.
+ * Strictly capability-driven (zero hardcoded provider names).
+ */
+export function CanArchiveInboxThread(
+    thread: Pick<InboxThreadItem, 'Capabilities'> | null | undefined,
+): boolean {
+    if (!thread) return false;
+    if (thread.Capabilities && typeof thread.Capabilities.SupportsArchive === 'boolean') {
+        return thread.Capabilities.SupportsArchive;
+    }
+    return true;
+}
+
+/**
+ * Returns `true` when the thread's provider capability metadata permits deleting.
+ * Fails closed (`false`) unless the provider explicitly declares `SupportsDelete: true`.
+ */
+export function CanDeleteInboxThread(
+    thread: Pick<InboxThreadItem, 'Capabilities'> | null | undefined,
+): boolean {
+    return Boolean(thread?.Capabilities?.SupportsDelete === true);
 }
 
 /** One message inside an `MJ: Inbox Threads` conversation (`MJ: Inbox Messages`). */
@@ -176,9 +211,12 @@ export interface InboxMessageItem {
     readonly OutboxState: string | null;
 }
 
+/** Triage action kinds supported by Mobile Inbox 1-tap actions and 10-second Undo. */
+export type InboxTriageActionKind = 'archive' | 'snooze' | 'delete';
+
 /** Pending 1-tap triage action eligible for 10-second Undo. */
 export interface InboxUndoAction {
-    readonly Kind: 'archive' | 'snooze';
+    readonly Kind: InboxTriageActionKind;
     readonly Thread: InboxThreadItem;
     readonly PreviousIndex: number;
     readonly ExpiresAtMs: number;
@@ -410,11 +448,11 @@ export function SetInboxFilter(state: InboxTriageState, filter: InboxFilter): In
     return { ...state, ActiveFilter: filter };
 }
 
-/** Applies a 1-tap Archive or Snooze triage action and arms the 10-second Undo banner. */
+/** Applies a 1-tap Archive, Snooze, or Delete triage action and arms the 10-second Undo banner. */
 export function ApplyInboxTriageAction(
     state: InboxTriageState,
     threadKey: string,
-    kind: 'archive' | 'snooze',
+    kind: InboxTriageActionKind,
     nowMs: number = Date.now(),
 ): InboxTriageState {
     const idx = state.Threads.findIndex((t) => t.ThreadKey === threadKey);

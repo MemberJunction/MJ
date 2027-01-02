@@ -97,6 +97,7 @@ export interface InboxFeedViewCounts {
   Archive: number;
   Sent: number;
   Attachments: number;
+  Trash?: number;
 }
 
 /** Resolved/expired status banner shown when deep-linking to an already-handled item. */

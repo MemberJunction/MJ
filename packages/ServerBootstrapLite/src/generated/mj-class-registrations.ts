@@ -2146,7 +2146,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (125 classes)
+// @memberjunction/inbox-server (130 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2187,10 +2187,12 @@ import {
     InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
+    InboxDeleteThreadServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
+    InboxEmptyTrashServerOperation,
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
@@ -2212,6 +2214,7 @@ import {
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDeletedItemsServerOperation,
     InboxListDiscoverableChannelsServerOperation,
     InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
@@ -2223,6 +2226,7 @@ import {
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
+    InboxPermanentDeleteThreadServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewNotificationEmailServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -2230,6 +2234,7 @@ import {
     InboxResolveEntityHovercardServerOperation,
     InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
+    InboxRestoreThreadServerOperation,
     InboxRollbackTriagePlanServerOperation,
     InboxSaveCalendarAvailabilityAccountServerOperation,
     InboxSaveGovernancePolicyServerOperation,
@@ -4273,10 +4278,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxCheckAgentEmailAvailabilityServerOperation,
     InboxCheckInviteConflictsServerOperation,
     InboxConfirmSenderCandidateServerOperation,
+    InboxDeleteThreadServerOperation,
     InboxDeleteUserViewServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDispatchTeamBookingServerOperation,
     InboxDraftReplyServerOperation,
+    InboxEmptyTrashServerOperation,
     InboxEvaluateDeterministicRulesAction,
     InboxExecuteMessageActionServerOperation,
     InboxExecuteProviderActionServerOperation,
@@ -4298,6 +4305,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
+    InboxListDeletedItemsServerOperation,
     InboxListDiscoverableChannelsServerOperation,
     InboxListFeedServerOperation,
     InboxListMessageActionsServerOperation,
@@ -4309,6 +4317,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxLoadTriageContextAction,
     InboxMarkReadServerOperation,
     InboxNotifySpaceGrantRevokedServerOperation,
+    InboxPermanentDeleteThreadServerOperation,
     InboxPreviewAudienceServerOperation,
     InboxPreviewNotificationEmailServerOperation,
     InboxPreviewPromotionServerOperation,
@@ -4316,6 +4325,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxResolveEntityHovercardServerOperation,
     InboxRespondHostPoolConsentServerOperation,
     InboxRespondToMeetingInviteServerOperation,
+    InboxRestoreThreadServerOperation,
     InboxRollbackTriagePlanServerOperation,
     InboxSaveCalendarAvailabilityAccountServerOperation,
     InboxSaveGovernancePolicyServerOperation,
@@ -4442,15 +4452,15 @@ const CLASS_REGISTRATIONS_9: any[] = [
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
     MJWorkQueueTransportEntityServer,
     WorkQueueDiscardDeliveryServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
@@ -4479,7 +4489,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2007;
+export const CLASS_REGISTRATIONS_COUNT = 2012;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

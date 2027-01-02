@@ -65,6 +65,7 @@ const EMPTY_VIEW_COUNTS: InboxFeedViewCounts = {
   Archive: 0,
   Sent: 0,
   Attachments: 0,
+  Trash: 0,
 };
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {

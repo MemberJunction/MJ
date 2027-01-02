@@ -6,7 +6,7 @@ import type { ChannelSubscriptionConfig } from '../engines/channel-subscription.
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsYou' | 'notifications' | 'unread' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
+export type InboxViewKey = 'inbox' | 'needsYou' | 'notifications' | 'unread' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'trash' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -43,7 +43,41 @@ export type InboxGovernanceScopeLevel = 'Organization' | 'Department' | 'Role' |
 export type InboxUISlotName = 'TopBannerSlot' | 'InlineThreadSlot' | 'RightRailSlot';
 
 /** Thread action verbs supported by the workspace. */
-export type InboxThreadActionKind = 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar';
+export type InboxThreadActionKind =
+  | 'MarkRead'
+  | 'MarkUnread'
+  | 'Archive'
+  | 'Reopen'
+  | 'Snooze'
+  | 'Star'
+  | 'Unstar'
+  | 'Delete'
+  | 'Restore'
+  | 'PermanentDelete';
+
+/** Request payload for emptying deleted items across one or more trash-capable accounts. */
+export interface InboxEmptyTrashRequest {
+  AccountID?: string | null;
+  ChannelTypeID?: string | null;
+}
+
+/** Per-account outcome entry inside {@link InboxEmptyTrashResult}. */
+export interface InboxEmptyTrashAccountOutcome {
+  AccountID: string;
+  DisplayLabel: string;
+  ProviderName: string;
+  DeletedCount: number;
+  Success: boolean;
+  ErrorMessage?: string | null;
+}
+
+/** Result returned after emptying Deleted items across trash-capable providers. */
+export interface InboxEmptyTrashResult {
+  Success: boolean;
+  DeletedCount: number;
+  EmptiedAccounts: InboxEmptyTrashAccountOutcome[];
+  ErrorMessage?: string | null;
+}
 
 /** Optional metadata passed alongside a thread action (e.g. explicit Snooze target timestamp). */
 export interface InboxThreadActionOptions {
@@ -113,6 +147,14 @@ export interface InboxChannelCapabilitiesModel {
   SupportsRichFormatting?: boolean;
   /** Whether threads from this provider can be archived / reopened (defaults to `true`). */
   SupportsArchive?: boolean;
+  /** Whether threads/messages from this provider can be deleted (moved to Trash or deleted; defaults to `false`). */
+  SupportsDelete?: boolean;
+  /** Whether this provider exposes a Deleted Items / Trash folder aggregated in the `Deleted` view (defaults to `false`). */
+  SupportsTrash?: boolean;
+  /** Whether deleted items from this provider can be restored back to Inbox (defaults to `SupportsTrash`). */
+  SupportsRestoreFromTrash?: boolean;
+  /** Whether this provider supports permanently emptying its Deleted Items / Trash folder (defaults to `false`). */
+  SupportsEmptyTrash?: boolean;
   /** Whether threads from this provider can be snoozed (defaults to `true`). */
   SupportsSnooze?: boolean;
   /** Whether threads from this provider can be starred / unstarred (defaults to `true`). */
@@ -890,6 +932,7 @@ function isInboxViewKey(value: unknown): value is InboxViewKey {
     value === 'archive' ||
     value === 'sent' ||
     value === 'attachments' ||
+    value === 'trash' ||
     value === 'calendar'
   );
 }
@@ -1866,6 +1909,10 @@ export function BuildNativeNotificationsChannelType(): InboxChannelTypeModel {
       SupportsRichHtml: false,
       SupportsRichFormatting: false,
       SupportsArchive: false,
+      SupportsDelete: false,
+      SupportsTrash: false,
+      SupportsRestoreFromTrash: false,
+      SupportsEmptyTrash: false,
       SupportsSnooze: false,
       SupportsStar: false,
       SupportsTags: false,
@@ -2646,6 +2693,8 @@ export interface InboxWorkspaceViewCounts {
   Archive: number;
   Sent: number;
   Attachments: number;
+  /** Authoritative count of items currently in Deleted (Trash) across trash-capable accounts. */
+  Trash?: number;
   /** Optional per-custom-view counts keyed by lowercase `MJ: User Views.ID`. */
   CustomViews?: Record<string, number>;
 }
