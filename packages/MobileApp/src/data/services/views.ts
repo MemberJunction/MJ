@@ -18,12 +18,14 @@ import {
 } from '@memberjunction/core';
 import {
     BuildProjectVisibilityFilter,
+    ResourcePermissionEngine,
     UserViewEngine,
     type MJUserViewEntityExtended,
     type ViewGridState,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    BuildDateBucketSqlPredicate,
     ChartSeriesEngine,
     FieldFormatterCore,
     FindViewTypeConfigEntry,
@@ -173,6 +175,8 @@ export interface LoadedSavedViewExecution {
     readonly HasChartConfig: boolean;
     readonly ChartConfig: ChartSeriesConfig | null;
     readonly ChartProjection: ChartProjection | null;
+    readonly CategoryFieldSqlType?: string | null;
+    readonly TruncatedCategoryCount?: number;
     readonly ChartTitle: string | null;
     readonly ShowDataLabels: boolean;
     readonly ShowLegend: boolean;
@@ -394,9 +398,13 @@ function toChartSeriesConfig(
         sortByRaw === 'category' || sortByRaw === 'value_desc' || sortByRaw === 'value_asc'
             ? sortByRaw
             : undefined;
-    const maxCategories =
-        readCaseInsensitiveNumber(rawConfig, 'maxCategories') ?? DEFAULT_MOBILE_CHART_MAX_CATEGORIES;
-    const groupOther = readCaseInsensitiveBool(rawConfig, true, 'groupOther');
+    // Time-series date-bucketed charts preserve the complete chronological series by default
+    // (ViewChart scrolls horizontally when needed) so recent periods are NEVER silently discarded.
+    const explicitMaxCategories = readCaseInsensitiveNumber(rawConfig, 'maxCategories');
+    const maxCategories = dateBucket
+        ? explicitMaxCategories
+        : (explicitMaxCategories ?? DEFAULT_MOBILE_CHART_MAX_CATEGORIES);
+    const groupOther = readCaseInsensitiveBool(rawConfig, !dateBucket, 'groupOther');
     const secondarySeriesLabel = readCaseInsensitiveString(rawConfig, 'secondarySeriesLabel');
     const title = readCaseInsensitiveString(rawConfig, 'title') ?? null;
     const showDataLabels = readCaseInsensitiveBool(rawConfig, true, 'showDataLabels', 'dataLabels');
@@ -511,15 +519,16 @@ export function InferFallbackChartConfig(
         (f) => f.TSType === 'number' && !f.Name.toLowerCase().endsWith('id') && f.DefaultInView,
     );
 
+    const isTimeSeries = Boolean(dateField && categoryCandidate.Name === dateField.Name);
     return {
-        ChartType: dateField && categoryCandidate.Name === dateField.Name ? 'line' : 'bar',
+        ChartType: isTimeSeries ? 'line' : 'bar',
         CategoryField: categoryCandidate.Name,
         ValueField: numericField?.Name,
         Op: numericField ? 'sum' : 'count',
-        DateBucket: dateField && categoryCandidate.Name === dateField.Name ? 'month' : undefined,
-        SortBy: dateField && categoryCandidate.Name === dateField.Name ? 'category' : 'value_desc',
-        MaxCategories: DEFAULT_MOBILE_CHART_MAX_CATEGORIES,
-        GroupOther: true,
+        DateBucket: isTimeSeries ? 'month' : undefined,
+        SortBy: isTimeSeries ? 'category' : 'value_desc',
+        MaxCategories: isTimeSeries ? undefined : DEFAULT_MOBILE_CHART_MAX_CATEGORIES,
+        GroupOther: !isTimeSeries,
     };
 }
 
@@ -652,6 +661,111 @@ async function loadProjectsForViewIds(
  * respecting entity read permissions), enriched with `MJ: View Types` badges and linked
  * accessible `MJ: Projects` pills via batched queries (never N+1).
  */
+/**
+ * Ensures `ResourcePermissionEngine` is hydrated before evaluating `MJUserViewEntityExtended.UserCanView`
+ * so `ViewResourceTypeID` finds `'MJ: User Views'` instead of throwing when MobileApp boots without
+ * Explorer's desktop `StartupManager`.
+ */
+async function ensureResourcePermissionsLoaded(
+    forceRefresh: boolean,
+    currentUser: UserInfo | undefined,
+): Promise<boolean> {
+    try {
+        if (typeof ResourcePermissionEngine?.Instance?.Config === 'function') {
+            await ResourcePermissionEngine.Instance.Config(forceRefresh, currentUser);
+        }
+        const types = ResourcePermissionEngine?.Instance?.ResourceTypes ?? [];
+        return types.some((rt) => rt.Entity === 'MJ: User Views');
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Safely evaluates whether `currentUser` can view a saved `MJ: User Views` record.
+ * Owned views are always readable; shared views consult `view.UserCanView` once
+ * `ResourcePermissionEngine` has loaded `'MJ: User Views'`, never throwing if the
+ * resource-type catalog is restricted or absent.
+ */
+function canCurrentUserViewSavedView(
+    view: MJUserViewEntityExtended,
+    isOwned: boolean,
+    hasUserViewResourceType: boolean,
+): boolean {
+    if (isOwned) {
+        return true;
+    }
+    if (!view.IsShared) {
+        return false;
+    }
+    if (!hasUserViewResourceType) {
+        // When `MJ: Resource Types` is loaded without a matching entry or permission-constrained,
+        // avoid throwing inside `ViewResourceTypeID` getter; honor explicit boolean if non-throwing.
+        return false;
+    }
+    try {
+        return view.UserCanView !== false;
+    } catch {
+        return false;
+    }
+}
+
+/** Options for {@link BuildChartCategoryDrilldownFilter}. */
+export interface ChartCategoryDrilldownOptions {
+    /** Target entity metadata used to inspect the category field's SQL type (`DateOnly` vs datetime, string vs numeric). */
+    readonly Entity?: EntityInfo | null;
+    /** Explicit SQL data type override for the category field when full `EntityInfo` is unavailable. */
+    readonly CategoryFieldSqlType?: string | null;
+    /** True when the tapped bucket is a synthetic overflow bucket (`ChartProjection.CategoryIsOverflow[idx]`). */
+    readonly IsOverflow?: boolean;
+}
+
+/**
+ * Builds a safe SQL `ExtraFilter` clause to drill down from a tapped chart category
+ * into the matching underlying entity records in Cards/Table mode.
+ *
+ * - Rejects synthetic overflow buckets via `options.IsOverflow` (allowing real categories named `'Other'`).
+ * - Inspects the category field's SQL type so `DateOnly` is `true` ONLY for date-only columns
+ *   and `false` for datetime/datetimeoffset columns (preserving DST-aware local midnight UTC bounds).
+ * - Matches both `IS NULL` and `= ''` for blank string categories.
+ */
+export function BuildChartCategoryDrilldownFilter(
+    config: ChartSeriesConfig,
+    categoryLabel: string,
+    options?: ChartCategoryDrilldownOptions,
+): string | null {
+    if (options?.IsOverflow === true) return null;
+    const fieldName = config.CategoryField?.trim();
+    if (!fieldName) return null;
+
+    const categoryFieldMeta = options?.Entity?.Fields.find(
+        (f) => f.Name.toLowerCase() === fieldName.toLowerCase(),
+    );
+    const sqlType = options?.CategoryFieldSqlType ?? categoryFieldMeta?.Type ?? null;
+
+    if (config.DateBucket) {
+        const isDateOnly = sqlType ? IsDateOnlySQLType(sqlType) : false;
+        return BuildDateBucketSqlPredicate(fieldName, categoryLabel.trim(), config.DateBucket, {
+            DateOnly: isDateOnly,
+        });
+    }
+
+    const safeField = fieldName.replace(/\]/g, ']]');
+    if (categoryLabel === '' || categoryLabel === '(Blank)') {
+        const lowerSql = (sqlType ?? '').trim().toLowerCase();
+        const isUuid = lowerSql === 'uniqueidentifier' || lowerSql === 'uuid';
+        const isStringField = (!categoryFieldMeta || categoryFieldMeta.TSType === 'string') && !isUuid;
+        if (!isStringField) {
+            return `[${safeField}] IS NULL`;
+        }
+        if (categoryLabel === '(Blank)') {
+            return `([${safeField}] IS NULL OR [${safeField}] = '' OR [${safeField}] = '(Blank)')`;
+        }
+        return `([${safeField}] IS NULL OR [${safeField}] = '')`;
+    }
+    return `[${safeField}] = '${EscapeSQLString(categoryLabel)}'`;
+}
+
 export async function LoadAccessibleViews(
     options: { ForceRefresh?: boolean; ContextUser?: UserInfo } = {},
 ): Promise<MobileSavedViewItem[]> {
@@ -660,9 +774,10 @@ export async function LoadAccessibleViews(
     const currentUserId = currentUser?.ID?.trim() ?? '';
 
     const rv = new RunView();
-    const [viewTypesById] = await Promise.all([
+    const [viewTypesById, , hasUserViewResourceType] = await Promise.all([
         loadViewTypesMap(rv, currentUser),
         UserViewEngine.Instance.Config(Boolean(options.ForceRefresh), currentUser),
+        ensureResourcePermissionsLoaded(Boolean(options.ForceRefresh), currentUser),
     ]);
 
     const allViews = UserViewEngine.Instance.AllViews ?? [];
@@ -674,7 +789,7 @@ export async function LoadAccessibleViews(
         const isOwned = Boolean(currentUserId && UUIDsEqual(view.UserID, currentUserId));
         const isShared = Boolean(view.IsShared);
         if (!isOwned && !isShared) continue;
-        if (view.UserCanView === false) continue;
+        if (!canCurrentUserViewSavedView(view, isOwned, hasUserViewResourceType)) continue;
 
         const entity = entitiesById.Get(view.EntityID);
         if (!entity || !canReadEntity(entity, currentUser)) continue;
@@ -832,7 +947,10 @@ export async function LoadSavedViewExecution(
         let viewEntity: MJUserViewEntityExtended | null = null;
         let entity: EntityInfo | null = null;
 
-        const viewTypesById = await loadViewTypesMap(rv, currentUser);
+        const [viewTypesById, hasUserViewResourceType] = await Promise.all([
+            loadViewTypesMap(rv, currentUser),
+            ensureResourcePermissionsLoaded(Boolean(options.ForceRefreshView), currentUser),
+        ]);
 
         if (target.ViewID?.trim()) {
             const viewId = target.ViewID.trim();
@@ -861,8 +979,7 @@ export async function LoadSavedViewExecution(
             // and LLM-authored User View artifact refs cannot open another user's private view.
             const currentUserId = currentUser?.ID?.trim() ?? '';
             const isOwner = Boolean(currentUserId && UUIDsEqual(viewEntity.UserID, currentUserId));
-            const isShared = Boolean(viewEntity.IsShared);
-            if (viewEntity.UserCanView === false || (!isOwner && !isShared)) {
+            if (!canCurrentUserViewSavedView(viewEntity, isOwner, hasUserViewResourceType)) {
                 return {
                     Status: 'permission-denied',
                     Message: 'You do not have permission to view this saved view.',
@@ -975,6 +1092,10 @@ export async function LoadSavedViewExecution(
                     : rawRecords.length;
             const truncated = serverTotal > rawRecords.length;
 
+            const categoryFieldMeta = entity.Fields.find(
+                (f) => f.Name.toLowerCase() === effectiveChartConfig.CategoryField.toLowerCase(),
+            );
+
             return {
                 Status: 'ok',
                 ViewID: viewEntity?.ID ?? null,
@@ -989,6 +1110,8 @@ export async function LoadSavedViewExecution(
                 HasChartConfig: displayInfo.ChartConfig !== null,
                 ChartConfig: effectiveChartConfig,
                 ChartProjection: projection,
+                CategoryFieldSqlType: categoryFieldMeta?.Type ?? null,
+                TruncatedCategoryCount: projection.TruncatedCategoryCount,
                 ChartTitle: displayInfo.ChartTitle,
                 ShowDataLabels: displayInfo.ShowDataLabels,
                 ShowLegend: displayInfo.ShowLegend,

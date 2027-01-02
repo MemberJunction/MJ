@@ -12,7 +12,7 @@ const state = vi.hoisted(() => {
     return {
         entityObject: undefined as unknown,
         calls: [] as Array<{ EntityName: string; ExtraFilter?: string; Fields?: string[]; ResultType?: string }>,
-        runView: (_params: { EntityName: string; ExtraFilter?: string }): { Success: boolean; Results?: unknown[] } => ({ Success: true, Results: [] }),
+        runView: (_params: RunViewParams): RunViewResult => ({ Success: true, Results: [] }),
     };
 });
 
@@ -41,7 +41,14 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadArtifact, LoadConversationArtifacts, LoadRecentArtifacts } from '@/data/services/artifacts';
+import {
+    ArtifactVersionUnavailableError,
+    IsArtifactVersionUnavailableError,
+    LoadArtifact,
+    LoadArtifactVersionContent,
+    LoadConversationArtifacts,
+    LoadRecentArtifacts,
+} from '@/data/services/artifacts';
 import { ArtifactLinkQueries, BuildArtifactLinks, type ArtifactLinkRow } from '@/data/services/artifact-scope';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RunViewResult as CoreRunViewResult } from '@memberjunction/core';
@@ -743,5 +750,210 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
         await expect(
             LoadArtifact('ERR00001-1CF0-4D0C-A001-000000000003', undefined, 'artifact'),
         ).rejects.toThrow('Permission denied reading MJ: Artifact Versions');
+    });
+
+    it('rejects an unavailable explicitly requested version', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = () => ({
+            Success: true,
+            Results: [{ ID: 'v2', VersionNumber: 2, Content: 'Draft' }],
+        });
+
+        await expect(LoadArtifact('a1', undefined, 'artifact', 'v1')).rejects.toThrow(/version/i);
+    });
+
+    it('opens the exact requested version when present and defaults to latest only when versionId is omitted', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = () => ({
+            Success: true,
+            Results: [
+                { ID: 'v2', VersionNumber: 2, Content: 'Draft v2' },
+                { ID: 'v1', VersionNumber: 1, Content: 'Approved v1' },
+            ],
+        });
+
+        const pinned = await LoadArtifact('a1', undefined, 'artifact', 'v1');
+        expect(pinned?.VersionID).toBe('v1');
+        expect(pinned?.Version).toBe(1);
+        expect(pinned?.content).toBe('Approved v1');
+
+        const latest = await LoadArtifact('a1', undefined, 'artifact');
+        expect(latest?.VersionID).toBe('v2');
+        expect(latest?.Version).toBe(2);
+    });
+
+    it('rejects an unavailable explicitly requested version on legacy MJ: Conversation Artifacts too', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = (params) =>
+            noLinks(params) ?? {
+                Success: true,
+                Results: [{ ID: 'v2', Version: 2, Content: 'Draft' }],
+            };
+
+        await expect(LoadArtifact('a1', undefined, undefined, 'v1')).rejects.toThrow(/version/i);
+    });
+
+    it('P2 #4: propagates failed standalone MJ: Artifacts query in LoadRecentArtifacts even when MJ: Conversation Artifacts succeeds with zero rows', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return { Success: false, Results: [], ErrorMessage: 'Standalone artifacts store unavailable' };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifacts') {
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(/Standalone artifacts store unavailable/i);
+    });
+
+    it('throws an explicit unavailable-version error when an explicit versionId disappears between metadata lookup and content retrieval', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'A10F0001-1CF0-4D0C-A001-000000000009',
+                    Name: 'Quarterly Forecast',
+                    Description: 'Revenue projections',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions' && params.Fields?.includes('Content')) {
+                // Version row disappeared before content fetch
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                // Metadata lookup without Content LOB column
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-race-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(
+            LoadArtifact('A10F0001-1CF0-4D0C-A001-000000000009', undefined, 'artifact', 'ver-race-1'),
+        ).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof ArtifactVersionUnavailableError &&
+                IsArtifactVersionUnavailableError(err) &&
+                /Requested artifact version "ver-race-1" is unavailable/i.test(err.message),
+        );
+
+        await expect(LoadArtifactVersionContent('ver-race-1', 'artifact')).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof ArtifactVersionUnavailableError &&
+                IsArtifactVersionUnavailableError(err) &&
+                /Artifact version "ver-race-1" is unavailable/i.test(err.message),
+        );
+    });
+
+    it('does not misreport a transient backend "Service unavailable" error as a missing pinned artifact version', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'A10F0001-1CF0-4D0C-A001-000000000010',
+                    Name: 'Quarterly Forecast',
+                    Description: 'Revenue projections',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions' && params.Fields?.includes('Content')) {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Service unavailable',
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-pinned-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        let caught: unknown;
+        try {
+            await LoadArtifact('A10F0001-1CF0-4D0C-A001-000000000010', undefined, 'artifact', 'ver-pinned-1');
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).not.toBeInstanceOf(ArtifactVersionUnavailableError);
+        expect(IsArtifactVersionUnavailableError(caught)).toBe(false);
+        expect((caught as Error).message).toBe('Service unavailable');
+    });
+
+    it('propagates failed shared-collection artifact lookups as an error instead of returning an empty list', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Collection artifacts store unavailable',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(
+            /Collection artifacts store unavailable/i,
+        );
+
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return { Success: true, Results: [{ ArtifactVersionID: 'ver-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Artifact versions lookup denied',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(/Artifact versions lookup denied/i);
     });
 });

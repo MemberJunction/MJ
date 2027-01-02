@@ -79,17 +79,9 @@ export function AdaptConversationToSummary(
 ): ConversationSummary {
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const conv = item.entity;
-    const agents: ConversationParticipantAgent[] = item.AgentIds.length === 0
+    const agents: ConversationParticipantAgent[] = item.Agents.length === 0
         ? [{ id: 'unknown', name: 'Agent', color: activePalette.agentFallback, initial: 'A' }]
-        : item.AgentIds.map((id, idx) => {
-            const name = item.AgentNames[idx] ?? 'Agent';
-            return {
-                id,
-                name,
-                color: ColorForAgent(name, activePalette),
-                initial: initialsOf(name),
-            };
-        });
+        : item.Agents.map(agent => AdaptAgentRef(agent.ID, agent.Name, activePalette, agent));
     return {
         Id: conv.ID,
         // Both run through the mention conversion for the same reason message bodies do: a title
@@ -151,12 +143,7 @@ export function GroupConversations(
 }
 
 /** UI reference to an agent (id + name + derived avatar color/initial). */
-export type AdaptedAgentRef = {
-    id: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    color: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    initial: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-};
+export type AdaptedAgentRef = ConversationParticipantAgent;
 
 /**
  * Build an {@link AdaptedAgentRef} from a possibly-missing id/name pair,
@@ -171,12 +158,15 @@ export function AdaptAgentRef(
     id: string | null | undefined,
     name: string | null | undefined,
     palette?: MobileColorPalette,
+    avatar?: Pick<AdaptedAgentRef, 'LogoURL' | 'IconClass'>,
 ): AdaptedAgentRef {
     const safeName = name ?? 'Agent';
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     return {
         id: id ?? 'unknown',
         name: safeName,
+        LogoURL: avatar?.LogoURL,
+        IconClass: avatar?.IconClass,
         color: ColorForAgent(safeName, activePalette),
         initial: initialsOf(safeName),
     };
@@ -309,7 +299,7 @@ export function AdaptMessage(
     return {
         kind: 'agent',
         id: d.ID,
-        Agent: AdaptAgentRef(d.AgentID, msg.agentName, palette),
+        Agent: AdaptAgentRef(d.AgentID, msg.agentName, palette, msg.Agent),
         Body: d.Message ?? (d.Error ?? ''),
         CreatedAt: date,
         Status: d.Status ?? 'Complete',
@@ -336,7 +326,7 @@ export function AdaptConversation(load: ConversationDetailLoad, palette?: Mobile
     const participants = new Map<string, AdaptedAgentRef>();
     for (const msg of load.Messages) {
         if (msg.detail.AgentID) {
-            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName, activePalette);
+            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName, activePalette, msg.Agent);
             if (!participants.has(ref.id)) participants.set(ref.id, ref);
         }
     }

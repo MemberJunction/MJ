@@ -24,8 +24,7 @@ function listItem(over: ListItemOverrides = {}): ConversationListItem {
         LatestSnippet: 'hello',
         LatestAt: new Date(),
         live: false,
-        AgentIds: [],
-        AgentNames: [],
+        Agents: [],
         messageCount: 3,
         ...rest,
     };
@@ -79,7 +78,7 @@ describe('adapt', () => {
         });
 
         it('synthesizes a single fallback agent when none participated', () => {
-            const summary = AdaptConversationToSummary(listItem({ AgentIds: [], AgentNames: [] }));
+            const summary = AdaptConversationToSummary(listItem({ Agents: [] }));
             expect(summary.Agents).toHaveLength(1);
             expect(summary.Agents[0].name).toBe('Agent');
             expect(summary.Agents[0].color).toBe(Colors.agentFallback);
@@ -87,11 +86,14 @@ describe('adapt', () => {
 
         it('builds one participant per agent id with resolved colors/initials', () => {
             const summary = AdaptConversationToSummary(
-                listItem({ AgentIds: ['a1', 'a2'], AgentNames: ['Research', 'Analyst'] }),
+                listItem({ Agents: [
+                    { ID: 'a1', Name: 'Research', LogoURL: 'https://example.org/logo.png', IconClass: null },
+                    { ID: 'a2', Name: 'Analyst', LogoURL: null, IconClass: 'fa-chart-line' },
+                ] }),
             );
             expect(summary.Agents).toHaveLength(2);
-            expect(summary.Agents[0]).toMatchObject({ id: 'a1', name: 'Research', color: Colors.agentResearch, initial: 'R' });
-            expect(summary.Agents[1]).toMatchObject({ id: 'a2', name: 'Analyst', color: Colors.agentAnalyst, initial: 'A' });
+            expect(summary.Agents[0]).toMatchObject({ id: 'a1', name: 'Research', color: Colors.agentResearch, initial: 'R', LogoURL: 'https://example.org/logo.png' });
+            expect(summary.Agents[1]).toMatchObject({ id: 'a2', name: 'Analyst', color: Colors.agentAnalyst, initial: 'A', IconClass: 'fa-chart-line' });
         });
     });
 
@@ -171,7 +173,10 @@ describe('adapt', () => {
                 Conversation: { ID: 'c1', Name: 'My Chat' } as unknown as ConversationDetailLoad['Conversation'],
                 Messages: [
                     message({ ID: '1', Role: 'User', Message: 'q' }),
-                    message({ ID: '2', Role: 'AI', Message: 'a', AgentID: 'a1', Status: 'Complete' }, 'Sage'),
+                    {
+                        ...message({ ID: '2', Role: 'AI', Message: 'a', AgentID: 'a1', Status: 'Complete' }, 'Sage'),
+                        Agent: { ID: 'a1', Name: 'Sage', LogoURL: 'https://example.org/sage.png', IconClass: 'fa-robot' },
+                    },
                     message({ ID: '3', Role: 'AI', Message: '', AgentID: 'a1', Status: 'In-Progress' }, 'Sage'),
                 ],
                 Artifacts: [],
@@ -183,7 +188,8 @@ describe('adapt', () => {
             expect(adapted.messageCount).toBe(3);
             expect(adapted.live).toBe(true);
             expect(adapted.participants).toHaveLength(1);
-            expect(adapted.participants[0].id).toBe('a1');
+            expect(adapted.participants[0]).toMatchObject({ id: 'a1', LogoURL: 'https://example.org/sage.png', IconClass: 'fa-robot' });
+            expect(adapted.messages[1]).toMatchObject({ Agent: adapted.participants[0] });
         });
     });
 });

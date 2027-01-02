@@ -14,6 +14,7 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
+import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
 import {
     LoadInboxThreadMessagesFromMJ,
     SendInboxThreadReplyToMJ,
@@ -560,7 +561,7 @@ export function MobileInboxThreadDetail({
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             testID="mobile-inbox-thread-detail"
         >
-            <View style={styles.topBar}>
+            <View style={styles.topBar} testID="inbox-detail-topbar">
                 <Pressable
                     testID="inbox-detail-back"
                     accessibilityRole="button"
@@ -575,37 +576,37 @@ export function MobileInboxThreadDetail({
                 <View style={styles.topActions}>
                     <Pressable
                         testID="inbox-detail-mark-read"
+                        hitSlop={4}
                         accessibilityRole="button"
                         accessibilityLabel={Thread.IsUnread ? 'Mark Read' : 'Mark Unread'}
                         onPress={() => OnToggleRead(Thread.ThreadKey, Thread.IsUnread)}
-                        style={styles.actionPill}
+                        style={[styles.iconActionBtn, Thread.IsUnread && styles.iconActionBtnActive]}
                     >
-                        <Icons.Check size={14} color={Colors.ink2} />
-                        <Text style={styles.actionPillText}>
-                            {Thread.IsUnread ? 'Mark Read' : 'Mark Unread'}
-                        </Text>
+                        <Icons.Check size={15} color={Thread.IsUnread ? Colors.brand : Colors.ink2} />
                     </Pressable>
                     {OnSnooze ? (
                         <Pressable
                             testID="inbox-detail-snooze"
+                            hitSlop={4}
                             accessibilityRole="button"
                             accessibilityLabel={`Snooze ${Thread.Subject}`}
                             onPress={() => OnSnooze(Thread.ThreadKey)}
-                            style={styles.actionPill}
+                            style={styles.iconActionBtn}
                         >
-                            <Icons.Clock size={14} color={Colors.ink2} />
+                            <Icons.Clock size={15} color={Colors.ink2} />
                         </Pressable>
                     ) : null}
                     {OnToggleStar ? (
                         <Pressable
                             testID="inbox-detail-star"
+                            hitSlop={4}
                             accessibilityRole="button"
                             accessibilityLabel={Thread.IsStarred ? 'Unstar thread' : 'Star thread'}
                             onPress={() => OnToggleStar(Thread.ThreadKey)}
-                            style={styles.actionPill}
+                            style={styles.iconActionBtn}
                         >
                             <Icons.Star
-                                size={14}
+                                size={15}
                                 color={Thread.IsStarred ? Colors.agentAnalyst : Colors.ink2}
                             />
                         </Pressable>
@@ -613,25 +614,25 @@ export function MobileInboxThreadDetail({
                     {CanArchiveInboxThread(Thread) ? (
                         <Pressable
                             testID="inbox-detail-archive"
+                            hitSlop={4}
                             accessibilityRole="button"
                             accessibilityLabel={`Archive ${Thread.Subject}`}
                             onPress={() => OnArchive(Thread.ThreadKey)}
-                            style={styles.actionPill}
+                            style={styles.iconActionBtn}
                         >
-                            <Icons.Archive size={14} color={Colors.ink2} />
-                            <Text style={styles.actionPillText}>Archive</Text>
+                            <Icons.Archive size={15} color={Colors.ink2} />
                         </Pressable>
                     ) : null}
                     {CanDeleteInboxThread(Thread) && OnDelete ? (
                         <Pressable
                             testID="inbox-detail-delete"
+                            hitSlop={4}
                             accessibilityRole="button"
                             accessibilityLabel={`Delete ${Thread.Subject}`}
                             onPress={() => OnDelete(Thread.ThreadKey)}
-                            style={styles.actionPill}
+                            style={[styles.iconActionBtn, styles.iconActionBtnDanger]}
                         >
-                            <Icons.Trash size={14} color={Colors.danger} />
-                            <Text style={[styles.actionPillText, { color: Colors.danger }]}>Delete</Text>
+                            <Icons.Trash size={15} color={Colors.danger} />
                         </Pressable>
                     ) : null}
                 </View>
@@ -844,7 +845,9 @@ export function MobileInboxThreadDetail({
                     <View style={styles.emptyMessages} testID="inbox-detail-empty">
                         <Icons.MessageSquare size={22} color={Colors.ink3} />
                         <Text style={styles.emptyMessagesTitle}>No messages in this thread</Text>
-                        <Text style={styles.emptyMessagesSub}>{Thread.Preview}</Text>
+                        <Text style={styles.emptyMessagesSub}>
+                            {SanitizeInboxSnippet(Thread.Preview) || 'No preview available.'}
+                        </Text>
                     </View>
                 ) : (
                     <View style={styles.messagesList} testID="inbox-detail-messages">
@@ -898,7 +901,9 @@ export function MobileInboxThreadDetail({
                                             ) : null}
                                         </View>
                                     </View>
-                                    <Text style={styles.messageBody}>{msg.BodyText}</Text>
+                                    <Text style={styles.messageBody} selectable>
+                                        {msg.BodyText?.trim() || '(Empty message)'}
+                                    </Text>
                                 </View>
                             );
                         })}
@@ -1102,22 +1107,28 @@ const createStyles = (Colors: MobileColorPalette) =>
         topActions: {
             flexDirection: 'row',
             alignItems: 'center',
-            gap: Spacing.xs,
+            gap: 6,
             flexShrink: 0,
         },
-        actionPill: {
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 5,
-            paddingHorizontal: 8,
-            paddingVertical: 6,
+        iconActionBtn: {
+            width: 34,
+            height: 34,
             borderRadius: Radius.pill,
             backgroundColor: Colors.surface,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
+            alignItems: 'center',
+            justifyContent: 'center',
             flexShrink: 0,
         },
-        actionPillText: { fontSize: 12, fontWeight: Type.semibold, color: Colors.ink2 },
+        iconActionBtnActive: {
+            backgroundColor: Colors.brandSoft,
+            borderColor: Colors.brand,
+        },
+        iconActionBtnDanger: {
+            backgroundColor: Colors.dangerSoft,
+            borderColor: Colors.danger,
+        },
         scroll: { flex: 1 },
         scrollContent: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
         headerCard: {
