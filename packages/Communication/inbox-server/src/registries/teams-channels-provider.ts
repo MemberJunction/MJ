@@ -263,14 +263,14 @@ export function ResolveTeamsChannelMessageReadState(
   ) {
     return { IsRead: true, HasExplicitReadState: true };
   }
-  const isBeforeBaseline =
+  if (
     input.ChannelBaselineMs !== null &&
     Number.isFinite(input.ChannelBaselineMs) &&
-    (!Number.isFinite(input.CreatedMs) || input.CreatedMs < input.ChannelBaselineMs);
-  if (input.IsInitialChannelSync || isBeforeBaseline) {
-    return { IsRead: true, HasExplicitReadState: false };
+    Number.isFinite(input.CreatedMs)
+  ) {
+    return { IsRead: input.CreatedMs <= input.ChannelBaselineMs, HasExplicitReadState: false };
   }
-  if (input.IsHistoricalBackfill && input.ChannelBaselineMs === null) {
+  if (input.IsInitialChannelSync || input.IsHistoricalBackfill) {
     return { IsRead: true, HasExplicitReadState: false };
   }
   return { IsRead: false, HasExplicitReadState: false };

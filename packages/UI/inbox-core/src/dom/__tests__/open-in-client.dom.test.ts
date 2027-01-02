@@ -59,7 +59,7 @@ function makeTeamsThread(): InboxThreadModel {
     SubContainerName: 'Release',
     ContainerDeepLinkUrl: 'https://teams.microsoft.com/l/message/19:rel@thread.tacv2/555?groupId=team-42',
     WebUrl: 'https://teams.microsoft.com/l/message/19:rel@thread.tacv2/555?groupId=team-42',
-    ProviderThreadID: 'teams-ch:team-42:19:rel@thread.tacv2:555',
+    ProviderThreadID: 'teams-channel-team-42::19:rel@thread.tacv2::555',
     Capabilities: TEAMS_CHANNEL_TYPE.Capabilities,
     EntityLinks: [],
     IsHydrated: true,
@@ -179,6 +179,67 @@ describe('MJInboxThreadDetailController "Open in <Provider>" split button & drop
     ctrl.Mount(host);
 
     expect(host.querySelector('[data-testid="inbox-open-in-client"]')).toBeNull();
+    ctrl.Destroy();
+  });
+
+  it('re-renders immediately when only client-open destination fields change (no stale URL retained)', async () => {
+    const opened: Array<{ Url: string; Mode: 'native' | 'web' }> = [];
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const initial = makeTeamsThread();
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: initial,
+      ChannelTypes: [TEAMS_CHANNEL_TYPE],
+      OnOpenInClient: (_target, url, mode) => {
+        opened.push({ Url: url, Mode: mode });
+      },
+    });
+    ctrl.Mount(host);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-btn"]')?.click();
+    expect(opened[0]?.Url).toBe('msteams:/l/message/19:rel@thread.tacv2/555?groupId=team-42');
+
+    // Update ONLY WebUrl and ProviderThreadID to message 666 (all other visible fields identical!)
+    ctrl.Update({
+      Thread: {
+        ...initial,
+        WebUrl: 'https://teams.microsoft.com/l/message/19:rel@thread.tacv2/666?groupId=team-42',
+        ProviderThreadID: 'teams-channel-team-42::19:rel@thread.tacv2::666',
+      },
+    });
+
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-btn"]')?.click();
+    expect(opened[1]?.Url).toBe('msteams:/l/message/19:rel@thread.tacv2/666?groupId=team-42');
+    ctrl.Destroy();
+  });
+
+  it('opts the entire split control + dropdown out of auto-mark-read and restores keyboard focus on open and Escape', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: { ...makeTeamsThread(), IsRead: false, UnreadCount: 1 },
+      ChannelTypes: [TEAMS_CHANNEL_TYPE],
+    });
+    ctrl.Mount(host);
+
+    const wrap = host.querySelector<HTMLElement>('[data-testid="inbox-open-in-client"]');
+    expect(wrap?.dataset['skipAutoMarkRead']).toBe('true');
+
+    const caretBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-menu-btn"]')!;
+    caretBtn.focus();
+    caretBtn.click();
+
+    // Opening the menu moves focus onto the first menu item (not BODY)
+    const nativeItem = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-native"]')!;
+    const copyItem = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-copy"]')!;
+    expect(document.activeElement).toBe(nativeItem);
+    expect(copyItem.closest('[data-skip-auto-mark-read="true"]')).toBeTruthy();
+
+    // Pressing Escape dismisses menu and restores focus cleanly to the caret button (not BODY)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(host.querySelector('[data-testid="inbox-open-in-client-menu"]')).toBeNull();
+    const restoredCaret = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-menu-btn"]');
+    expect(document.activeElement).toBe(restoredCaret);
     ctrl.Destroy();
   });
 });

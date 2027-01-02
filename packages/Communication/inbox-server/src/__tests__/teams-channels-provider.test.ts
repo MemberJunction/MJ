@@ -63,12 +63,17 @@ function makeInMemoryProvider() {
         const filter = params.ExtraFilter ?? '';
         const likeMatch = /ProviderMessageID LIKE '([^']+)'/i.exec(filter);
         const likePrefix = likeMatch ? likeMatch[1].replace(/%$/, '') : null;
+        const threadMatch = /ThreadID = '([^']+)'/i.exec(filter);
+        const threadIdFilter = threadMatch ? threadMatch[1] : null;
         const matched = messages.filter((m) => {
           const pmid = String(m['ProviderMessageID'] ?? '');
           if (likePrefix !== null && !pmid.startsWith(likePrefix)) {
             return false;
           }
           if (filter.includes('ProviderMessageID =') && !filter.includes(`'${pmid}'`)) {
+            return false;
+          }
+          if (threadIdFilter !== null && String(m['ThreadID'] ?? '') !== threadIdFilter) {
             return false;
           }
           return true;
@@ -1912,6 +1917,150 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       expect(repliedRootMsg?.['IsRead']).toBe(true);
       const selfReplyMsg = messages.find((m) => String(m['ProviderMessageID']).endsWith(':3001'));
       expect(selfReplyMsg?.['IsRead']).toBe(true);
+    });
+
+    it('reconciles earlier persisted unread root messages when a later incremental sync delivers only the self-reply', async () => {
+      const TEAM_ID = 'team-cross-sync-1';
+      const CHANNEL_ID = '19:crosssync@thread.tacv2';
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: UCA_M365_ID,
+        AccessToken: makeFakeJwt({
+          scp: 'User.Read Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All ChannelMember.Read.All',
+        }),
+        ExternalEmail: 'alice@contoso.com',
+      } as never);
+
+      const baselineMs = Date.now() - 60_000;
+      const rootTimeIso = new Date(baselineMs + 10_000).toISOString();
+      const replyTimeIso = new Date(baselineMs + 30_000).toISOString();
+      let phase: 'root-only' | 'reply-only' = 'root-only';
+
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/me?$select')) {
+          return new Response(
+            JSON.stringify({ id: 'self-aad-1', displayName: 'Alice', mail: 'alice@contoso.com', userPrincipalName: 'alice@contoso.com' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/joinedTeams')) {
+          return new Response(JSON.stringify({ value: [{ id: TEAM_ID, displayName: 'Eng' }] }), { status: 200 });
+        }
+        if (url.includes(`/teams/${TEAM_ID}/channels?`) || url.endsWith(`/teams/${TEAM_ID}/channels`)) {
+          return new Response(
+            JSON.stringify({ value: [{ id: CHANNEL_ID, displayName: 'General', membershipType: 'standard' }] }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/members')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                { userId: 'self-aad-1', displayName: 'Alice', email: 'alice@contoso.com' },
+                { userId: 'bob-aad-2', displayName: 'Bob', email: 'bob@contoso.com' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/messages/delta')) {
+          if (phase === 'root-only') {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  {
+                    id: 'root-4000',
+                    createdDateTime: rootTimeIso,
+                    lastModifiedDateTime: rootTimeIso,
+                    subject: 'Need review',
+                    body: { contentType: 'text', content: 'Can you review PR 4000?' },
+                    from: { user: { id: 'bob-aad-2', displayName: 'Bob', userIdentityType: 'aadUser' } },
+                  },
+                ],
+                '@odata.deltaLink': `https://graph.microsoft.com/v1.0/teams/${TEAM_ID}/channels/${CHANNEL_ID}/messages/delta?deltatoken=d2`,
+              }),
+              { status: 200 },
+            );
+          }
+          // Phase 2 delta returns NO root changes — only active-root reply polling fetches the reply!
+          return new Response(
+            JSON.stringify({
+              value: [],
+              '@odata.deltaLink': `https://graph.microsoft.com/v1.0/teams/${TEAM_ID}/channels/${CHANNEL_ID}/messages/delta?deltatoken=d3`,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/messages/root-4000/replies')) {
+          if (phase === 'reply-only') {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  {
+                    id: 'reply-4001',
+                    replyToId: 'root-4000',
+                    createdDateTime: replyTimeIso,
+                    lastModifiedDateTime: replyTimeIso,
+                    body: { contentType: 'text', content: 'LGTM, approved!' },
+                    from: { user: { id: 'self-aad-1', displayName: 'Alice', userIdentityType: 'aadUser' } },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const { provider, threads, messages } = makeInMemoryProvider();
+      const channelKey = BuildTeamsChannelCompositeId(TEAM_ID, CHANNEL_ID);
+      const policy = JSON.stringify({
+        channelSubscription: {
+          Mode: 'selected_only',
+          SelectedChannelIDs: [channelKey],
+          SuppressedChannelIDs: [],
+          FilterMode: 'all_messages',
+        },
+      });
+      const initialCursor = JSON.stringify({
+        channelBaselineMs: { [channelKey]: baselineMs },
+      });
+
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+      // Sync 1: Root message from Bob arrives post-baseline -> unread
+      const res1 = await driver.SyncAccount(makeContext(provider, policy, initialCursor), false);
+      expect(res1.SyncedMessages).toBe(1);
+      const rootRow = messages.find((m) => String(m['ProviderMessageID']).endsWith(':root-4000'));
+      expect(rootRow?.['IsRead']).toBe(false);
+      expect(threads[0]?.['IsRead']).toBe(false);
+      expect(threads[0]?.['UnreadCount']).toBe(1);
+
+      // Sync 2: Only Alice's reply arrives via active-root reply polling (root NOT in payload)
+      phase = 'reply-only';
+      const res2 = await driver.SyncAccount(makeContext(provider, policy, res1.NextCursorJSON ?? null), false);
+      expect(res2.SyncedMessages).toBe(1);
+      // Earlier persisted inbound root message AND thread must BOTH be reconciled to read!
+      expect(rootRow?.['IsRead']).toBe(true);
+      expect(threads[0]?.['IsRead']).toBe(true);
+      expect(threads[0]?.['UnreadCount']).toBe(0);
+    });
+
+    it('gives valid ChannelBaselineMs precedence over IsInitialChannelSync for post-baseline messages', () => {
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: false,
+          CreatedMs: 2_000,
+          IsInitialChannelSync: true,
+          IsHistoricalBackfill: false,
+          ChannelBaselineMs: 1_000,
+          LatestSelfMessageMs: null,
+        }),
+      ).toEqual({ IsRead: false, HasExplicitReadState: false });
     });
   });
 });

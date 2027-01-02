@@ -196,9 +196,13 @@ export function ResolveSlackMessageReadState(
   if (hasUsableLastRead && input.IsThreaded && CompareSlackTs(input.MessageTs, cleanLastRead) <= 0) {
     return { IsRead: true, HasExplicitReadState: false };
   }
-  const isBeforeBaseline =
-    Boolean(input.ChannelBaselineTs) && CompareSlackTs(input.MessageTs, input.ChannelBaselineTs!) < 0;
-  if (input.IsInitialChannelSync || isBeforeBaseline || (input.IsHistoricalBackfill && !input.ChannelBaselineTs)) {
+  if (input.ChannelBaselineTs && input.MessageTs) {
+    return {
+      IsRead: CompareSlackTs(input.MessageTs, input.ChannelBaselineTs) <= 0,
+      HasExplicitReadState: false,
+    };
+  }
+  if (input.IsInitialChannelSync || input.IsHistoricalBackfill) {
     return { IsRead: true, HasExplicitReadState: false };
   }
   return { IsRead: false, HasExplicitReadState: false };

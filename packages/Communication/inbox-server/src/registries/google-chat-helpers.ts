@@ -77,6 +77,8 @@ export interface GoogleChatSyncCursorState {
   PendingBackfills: Record<string, GoogleChatSpacePendingBackfill>;
   /** Per-space initial sync baseline ISO timestamp preserved across full syncs for pre-sync=read fallback. */
   SpaceBaselines?: Record<string, string>;
+  /** Per-space deferred thread IDs whose native `threadReadState` lookup exceeded the per-sweep cap. */
+  PendingReadStateThreads?: Record<string, string[]>;
   ResumeFromSpaceID?: string;
 }
 
@@ -445,6 +447,33 @@ export function ParseGoogleChatSyncCursor(
         }
       }
     }
+    const rawPendingReadStateThreads = obj['pendingReadStateThreads'];
+    const pendingReadStateThreads: Record<string, string[]> = {};
+    if (
+      rawPendingReadStateThreads &&
+      typeof rawPendingReadStateThreads === 'object' &&
+      !Array.isArray(rawPendingReadStateThreads)
+    ) {
+      let spaceCount = 0;
+      for (const [k, v] of Object.entries(rawPendingReadStateThreads as Record<string, unknown>)) {
+        if (spaceCount >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (!spaceId || !Array.isArray(v)) continue;
+        const validIds: string[] = [];
+        for (const rawTid of v) {
+          if (typeof rawTid === 'string') {
+            const tid = ExtractGoogleChatThreadId(rawTid, spaceId);
+            if (tid && !validIds.includes(tid)) {
+              validIds.push(tid);
+            }
+          }
+        }
+        if (validIds.length > 0) {
+          pendingReadStateThreads[spaceId] = validIds;
+          spaceCount++;
+        }
+      }
+    }
     const resumeId =
       typeof obj['resumeFromSpaceId'] === 'string'
         ? ExtractGoogleChatSpaceId(obj['resumeFromSpaceId']) ?? undefined
@@ -453,6 +482,9 @@ export function ParseGoogleChatSyncCursor(
       SpaceWatermarks: watermarks,
       PendingBackfills: backfills,
       SpaceBaselines: baselines,
+      ...(Object.keys(pendingReadStateThreads).length > 0
+        ? { PendingReadStateThreads: pendingReadStateThreads }
+        : {}),
       ...(resumeId ? { ResumeFromSpaceID: resumeId } : {}),
     };
   } catch {
@@ -490,6 +522,11 @@ export function SerializeGoogleChatSyncCursor(
     base['spaceBaselines'] = state.SpaceBaselines;
   } else {
     delete base['spaceBaselines'];
+  }
+  if (state.PendingReadStateThreads && Object.keys(state.PendingReadStateThreads).length > 0) {
+    base['pendingReadStateThreads'] = state.PendingReadStateThreads;
+  } else {
+    delete base['pendingReadStateThreads'];
   }
   if (state.ResumeFromSpaceID) {
     base['resumeFromSpaceId'] = state.ResumeFromSpaceID;

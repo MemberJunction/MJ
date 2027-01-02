@@ -1014,5 +1014,20 @@ describe('Slack Live Inbound Sync & Background Sync Inclusion', () => {
       const parsedCursor = ParseSlackSyncCursor(res.NextCursorJSON, false);
       expect(parsedCursor.ChannelBaselines?.['C_FRESH']).toBeTruthy();
     });
+
+    it('gives valid ChannelBaselineTs precedence over IsInitialChannelSync for post-baseline Slack messages', () => {
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767500020.000100',
+          LastReadTs: null,
+          ChannelBaselineTs: '1767500000.000000',
+          IsInitialChannelSync: true,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: false, HasExplicitReadState: false });
+    });
   });
 });

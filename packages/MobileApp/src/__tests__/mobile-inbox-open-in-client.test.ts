@@ -4,6 +4,11 @@ import {
     ResolveMobileInboxClientOpenTarget,
     type InboxThreadItem,
 } from '@/inbox/inbox-triage-state';
+import {
+    INBOX_NATIVE_CLIENT_URL_SCHEMES,
+    ResolveMobileExpoConfig,
+} from '../../app.config';
+import baseAppJson from '../../app.json';
 
 function makeMobileTeamsThread(overrides?: Partial<InboxThreadItem>): InboxThreadItem {
     return {
@@ -91,5 +96,35 @@ describe('Mobile Unified Inbox "Open in <Provider>" resolution & Linking fallbac
         expect(res).toEqual({ Opened: false, Url: null, Mode: null });
         expect(CanOpenURL).not.toHaveBeenCalled();
         expect(OpenURL).not.toHaveBeenCalled();
+    });
+
+    it('respects PreferNative: false by opening WebUrl before NativeUrl', async () => {
+        const CanOpenURL = vi.fn(async () => true);
+        const OpenURL = vi.fn(async () => undefined);
+        const res = await OpenInboxClientTargetOnMobile(
+            {
+                NativeUrl: 'gchat://chat.google.com/room/AAAA123/t1',
+                WebUrl: 'https://chat.google.com/room/AAAA123/t1',
+                Label: 'Google Chat',
+                PreferNative: false,
+            },
+            { CanOpenURL, OpenURL },
+        );
+        expect(res).toEqual({
+            Opened: true,
+            Url: 'https://chat.google.com/room/AAAA123/t1',
+            Mode: 'web',
+        });
+        expect(CanOpenURL).not.toHaveBeenCalled();
+        expect(OpenURL).toHaveBeenCalledWith('https://chat.google.com/room/AAAA123/t1');
+    });
+
+    it('declares iOS LSApplicationQueriesSchemes and Android queries plugin for all native client schemes', () => {
+        const resolved = ResolveMobileExpoConfig(baseAppJson.expo as never, {});
+        const iosSchemes = resolved.ios?.infoPlist?.LSApplicationQueriesSchemes as string[];
+        for (const scheme of INBOX_NATIVE_CLIENT_URL_SCHEMES) {
+            expect(iosSchemes).toContain(scheme);
+        }
+        expect(resolved.plugins).toContain('./plugins/with-inbox-native-client-queries');
     });
 });

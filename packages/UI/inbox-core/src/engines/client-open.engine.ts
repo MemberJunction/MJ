@@ -262,28 +262,59 @@ function cleanNonEmpty(value: string | null | undefined): string | null {
 function parseTeamsChannelIdsFromExternalThread(
   externalThreadId: string | null,
 ): { TeamID: string | null; ChannelID: string | null; RootMessageID: string | null } {
-  if (!externalThreadId || !externalThreadId.startsWith('teams-ch:')) {
+  if (!externalThreadId) {
     return { TeamID: null, ChannelID: null, RootMessageID: null };
   }
-  // Format: teams-ch:<teamId>:<channelId>:<rootMessageId> where channelId itself contains a colon (e.g. 19:abc@thread.tacv2).
-  const body = externalThreadId.slice('teams-ch:'.length);
-  const firstColon = body.indexOf(':');
-  const lastColon = body.lastIndexOf(':');
-  if (firstColon <= 0 || lastColon <= firstColon) {
+  // Canonical provider format: `teams-channel-<teamId>::<channelId>[::<rootMessageId>[::<messageId>]]`
+  if (externalThreadId.startsWith('teams-channel-')) {
+    const rest = externalThreadId.slice('teams-channel-'.length);
+    const parts = rest.split('::');
+    if (parts.length >= 2) {
+      return {
+        TeamID: cleanNonEmpty(parts[0]),
+        ChannelID: cleanNonEmpty(parts[1]),
+        RootMessageID: cleanNonEmpty(parts[2]),
+      };
+    }
     return { TeamID: null, ChannelID: null, RootMessageID: null };
   }
-  const teamId = cleanNonEmpty(body.slice(0, firstColon));
-  const channelId = cleanNonEmpty(body.slice(firstColon + 1, lastColon));
-  const rootMessageId = cleanNonEmpty(body.slice(lastColon + 1));
-  return { TeamID: teamId, ChannelID: channelId, RootMessageID: rootMessageId };
+  // Legacy format: `teams-ch:<teamId>:<channelId>:<rootMessageId>` where channelId itself contains a colon (e.g. 19:abc@thread.tacv2).
+  if (externalThreadId.startsWith('teams-ch:')) {
+    const body = externalThreadId.slice('teams-ch:'.length);
+    const firstColon = body.indexOf(':');
+    const lastColon = body.lastIndexOf(':');
+    if (firstColon <= 0 || lastColon <= firstColon) {
+      return { TeamID: null, ChannelID: null, RootMessageID: null };
+    }
+    const teamId = cleanNonEmpty(body.slice(0, firstColon));
+    const channelId = cleanNonEmpty(body.slice(firstColon + 1, lastColon));
+    const rootMessageId = cleanNonEmpty(body.slice(lastColon + 1));
+    return { TeamID: teamId, ChannelID: channelId, RootMessageID: rootMessageId };
+  }
+  return { TeamID: null, ChannelID: null, RootMessageID: null };
+}
+
+function extractTeamsChannelMessageId(rawId: string | null): string | null {
+  const cleaned = cleanNonEmpty(rawId);
+  if (!cleaned) {
+    return null;
+  }
+  if (cleaned.startsWith('teams-channel-')) {
+    const parts = cleaned.slice('teams-channel-'.length).split('::');
+    return cleanNonEmpty(parts[3] ?? parts[2] ?? null);
+  }
+  return cleaned;
 }
 
 function parseTeamsChatIdFromExternalThread(externalThreadId: string | null): string | null {
   if (!externalThreadId) {
     return null;
   }
-  if (externalThreadId.startsWith('teams-ch:')) {
+  if (externalThreadId.startsWith('teams-channel-') || externalThreadId.startsWith('teams-ch:')) {
     return null;
+  }
+  if (externalThreadId.startsWith('teams-chat-')) {
+    return cleanNonEmpty(externalThreadId.slice('teams-chat-'.length));
   }
   if (externalThreadId.startsWith('teams-')) {
     return cleanNonEmpty(externalThreadId.slice('teams-'.length));
@@ -335,12 +366,14 @@ export class TeamsInboxClientOpenDriver extends BaseInboxClientOpenDriver {
     }
 
     const parsedChannel = parseTeamsChannelIdsFromExternalThread(cleanNonEmpty(context.ExternalThreadID));
-    const teamId = cleanNonEmpty(context.TeamID) ?? parsedChannel.TeamID;
-    const channelId = cleanNonEmpty(context.ChannelID) ?? parsedChannel.ChannelID;
+    const parsedFromMsg = parseTeamsChannelIdsFromExternalThread(cleanNonEmpty(context.ExternalMessageID));
+    const teamId = cleanNonEmpty(context.TeamID) ?? parsedChannel.TeamID ?? parsedFromMsg.TeamID;
+    const channelId = cleanNonEmpty(context.ChannelID) ?? parsedChannel.ChannelID ?? parsedFromMsg.ChannelID;
     const rootMessageId =
       cleanNonEmpty(context.RootMessageID) ??
       parsedChannel.RootMessageID ??
-      cleanNonEmpty(context.ExternalMessageID);
+      parsedFromMsg.RootMessageID ??
+      extractTeamsChannelMessageId(context.ExternalMessageID ?? null);
 
     if (teamId && channelId) {
       const pathAndQuery = rootMessageId
@@ -439,6 +472,14 @@ function parseSlackIdsFromExternalThread(
     return { ChannelID: null, ThreadTs: null };
   }
   const rest = externalThreadId.slice('slack-'.length);
+  // Canonical Slack threaded ProviderThreadID format: `slack-<channelId>::<threadTs>`
+  const doubleColonIdx = rest.indexOf('::');
+  if (doubleColonIdx !== -1) {
+    return {
+      ChannelID: cleanNonEmpty(rest.slice(0, doubleColonIdx)),
+      ThreadTs: cleanNonEmpty(rest.slice(doubleColonIdx + 2)),
+    };
+  }
   const dashIdx = rest.indexOf('-');
   if (dashIdx === -1) {
     return { ChannelID: cleanNonEmpty(rest), ThreadTs: null };
@@ -633,6 +674,15 @@ function parseGoogleChatIdsFromExternalThread(
       : null;
   if (!normalized) {
     return { SpaceID: null, ThreadID: null };
+  }
+  // Canonical Google Chat ProviderThreadID format: `gchat-<spaceId>::<threadId>` (or `gchat-<spaceId>`)
+  const doubleColonIdx = normalized.indexOf('::');
+  if (doubleColonIdx !== -1) {
+    const spacePart = cleanNonEmpty(normalized.slice(0, doubleColonIdx).replace(/^spaces\//, ''));
+    const rest = normalized.slice(doubleColonIdx + 2);
+    // Guard against canonical message IDs (`gchat-<spaceId>::msg::<messageId>`) being parsed as a thread ID.
+    const threadPart = rest.startsWith('msg::') ? null : cleanNonEmpty(rest);
+    return { SpaceID: spacePart, ThreadID: threadPart };
   }
   const sepIdx = normalized.indexOf(':');
   if (sepIdx === -1) {

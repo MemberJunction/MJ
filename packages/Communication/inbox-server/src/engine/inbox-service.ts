@@ -20699,7 +20699,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       // when any exist so Restore never moves Sent Items into Inbox and Delete doesn't wipe Sent Items.
       const deleteRestoreEligibleProviderIds =
         sourceKind === 'Email' && inboundProviderIds.length > 0 ? inboundProviderIds : providerMsgIds;
-      const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
+      const readCursorTimestamp = computeSyncedThreadCursorTimestamp(
+        syncedMessages,
+        sourceKind,
+        channelType.DriverClass,
+      );
       const unreadCursorTimestamp =
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
@@ -29908,6 +29912,7 @@ function isRealSyncedThreadMessage(
 function computeSyncedThreadCursorTimestamp(
   syncedMessages: ReadonlyArray<Pick<MJInboxMessageEntity, 'MetadataJSON' | 'ReceivedAt' | 'SentAt'>>,
   sourceKind: MJInboxMessageEntity['SourceChannelKind'],
+  channelDriverClass?: string | null,
 ): string | null {
   if (syncedMessages.length === 0) {
     return null;
@@ -29928,7 +29933,7 @@ function computeSyncedThreadCursorTimestamp(
     }
     return highestTs;
   }
-  if (sourceKind === 'Teams') {
+  if (sourceKind === 'Teams' || channelDriverClass === 'GoogleChat') {
     let latestMs: number | null = null;
     for (const msg of syncedMessages) {
       const rawTime = msg.ReceivedAt ?? msg.SentAt;

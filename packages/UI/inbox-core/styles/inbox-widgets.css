@@ -12398,7 +12398,7 @@
   border-radius: var(--mj-inbox-radius-md);
   border: 1px solid var(--mj-inbox-border-subtle);
   background: var(--mj-inbox-bg-elevated);
-  box-shadow: var(--mj-inbox-shadow-popover);
+  box-shadow: var(--mj-inbox-shadow-lg);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -12446,8 +12446,8 @@
 
 .mj-inbox-open-client-menu-sep {
   height: 1px;
-  margin: 3px 4px;
-  background: var(--mj-inbox-border-hairline);
+  margin: 4px 4px;
+  background: var(--mj-inbox-border-subtle);
 }
 
 .mj-inbox-channel-header-title-row {

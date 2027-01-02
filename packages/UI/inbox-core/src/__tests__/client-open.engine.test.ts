@@ -303,5 +303,44 @@ describe('2-tier Open in Native Client resolution engine (L0)', () => {
       expect(resolved?.WebUrl).toBe('https://teams.microsoft.com/l/message/19:eng/900?groupId=team-7');
       expect(resolved?.Label).toBe('Teams');
     });
+
+    it('parses canonical persisted ProviderThreadID formats without WebUrl or ExternalOpenMeta across Teams Channels, Slack, and Google Chat', () => {
+      // 1. Teams Channels canonical format: `teams-channel-<teamId>::<channelId>::<rootMsgId>`
+      const teamsTarget = ResolveInboxClientOpenTarget({
+        ChannelDriverClass: 'TeamsDelegatedChannels',
+        ExternalThreadID: 'teams-channel-team-1::19:abc@thread.tacv2::1700001',
+      });
+      expect(teamsTarget).toEqual({
+        NativeUrl: 'msteams:/l/message/19%3Aabc%40thread.tacv2/1700001?groupId=team-1',
+        WebUrl: 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/1700001?groupId=team-1',
+        Label: 'Teams',
+        PreferNative: true,
+      });
+
+      // 2. Slack canonical threaded format: `slack-<channelId>::<threadTs>`
+      const slackTarget = ResolveInboxClientOpenTarget({
+        ChannelDriverClass: 'Slack',
+        ExternalThreadID: 'slack-C123::1767500000.000100',
+        TeamID: 'T999',
+      });
+      expect(slackTarget).toEqual({
+        NativeUrl: 'slack://channel?team=T999&id=C123&message=1767500000.000100',
+        WebUrl: 'https://app.slack.com/client/T999/C123/1767500000.000100',
+        Label: 'Slack',
+        PreferNative: true,
+      });
+
+      // 3. Google Chat canonical threaded format: `gchat-<spaceId>::<threadId>` (no extra leading colon!)
+      const gchatTarget = ResolveInboxClientOpenTarget({
+        ChannelDriverClass: 'GoogleChat',
+        ExternalThreadID: 'gchat-AAAA123::thread-xyz',
+      });
+      expect(gchatTarget).toEqual({
+        NativeUrl: 'gchat://room/AAAA123/thread-xyz',
+        WebUrl: 'https://chat.google.com/room/AAAA123/thread-xyz',
+        Label: 'Google Chat',
+        PreferNative: false,
+      });
+    });
   });
 });

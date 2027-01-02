@@ -4480,39 +4480,68 @@ async function upsertSyncedMessage(
       if (!effectiveIsRead) {
         thread.UnreadCount = (thread.UnreadCount ?? 0) + 1;
         thread.IsRead = false;
-      } else if (isVerifiedOutbound && isNewestMessage && !HasPendingLocalReadStatePush(thread.ID)) {
+      } else if (isVerifiedOutbound && !HasPendingLocalReadStatePush(thread.ID)) {
         let blockedByThreadOverride = false;
-        if (isTeamsChannel) {
-          const thrMsgs = await rv.RunView<Pick<MJInboxMessageEntity, 'MetadataJSON'>>(
-            {
-              EntityName: 'MJ: Inbox Messages',
-              ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
-              Fields: ['ID', 'MetadataJSON'],
-              IgnoreMaxRows: true,
-              BypassCache: true,
-              ResultType: 'simple',
-            },
-            lookupUser,
-          );
-          if (thrMsgs.Success) {
-            for (const row of thrMsgs.Results) {
-              const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
-              if (
-                IsTeamsUnreadOverrideActive(
-                  ov,
-                  data.TeamsRawWatermarkMs ?? null,
-                  data.TeamsLatestConfirmedOutbound ?? null,
-                )
-              ) {
-                blockedByThreadOverride = true;
-                break;
-              }
+        const thrMsgs = await rv.RunView<MJInboxMessageEntity>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
+            IgnoreMaxRows: true,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          lookupUser,
+        );
+        if (thrMsgs.Success && isTeamsChannel) {
+          for (const row of thrMsgs.Results) {
+            const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
+            if (
+              IsTeamsUnreadOverrideActive(
+                ov,
+                data.TeamsRawWatermarkMs ?? null,
+                data.TeamsLatestConfirmedOutbound ?? null,
+              )
+            ) {
+              blockedByThreadOverride = true;
+              break;
             }
           }
         }
         if (!blockedByThreadOverride) {
-          thread.IsRead = true;
-          thread.UnreadCount = 0;
+          const outboundTimeMs = eventTime.getTime();
+          let remainingUnread = 0;
+          let inspectedPersistedRows = false;
+          if (thrMsgs.Success && thrMsgs.Results.length > 0) {
+            for (const row of thrMsgs.Results) {
+              if (row.ThreadID && !UUIDsEqual(row.ThreadID, thread.ID)) {
+                continue;
+              }
+              inspectedPersistedRows = true;
+              if (row.IsDraft || row.OutboxState === 'Cancelled' || row.OutboxState === 'Failed') {
+                continue;
+              }
+              if (row.Direction !== 'Inbound' || row.IsRead) {
+                continue;
+              }
+              const rowRawTime = row.SentAt ?? row.ReceivedAt;
+              const rowMs = rowRawTime ? new Date(rowRawTime).getTime() : Number.NaN;
+              if (!Number.isFinite(rowMs) || rowMs <= outboundTimeMs) {
+                row.IsRead = true;
+                if (typeof row.Save === 'function') {
+                  await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => row.Save());
+                }
+              } else {
+                remainingUnread++;
+              }
+            }
+          }
+          if (inspectedPersistedRows) {
+            thread.UnreadCount = remainingUnread;
+            thread.IsRead = remainingUnread === 0;
+          } else if (isNewestMessage) {
+            thread.IsRead = true;
+            thread.UnreadCount = 0;
+          }
         }
       }
       let wokeSnoozedThread = false;

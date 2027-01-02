@@ -280,7 +280,12 @@ export async function OpenInboxClientTargetOnMobile(
     const nativeUrl = ValidateSafeInboxClientOpenUrl(target.NativeUrl, { RequireNativeScheme: true });
     const webUrl = ValidateSafeInboxClientOpenUrl(target.WebUrl, { RequireHttps: true });
 
-    if (nativeUrl) {
+    const tryNative = async (): Promise<{
+        readonly Opened: boolean;
+        readonly Url: string;
+        readonly Mode: 'native';
+    } | null> => {
+        if (!nativeUrl) return null;
         try {
             const canOpenNative = await linkingApi.CanOpenURL(nativeUrl);
             if (canOpenNative) {
@@ -288,18 +293,38 @@ export async function OpenInboxClientTargetOnMobile(
                 return { Opened: true, Url: nativeUrl, Mode: 'native' };
             }
         } catch {
-            // Native app unavailable or scheme blocked; fall back cleanly to HTTPS webUrl below.
+            // Native app unavailable or scheme blocked; fall back cleanly to HTTPS webUrl.
         }
-    }
+        return null;
+    };
 
-    if (webUrl) {
+    const tryWeb = async (): Promise<{
+        readonly Opened: boolean;
+        readonly Url: string;
+        readonly Mode: 'web';
+    } | null> => {
+        if (!webUrl) return null;
         try {
             await linkingApi.OpenURL(webUrl);
             return { Opened: true, Url: webUrl, Mode: 'web' };
         } catch {
             return { Opened: false, Url: webUrl, Mode: 'web' };
         }
+    };
+
+    if (target.PreferNative === false) {
+        const webRes = await tryWeb();
+        if (webRes?.Opened) return webRes;
+        const nativeRes = await tryNative();
+        if (nativeRes?.Opened) return nativeRes;
+        return webRes ?? { Opened: false, Url: null, Mode: null };
     }
+
+    const nativeRes = await tryNative();
+    if (nativeRes?.Opened) return nativeRes;
+
+    const webRes = await tryWeb();
+    if (webRes) return webRes;
 
     return { Opened: false, Url: null, Mode: null };
 }
