@@ -113,19 +113,19 @@ interface NavigationCard {
       <!-- Governance & Privacy Posture Strip -->
       @if (GovernanceSummary) {
         <div class="gov-posture-bar">
-          <div class="posture-item" (click)="NavigateToSection('Infra', 'models')">
+          <button type="button" class="posture-item" (click)="NavigateToSection('Infra', 'models')">
             <span class="posture-label">ZDR-Ready Models</span>
             <span class="posture-value">{{ GovernanceSummary.ZdrReadyModels }} / {{ GovernanceSummary.TotalModels }}</span>
-          </div>
-          <div class="posture-item" (click)="NavigateToSection('Govern', 'agreements')">
+          </button>
+          <button type="button" class="posture-item" (click)="NavigateToSection('Govern', 'agreements')">
             <span class="posture-label">Active Agreements</span>
             <span class="posture-value">{{ GovernanceSummary.ActiveAgreements }} ({{ GovernanceSummary.CustomAgreements }} Custom)</span>
-          </div>
-          <div class="posture-item" (click)="NavigateToSection('Govern', 'requirements')">
+          </button>
+          <button type="button" class="posture-item" (click)="NavigateToSection('Govern', 'requirements')">
             <span class="posture-label">Privacy Policies</span>
             <span class="posture-value">{{ GovernanceSummary.ActiveRequirements }} Active</span>
-          </div>
-          <div class="posture-item" (click)="NavigateToSection('Govern', 'agreements')">
+          </button>
+          <button type="button" class="posture-item" (click)="NavigateToSection('Govern', 'agreements')">
             <span class="posture-label">Governance Alerts</span>
             <mj-badge
               [Tone]="GovernanceSummary.TotalGovernanceAlerts > 0 ? 'warning' : 'success'"
@@ -134,7 +134,7 @@ interface NavigationCard {
               Pill>
               {{ GovernanceSummary.TotalGovernanceAlerts > 0 ? (GovernanceSummary.TotalGovernanceAlerts + ' need review') : 'All clear' }}
             </mj-badge>
-          </div>
+          </button>
         </div>
       }
 
@@ -284,10 +284,13 @@ interface NavigationCard {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      width: 100%;
       padding: 12px 14px;
       border-radius: var(--mj-radius-md);
       background: var(--mj-bg-surface);
       border: 1px solid var(--mj-border-default);
+      font: inherit;
+      text-align: left;
       cursor: pointer;
       transition: border-color 150ms ease, background-color 150ms ease;
     }

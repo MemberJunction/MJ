@@ -128,7 +128,7 @@ The shell component waits for `onFirstResourceLoadComplete()` before hiding the 
 | Feature Pipelines | **deep — see the dedicated KH block below** | RunFeaturePipeline, SearchFeaturePipelines, RefreshFeaturePipelines, OpenFeaturePipelineEditor |
 | AI App 5-Group Containers (`Operate` / `Govern` / `Infra` / `Build` / `Observe`) | AIWorkspaceGroup, ActiveSection, ActiveSectionLabel, AvailableSections | SwitchAIWorkspaceSection |
 | AI Command Center (`AIMonitorResource`) | Surface, ActiveAgentCount, ModelCount, PromptCount, VendorCount, ZdrReadyModels, GovernanceAlerts | *(navigational hub — uses workspace `SwitchAIWorkspaceSection`)* |
-| AI Governance Hub (`Agreements`, `Requirements`, `Credentials`, `Simulator`, `Redaction`, `Audit`) | Surface, ActiveSection, ItemCount, FilteredCount, VisibleNames (bounded 25), AlertCount, live simulator Verdict/Allowed/Failures | Read-only context & safe simulator navigation (`FollowRemediation`, `SimulateRequirement`) — 🔒 no unconfirmed contract/policy/credential writes exposed to agents |
+| AI Governance Hub (`Agreements`, `Requirements`, `Credentials`, `Simulator`, `Redaction`, `Audit`) | Surface, ActiveSection, ItemCount, FilteredCount, VisibleNames (bounded 25), AlertCount, live simulator Verdict/Allowed/Failures | SelectGovernanceVendor (Agreements), SetPrivacyRequirementsViewMode (Requirements), ApplyPolicySimulationPreset (Simulator) — 🔒 read-only/selection/dry-run only; no contract/policy/credential writes exposed to agents |
 
 #### KH Config / Feature Pipelines / Scheduling — deep ("hardcore") enrichment, Data-Explorer depth
 

@@ -5,18 +5,18 @@
    ============================================================================ */
 
 :host {
-    display: block;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     overflow: hidden;
+    background: var(--mj-bg-page);
 }
 
 .gov-body {
     display: flex;
     flex-direction: column;
     gap: var(--mj-space-4);
-    padding: var(--mj-space-5);
-    min-height: 100%;
-    background: var(--mj-bg-page);
+    padding: 0 0 var(--mj-space-4);
 }
 
 .gov-loading {

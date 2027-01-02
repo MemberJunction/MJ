@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { of, Subject } from 'rxjs';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, ClassRegistration } from '@memberjunction/global';
 import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { MJButtonDirective, MJLeftNavComponent, MJLeftNavContentComponent } from '@memberjunction/ng-ui-components';
@@ -79,9 +79,10 @@ describe('AI App v2 5-Group Workspace Containers (DOM)', () => {
     });
 
     function stubClassFactory() {
-        return vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistrationAsync').mockResolvedValue({
+        const reg = Object.assign(Object.create(ClassRegistration.prototype) as ClassRegistration, {
             SubClass: StubChildResourceComponent,
-        } as never);
+        });
+        return vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistrationAsync').mockResolvedValue(reg);
     }
 
     function stubUserInfoEngine() {
@@ -239,5 +240,23 @@ describe('AI App v2 5-Group Workspace Containers (DOM)', () => {
         fixture.detectChanges();
         expect(fixture.componentInstance.ActiveSection).toBe('feedback');
         expect(regSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('rewrites unknown ?section= query params to the fallback default section so URL and UI stay aligned', async () => {
+        stubClassFactory();
+        stubUserInfoEngine();
+        const nav = createNavStub({ section: 'non-existent-section' });
+
+        const fixture = renderComponentFixture(AIGovernanceContainerComponent, {
+            imports: [MJLeftNavComponent, MJLeftNavContentComponent, MJSurfaceComponent, MJButtonDirective],
+            declarations: [AIGovernanceContainerComponent, StubChildResourceComponent],
+            providers: [{ provide: NavigationService, useValue: nav.service }],
+            inputs: { Provider: CreateFakeProvider(), ParentTabId: 'tab-gov' },
+        });
+        await fixture.componentInstance.ngOnInit();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.ActiveSection).toBe('agreements');
+        expect(nav.updateQueryParams).toHaveBeenCalledWith('tab-gov', { section: 'agreements' }, expect.any(Object));
     });
 });

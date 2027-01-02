@@ -9,6 +9,7 @@ import {
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BuildGovernanceAgentContext } from '../../governance/ai-governance-core';
 
@@ -49,6 +50,7 @@ interface LinkDraftForm {
 })
 export class AIGovernanceCredentialsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly confirmService = inject(MJConfirmService);
 
     public IsLoading = false;
     public IsSaving = false;
@@ -197,7 +199,7 @@ export class AIGovernanceCredentialsComponent extends BaseResourceComponent impl
 
     public async SaveCredentialLink(): Promise<void> {
         if (!this.LinkDraft.CredentialID || !this.LinkDraft.AgreementID) {
-            MJNotificationService.Instance.CreateSimpleNotification(
+            MJNotificationService.Instance?.CreateSimpleNotification(
                 'Select both a Credential and a Vendor Agreement.',
                 'warning',
                 3500,
@@ -234,12 +236,15 @@ export class AIGovernanceCredentialsComponent extends BaseResourceComponent impl
             const saved = await entity.Save();
             if (!saved) {
                 const msg = entity.LatestResult?.CompleteMessage ?? 'Failed to link credential to agreement.';
-                MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
                 return;
             }
             this.ShowLinkDialog = false;
-            MJNotificationService.Instance.CreateSimpleNotification('Linked credential to agreement.', 'success', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification('Linked credential to agreement.', 'success', 3000);
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error while linking credential.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
@@ -247,23 +252,59 @@ export class AIGovernanceCredentialsComponent extends BaseResourceComponent impl
     }
 
     public async EndLink(link: MJAIVendorAgreementCredentialEntity): Promise<void> {
+        const credName = this.GetCredentialName(link.CredentialID);
+        const agName = this.GetAgreementName(link.AgreementID);
+        const confirmed = await this.confirmService.Confirm({
+            title: 'End Credential Agreement Link',
+            message: `End the active binding between "${credName}" and "${agName}"?`,
+            detail: 'Immediately changes runtime privacy enforcement: runs using this credential will fall back to vendor Standard terms (or fail closed under RequireCredentialAgreement = true).',
+        });
+        if (!confirmed) return;
+
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
-            link.Status = 'Ended';
-            link.EffectiveTo = new Date();
-            const saved = await link.Save();
-            if (!saved) {
-                const msg = link.LatestResult?.CompleteMessage ?? 'Failed to end credential agreement link.';
-                MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+            const provider = this.ProviderToUse;
+            const freshLink = await provider.GetEntityObject<MJAIVendorAgreementCredentialEntity>(
+                'MJ: AI Vendor Agreement Credentials',
+                provider.CurrentUser,
+            );
+            const loaded = await freshLink.Load(link.ID);
+            if (!loaded) {
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    'Could not load credential agreement link record.',
+                    'error',
+                    5000,
+                );
                 return;
             }
-            MJNotificationService.Instance.CreateSimpleNotification('Marked credential link as Ended.', 'success', 3000);
+            const now = new Date();
+            freshLink.Status = 'Ended';
+            // Respect CK_AIVendorAgreementCredential_EffectiveDates (EffectiveTo > EffectiveFrom).
+            // For future-dated links, leave EffectiveTo null so marking Status = 'Ended' never trips the CHECK constraint.
+            const effFromMs = freshLink.EffectiveFrom ? new Date(freshLink.EffectiveFrom).getTime() : null;
+            if (effFromMs === null || now.getTime() > effFromMs) {
+                freshLink.EffectiveTo = now;
+            }
+            const saved = await freshLink.Save();
+            if (!saved) {
+                const msg = freshLink.LatestResult?.CompleteMessage ?? 'Failed to end credential agreement link.';
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
+                return;
+            }
+            MJNotificationService.Instance?.CreateSimpleNotification('Marked credential link as Ended.', 'success', 3000);
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error while ending credential link.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
         }
+    }
+
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
     }
 
     public OpenLinkRecord(linkId: string): void {

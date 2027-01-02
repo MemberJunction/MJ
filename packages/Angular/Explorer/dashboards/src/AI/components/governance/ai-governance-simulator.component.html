@@ -1,25 +1,23 @@
-<mj-page-layout>
-    <mj-page-header
-        data-mj-tour-anchor="ai.govern.simulator.header"
-        Title="Live 6-Step Policy Simulator"
-        Icon="fa-solid fa-play"
-        Subtitle="Interactively evaluate the real AIPrivacyPolicyEvaluator across Model, Inference Provider, Agent/Prompt inheritance, and Credential mode with zero side effects.">
-        <div meta>
-            @if (Report) {
-                <mj-stat-badge
-                    [Icon]="Report.Allowed ? 'fa-solid fa-circle-check' : 'fa-solid fa-ban'"
-                    [Label]="Report.Allowed ? (Report.FastPathNoPolicy ? 'Fast Path' : 'Allowed') : 'Refused'"
-                    [Variant]="Report.Allowed ? (Report.VerdictTone === 'warning' ? 'warning' : 'success') : 'error'">
-                </mj-stat-badge>
-            }
-        </div>
-        <div actions>
-            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
-        </div>
-    </mj-page-header>
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.simulator.header"
+    Title="Live 6-Step Policy Simulator"
+    Subtitle="Interactively evaluate the real AIPrivacyPolicyEvaluator across Model, Inference Provider, Agent/Prompt inheritance, and Credential mode with zero side effects.">
+    <div meta>
+        @if (Report) {
+            <mj-stat-badge
+                [Icon]="Report.Allowed ? 'fa-solid fa-circle-check' : 'fa-solid fa-ban'"
+                [Label]="Report.Allowed ? (Report.FastPathNoPolicy ? 'Fast Path' : 'Allowed') : (Report.VerdictTone === 'warning' ? 'Incomplete' : 'Refused')"
+                [Variant]="Report.Allowed ? (Report.VerdictTone === 'warning' ? 'warning' : 'success') : (Report.VerdictTone === 'warning' ? 'warning' : 'error')">
+            </mj-stat-badge>
+        }
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+    </div>
+</mj-page-header-interior>
 
-    <mj-page-body>
-        <div class="gov-body">
+<mj-page-body-interior>
+    <div class="gov-body">
             @if (LoadError) {
                 <mj-alert Variant="error" Title="Simulator initialization error" [Message]="LoadError"></mj-alert>
             }
@@ -306,6 +304,5 @@
                     </div>
                 </div>
             }
-        </div>
-    </mj-page-body>
-</mj-page-layout>
+    </div>
+</mj-page-body-interior>

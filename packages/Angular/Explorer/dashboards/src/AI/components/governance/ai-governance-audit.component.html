@@ -1,52 +1,49 @@
-<mj-page-layout>
-    <mj-page-header
-        data-mj-tour-anchor="ai.govern.audit.header"
-        Title="Compliance Audit Log"
-        Icon="fa-solid fa-clipboard-check"
-        Subtitle="Immutable privacy evaluation history recorded on governed MJ: AI Prompt Runs (VendorAgreementTermID, DeveloperAgreementTermID, PrivacyEvaluationJSON).">
-        <div meta>
-            @if (RefusedCount > 0) {
-                <mj-stat-badge
-                    Icon="fa-solid fa-ban"
-                    [Count]="RefusedCount"
-                    Label="refused"
-                    Variant="error">
-                </mj-stat-badge>
-            } @else {
-                <mj-stat-badge
-                    Icon="fa-solid fa-shield-check"
-                    [Count]="FilteredRows.length"
-                    [Total]="AuditRows.length"
-                    Label="governed runs">
-                </mj-stat-badge>
-            }
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.audit.header"
+    Title="Compliance Audit Log"
+    Subtitle="Immutable privacy evaluation history recorded on governed MJ: AI Prompt Runs (VendorAgreementTermID, DeveloperAgreementTermID, PrivacyEvaluationJSON).">
+    <div meta>
+        <mj-stat-badge
+            Icon="fa-solid fa-shield-check"
+            [Count]="AuditRows.length"
+            [Total]="TotalAuditCount"
+            Label="loaded runs">
+        </mj-stat-badge>
+        @if (RefusedCount > 0) {
+            <mj-stat-badge
+                Icon="fa-solid fa-ban"
+                [Count]="RefusedCount"
+                [Label]="HasMoreRows ? 'refused (loaded window)' : 'refused'"
+                Variant="error">
+            </mj-stat-badge>
+        }
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(false)"></mj-refresh-button>
+    </div>
+    <div toolbar>
+        <mj-page-search
+            Placeholder="Search prompt, model, vendor, requirement..."
+            [Value]="SearchTerm"
+            (ValueChange)="SearchTerm = $event">
+        </mj-page-search>
+        <div class="gov-chip-row">
+            <mj-filter-chip Label="All" [Active]="OutcomeFilter === 'All'" (Clicked)="SetOutcomeFilter('All')"></mj-filter-chip>
+            <mj-filter-chip Label="Allowed" [Active]="OutcomeFilter === 'Allowed'" (Clicked)="SetOutcomeFilter('Allowed')"></mj-filter-chip>
+            <mj-filter-chip Label="Refused" [Active]="OutcomeFilter === 'Refused'" (Clicked)="SetOutcomeFilter('Refused')"></mj-filter-chip>
+            <mj-filter-chip Label="Stale Warning" [Active]="OutcomeFilter === 'Stale Warning'" (Clicked)="SetOutcomeFilter('Stale Warning')"></mj-filter-chip>
         </div>
-        <div actions>
-            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+        <div class="gov-chip-row">
+            <mj-filter-chip Label="24h" [Active]="TimeRange === '24h'" (Clicked)="SetTimeRange('24h')"></mj-filter-chip>
+            <mj-filter-chip Label="7d" [Active]="TimeRange === '7d'" (Clicked)="SetTimeRange('7d')"></mj-filter-chip>
+            <mj-filter-chip Label="30d" [Active]="TimeRange === '30d'" (Clicked)="SetTimeRange('30d')"></mj-filter-chip>
+            <mj-filter-chip Label="All Time" [Active]="TimeRange === 'all'" (Clicked)="SetTimeRange('all')"></mj-filter-chip>
         </div>
-        <div toolbar>
-            <mj-page-search
-                Placeholder="Search prompt, model, vendor, requirement..."
-                [Value]="SearchTerm"
-                (ValueChange)="SearchTerm = $event">
-            </mj-page-search>
-            <div class="gov-chip-row">
-                <mj-filter-chip Label="All" [Active]="OutcomeFilter === 'All'" (Clicked)="SetOutcomeFilter('All')"></mj-filter-chip>
-                <mj-filter-chip Label="Allowed" [Active]="OutcomeFilter === 'Allowed'" (Clicked)="SetOutcomeFilter('Allowed')"></mj-filter-chip>
-                <mj-filter-chip Label="Refused" [Active]="OutcomeFilter === 'Refused'" (Clicked)="SetOutcomeFilter('Refused')"></mj-filter-chip>
-                <mj-filter-chip Label="Stale Warning" [Active]="OutcomeFilter === 'Stale Warning'" (Clicked)="SetOutcomeFilter('Stale Warning')"></mj-filter-chip>
-            </div>
-            <div class="gov-chip-row">
-                <mj-filter-chip Label="24h" [Active]="TimeRange === '24h'" (Clicked)="SetTimeRange('24h')"></mj-filter-chip>
-                <mj-filter-chip Label="7d" [Active]="TimeRange === '7d'" (Clicked)="SetTimeRange('7d')"></mj-filter-chip>
-                <mj-filter-chip Label="30d" [Active]="TimeRange === '30d'" (Clicked)="SetTimeRange('30d')"></mj-filter-chip>
-                <mj-filter-chip Label="All Time" [Active]="TimeRange === 'all'" (Clicked)="SetTimeRange('all')"></mj-filter-chip>
-            </div>
-        </div>
-    </mj-page-header>
+    </div>
+</mj-page-header-interior>
 
-    <mj-page-body>
-        <div class="gov-body">
+<mj-page-body-interior>
+    <div class="gov-body">
             @if (LoadError) {
                 <mj-alert Variant="error" Title="Failed to load compliance audit records" [Message]="LoadError"></mj-alert>
             }
@@ -113,11 +110,20 @@
                         </tbody>
                     </table>
                 </div>
-            }
-        </div>
-    </mj-page-body>
 
-    <!-- PrivacyEvaluationJSON Slide-Over Inspector -->
+                @if (HasMoreRows) {
+                    <div class="gov-flex-between">
+                        <span class="gov-muted">Showing {{ AuditRows.length }} of {{ TotalAuditCount }} governed prompt runs in this window.</span>
+                        <button mjButton variant="secondary" size="sm" [disabled]="IsLoadingMore" (click)="LoadMoreRows()">
+                            <i class="fa-solid fa-angles-down"></i> {{ IsLoadingMore ? 'Loading...' : 'Load More' }}
+                        </button>
+                    </div>
+                }
+            }
+    </div>
+</mj-page-body-interior>
+
+<!-- PrivacyEvaluationJSON Slide-Over Inspector -->
     <mj-slide-panel
         [Visible]="DrawerVisible"
         [WidthPx]="580"
@@ -184,4 +190,3 @@
             </div>
         }
     </mj-slide-panel>
-</mj-page-layout>

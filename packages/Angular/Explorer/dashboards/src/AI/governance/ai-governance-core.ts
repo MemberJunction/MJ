@@ -31,7 +31,7 @@ import {
     PrivacyEvaluationAuditSnapshot,
     PrivacyFieldFailure,
 } from '@memberjunction/ai-engine-base';
-import { GroupByUUID, NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BoundNameList } from '../../shared/agent-tool-validation';
 
 /** Milliseconds in one 24-hour UTC day, used for age and renewal calculations. */
@@ -525,6 +525,43 @@ export function ComputeVendorGovernanceHealthList(
     });
 }
 
+/** Result of validating an optional integer form field. */
+export type OptionalIntegerParseResult =
+    | { Valid: true; Value: number | null }
+    | { Valid: false; Error: string };
+
+/**
+ * Parses an optional non-negative integer string (e.g., `MaxRetentionDays`).
+ * Rejects `NaN`, decimals, negative numbers, and non-numeric strings so invalid form input
+ * never reaches entity saves.
+ */
+export function ParseOptionalNonNegativeInteger(raw: string | null | undefined, fieldLabel: string): OptionalIntegerParseResult {
+    const trimmed = (raw ?? '').trim();
+    if (trimmed.length === 0) {
+        return { Valid: true, Value: null };
+    }
+    if (!/^\d+$/.test(trimmed)) {
+        return { Valid: false, Error: `${fieldLabel} must be a whole number of 0 or greater.` };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        return { Valid: false, Error: `${fieldLabel} must be a valid non-negative integer.` };
+    }
+    return { Valid: true, Value: parsed };
+}
+
+/**
+ * Parses an optional strictly positive integer string (e.g., `RenewalReminderDays`, `MaxTermAgeDays`).
+ */
+export function ParseOptionalPositiveInteger(raw: string | null | undefined, fieldLabel: string): OptionalIntegerParseResult {
+    const res = ParseOptionalNonNegativeInteger(raw, fieldLabel);
+    if (!res.Valid) return res;
+    if (res.Value !== null && res.Value <= 0) {
+        return { Valid: false, Error: `${fieldLabel} must be greater than 0.` };
+    }
+    return res;
+}
+
 /**
  * Evaluates every inference `AIModelVendor` endpoint for a model against a target requirement
  * (typically `True ZDR`) using the real `AIPrivacyPolicyEvaluator`.
@@ -538,10 +575,12 @@ export function EvaluateModelEndpointsPosture(
     asOfUtc: Date = new Date(),
     credentialByVendorId?: UUIDMap<string>,
     hasVendorAddOnFeatures: boolean = false,
+    inferenceEndpointsByModel?: UUIDMap<MJAIModelVendorEntity[]>,
 ): ModelEndpointPosture[] {
-    const inferenceRows = catalog.ModelVendors
-        .filter((mv) => UUIDsEqual(mv.ModelID, modelId) && catalog.IsInferenceProvider(mv))
-        .sort((a, b) => (a.Priority ?? 999) - (b.Priority ?? 999));
+    const matched = inferenceEndpointsByModel
+        ? (inferenceEndpointsByModel.Get(modelId) ?? [])
+        : catalog.ModelVendors.filter((mv) => UUIDsEqual(mv.ModelID, modelId) && catalog.IsInferenceProvider(mv));
+    const inferenceRows = [...matched].sort((a, b) => (a.Priority ?? 999) - (b.Priority ?? 999));
 
     return inferenceRows.map((mv) => {
         const vendor = catalog.VendorsByID.get(NormalizeUUID(mv.VendorID));
@@ -635,10 +674,10 @@ export function BuildGovernanceOverviewSummary(
     const activeRequirements = requirements.filter((r) => r.Status === 'Active');
     const activeLinks = agreementCredentials.filter((c) => c.Status === 'Active');
 
-    const activeAgreementIds = new Set(activeAgreements.map((a) => NormalizeUUID(a.ID)));
+    const activeAgreementIds = new UUIDSet(activeAgreements.map((a) => a.ID));
     let staleTermCount = 0;
     for (const term of terms) {
-        if (!activeAgreementIds.has(NormalizeUUID(term.AgreementID))) continue;
+        if (!activeAgreementIds.Has(term.AgreementID)) continue;
         if (!IsTermEffectiveAt(term, nowUtc)) continue;
         const fresh = EvaluateTermFreshness(term, nowUtc);
         if (fresh.State === 'stale-warning' || fresh.State === 'stale-expired') {
@@ -654,6 +693,7 @@ export function BuildGovernanceOverviewSummary(
     }
 
     const inferenceEndpoints = catalog.ModelVendors.filter((mv) => catalog.IsInferenceProvider(mv));
+    const inferenceEndpointsByModel = GroupByUUID(inferenceEndpoints, (mv) => mv.ModelID);
     const unknownHostingCount = inferenceEndpoints.filter((mv) => !mv.HostingType || mv.HostingType === 'Unknown').length;
 
     const zdrRow = FindDefaultZdrRequirement(requirements);
@@ -686,6 +726,8 @@ export function BuildGovernanceOverviewSummary(
             zdrEffective,
             nowUtc,
             credByVendor,
+            false,
+            inferenceEndpointsByModel,
         );
         if (endpoints.some((e) => e.ZdrEligible)) {
             zdrReadyModels++;
@@ -793,6 +835,41 @@ export function BuildRemediationHints(failures: ReadonlyArray<PrivacyFieldFailur
     }
 
     return hints;
+}
+
+/**
+ * Builds an explicit non-allowing simulator report when required simulation inputs
+ * (such as a target AI Model) are missing, so a configured privacy policy is NEVER
+ * misrepresented as an "Allowed / No Policy" fast path.
+ */
+export function BuildIncompleteSimulationReport(
+    effectiveRequirement: EffectivePrivacyRequirement | null,
+    reason: string,
+): PolicySimulationReport {
+    return {
+        FastPathNoPolicy: false,
+        Allowed: false,
+        VerdictLabel: 'INCOMPLETE INPUT — Select a Model to Evaluate',
+        VerdictDetail: effectiveRequirement
+            ? `Effective policy "${effectiveRequirement.DisplayName}" is active, but simulation cannot run yet: ${reason}`
+            : reason,
+        VerdictTone: 'warning',
+        EffectiveRequirement: effectiveRequirement,
+        Evaluation: null,
+        Steps: [
+            {
+                StepNumber: 1,
+                Title: 'Effective Requirement Resolution (Monotonic Lattice ⊔)',
+                BadgeLabel: effectiveRequirement ? effectiveRequirement.DisplayName : 'No Policy',
+                BadgeTone: effectiveRequirement ? 'info' : 'neutral',
+                Summary: effectiveRequirement
+                    ? `Resolved active policy "${effectiveRequirement.DisplayName}". Choose a target AI Model to run all 6 evaluation steps.`
+                    : reason,
+            },
+        ],
+        RemediationHints: [],
+        FailoverCandidates: [],
+    };
 }
 
 /**

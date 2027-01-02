@@ -1,41 +1,39 @@
-<mj-page-layout>
-    <mj-page-header
-        data-mj-tour-anchor="ai.govern.agreements.header"
-        Title="Vendor Agreements & Terms"
-        Icon="fa-solid fa-file-contract"
-        Subtitle="Manage Standard vs. Custom contracts and append-only effective-dated privacy terms. Agreements are optional until a privacy requirement is attached.">
-        <div meta>
-            @if (ActiveAlertCount > 0) {
-                <mj-stat-badge
-                    Icon="fa-solid fa-triangle-exclamation"
-                    [Count]="ActiveAlertCount"
-                    Label="vendors need attention"
-                    Variant="warning">
-                </mj-stat-badge>
-            } @else {
-                <mj-stat-badge
-                    Icon="fa-solid fa-shield-check"
-                    [Count]="Engine.VendorAgreements.length"
-                    Label="agreements"
-                    Variant="success">
-                </mj-stat-badge>
-            }
-        </div>
-        <div actions>
-            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
-            @if (SelectedAgreement) {
-                <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="VerifyActiveTerms()">
-                    <i class="fa-solid fa-check-double"></i> Verify Terms
-                </button>
-                <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="OpenTermRolloverDialog()">
-                    <i class="fa-solid fa-plus"></i> New Effective Version
-                </button>
-            }
-        </div>
-    </mj-page-header>
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.agreements.header"
+    Title="Vendor Agreements & Terms"
+    Subtitle="Manage Standard vs. Custom contracts and append-only effective-dated privacy terms. Agreements are optional until a privacy requirement is attached.">
+    <div meta>
+        @if (ActiveAlertCount > 0) {
+            <mj-stat-badge
+                Icon="fa-solid fa-triangle-exclamation"
+                [Count]="ActiveAlertCount"
+                Label="vendors need attention"
+                Variant="warning">
+            </mj-stat-badge>
+        } @else {
+            <mj-stat-badge
+                Icon="fa-solid fa-shield-check"
+                [Count]="Engine.VendorAgreements.length"
+                Label="agreements"
+                Variant="success">
+            </mj-stat-badge>
+        }
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+        @if (SelectedAgreement) {
+            <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="VerifyActiveTerms()">
+                <i class="fa-solid fa-check-double"></i> Verify Terms
+            </button>
+            <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="OpenTermRolloverDialog()">
+                <i class="fa-solid fa-plus"></i> New Effective Version
+            </button>
+        }
+    </div>
+</mj-page-header-interior>
 
-    <mj-page-body>
-        <div class="gov-body">
+<mj-page-body-interior>
+    <div class="gov-body">
             @if (LoadError) {
                 <mj-alert Variant="error" Title="Failed to load vendor agreements" [Message]="LoadError"></mj-alert>
             }
@@ -319,9 +317,8 @@
                     </div>
                 </div>
             }
-        </div>
-    </mj-page-body>
-</mj-page-layout>
+    </div>
+</mj-page-body-interior>
 
 <!-- Create / Edit Agreement Dialog (Confirm LEFT, Cancel RIGHT) -->
 @if (ShowAgreementDialog) {
@@ -338,7 +335,7 @@
             <div class="gov-form-row-2">
                 <div class="gov-field">
                     <label class="gov-field-label">Agreement Type</label>
-                    <select class="gov-select" [(ngModel)]="AgreementDraft.AgreementType" [disabled]="!!AgreementDraft.Id && SelectedAgreement?.Status !== 'Draft'">
+                    <select class="gov-select" [(ngModel)]="AgreementDraft.AgreementType" [disabled]="!!AgreementDraft.Id && AgreementDraft.OriginalStatus !== 'Draft'">
                         <option value="Custom">Custom (Credential-Scoped)</option>
                         <option value="Standard">Standard (Vendor Public Terms)</option>
                     </select>
@@ -422,7 +419,7 @@
                 </div>
                 <div class="gov-field">
                     <label class="gov-field-label">Effective From (UTC Inclusive)</label>
-                    <input type="date" class="gov-input" [(ngModel)]="TermRolloverDraft.EffectiveFrom" />
+                    <input type="datetime-local" class="gov-input" [(ngModel)]="TermRolloverDraft.EffectiveFrom" />
                 </div>
             </div>
 

@@ -9,6 +9,7 @@ import {
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     AgreementRenewalEvaluation,
@@ -18,6 +19,8 @@ import {
     EvaluateTermFreshness,
     IsTermEffectiveAt,
     ParseAgreementConfiguration,
+    ParseOptionalNonNegativeInteger,
+    ParseOptionalPositiveInteger,
     TermFreshnessEvaluation,
     VendorGovernanceHealth,
 } from '../../governance/ai-governance-core';
@@ -25,6 +28,7 @@ import { ValidateStringParam } from '../../../shared/agent-tool-validation';
 
 interface AgreementDraftForm {
     Id: string | null;
+    OriginalStatus: MJAIVendorAgreementEntity['Status'] | null;
     VendorID: string;
     Name: string;
     Description: string;
@@ -72,7 +76,13 @@ interface TermRolloverDraftForm {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AIGovernanceAgreementsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    /** Minimum lead offset (60 seconds) applied to default rollover UTC timestamps so closing prior open-ended terms never trips the 5-minute backdate guard. */
+    private static readonly ROLLOVER_DEFAULT_LEAD_MS = 60_000;
+    /** Tolerance window (60 seconds) when checking that a rollover EffectiveFrom is not backdated in the past. */
+    private static readonly ROLLOVER_PAST_TOLERANCE_MS = 60_000;
+
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly confirmService = inject(MJConfirmService);
 
     public IsLoading = false;
     public IsSaving = false;
@@ -281,6 +291,7 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
         const cfg = ParseAgreementConfiguration(agreement);
         this.AgreementDraft = {
             Id: agreement.ID,
+            OriginalStatus: agreement.Status,
             VendorID: agreement.VendorID,
             Name: agreement.Name,
             Description: agreement.Description ?? '',
@@ -304,9 +315,15 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
 
     public async SaveAgreementDraft(): Promise<void> {
         if (!this.AgreementDraft.Name.trim() || !this.AgreementDraft.VendorID) {
-            MJNotificationService.Instance.CreateSimpleNotification('Agreement name and vendor are required.', 'warning', 3500);
+            MJNotificationService.Instance?.CreateSimpleNotification('Agreement name and vendor are required.', 'warning', 3500);
             return;
         }
+        const reminderParsed = ParseOptionalPositiveInteger(this.AgreementDraft.RenewalReminderDays, 'Renewal Reminder Days');
+        if (!reminderParsed.Valid) {
+            MJNotificationService.Instance?.CreateSimpleNotification(reminderParsed.Error, 'warning', 4000);
+            return;
+        }
+
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
@@ -318,7 +335,12 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             if (this.AgreementDraft.Id) {
                 const loaded = await entity.Load(this.AgreementDraft.Id);
                 if (!loaded) {
-                    throw new Error('Could not load selected agreement record.');
+                    MJNotificationService.Instance?.CreateSimpleNotification('Could not load selected agreement record.', 'error', 4500);
+                    return;
+                }
+                // Draft agreements allow changing AgreementType prior to activation.
+                if (entity.Status === 'Draft') {
+                    entity.AgreementType = this.AgreementDraft.AgreementType;
                 }
             } else {
                 entity.VendorID = this.AgreementDraft.VendorID;
@@ -332,26 +354,41 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             entity.EffectiveFrom = this.AgreementDraft.EffectiveFrom ? new Date(`${this.AgreementDraft.EffectiveFrom}T00:00:00Z`) : null;
             entity.EffectiveTo = this.AgreementDraft.EffectiveTo ? new Date(`${this.AgreementDraft.EffectiveTo}T00:00:00Z`) : null;
 
-            const reminderNum = this.AgreementDraft.RenewalReminderDays.trim()
-                ? Number(this.AgreementDraft.RenewalReminderDays)
-                : undefined;
-            entity.ConfigurationObject = {
-                ...(this.AgreementDraft.AccountIdentifier.trim() ? { AccountIdentifier: this.AgreementDraft.AccountIdentifier.trim() } : {}),
-                ...(this.AgreementDraft.ContractReference.trim() ? { ContractReference: this.AgreementDraft.ContractReference.trim() } : {}),
-                ...(reminderNum && Number.isFinite(reminderNum) && reminderNum > 0 ? { RenewalReminderDays: reminderNum } : {}),
-            };
+            // Preserve any existing JSONType configuration keys not edited in this modal.
+            const mergedCfg: Record<string, unknown> = { ...ParseAgreementConfiguration(entity) };
+            const accountId = this.AgreementDraft.AccountIdentifier.trim();
+            const contractRef = this.AgreementDraft.ContractReference.trim();
+            if (accountId) {
+                mergedCfg['AccountIdentifier'] = accountId;
+            } else {
+                delete mergedCfg['AccountIdentifier'];
+            }
+            if (contractRef) {
+                mergedCfg['ContractReference'] = contractRef;
+            } else {
+                delete mergedCfg['ContractReference'];
+            }
+            if (reminderParsed.Value !== null) {
+                mergedCfg['RenewalReminderDays'] = reminderParsed.Value;
+            } else {
+                delete mergedCfg['RenewalReminderDays'];
+            }
+            entity.ConfigurationObject = mergedCfg as MJAIVendorAgreementEntity['ConfigurationObject'];
 
             const saved = await entity.Save();
             if (!saved) {
                 const msg = entity.LatestResult?.CompleteMessage ?? 'Failed to save agreement.';
-                MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
                 return;
             }
 
             this.ShowAgreementDialog = false;
             this.SelectedAgreementId = entity.ID;
-            MJNotificationService.Instance.CreateSimpleNotification(`Saved agreement "${entity.Name}".`, 'success', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification(`Saved agreement "${entity.Name}".`, 'success', 3000);
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error while saving agreement.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
@@ -365,7 +402,7 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             (t) => UUIDsEqual(t.AgreementID, ag.ID) && IsTermEffectiveAt(t),
         );
         if (activeTerms.length === 0) {
-            MJNotificationService.Instance.CreateSimpleNotification(
+            MJNotificationService.Instance?.CreateSimpleNotification(
                 'No active terms to verify. Append a term version first.',
                 'warning',
                 3500,
@@ -373,31 +410,63 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             return;
         }
 
+        const confirmed = await this.confirmService.Confirm({
+            title: 'Verify Active Terms',
+            message: `Attest that ${activeTerms.length} active term row(s) on "${ag.Name}" match current vendor documentation as of today?`,
+            detail: 'This updates LastVerifiedAt and VerifiedByUserID atomically in a single transaction.',
+        });
+        if (!confirmed) return;
+
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
+            const provider = this.ProviderToUse;
+            const tg = await provider.CreateTransactionGroup();
             const now = new Date();
-            const userId = this.ProviderToUse.CurrentUser?.ID ?? null;
-            let verifiedCount = 0;
-            for (const term of activeTerms) {
-                term.LastVerifiedAt = now;
-                if (userId) {
-                    term.VerifiedByUserID = userId;
-                }
-                const saved = await term.Save();
-                if (!saved) {
-                    const msg = term.LatestResult?.CompleteMessage ?? 'Failed to verify term.';
-                    MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+            const userId = provider.CurrentUser?.ID ?? null;
+            const loadedEntities: MJAIVendorAgreementTermEntity[] = [];
+
+            for (const cachedTerm of activeTerms) {
+                const freshTerm = await provider.GetEntityObject<MJAIVendorAgreementTermEntity>(
+                    'MJ: AI Vendor Agreement Terms',
+                    provider.CurrentUser,
+                );
+                const loaded = await freshTerm.Load(cachedTerm.ID);
+                if (!loaded) {
+                    MJNotificationService.Instance?.CreateSimpleNotification(
+                        `Could not load term "${cachedTerm.ID}" for verification.`,
+                        'error',
+                        5000,
+                    );
                     return;
                 }
-                verifiedCount++;
+                freshTerm.LastVerifiedAt = now;
+                if (userId) {
+                    freshTerm.VerifiedByUserID = userId;
+                }
+                freshTerm.TransactionGroup = tg;
+                await freshTerm.Save();
+                loadedEntities.push(freshTerm);
             }
-            MJNotificationService.Instance.CreateSimpleNotification(
-                `Verified ${verifiedCount} active term(s) on "${ag.Name}".`,
+
+            const submitted = await tg.Submit();
+            if (!submitted) {
+                const errMsg =
+                    loadedEntities.map((e) => e.LatestResult?.CompleteMessage).find((m) => Boolean(m)) ??
+                    'Failed to verify active terms; all changes were rolled back.';
+                MJNotificationService.Instance?.CreateSimpleNotification(errMsg, 'error', 5000);
+                return;
+            }
+
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                `Verified ${loadedEntities.length} active term(s) on "${ag.Name}".`,
                 'success',
                 3000,
             );
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error while verifying terms.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
@@ -421,36 +490,84 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
     public async SaveNewTermVersion(): Promise<void> {
         const ag = this.SelectedAgreement;
         if (!ag) return;
+
         const effFromStr = this.TermRolloverDraft.EffectiveFrom.trim();
         if (!effFromStr) {
-            MJNotificationService.Instance.CreateSimpleNotification('EffectiveFrom date is required.', 'warning', 3500);
+            MJNotificationService.Instance?.CreateSimpleNotification('Effective From (UTC) timestamp is required.', 'warning', 3500);
             return;
         }
-        const effectiveFrom = new Date(`${effFromStr}T00:00:00Z`);
+        const effectiveFrom = this.parseUtcDateTimeInput(effFromStr);
+        if (!effectiveFrom) {
+            MJNotificationService.Instance?.CreateSimpleNotification('Effective From must be a valid UTC date/time.', 'warning', 4000);
+            return;
+        }
+
+        const retentionParsed = ParseOptionalNonNegativeInteger(this.TermRolloverDraft.MaxRetentionDays, 'Max Retention Days');
+        if (!retentionParsed.Valid) {
+            MJNotificationService.Instance?.CreateSimpleNotification(retentionParsed.Error, 'warning', 4000);
+            return;
+        }
+
         const targetModelId = this.TermRolloverDraft.ModelID || null;
+        const openPrior = this.Engine.VendorAgreementTerms.filter(
+            (t) =>
+                UUIDsEqual(t.AgreementID, ag.ID) &&
+                ((!targetModelId && !t.ModelID) || (targetModelId != null && UUIDsEqual(t.ModelID, targetModelId))) &&
+                !t.EffectiveTo,
+        );
+
+        // Pre-validate against entity invariants BEFORE touching the database:
+        // 1. Closing an active open-ended term cannot backdate EffectiveTo into the past.
+        if (openPrior.length > 0 && effectiveFrom.getTime() < Date.now() - AIGovernanceAgreementsComponent.ROLLOVER_PAST_TOLERANCE_MS) {
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                'Effective From cannot be in the past when closing an active open-ended term. Choose now or a future UTC timestamp.',
+                'warning',
+                5000,
+            );
+            return;
+        }
+        // 2. EffectiveTo must be strictly later than each prior term's EffectiveFrom (CK_AIVendorAgreementTerm_EffectiveDates).
+        for (const prior of openPrior) {
+            const priorFromMs = new Date(prior.EffectiveFrom).getTime();
+            if (effectiveFrom.getTime() <= priorFromMs) {
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    `Effective From must be strictly later than the current active term's start (${new Date(priorFromMs).toISOString()}).`,
+                    'warning',
+                    5000,
+                );
+                return;
+            }
+        }
 
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
-            // 1. Close any currently open-ended term matching the same (AgreementID, ModelID)
-            const openPrior = this.Engine.VendorAgreementTerms.filter(
-                (t) =>
-                    UUIDsEqual(t.AgreementID, ag.ID) &&
-                    ((!targetModelId && !t.ModelID) || (targetModelId != null && UUIDsEqual(t.ModelID, targetModelId))) &&
-                    !t.EffectiveTo,
-            );
+            const provider = this.ProviderToUse;
+            const tg = await provider.CreateTransactionGroup();
+            const closedPriors: MJAIVendorAgreementTermEntity[] = [];
+
+            // 1. Load fresh entity instances for any open-ended prior terms (never mutate cached engine rows)
             for (const prior of openPrior) {
-                prior.EffectiveTo = effectiveFrom;
-                const closed = await prior.Save();
-                if (!closed) {
-                    const msg = prior.LatestResult?.CompleteMessage ?? 'Could not close prior open-ended term row.';
-                    MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+                const freshPrior = await provider.GetEntityObject<MJAIVendorAgreementTermEntity>(
+                    'MJ: AI Vendor Agreement Terms',
+                    provider.CurrentUser,
+                );
+                const loaded = await freshPrior.Load(prior.ID);
+                if (!loaded) {
+                    MJNotificationService.Instance?.CreateSimpleNotification(
+                        `Could not load prior term "${prior.ID}" for rollover.`,
+                        'error',
+                        5000,
+                    );
                     return;
                 }
+                freshPrior.EffectiveTo = effectiveFrom;
+                freshPrior.TransactionGroup = tg;
+                await freshPrior.Save();
+                closedPriors.push(freshPrior);
             }
 
-            // 2. Append new immutable term version
-            const provider = this.ProviderToUse;
+            // 2. Append new immutable term version in the SAME TransactionGroup
             const term = await provider.GetEntityObject<MJAIVendorAgreementTermEntity>(
                 'MJ: AI Vendor Agreement Terms',
                 provider.CurrentUser,
@@ -458,9 +575,7 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             term.AgreementID = ag.ID;
             term.ModelID = targetModelId;
             term.AppliesOnAllPlatforms = Boolean(this.TermRolloverDraft.AppliesOnAllPlatforms && targetModelId);
-            term.MaxRetentionDays = this.TermRolloverDraft.MaxRetentionDays.trim() !== ''
-                ? Number(this.TermRolloverDraft.MaxRetentionDays)
-                : null;
+            term.MaxRetentionDays = retentionParsed.Value;
             term.CacheStorage = (this.TermRolloverDraft.CacheStorage || null) as MJAIVendorAgreementTermEntity['CacheStorage'];
             term.TrainsOnData = this.TermRolloverDraft.TrainsOnData === ''
                 ? null
@@ -485,22 +600,30 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
                     ? { VerificationNotes: this.TermRolloverDraft.VerificationNotes.trim() }
                     : {}),
             };
+            term.TransactionGroup = tg;
+            await term.Save();
 
-            const saved = await term.Save();
-            if (!saved) {
-                const msg = term.LatestResult?.CompleteMessage ?? 'Failed to append new term version.';
-                MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+            const submitted = await tg.Submit();
+            if (!submitted) {
+                const msg =
+                    term.LatestResult?.CompleteMessage ??
+                    closedPriors.map((p) => p.LatestResult?.CompleteMessage).find((m) => Boolean(m)) ??
+                    'Failed to roll over term version; transaction rolled back cleanly.';
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
                 return;
             }
 
             this.ShowTermRolloverDialog = false;
             this.ShowTermHistory = true;
-            MJNotificationService.Instance.CreateSimpleNotification(
-                'Appended new effective-dated term version.',
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                'Appended new effective-dated term version atomically.',
                 'success',
                 3000,
             );
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error during term rollover.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
@@ -557,9 +680,14 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
         this.ensureValidSelection();
     }
 
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
+    }
+
     private createEmptyAgreementDraft(vendorId: string): AgreementDraftForm {
         return {
             Id: null,
+            OriginalStatus: null,
             VendorID: vendorId,
             Name: '',
             Description: '',
@@ -576,6 +704,10 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
 
     private createEmptyTermDraft(seed?: MJAIVendorAgreementTermEntity | null): TermRolloverDraftForm {
         const cfg = seed?.ConfigurationObject ?? null;
+        // Default to current UTC time + 1 minute (YYYY-MM-DDTHH:mm) so immediate same-day
+        // rollover satisfies both the 5-minute backdate guard and EffectiveTo > prior.EffectiveFrom.
+        const defaultStart = new Date(Date.now() + AIGovernanceAgreementsComponent.ROLLOVER_DEFAULT_LEAD_MS);
+        const defaultUtcMinute = defaultStart.toISOString().slice(0, 16);
         return {
             ModelID: seed?.ModelID ?? '',
             AppliesOnAllPlatforms: seed?.AppliesOnAllPlatforms ?? false,
@@ -584,12 +716,20 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             TrainsOnData: seed?.TrainsOnData == null ? '' : String(seed.TrainsOnData),
             HumanReview: seed?.HumanReview ?? '',
             ClaimsContentRights: seed?.ClaimsContentRights == null ? '' : String(seed.ClaimsContentRights),
-            EffectiveFrom: new Date().toISOString().slice(0, 10),
+            EffectiveFrom: defaultUtcMinute,
             SourceURL: seed?.SourceURL ?? '',
             Notes: '',
             ExemptionApprovalReference: cfg?.ExemptionApprovalReference ?? '',
             VerificationNotes: cfg?.VerificationNotes ?? '',
         };
+    }
+
+    private parseUtcDateTimeInput(raw: string): Date | null {
+        const iso = raw.includes('T')
+            ? (raw.endsWith('Z') ? raw : `${raw}:00Z`.replace(/:00:00Z$/, ':00Z'))
+            : `${raw}T00:00:00Z`;
+        const parsed = new Date(iso);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
     private publishAgentContext(): void {

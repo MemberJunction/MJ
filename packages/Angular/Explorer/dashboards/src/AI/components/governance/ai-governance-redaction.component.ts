@@ -130,6 +130,10 @@ export class AIGovernanceRedactionComponent extends BaseResourceComponent implem
         this.navigationService.OpenNewEntityRecord('MJ: Redaction Modes');
     }
 
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
+    }
+
     private publishAgentContext(): void {
         if (!this.navigationService) return;
         this.navigationService.SetAgentContext(

@@ -17,6 +17,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildGovernanceAgentContext,
+    BuildIncompleteSimulationReport,
     BuildPolicySimulationReport,
     DataClassificationPreset,
     EvaluateModelEndpointsPosture,
@@ -25,6 +26,7 @@ import {
     SimulatorCredentialMode,
     SimulatorRemediationHint,
 } from '../../governance/ai-governance-core';
+import { ValidateStringParam } from '../../../shared/agent-tool-validation';
 
 interface SimulatorCredentialOption {
     ID: string;
@@ -291,8 +293,18 @@ export class AIGovernanceSimulatorComponent extends BaseResourceComponent implem
             return;
         }
 
-        if (!effectiveReq || !model) {
+        if (!effectiveReq) {
             this.Report = BuildPolicySimulationReport(null, null, credentialSource, asOfUtc, failoverCandidates);
+            this.publishAgentContext();
+            this.cdr.markForCheck();
+            return;
+        }
+
+        if (!model) {
+            this.Report = BuildIncompleteSimulationReport(
+                effectiveReq,
+                'Select an AI Model to run the 6-step privacy evaluation against the active policy.',
+            );
             this.publishAgentContext();
             this.cdr.markForCheck();
             return;
@@ -388,6 +400,10 @@ export class AIGovernanceSimulatorComponent extends BaseResourceComponent implem
         if (params['promptId']) this.SelectedPromptId = params['promptId'];
     }
 
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
+    }
+
     private publishAgentContext(): void {
         if (!this.navigationService) return;
         this.navigationService.SetAgentContext(
@@ -404,7 +420,36 @@ export class AIGovernanceSimulatorComponent extends BaseResourceComponent implem
                 },
             }),
         );
-        this.navigationService.SetAgentClientTools(this, []);
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'ApplyPolicySimulationPreset',
+                Description: 'Run a read-only Policy Simulator dry-run using a Data Classification preset key',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        presetKey: {
+                            type: 'string',
+                            enum: this.Presets.map((p) => p.Key),
+                        },
+                    },
+                    required: ['presetKey'],
+                },
+                Handler: async (params: Record<string, unknown>) => {
+                    const checked = ValidateStringParam(params['presetKey'], 'presetKey');
+                    if (!checked.ok) return checked.result;
+                    const preset = this.Presets.find((p) => p.Key === checked.value);
+                    if (!preset) {
+                        return { Success: false, ErrorMessage: `Unknown preset "${checked.value}".` };
+                    }
+                    this.ApplyPreset(preset);
+                    return {
+                        Success: true,
+                        Verdict: this.Report?.VerdictLabel ?? 'Pending',
+                        Allowed: this.Report?.Allowed ?? null,
+                    };
+                },
+            },
+        ]);
     }
 }
 

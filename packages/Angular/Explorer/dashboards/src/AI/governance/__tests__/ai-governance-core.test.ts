@@ -20,6 +20,7 @@ import {
     AI_APP_GROUPS,
     BuildGovernanceAgentContext,
     BuildGovernanceOverviewSummary,
+    BuildIncompleteSimulationReport,
     BuildPolicySimulationReport,
     BuildRemediationHints,
     ComputeVendorGovernanceHealthList,
@@ -31,6 +32,8 @@ import {
     IsTermEffectiveAt,
     MapPromptRunsToAuditRows,
     ParseAgreementConfiguration,
+    ParseOptionalNonNegativeInteger,
+    ParseOptionalPositiveInteger,
     ParsePrivacyEvaluationSnapshot,
     SIMULATOR_CLASSIFICATION_PRESETS,
     TermHasUnknownPrivacyFields,
@@ -521,5 +524,26 @@ describe('AI Governance L0 Core (ai-governance-core)', () => {
         expect((ctx['VisibleNames'] as string[]).length).toBe(25);
         expect(ctx['VisibleNamesTotalCount']).toBe(40);
         expect(UUIDsEqual(REQ_ZDR_ID, REQ_ZDR_ID.toUpperCase())).toBe(true);
+    });
+
+    it('validates optional integer inputs strictly and refuses incomplete simulation when a policy is active', () => {
+        expect(ParseOptionalNonNegativeInteger('', 'Max Retention Days')).toEqual({ Valid: true, Value: null });
+        expect(ParseOptionalNonNegativeInteger('0', 'Max Retention Days')).toEqual({ Valid: true, Value: 0 });
+        expect(ParseOptionalNonNegativeInteger('30', 'Max Retention Days')).toEqual({ Valid: true, Value: 30 });
+        expect(ParseOptionalNonNegativeInteger('-5', 'Max Retention Days').Valid).toBe(false);
+        expect(ParseOptionalNonNegativeInteger('abc', 'Max Retention Days').Valid).toBe(false);
+        expect(ParseOptionalNonNegativeInteger('1.5', 'Max Retention Days').Valid).toBe(false);
+
+        expect(ParseOptionalPositiveInteger('0', 'Max Term Age').Valid).toBe(false);
+        expect(ParseOptionalPositiveInteger('90', 'Max Term Age')).toEqual({ Valid: true, Value: 90 });
+
+        const catalog = makeCatalog({ requirements: [makeRequirement({ ID: REQ_ZDR_ID })] });
+        const evaluator = new AIPrivacyPolicyEvaluator(catalog);
+        const eff = evaluator.ResolveEffectiveRequirement({ RunPrivacyRequirementId: REQ_ZDR_ID })!;
+        const incomplete = BuildIncompleteSimulationReport(eff, 'Select an AI Model first.');
+        expect(incomplete.Allowed).toBe(false);
+        expect(incomplete.FastPathNoPolicy).toBe(false);
+        expect(incomplete.VerdictLabel).toContain('INCOMPLETE INPUT');
+        expect(incomplete.EffectiveRequirement?.DisplayName).toBe('True ZDR');
     });
 });

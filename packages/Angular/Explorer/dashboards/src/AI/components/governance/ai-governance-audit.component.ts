@@ -40,12 +40,14 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
     private readonly cdr = inject(ChangeDetectorRef);
 
     public IsLoading = false;
+    public IsLoadingMore = false;
     public LoadError: string | null = null;
     public SearchTerm = '';
     public OutcomeFilter: AuditOutcomeFilter = 'All';
     public TimeRange: AuditRangeKey = '7d';
 
     public AuditRows: ComplianceAuditRow[] = [];
+    public TotalAuditCount = 0;
     public SelectedRow: ComplianceAuditRow | null = null;
     public DrawerVisible = false;
 
@@ -106,14 +108,23 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
         return this.AuditRows.filter((r) => r.Outcome === 'Stale Warning').length;
     }
 
-    public async LoadData(): Promise<void> {
-        this.IsLoading = true;
+    public get HasMoreRows(): boolean {
+        return this.TotalAuditCount > this.AuditRows.length;
+    }
+
+    public async LoadData(append: boolean = false): Promise<void> {
+        if (append) {
+            this.IsLoadingMore = true;
+        } else {
+            this.IsLoading = true;
+        }
         this.LoadError = null;
         this.cdr.markForCheck();
         try {
             await this.Engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const extraFilter = this.buildExtraFilter();
+            const startRow = append ? this.AuditRows.length : 0;
             const res = await rv.RunView<PromptRunAuditProjection>({
                 EntityName: 'MJ: AI Prompt Runs',
                 Fields: [
@@ -131,22 +142,38 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
                 ],
                 ExtraFilter: extraFilter,
                 OrderBy: 'RunAt DESC',
+                StartRow: startRow,
                 MaxRows: AIGovernanceAuditComponent.MAX_AUDIT_ROWS,
                 ResultType: 'simple',
             });
             if (!res.Success) {
                 this.LoadError = res.ErrorMessage || 'Failed to query MJ: AI Prompt Runs audit records.';
-                this.AuditRows = [];
+                if (!append) {
+                    this.AuditRows = [];
+                    this.TotalAuditCount = 0;
+                }
             } else {
-                this.AuditRows = MapPromptRunsToAuditRows(res.Results ?? [], this.Engine.PrivacyRequirementsByID);
+                const mapped = MapPromptRunsToAuditRows(res.Results ?? [], this.Engine.PrivacyRequirementsByID);
+                this.AuditRows = append ? [...this.AuditRows, ...mapped] : mapped;
+                this.TotalAuditCount = Math.max(this.AuditRows.length, res.TotalRowCount ?? this.AuditRows.length);
             }
             this.publishAgentContext();
         } catch (err) {
             this.LoadError = err instanceof Error ? err.message : 'Failed to load compliance audit log.';
         } finally {
             this.IsLoading = false;
+            this.IsLoadingMore = false;
             this.cdr.markForCheck();
         }
+    }
+
+    public LoadMoreRows(): void {
+        if (this.IsLoadingMore || !this.HasMoreRows) return;
+        void this.LoadData(true);
+    }
+
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
     }
 
     public SetTimeRange(range: AuditRangeKey): void {
@@ -193,14 +220,14 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
         try {
             if (typeof navigator !== 'undefined' && navigator.clipboard) {
                 await navigator.clipboard.writeText(text);
-                MJNotificationService.Instance.CreateSimpleNotification(
+                MJNotificationService.Instance?.CreateSimpleNotification(
                     'Copied PrivacyEvaluationJSON to clipboard.',
                     'success',
                     2500,
                 );
             }
         } catch {
-            MJNotificationService.Instance.CreateSimpleNotification('Unable to access clipboard.', 'warning', 2500);
+            MJNotificationService.Instance?.CreateSimpleNotification('Unable to access clipboard.', 'warning', 2500);
         }
     }
 

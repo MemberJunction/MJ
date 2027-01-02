@@ -1,39 +1,37 @@
-<mj-page-layout>
-    <mj-page-header
-        data-mj-tour-anchor="ai.govern.redaction.header"
-        Title="PII Redaction Modes"
-        Icon="fa-solid fa-eye-slash"
-        Subtitle="Manage platform PII redaction drivers (MJ: Redaction Modes) applied by PIIEgressInterceptor before prompt or pipeline egress.">
-        <div meta>
-            <mj-stat-badge
-                Icon="fa-solid fa-user-shield"
-                [Count]="FilteredModes.length"
-                [Total]="Modes.length"
-                Label="redaction modes">
-            </mj-stat-badge>
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.redaction.header"
+    Title="PII Redaction Modes"
+    Subtitle="Manage platform PII redaction drivers (MJ: Redaction Modes) applied by PIIEgressInterceptor before prompt or pipeline egress.">
+    <div meta>
+        <mj-stat-badge
+            Icon="fa-solid fa-user-shield"
+            [Count]="FilteredModes.length"
+            [Total]="Modes.length"
+            Label="redaction modes">
+        </mj-stat-badge>
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+        <button mjButton variant="primary" size="sm" (click)="CreateNewMode()">
+            <i class="fa-solid fa-plus"></i> New Redaction Mode
+        </button>
+    </div>
+    <div toolbar>
+        <mj-page-search
+            Placeholder="Search redaction modes or driver class..."
+            [Value]="SearchTerm"
+            (ValueChange)="SearchTerm = $event">
+        </mj-page-search>
+        <div class="gov-chip-row">
+            <mj-filter-chip Label="All" [Active]="ReversibilityFilter === 'all'" (Clicked)="ReversibilityFilter = 'all'"></mj-filter-chip>
+            <mj-filter-chip Label="Reversible (Vault)" [Active]="ReversibilityFilter === 'reversible'" (Clicked)="ReversibilityFilter = 'reversible'"></mj-filter-chip>
+            <mj-filter-chip Label="Irreversible" [Active]="ReversibilityFilter === 'irreversible'" (Clicked)="ReversibilityFilter = 'irreversible'"></mj-filter-chip>
         </div>
-        <div actions>
-            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
-            <button mjButton variant="primary" size="sm" (click)="CreateNewMode()">
-                <i class="fa-solid fa-plus"></i> New Redaction Mode
-            </button>
-        </div>
-        <div toolbar>
-            <mj-page-search
-                Placeholder="Search redaction modes or driver class..."
-                [Value]="SearchTerm"
-                (ValueChange)="SearchTerm = $event">
-            </mj-page-search>
-            <div class="gov-chip-row">
-                <mj-filter-chip Label="All" [Active]="ReversibilityFilter === 'all'" (Clicked)="ReversibilityFilter = 'all'"></mj-filter-chip>
-                <mj-filter-chip Label="Reversible (Vault)" [Active]="ReversibilityFilter === 'reversible'" (Clicked)="ReversibilityFilter = 'reversible'"></mj-filter-chip>
-                <mj-filter-chip Label="Irreversible" [Active]="ReversibilityFilter === 'irreversible'" (Clicked)="ReversibilityFilter = 'irreversible'"></mj-filter-chip>
-            </div>
-        </div>
-    </mj-page-header>
+    </div>
+</mj-page-header-interior>
 
-    <mj-page-body>
-        <div class="gov-body">
+<mj-page-body-interior>
+    <div class="gov-body">
             @if (LoadError) {
                 <mj-alert Variant="error" Title="Failed to load redaction modes" [Message]="LoadError"></mj-alert>
             }
@@ -101,10 +99,10 @@
                     </table>
                 </div>
             }
-        </div>
-    </mj-page-body>
+    </div>
+</mj-page-body-interior>
 
-    <mj-slide-panel
+<mj-slide-panel
         [Visible]="DetailVisible"
         [WidthPx]="480"
         [MinWidthPx]="380"
@@ -148,4 +146,3 @@
             </div>
         }
     </mj-slide-panel>
-</mj-page-layout>

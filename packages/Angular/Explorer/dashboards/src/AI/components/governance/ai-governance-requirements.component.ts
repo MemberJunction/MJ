@@ -8,6 +8,8 @@ import { RegisterClass, UUIDMap } from '@memberjunction/global';
 import {
     BuildGovernanceAgentContext,
     CountPrivacyRequirementUsage,
+    ParseOptionalNonNegativeInteger,
+    ParseOptionalPositiveInteger,
 } from '../../governance/ai-governance-core';
 import { ValidateEnumParam } from '../../../shared/agent-tool-validation';
 
@@ -211,9 +213,25 @@ export class AIGovernanceRequirementsComponent extends BaseResourceComponent imp
 
     public async SaveRequirement(): Promise<void> {
         if (!this.Draft.Name.trim()) {
-            MJNotificationService.Instance.CreateSimpleNotification('Policy name is required.', 'warning', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification('Policy name is required.', 'warning', 3000);
             return;
         }
+        const retentionParsed = ParseOptionalNonNegativeInteger(this.Draft.MaxRetentionDays, 'Max Retention Days');
+        if (!retentionParsed.Valid) {
+            MJNotificationService.Instance?.CreateSimpleNotification(retentionParsed.Error, 'warning', 4000);
+            return;
+        }
+        const maxAgeParsed = ParseOptionalPositiveInteger(this.Draft.MaxTermAgeDays, 'Hard Expiry Days (MaxTermAgeDays)');
+        if (!maxAgeParsed.Valid) {
+            MJNotificationService.Instance?.CreateSimpleNotification(maxAgeParsed.Error, 'warning', 4000);
+            return;
+        }
+        const warnParsed = ParseOptionalPositiveInteger(this.Draft.StaleTermWarningDays, 'Stale Warning Days');
+        if (!warnParsed.Valid) {
+            MJNotificationService.Instance?.CreateSimpleNotification(warnParsed.Error, 'warning', 4000);
+            return;
+        }
+
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
@@ -225,13 +243,14 @@ export class AIGovernanceRequirementsComponent extends BaseResourceComponent imp
             if (this.Draft.Id) {
                 const ok = await entity.Load(this.Draft.Id);
                 if (!ok) {
-                    throw new Error('Could not load selected privacy requirement.');
+                    MJNotificationService.Instance?.CreateSimpleNotification('Could not load selected privacy requirement.', 'error', 4500);
+                    return;
                 }
             }
             entity.Name = this.Draft.Name.trim();
             entity.Description = this.Draft.Description.trim() || null;
             entity.Status = this.Draft.Status;
-            entity.MaxRetentionDays = this.Draft.MaxRetentionDays.trim() !== '' ? Number(this.Draft.MaxRetentionDays) : null;
+            entity.MaxRetentionDays = retentionParsed.Value;
             entity.MaxCacheStorage = (this.Draft.MaxCacheStorage || null) as MJAIPrivacyRequirementEntity['MaxCacheStorage'];
             entity.AllowTraining = this.Draft.AllowTraining;
             entity.MaxHumanReview = (this.Draft.MaxHumanReview || null) as MJAIPrivacyRequirementEntity['MaxHumanReview'];
@@ -240,27 +259,46 @@ export class AIGovernanceRequirementsComponent extends BaseResourceComponent imp
             entity.AllowProxied = this.Draft.AllowProxied;
             entity.AllowVendorAddOnFeatures = this.Draft.AllowVendorAddOnFeatures;
             entity.RequireCredentialAgreement = this.Draft.RequireCredentialAgreement;
-            entity.MaxTermAgeDays = this.Draft.MaxTermAgeDays.trim() !== '' ? Number(this.Draft.MaxTermAgeDays) : null;
+            entity.MaxTermAgeDays = maxAgeParsed.Value;
 
-            const warnNum = this.Draft.StaleTermWarningDays.trim() ? Number(this.Draft.StaleTermWarningDays) : undefined;
-            entity.ConfigurationObject = {
-                ...(warnNum && Number.isFinite(warnNum) && warnNum > 0 ? { StaleTermWarningDays: warnNum } : {}),
-                ...(this.Draft.AuditTag.trim() ? { AuditTag: this.Draft.AuditTag.trim() } : {}),
-            };
+            // Preserve any existing JSONType configuration keys not edited in this drawer.
+            const existingCfg = (entity.ConfigurationObject && typeof entity.ConfigurationObject === 'object')
+                ? { ...entity.ConfigurationObject }
+                : {};
+            const mergedCfg: Record<string, unknown> = { ...existingCfg };
+            if (warnParsed.Value !== null) {
+                mergedCfg['StaleTermWarningDays'] = warnParsed.Value;
+            } else {
+                delete mergedCfg['StaleTermWarningDays'];
+            }
+            const auditTag = this.Draft.AuditTag.trim();
+            if (auditTag) {
+                mergedCfg['AuditTag'] = auditTag;
+            } else {
+                delete mergedCfg['AuditTag'];
+            }
+            entity.ConfigurationObject = mergedCfg as MJAIPrivacyRequirementEntity['ConfigurationObject'];
 
             const saved = await entity.Save();
             if (!saved) {
                 const msg = entity.LatestResult?.CompleteMessage ?? 'Failed to save privacy requirement.';
-                MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
                 return;
             }
             this.EditorVisible = false;
-            MJNotificationService.Instance.CreateSimpleNotification(`Saved requirement "${entity.Name}".`, 'success', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification(`Saved requirement "${entity.Name}".`, 'success', 3000);
             await this.LoadData(true);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unexpected error while saving privacy requirement.';
+            MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
         } finally {
             this.IsSaving = false;
             this.cdr.markForCheck();
         }
+    }
+
+    public RepublishAgentContext(): void {
+        this.publishAgentContext();
     }
 
     public SimulateRequirement(reqId: string): void {

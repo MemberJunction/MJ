@@ -1,34 +1,32 @@
-<mj-page-layout>
-    <mj-page-header
-        data-mj-tour-anchor="ai.govern.requirements.header"
-        Title="Privacy Requirements"
-        Icon="fa-solid fa-shield-halved"
-        Subtitle="Reusable tenant, configuration, agent, and prompt privacy policies combined via monotonic strictest-wins lattice join (⊔).">
-        <div meta>
-            <mj-stat-badge
-                Icon="fa-solid fa-scale-balanced"
-                [Count]="ActiveRequirements.length"
-                [Total]="Requirements.length"
-                Label="active policies">
-            </mj-stat-badge>
-        </div>
-        <div actions>
-            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
-            <button mjButton variant="primary" size="sm" (click)="OpenCreateDrawer()">
-                <i class="fa-solid fa-plus"></i> New Requirement
-            </button>
-        </div>
-        <div toolbar>
-            <mj-view-toggle
-                [Options]="ViewOptions"
-                [ActiveKey]="ViewMode"
-                (KeyChange)="SetViewMode($any($event))">
-            </mj-view-toggle>
-        </div>
-    </mj-page-header>
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.requirements.header"
+    Title="Privacy Requirements"
+    Subtitle="Reusable tenant, configuration, agent, and prompt privacy policies combined via monotonic strictest-wins lattice join (⊔).">
+    <div meta>
+        <mj-stat-badge
+            Icon="fa-solid fa-scale-balanced"
+            [Count]="ActiveRequirements.length"
+            [Total]="Requirements.length"
+            Label="active policies">
+        </mj-stat-badge>
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+        <button mjButton variant="primary" size="sm" (click)="OpenCreateDrawer()">
+            <i class="fa-solid fa-plus"></i> New Requirement
+        </button>
+    </div>
+    <div toolbar>
+        <mj-view-toggle
+            [Options]="ViewOptions"
+            [ActiveKey]="ViewMode"
+            (KeyChange)="SetViewMode($event)">
+        </mj-view-toggle>
+    </div>
+</mj-page-header-interior>
 
-    <mj-page-body>
-        <div class="gov-body">
+<mj-page-body-interior>
+    <div class="gov-body">
             @if (LoadError) {
                 <mj-alert Variant="error" Title="Failed to load privacy requirements" [Message]="LoadError"></mj-alert>
             }
@@ -272,10 +270,10 @@
                     </div>
                 </div>
             }
-        </div>
-    </mj-page-body>
+    </div>
+</mj-page-body-interior>
 
-    <!-- Slide-Over Editor (Confirm LEFT, Cancel RIGHT) -->
+<!-- Slide-Over Editor (Confirm LEFT, Cancel RIGHT) -->
     <mj-slide-panel
         [Visible]="EditorVisible"
         [WidthPx]="520"
@@ -401,4 +399,3 @@
             </div>
         </div>
     </mj-slide-panel>
-</mj-page-layout>

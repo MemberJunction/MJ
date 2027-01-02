@@ -175,9 +175,9 @@ export abstract class BaseAIWorkspaceContainerComponent
             const matched = this.FindSection(requested);
             const target = matched ?? this.Sections[0];
             if (target) {
-                const usedAlias = Boolean(requested && requested !== target.Id && matched === target);
+                const needsUrlRewrite = Boolean(requested && requested !== target.Id);
                 await this.selectSection(target, false);
-                if (usedAlias) {
+                if (needsUrlRewrite) {
                     this.UpdateQueryParams({ section: target.Id });
                 }
             }
@@ -320,8 +320,10 @@ export abstract class BaseAIWorkspaceContainerComponent
         }
 
         try {
-            await this.renderSection(section);
+            // Publish container-level context/tools BEFORE mounting the child so children that
+            // register their own richer surface context/tools take precedence instead of being overwritten.
             this.publishWorkspaceAgentContext();
+            await this.renderSection(section);
         } catch (err) {
             this.LoadError = err instanceof Error ? err.message : String(err);
         } finally {
@@ -366,6 +368,10 @@ export abstract class BaseAIWorkspaceContainerComponent
                 this.currentCacheKey = cacheKey;
                 this.applySectionConfigToInstance(cached.instance, section);
                 this.keepOnlyActiveViewAttached(cacheKey);
+                const republisher = cached.instance as { RepublishAgentContext?: () => void };
+                if (typeof republisher.RepublishAgentContext === 'function') {
+                    republisher.RepublishAgentContext();
+                }
                 return;
             }
             const idx = this.contentHost.indexOf(cached.hostView);

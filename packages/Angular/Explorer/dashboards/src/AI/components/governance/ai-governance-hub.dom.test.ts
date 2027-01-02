@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { of, Subject } from 'rxjs';
-import type { RunViewParams } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, TransactionGroupBase } from '@memberjunction/core';
 import type {
     MJAIAgentEntity,
     MJAIConfigurationEntity,
@@ -21,13 +21,13 @@ import { NavigationService } from '@memberjunction/ng-shared';
 import {
     MJAlertComponent,
     MJButtonDirective,
+    MJConfirmService,
     MJDialogActionsComponent,
     MJDialogComponent,
     MJEmptyStateComponent,
     MJFilterChipComponent,
-    MJPageBodyComponent,
-    MJPageHeaderComponent,
-    MJPageLayoutComponent,
+    MJPageBodyInteriorComponent,
+    MJPageHeaderInteriorComponent,
     MJPageSearchComponent,
     MJRefreshButtonComponent,
     MJStatBadgeComponent,
@@ -58,14 +58,14 @@ const TERM_ID = '55555555-5555-4555-8555-555555555555';
 const REQ_ZDR_ID = '77777777-7777-4777-8777-777777777777';
 const REQ_NOTRAIN_ID = '77777777-7777-4777-8777-777777777778';
 const CRED_ID = '66666666-6666-4666-8666-666666666666';
+const LINK_ID = '88888888-8888-4888-8888-888888888888';
 
 const SHARED_IMPORTS = [
     CommonModule,
     FormsModule,
     StubLoadingComponent,
-    MJPageLayoutComponent,
-    MJPageHeaderComponent,
-    MJPageBodyComponent,
+    MJPageHeaderInteriorComponent,
+    MJPageBodyInteriorComponent,
     MJPageSearchComponent,
     MJRefreshButtonComponent,
     MJButtonDirective,
@@ -95,7 +95,29 @@ function createNavServiceStub(): NavigationService {
     return stub as NavigationService;
 }
 
-function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Hosted'): AIEngineBase {
+function createConfirmStub(result: boolean = true): { service: MJConfirmService; confirmSpy: ReturnType<typeof vi.fn> } {
+    const confirmSpy = vi.fn(async () => result);
+    return {
+        service: { Confirm: confirmSpy } as unknown as MJConfirmService,
+        confirmSpy,
+    };
+}
+
+interface StubEngineFixtures {
+    engine: AIEngineBase;
+    agreement: MJAIVendorAgreementEntity;
+    term: MJAIVendorAgreementTermEntity;
+    link: MJAIVendorAgreementCredentialEntity;
+}
+
+function stubAIEngine(options: {
+    hostingType?: 'Self-Hosted' | 'Partner-Hosted';
+    includeModels?: boolean;
+    agreementStatus?: 'Draft' | 'Active' | 'Ended';
+    futureLinkEffectiveFrom?: Date | null;
+} = {}): StubEngineFixtures {
+    const hostingType = options.hostingType ?? 'Self-Hosted';
+    const includeModels = options.includeModels ?? true;
     const engine = AIEngineBase.Instance;
     const vendor = { ID: VENDOR_ID, Name: 'Acme Inference' } as MJAIVendorEntity;
     const model = { ID: MODEL_ID, Name: 'Titan-X' } as MJAIModelEntity;
@@ -109,18 +131,18 @@ function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Host
         Priority: 1,
         Status: 'Active',
         HostingType: hostingType,
-    } as unknown as MJAIModelVendorEntity;
+    } as MJAIModelVendorEntity;
     const agreement = {
         ID: AG_ID,
         VendorID: VENDOR_ID,
         Name: 'Acme Enterprise ZDR',
         AgreementType: 'Standard',
-        Status: 'Active',
+        Status: options.agreementStatus ?? 'Active',
         EffectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
         EffectiveTo: null,
-        Configuration: JSON.stringify({ ContractReference: 'STD-ZDR-01', RenewalReminderDays: 30 }),
+        Configuration: JSON.stringify({ ContractReference: 'STD-ZDR-01', RenewalReminderDays: 30, CustomNote: 'preserve-me' }),
         ConfigurationObject: { ContractReference: 'STD-ZDR-01', RenewalReminderDays: 30 },
-    } as unknown as MJAIVendorAgreementEntity;
+    } as MJAIVendorAgreementEntity;
     const term = {
         ID: TERM_ID,
         AgreementID: AG_ID,
@@ -136,7 +158,15 @@ function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Host
         LastVerifiedAt: new Date(),
         Configuration: null,
         ConfigurationObject: {},
-    } as unknown as MJAIVendorAgreementTermEntity;
+    } as MJAIVendorAgreementTermEntity;
+    const link = {
+        ID: LINK_ID,
+        CredentialID: CRED_ID,
+        AgreementID: AG_ID,
+        Status: 'Active',
+        EffectiveFrom: options.futureLinkEffectiveFrom ?? new Date('2026-01-01T00:00:00.000Z'),
+        EffectiveTo: null,
+    } as MJAIVendorAgreementCredentialEntity;
     const zdrReq = {
         ID: REQ_ZDR_ID,
         Name: 'True ZDR',
@@ -154,7 +184,7 @@ function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Host
         MaxTermAgeDays: null,
         Configuration: JSON.stringify({ StaleTermWarningDays: 90, AuditTag: 'true-zdr' }),
         ConfigurationObject: { StaleTermWarningDays: 90, AuditTag: 'true-zdr' },
-    } as unknown as MJAIPrivacyRequirementEntity;
+    } as MJAIPrivacyRequirementEntity;
     const noTrainReq = {
         ID: REQ_NOTRAIN_ID,
         Name: 'No Training',
@@ -172,20 +202,22 @@ function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Host
         MaxTermAgeDays: null,
         Configuration: JSON.stringify({ StaleTermWarningDays: 180, AuditTag: 'no-training' }),
         ConfigurationObject: { StaleTermWarningDays: 180, AuditTag: 'no-training' },
-    } as unknown as MJAIPrivacyRequirementEntity;
+    } as MJAIPrivacyRequirementEntity;
 
     vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue(engine);
-    vi.spyOn(engine, 'Config').mockResolvedValue(undefined as never);
+    vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
     vi.spyOn(engine, 'Vendors', 'get').mockReturnValue([vendor] as typeof engine.Vendors);
-    vi.spyOn(engine, 'Models', 'get').mockReturnValue([model] as typeof engine.Models);
-    vi.spyOn(engine, 'ModelVendors', 'get').mockReturnValue([mv] as typeof engine.ModelVendors);
+    vi.spyOn(engine, 'Models', 'get').mockReturnValue((includeModels ? [model] : []) as typeof engine.Models);
+    vi.spyOn(engine, 'ModelVendors', 'get').mockReturnValue((includeModels ? [mv] : []) as typeof engine.ModelVendors);
     vi.spyOn(engine, 'VendorAgreements', 'get').mockReturnValue([agreement] as typeof engine.VendorAgreements);
     vi.spyOn(engine, 'VendorAgreementTerms', 'get').mockReturnValue([term] as typeof engine.VendorAgreementTerms);
     vi.spyOn(engine, 'PrivacyRequirements', 'get').mockReturnValue([zdrReq, noTrainReq] as typeof engine.PrivacyRequirements);
-    vi.spyOn(engine, 'VendorAgreementCredentials', 'get').mockReturnValue([] as unknown as MJAIVendorAgreementCredentialEntity[]);
-    vi.spyOn(engine, 'Configurations', 'get').mockReturnValue([] as unknown as MJAIConfigurationEntity[]);
-    vi.spyOn(engine, 'Agents', 'get').mockReturnValue([] as unknown as MJAIAgentEntity[]);
-    vi.spyOn(engine, 'Prompts', 'get').mockReturnValue([] as unknown as MJAIPromptEntity[]);
+    vi.spyOn(engine, 'VendorAgreementCredentials', 'get').mockReturnValue(
+        options.futureLinkEffectiveFrom ? [link] : [],
+    );
+    vi.spyOn(engine, 'Configurations', 'get').mockReturnValue([] as MJAIConfigurationEntity[]);
+    vi.spyOn(engine, 'Agents', 'get').mockReturnValue([] as MJAIAgentEntity[]);
+    vi.spyOn(engine, 'Prompts', 'get').mockReturnValue([] as MJAIPromptEntity[]);
     vi.spyOn(engine, 'VendorsByID', 'get').mockReturnValue(new Map([[VENDOR_ID, vendor]]));
     vi.spyOn(engine, 'VendorAgreementsByID', 'get').mockReturnValue(new Map([[AG_ID, agreement]]));
     vi.spyOn(engine, 'ActiveStandardAgreementByVendorID', 'get').mockReturnValue(new Map([[VENDOR_ID, agreement]]));
@@ -200,7 +232,7 @@ function stubAIEngine(hostingType: 'Self-Hosted' | 'Partner-Hosted' = 'Self-Host
     vi.spyOn(engine, 'ModelDevelopersByModelID', 'get').mockReturnValue(new Map());
     vi.spyOn(engine, 'IsInferenceProvider').mockReturnValue(true);
     vi.spyOn(engine, 'IsModelDeveloper').mockReturnValue(false);
-    return engine;
+    return { engine, agreement, term, link };
 }
 
 describe('AI Governance Hub Resource Components (DOM)', () => {
@@ -208,26 +240,103 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         vi.restoreAllMocks();
     });
 
-    it('renders AIGovernanceAgreementsComponent master-detail vendor list, active agreement, and term table', async () => {
-        stubAIEngine('Self-Hosted');
+    it('renders AIGovernanceAgreementsComponent with interior chrome, rolls over terms atomically in TransactionGroup without mutating engine cache, and confirms Verify Terms', async () => {
+        const { term } = stubAIEngine();
+        const confirm = createConfirmStub(true);
+
+        const savedEntities: Array<Record<string, unknown>> = [];
+        const submitSpy = vi.fn(async () => true);
+        const fakeTg = { Submit: submitSpy } as unknown as TransactionGroupBase;
+        const provider = Object.assign(CreateFakeProvider(), {
+            CreateTransactionGroup: vi.fn(async () => fakeTg),
+            GetEntityObject: vi.fn(async () => {
+                const draft: Record<string, unknown> = {
+                    ID: '',
+                    Load: vi.fn(async (id: string) => {
+                        draft['ID'] = id;
+                        return true;
+                    }),
+                    Save: vi.fn(async () => {
+                        savedEntities.push({ ...draft });
+                        return true;
+                    }),
+                };
+                return draft;
+            }) as unknown as IMetadataProvider['GetEntityObject'],
+        });
+
         const fixture = renderComponentFixture(AIGovernanceAgreementsComponent, {
             imports: SHARED_IMPORTS,
             declarations: [AIGovernanceAgreementsComponent],
-            providers: [{ provide: NavigationService, useValue: createNavServiceStub() }],
-            inputs: { Provider: CreateFakeProvider() },
+            providers: [
+                { provide: NavigationService, useValue: createNavServiceStub() },
+                { provide: MJConfirmService, useValue: confirm.service },
+            ],
+            inputs: { Provider: provider },
         });
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(fixture.componentInstance.SelectedVendor?.Name).toBe('Acme Inference');
         expect(fixture.componentInstance.SelectedAgreement?.Name).toBe('Acme Enterprise ZDR');
-        expect(fixture.componentInstance.SelectedAgreementTerms.length).toBe(1);
-        expect(fixture.nativeElement.textContent).toContain('Acme Inference');
-        expect(fixture.nativeElement.textContent).toContain('0 days (ZDR)');
+
+        // Default rollover EffectiveFrom is UTC datetime-local in the future (never midnight in the past)
+        fixture.componentInstance.OpenTermRolloverDialog();
+        expect(fixture.componentInstance.TermRolloverDraft.EffectiveFrom).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+        await fixture.componentInstance.SaveNewTermVersion();
+
+        // Atomic TransactionGroup submitted once with 2 fresh entity saves (prior closed + new inserted),
+        // and the cached engine term instance was NEVER mutated in place.
+        expect(submitSpy).toHaveBeenCalledTimes(1);
+        expect(savedEntities.length).toBe(2);
+        expect(term.EffectiveTo).toBeNull();
+
+        // VerifyActiveTerms requires human confirmation via MJConfirmService
+        await fixture.componentInstance.VerifyActiveTerms();
+        expect(confirm.confirmSpy).toHaveBeenCalledTimes(1);
+        expect(submitSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('persists AgreementType edits on Draft agreements while preserving unknown ConfigurationObject keys', async () => {
+        const { agreement } = stubAIEngine({ agreementStatus: 'Draft' });
+        const confirm = createConfirmStub(true);
+
+        const loadedDraft: Record<string, unknown> = {
+            ID: AG_ID,
+            VendorID: VENDOR_ID,
+            Status: 'Draft',
+            AgreementType: 'Standard',
+            Configuration: JSON.stringify({ ContractReference: 'STD-ZDR-01', UnknownExtraKey: 'keep-me' }),
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        };
+        const provider = Object.assign(CreateFakeProvider(), {
+            GetEntityObject: vi.fn(async () => loadedDraft) as unknown as IMetadataProvider['GetEntityObject'],
+        });
+
+        const fixture = renderComponentFixture(AIGovernanceAgreementsComponent, {
+            imports: SHARED_IMPORTS,
+            declarations: [AIGovernanceAgreementsComponent],
+            providers: [
+                { provide: NavigationService, useValue: createNavServiceStub() },
+                { provide: MJConfirmService, useValue: confirm.service },
+            ],
+            inputs: { Provider: provider },
+        });
+        await fixture.componentInstance.ngOnInit();
+
+        fixture.componentInstance.OpenEditAgreementDialog(agreement);
+        expect(fixture.componentInstance.AgreementDraft.OriginalStatus).toBe('Draft');
+        fixture.componentInstance.AgreementDraft.AgreementType = 'Custom';
+        await fixture.componentInstance.SaveAgreementDraft();
+
+        expect(loadedDraft['AgreementType']).toBe('Custom');
+        expect((loadedDraft['ConfigurationObject'] as Record<string, unknown>)['UnknownExtraKey']).toBe('keep-me');
     });
 
     it('renders AIGovernanceRequirementsComponent cards and live Monotonic Lattice Join visualizer', async () => {
-        stubAIEngine('Self-Hosted');
+        stubAIEngine();
         const fixture = renderComponentFixture(AIGovernanceRequirementsComponent, {
             imports: SHARED_IMPORTS,
             declarations: [AIGovernanceRequirementsComponent],
@@ -237,40 +346,68 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(fixture.componentInstance.Requirements.length).toBe(2);
-        // Demo joins No Training (Config) ⊔ True ZDR (Agent) -> strictest wins (0 days retention, no training)
         expect(fixture.componentInstance.DemoEffective?.MaxRetentionDays).toBe(0);
         expect(fixture.componentInstance.DemoEffective?.AllowTraining).toBe(false);
         expect(fixture.nativeElement.textContent).toContain('True ZDR');
         expect(fixture.nativeElement.textContent).toContain('No Training');
     });
 
-    it('renders AIGovernanceCredentialsComponent with optional-credentials env-var transparency alert', async () => {
-        stubAIEngine('Self-Hosted');
-        const provider = CreateFakeProvider({
-            runViewResults: (params: RunViewParams) => {
-                if (params.EntityName === 'MJ: Credentials') {
-                    return [{ ID: CRED_ID, Name: 'Acme Prod Key', Description: 'Prod API Key' }];
-                }
-                return [];
+    it('renders AIGovernanceCredentialsComponent with optional banner, confirms EndLink, and respects future EffectiveFrom CHECK', async () => {
+        const futureStart = new Date(Date.now() + 86_400_000 * 7);
+        const { link } = stubAIEngine({ futureLinkEffectiveFrom: futureStart });
+        const confirm = createConfirmStub(true);
+
+        const freshLinkRecord: Record<string, unknown> = {
+            ID: LINK_ID,
+            Status: 'Active',
+            EffectiveFrom: futureStart,
+            EffectiveTo: null,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        };
+        const provider = Object.assign(
+            CreateFakeProvider({
+                runViewResults: (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: Credentials') {
+                        return [{ ID: CRED_ID, Name: 'Acme Prod Key', Description: 'Prod API Key' }];
+                    }
+                    return [];
+                },
+            }),
+            {
+                GetEntityObject: vi.fn(async () => freshLinkRecord) as unknown as IMetadataProvider['GetEntityObject'],
             },
-        });
+        );
+
         const fixture = renderComponentFixture(AIGovernanceCredentialsComponent, {
             imports: SHARED_IMPORTS,
             declarations: [AIGovernanceCredentialsComponent],
-            providers: [{ provide: NavigationService, useValue: createNavServiceStub() }],
+            providers: [
+                { provide: NavigationService, useValue: createNavServiceStub() },
+                { provide: MJConfirmService, useValue: confirm.service },
+            ],
             inputs: { Provider: provider },
         });
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(query(fixture, 'mj-alert')).not.toBeNull();
         expect(fixture.nativeElement.textContent).toContain('Agreements & Credentials Are Optional');
-        expect(fixture.componentInstance.UnlinkedCredentials.length).toBe(1);
+
+        await fixture.componentInstance.EndLink(link);
+        expect(confirm.confirmSpy).toHaveBeenCalledTimes(1);
+        expect(freshLinkRecord['Status']).toBe('Ended');
+        // Future EffectiveFrom must NOT set EffectiveTo <= EffectiveFrom
+        expect(freshLinkRecord['EffectiveTo']).toBeNull();
+        // Engine cached link instance untouched
+        expect(link.Status).toBe('Active');
     });
 
-    it('renders AIGovernanceSimulatorComponent running live AIPrivacyPolicyEvaluator (Allowed vs Refused + Remediation)', async () => {
-        stubAIEngine('Self-Hosted');
+    it('renders AIGovernanceSimulatorComponent running live AIPrivacyPolicyEvaluator and refuses incomplete input when policy is active without a model', async () => {
+        stubAIEngine();
         const provider = CreateFakeProvider({ runViewResults: () => [] });
         const fixture = renderComponentFixture(AIGovernanceSimulatorComponent, {
             imports: SHARED_IMPORTS,
@@ -281,6 +418,7 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(fixture.componentInstance.Report?.Allowed).toBe(true);
         expect(fixture.componentInstance.Report?.Steps.length).toBe(6);
         expect(fixture.nativeElement.textContent).toContain('EXECUTION ALLOWED');
@@ -293,9 +431,17 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         expect(fixture.componentInstance.Report?.Allowed).toBe(false);
         expect(fixture.componentInstance.Report?.RemediationHints.some((h) => h.Field === 'VendorAddOnFeatures')).toBe(true);
         expect(fixture.nativeElement.textContent).toContain('REFUSED');
+
+        // Clear selected model while policy stays attached -> MUST report Incomplete Input (Allowed: false), NEVER Fast Path!
+        fixture.componentInstance.SelectedModelId = '';
+        fixture.componentInstance.RunSimulation();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.Report?.Allowed).toBe(false);
+        expect(fixture.componentInstance.Report?.FastPathNoPolicy).toBe(false);
+        expect(fixture.componentInstance.Report?.VerdictLabel).toContain('INCOMPLETE INPUT');
     });
 
-    it('renders AIGovernanceRedactionComponent listing MJ: Redaction Modes', async () => {
+    it('renders AIGovernanceRedactionComponent listing MJ: Redaction Modes with interior chrome', async () => {
         const provider = CreateFakeProvider({
             runViewResults: () => [
                 {
@@ -306,7 +452,7 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
                     IsReversible: true,
                     IsBuiltIn: true,
                     Status: 'Active',
-                } as unknown as MJRedactionModeEntity,
+                } as MJRedactionModeEntity,
             ],
         });
         const fixture = renderComponentFixture(AIGovernanceRedactionComponent, {
@@ -318,13 +464,14 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(fixture.componentInstance.Modes.length).toBe(1);
         expect(fixture.nativeElement.textContent).toContain('Tokenized Placeholder');
         expect(fixture.nativeElement.textContent).toContain('Reversible');
     });
 
-    it('renders AIGovernanceAuditComponent inspecting PrivacyEvaluationJSON rows', async () => {
-        stubAIEngine('Self-Hosted');
+    it('renders AIGovernanceAuditComponent inspecting PrivacyEvaluationJSON rows with TotalAuditCount pagination transparency', async () => {
+        stubAIEngine();
         const snapshot = JSON.stringify({
             EvaluatedAtUtc: '2027-06-15T12:00:00.000Z',
             Allowed: true,
@@ -369,7 +516,9 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         await fixture.componentInstance.ngOnInit();
         fixture.detectChanges();
 
+        expect(query(fixture, 'mj-page-header-interior')).not.toBeNull();
         expect(fixture.componentInstance.AuditRows.length).toBe(1);
+        expect(fixture.componentInstance.TotalAuditCount).toBe(1);
         expect(fixture.componentInstance.AuditRows[0].Outcome).toBe('Allowed');
         expect(queryAll(fixture, 'tbody tr').length).toBe(1);
         expect(fixture.nativeElement.textContent).toContain('Clinical Summary');
