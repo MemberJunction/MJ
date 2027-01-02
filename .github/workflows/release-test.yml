@@ -556,8 +556,9 @@ jobs:
       - name: Provision SQL Server + database
         run: |
           docker network create e2e-net
+          # Without a limit, SQL Server can take about 80% of the runner's 16 GB.
           docker run --rm -d --network e2e-net --name sql -p 1433:1433 \
-            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' -e MSSQL_MEMORY_LIMIT_MB=3072 \
             mcr.microsoft.com/mssql/server:2022-latest
           for i in $(seq 1 60); do
             docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
@@ -610,6 +611,9 @@ jobs:
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
           cp packages/MJExplorer/src/environments/environment.ts packages/MJExplorer/src/environments/environment.development.ts
           pnpm run build
+          # Build Explorer before MJAPI starts, so the two don't need memory at the same time. `ng serve`
+          # would keep about 10 GB for the whole job, and the runner shuts down when memory runs out.
+          (cd packages/MJExplorer && NODE_OPTIONS='--max-old-space-size=8192' pnpm exec ng build --configuration=development --source-map=false)
 
       - name: Migrate + seed metadata + boot MJAPI and Explorer
         env:
@@ -678,7 +682,7 @@ jobs:
             sleep 5
           done
           curl -fsS http://localhost:4001/healthcheck || { echo "::error::MJAPI failed to boot"; tail -100 /tmp/mjapi.log; exit 1; }
-          (cd packages/MJExplorer && pnpm exec ng serve --port 4201 &> /tmp/explorer.log &)
+          (node e2e/serve-explorer.mjs 4201 &> /tmp/explorer.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4201 >/dev/null 2>&1 && break
             sleep 5
