@@ -152,6 +152,7 @@ export interface UnifiedInboxChannelTypeRow {
 
 /** Optional sender, channel, capability, icon, and participant enrichment resolved from messages/accounts/summaries. */
 export interface UnifiedInboxThreadEnrichment {
+    readonly RawSourceChannelKind?: string | null;
     readonly SenderName?: string | null;
     readonly Channel?: InboxChannel | null;
     readonly IsShared?: boolean;
@@ -369,6 +370,7 @@ export function MapUnifiedInboxThreadRow(
             'Tap to view thread',
         SenderName: senderName,
         Channel: channel,
+        RawSourceChannelKind: enrichment?.RawSourceChannelKind?.trim() || row.SourceChannelKind?.trim() || null,
         ReceivedLabel: formatRelativeAge(row.LastMessageAt, nowMs),
         IsUnread: isUnread,
         IsShared: enrichment?.IsShared === true,
@@ -721,6 +723,7 @@ async function loadThreadEnrichmentMap(
                 msg?.SenderAddress ||
                 acct?.DisplayLabel ||
                 null,
+            RawSourceChannelKind: msg?.SourceChannelKind,
             Channel: channelSource ? NormalizeInboxChannel(channelSource) : null,
             IsShared: (acct?.AccountScope ?? '').trim().toLowerCase() === 'org shared',
             ...(resolvedCaps ? { Capabilities: resolvedCaps } : {}),

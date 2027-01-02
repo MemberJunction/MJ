@@ -19,12 +19,12 @@ import {
     DeduplicateInboxParticipants,
     FormatCompactParticipantSummary,
     MAX_INLINE_HEADER_LINK_PILLS,
-    NormalizeInboxChannel,
     ResolveSafeMobileThreadIconUrl,
     type InboxLinkedEntity,
     type InboxThreadItem,
     type InboxThreadParticipant,
 } from '@/inbox/inbox-triage-state';
+import { MapUnifiedInboxMessageRow, MapUnifiedInboxThreadRow } from '@/data/services/unified-inbox';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { LoadUnifiedInboxThreadContextFromMJ } from '@/data/services/mobile-inbox-context';
 import { MobileInboxSwipeRow } from '@/inbox/MobileInboxSwipeRow';
@@ -316,33 +316,47 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
         tree.unmount();
     });
 
+    const simon = { Name: 'Simon', Address: 'simon@example.com' };
+    const claire = { Name: 'Claire', Address: 'claire@example.com' };
+    const me = { Name: 'Amith', Address: 'amith@example.com' };
+    const markedSelf = { ...me, IsSelf: true };
     it.each([
-        ['SendGrid', 1, false],
-        ['Outlook', 2, false],
-        ['Gmail', 2, false],
-        ['Email', 2, false],
-        ['Outlook', 3, true],
-        ['Gmail', 3, true],
-        ['Teams', 3, true],
-        ['Slack', 3, true],
-        ['Slack', 2, true],
-    ] as const)('%s with %i participants shows the participant bar: %s', async (source, count, visible) => {
-        const participants = [
-            { Name: 'Simon', Address: 'simon@example.com' },
-            { Name: 'Amith', Address: 'amith@example.com', IsSelf: count === 3 },
-            { Name: 'Claire', Address: 'claire@example.com' },
-        ].slice(0, count);
-        const thread = makeThread({
-            Channel: NormalizeInboxChannel(source),
-            Participants: participants,
-            IsExternal: true,
-        });
+        ['SendGrid', [simon], false, 'thread'],
+        ['Outlook', [simon, markedSelf], false, 'thread'],
+        ['Gmail', [simon, me], false, 'message'],
+        ['Email', [simon, me], false, 'thread'],
+        ['Outlook', [simon, markedSelf, claire], true, 'thread'],
+        ['Gmail', [simon, me, claire], true, 'thread'],
+        ['Email', [simon, claire], true, 'thread'],
+        ['Other', [simon, claire], true, 'message'],
+        ['Collaboration', [simon, claire], true, 'thread'],
+        ['Slack', [simon, claire], true, 'thread'],
+        ['Other', [simon, me], true, 'message'],
+        ['Collaboration', [simon, me], true, 'thread'],
+        ['Calendar', [simon, me], true, 'thread'],
+        ['Community', [simon, me], true, 'thread'],
+        ['Portal', [simon, me], true, 'thread'],
+        ['Ticket', [simon, me], true, 'thread'],
+        ['Teams', [simon, markedSelf, claire], true, 'thread'],
+        ['Slack', [simon, markedSelf, claire], true, 'thread'],
+        ['Email', [simon, me], true, 'pending'],
+    ] as const)('%s with %j shows the participant bar: %s (raw source: %s)', async (source, participants, visible, origin) => {
+        const thread = MapUnifiedInboxThreadRow({
+            ID: 'thread-1',
+            ChannelDisplayName: source === 'Other' ? 'Google Chat' : source,
+            SourceChannelKind: origin === 'thread' ? source : null,
+            IsExternalAudience: true,
+        }, { Participants: participants });
+        const messages = origin === 'message' ? [MapUnifiedInboxMessageRow({
+            ID: 'message-1', ThreadID: thread.ThreadKey, SourceChannelKind: source,
+        })] : [];
         let tree!: TestRendererInstance;
         await TestRenderer.act(async () => {
             tree = TestRenderer.create(
                 createElement(ThemeProvider, null, createElement(MobileInboxThreadDetail, {
                     Thread: thread,
-                    InitialMessages: [],
+                    InitialMessages: messages,
+                    CurrentUserEmail: ' AMITH@example.com ',
                     OnBack: vi.fn(),
                     OnToggleRead: vi.fn(),
                     OnArchive: vi.fn(),
