@@ -545,7 +545,11 @@ function resolveEntityRecordTarget(
         readTrimmed(item.ResourceRecordId) ??
         readConfigString(config, 'ResourceRecordID', 'RecordID', 'recordId');
 
-    let entityName = readTrimmed(item.EntityName);
+    const rawEntityName = readTrimmed(item.EntityName);
+    let entityName =
+        rawEntityName && rawEntityName.toLowerCase() !== 'records' && rawEntityName.toLowerCase() !== 'record'
+            ? rawEntityName
+            : undefined;
     let resolvedRecordId = recordId;
 
     if (!entityName) {
@@ -656,7 +660,7 @@ function resolveSpecializedResourceTarget(
         categoryKey === 'meeting invitation'
     ) {
         const meetingId = readConfigString(config, 'meetingId', 'MeetingID') ?? recordId;
-        const suffix = meetingId ? `?meeting=${encodeURIComponent(meetingId)}` : '';
+        const suffix = meetingId ? `?meetingId=${encodeURIComponent(meetingId)}` : '';
         return {
             Route: 'explorer',
             AppSlug: 'meet',

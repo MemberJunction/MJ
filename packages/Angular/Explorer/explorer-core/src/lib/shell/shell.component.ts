@@ -444,7 +444,7 @@ function resolveNotificationTargetFields(
 
   if (typeKey === 'meeting' || typeKey === 'meeting-invitation') {
     const meetingId = readConfigField(config, 'meetingId', 'MeetingID') ?? resourceRecordId;
-    const suffix = meetingId ? `?meeting=${encodeURIComponent(meetingId)}` : '';
+    const suffix = meetingId ? `?meetingId=${encodeURIComponent(meetingId)}` : '';
     return { TargetWebPath: `/app/Meet/Meetings${suffix}` };
   }
 
@@ -468,7 +468,7 @@ function resolveNotificationTargetFields(
 
   if (rtKey === 'meetings' || rtKey === 'meeting' || rtKey === 'mj: meetings') {
     const meetingId = readConfigField(config, 'meetingId', 'MeetingID') ?? resourceRecordId;
-    const suffix = meetingId ? `?meeting=${encodeURIComponent(meetingId)}` : '';
+    const suffix = meetingId ? `?meetingId=${encodeURIComponent(meetingId)}` : '';
     return { TargetWebPath: `/app/Meet/Meetings${suffix}` };
   }
 
@@ -503,7 +503,7 @@ function resolveNotificationTargetFields(
           };
         }
         if (entityLower === 'mj: meetings') {
-          return { TargetWebPath: `/app/Meet/Meetings?meeting=${encodeURIComponent(intent.RecordID)}` };
+          return { TargetWebPath: `/app/Meet/Meetings?meetingId=${encodeURIComponent(intent.RecordID)}` };
         }
         if (entityLower === 'mj: inbox threads') {
           return {

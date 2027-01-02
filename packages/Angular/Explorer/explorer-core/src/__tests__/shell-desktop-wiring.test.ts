@@ -646,7 +646,7 @@ describe('ShellComponent desktop wiring helpers', () => {
 
       expect(items[4]).toMatchObject({
         Id: 'n-mtg-1',
-        TargetWebPath: '/app/Meet/Meetings?meeting=mtg-9',
+        TargetWebPath: '/app/Meet/Meetings?meetingId=mtg-9',
       });
       expect(items[4]?.EntityName).toBeUndefined();
     });

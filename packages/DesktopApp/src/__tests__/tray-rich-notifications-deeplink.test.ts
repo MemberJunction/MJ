@@ -440,7 +440,7 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             ).toEqual({
                 Route: 'explorer',
                 AppSlug: 'meet',
-                WebPath: '/app/Meet/Meetings?meeting=mtg-9',
+                WebPath: '/app/Meet/Meetings?meetingId=mtg-9',
                 NotificationId: 'notif-mtg-1',
             });
 
@@ -457,8 +457,33 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             ).toEqual({
                 Route: 'explorer',
                 AppSlug: 'meet',
-                WebPath: '/app/Meet/Meetings?meeting=mtg-11',
+                WebPath: '/app/Meet/Meetings?meetingId=mtg-11',
                 NotificationId: 'notif-mtg-2',
+            });
+
+            // Record item whose EntityName was erroneously set to generic 'Records' still resolves configured Entity + comment anchors
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-rec-generic-label',
+                    Kind: 'notification',
+                    Title: 'Comment on Account',
+                    NotificationId: 'notif-rec-generic-label',
+                    EntityName: 'Records',
+                    RecordKey: 'ACC-9',
+                    ResourceTypeName: 'Records',
+                    ResourceRecordId: 'ACC-9',
+                    ResourceConfiguration: JSON.stringify({
+                        Entity: 'Accounts',
+                        conversationId: 'conv-1',
+                        conversationDetailId: 'msg-2',
+                    }),
+                })
+            ).toEqual({
+                Route: 'explorer',
+                EntityName: 'Accounts',
+                RecordKey: 'ACC-9',
+                WebPath: '/resource/record/Accounts/ACC-9?conversationId=conv-1&conversationDetailId=msg-2',
+                NotificationId: 'notif-rec-generic-label',
             });
 
             // User View, Query, User Routine, and Inbox Thread carrying EntityName + RecordKey still route to specialized surfaces

@@ -1697,11 +1697,140 @@ function mapCompanionAgents(
   return out.sort((a, b) => a.Name.localeCompare(b.Name));
 }
 
+const BUNDLED_SPECIALIZED_RESOURCE_TYPES: ReadonlySet<string> = new Set([
+  'records',
+  'record',
+  'artifacts',
+  'artifact',
+  'meetings',
+  'meeting',
+  'mj: meetings',
+  'dashboards',
+  'dashboard',
+  'user views',
+  'mj: user views',
+  'views',
+  'queries',
+  'query',
+  'user routines',
+  'mj: user routines',
+  'inbox threads',
+  'mj: inbox threads',
+]);
+
+function parseBundledNotificationConfig(raw: string | null | undefined): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function readBundledConfigString(config: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = config[key];
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveBundledNotificationTargets(
+  n: MJUserNotificationEntity,
+  resourceType: string,
+  recordId: string | undefined,
+  config: Record<string, unknown>
+): Partial<CompanionRecentItem> {
+  const rtKey = resourceType.toLowerCase();
+  const typeKey = (readBundledConfigString(config, 'type') ?? '').toLowerCase();
+  const sourceInboxMessageId = n.SourceInboxMessageID?.trim() || undefined;
+
+  if (typeKey === 'agent-request') {
+    const requestId =
+      readBundledConfigString(config, 'requestId', 'RequestID', 'AgentRequestID', 'ResourceRecordID') ?? recordId;
+    if (requestId) {
+      return {
+        ApprovalId: requestId,
+        TargetWebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(requestId)}`,
+      };
+    }
+  }
+
+  if (rtKey.includes('conversation') || typeKey === 'conversation') {
+    const conversationId = readBundledConfigString(config, 'conversationId', 'ConversationID') ?? recordId;
+    const messageId = readBundledConfigString(config, 'messageId', 'ConversationDetailID', 'conversationDetailId');
+    if (conversationId) {
+      return {
+        ConversationId: conversationId,
+        ...(messageId ? { MessageId: messageId } : {}),
+      };
+    }
+  }
+
+  if (rtKey === 'inbox threads' || rtKey === 'mj: inbox threads') {
+    const threadId = readBundledConfigString(config, 'threadId', 'ThreadID') ?? recordId;
+    if (threadId) {
+      return {
+        InboxThreadKey: threadId,
+        ...(sourceInboxMessageId ? { MessageId: sourceInboxMessageId } : {}),
+      };
+    }
+  }
+
+  if (rtKey === 'records' || rtKey === 'record') {
+    const linkedEntity = readBundledConfigString(config, 'linkedEntityName', 'LinkedEntityName');
+    const linkedRecord = readBundledConfigString(config, 'linkedRecordId', 'LinkedRecordID');
+    if (linkedEntity && linkedRecord) {
+      return { EntityName: linkedEntity, RecordKey: linkedRecord };
+    }
+    const configuredEntity = readBundledConfigString(config, 'Entity', 'EntityName', 'entityName', 'entity');
+    const resolvedRecord = recordId ?? readBundledConfigString(config, 'ResourceRecordID', 'RecordID', 'recordId');
+    if (configuredEntity && resolvedRecord) {
+      return { EntityName: configuredEntity, RecordKey: resolvedRecord };
+    }
+    return {};
+  }
+
+  if (BUNDLED_SPECIALIZED_RESOURCE_TYPES.has(rtKey)) {
+    return {};
+  }
+
+  const configThreadId = readBundledConfigString(config, 'threadId', 'ThreadID');
+  if (configThreadId) {
+    const inboxMsgId = readBundledConfigString(config, 'messageId', 'MessageID') ?? sourceInboxMessageId;
+    return {
+      InboxThreadKey: configThreadId,
+      ...(inboxMsgId ? { MessageId: inboxMsgId } : {}),
+    };
+  }
+
+  if (sourceInboxMessageId) {
+    return { EntityName: 'MJ: Inbox Messages', RecordKey: sourceInboxMessageId };
+  }
+
+  if (resourceType && recordId) {
+    return { EntityName: resourceType, RecordKey: recordId };
+  }
+
+  return {};
+}
+
 function mapCompanionNotifications(
   rawNotifications: readonly MJUserNotificationEntity[],
   notificationTypes: readonly MJUserNotificationTypeEntity[] = []
 ): CompanionRecentItem[] {
-  const typesById = IndexByUUID(notificationTypes);
+  const typesById = IndexByUUID<MJUserNotificationTypeEntity>(notificationTypes);
   const sorted = [...rawNotifications].sort((a, b) => {
     const timeA = a.__mj_CreatedAt ? new Date(a.__mj_CreatedAt).getTime() : 0;
     const timeB = b.__mj_CreatedAt ? new Date(b.__mj_CreatedAt).getTime() : 0;
@@ -1713,13 +1842,15 @@ function mapCompanionNotifications(
     const notificationType = n.NotificationType?.trim() || typeEntity?.Name?.trim() || '';
     const isApproval =
       resourceType.toLowerCase().includes('approval') || notificationType.toLowerCase().includes('approval');
-    const isConversation = resourceType.toLowerCase().includes('conversation');
     const title = n.Title?.trim() || n.Message?.trim() || 'Notification';
     const subtitle = n.Title?.trim() && n.Message?.trim() && n.Message.trim() !== n.Title.trim() ? n.Message.trim() : undefined;
     const recordId = n.ResourceRecordID?.trim() || undefined;
     const sourceLabel = n.SourceAgent?.trim() || n.SourceApplication?.trim() || undefined;
     const createdAt = n.__mj_CreatedAt instanceof Date ? n.__mj_CreatedAt.toISOString() : undefined;
     const priority = n.Priority === 'Low' || n.Priority === 'Normal' || n.Priority === 'High' ? n.Priority : undefined;
+    const rawConfig = n.ResourceConfiguration?.trim() || undefined;
+    const config = parseBundledNotificationConfig(rawConfig);
+    const targetFields = resolveBundledNotificationTargets(n, resourceType, recordId, config);
     return {
       Id: n.ID,
       Kind: isApproval ? 'approval' : 'notification',
@@ -1727,8 +1858,6 @@ function mapCompanionNotifications(
       NotificationId: n.ID,
       InboxPath: `/app/inbox?notification=${encodeURIComponent(n.ID)}`,
       ...(subtitle ? { Subtitle: subtitle } : {}),
-      ...(isConversation && recordId ? { ConversationId: recordId } : {}),
-      ...(!isConversation && resourceType && recordId ? { EntityName: resourceType, RecordKey: recordId } : {}),
       ...(typeof n.NeedsAction === 'boolean' ? { NeedsAction: n.NeedsAction } : {}),
       ...(priority ? { Priority: priority } : {}),
       ...(typeof n.Unread === 'boolean' ? { IsUnread: n.Unread } : {}),
@@ -1740,7 +1869,8 @@ function mapCompanionNotifications(
       ...(n.ResourceTypeID?.trim() ? { ResourceTypeId: n.ResourceTypeID.trim() } : {}),
       ...(resourceType ? { ResourceTypeName: resourceType } : {}),
       ...(recordId ? { ResourceRecordId: recordId } : {}),
-      ...(n.ResourceConfiguration?.trim() ? { ResourceConfiguration: n.ResourceConfiguration.trim() } : {}),
+      ...(rawConfig ? { ResourceConfiguration: rawConfig } : {}),
+      ...targetFields,
     };
   });
 }
