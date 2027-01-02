@@ -89,9 +89,9 @@ export abstract class BaseModel {
                 configurable: true,
                 writable: true,
                 enumerable: false,
-                value: (...args: unknown[]) => {
+                value: async (...args: unknown[]) => {
                     AssertBaseModelPrivacyGuard(this, methodName);
-                    return original.apply(this, args);
+                    return await original.apply(this, args);
                 },
             });
         }

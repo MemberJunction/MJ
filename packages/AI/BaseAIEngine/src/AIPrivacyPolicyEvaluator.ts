@@ -101,6 +101,7 @@ export interface ResolvedEndpointTerms {
     Agreement: MJAIVendorAgreementEntity | null;
     AgreementCredentialLink: MJAIVendorAgreementCredentialEntity | null;
     VendorTerm: MJAIVendorAgreementTermEntity | null;
+    OverlappingVendorTerms?: ReadonlyArray<MJAIVendorAgreementTermEntity>;
     DeveloperTermsApplied: ReadonlyArray<MJAIVendorAgreementTermEntity>;
     CustomExemptionApplied: boolean;
     EffectiveFields: {
@@ -987,6 +988,7 @@ export class AIPrivacyPolicyEvaluator {
             Agreement: agreement,
             AgreementCredentialLink: credLink,
             VendorTerm: vendorTerm,
+            OverlappingVendorTerms: overlappingVendorTerms,
             DeveloperTermsApplied: developerTermsApplied,
             CustomExemptionApplied: customExemptionApplied,
             EffectiveFields: effectiveFields,
@@ -1102,7 +1104,11 @@ export class AIPrivacyPolicyEvaluator {
             }
         };
         consider(resolvedTerms.Agreement?.EffectiveTo);
+        consider(resolvedTerms.AgreementCredentialLink?.EffectiveTo);
         consider(resolvedTerms.VendorTerm?.EffectiveTo);
+        for (const ov of resolvedTerms.OverlappingVendorTerms ?? []) {
+            consider(ov.EffectiveTo);
+        }
         for (const dt of resolvedTerms.DeveloperTermsApplied) {
             consider(dt.EffectiveTo);
         }

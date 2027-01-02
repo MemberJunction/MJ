@@ -204,6 +204,9 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
                 return kind === 'web_search' || kind === 'file_search' || kind === 'x_search' || kind === 'mcp';
             });
             await EvaluateDirectEndpointPrivacy({
+                ModelID: typeof config['modelId'] === 'string' ? config['modelId'] : undefined,
+                VendorID: typeof config['vendorId'] === 'string' ? config['vendorId'] : undefined,
+                AgentId: typeof config['agentId'] === 'string' ? config['agentId'] : null,
                 DriverClass: 'OpenAILiveRealtime',
                 CredentialSource: 'Environment',
                 HasVendorAddOnFeatures: hasVendorAddOnFeatures,

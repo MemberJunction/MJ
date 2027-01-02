@@ -940,7 +940,7 @@ export class RunAIPromptResolver extends ResolverBase {
             const matchedModelVendor = (AIEngine.Instance.ModelVendors ?? []).find(
                 (mv) =>
                     UUIDsEqual(mv.ModelID, model.ID) &&
-                    mv.Status === 'Active' &&
+                    typeof mv.Status === 'string' && mv.Status.trim().toLowerCase() === 'active' &&
                     AIEngine.Instance.IsInferenceProvider(mv) &&
                     mv.DriverClass === choice.DriverClass
             );

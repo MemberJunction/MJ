@@ -753,11 +753,21 @@ describe('AIPrivacyPolicyEvaluator (18 Acceptance Cases + JSONType Configuration
         expect(envEval.Failures.some((f) => f.Field === 'CredentialAgreement')).toBe(true);
     });
 
-    it('Hardening P0-1 & P0-3 & P2-4: Instance-default L0 guard blocks direct drivers without scope, rejects undefined wildcard, and enforces stamp TTL', () => {
+    it('Hardening P0-1 & P0-3 & P2-4: Instance-default L0 guard blocks direct drivers without scope, fails closed on provider error, rejects undefined wildcard, and enforces stamp TTL', async () => {
         class DirectProbeModel extends BaseModel {
             public async EmbedText(): Promise<string> {
                 return 'ok';
             }
+        }
+
+        // DefaultRequirementsProvider throwing MUST fail closed (never silently pass!)
+        RegisterAIPrivacyDefaultRequirementsProvider(() => {
+            throw new Error('simulated permission error');
+        });
+        try {
+            expect(() => new DirectProbeModel('sk-raw')).toThrow(/AI privacy guard failed closed/i);
+        } finally {
+            RegisterAIPrivacyDefaultRequirementsProvider(null);
         }
 
         RegisterAIPrivacyDefaultRequirementsProvider(() => [ID.REQ_TRUE_ZDR]);
@@ -777,14 +787,14 @@ describe('AIPrivacyPolicyEvaluator (18 Acceptance Cases + JSONType Configuration
             const authorized = RunWithAuthorizedPrivacyDriver([ID.REQ_TRUE_ZDR], () => new DirectProbeModel('sk-ok'));
             expect(() => AssertBaseModelPrivacyGuard(authorized, 'EmbedText')).not.toThrow();
 
-            // P2-4: Expired stamp fails closed on subsequent call-time check (including wrapped abstract method)
+            // P2-4 & P2-3: Expired stamp fails closed asynchronously on wrapped method (catchable via .catch()/rejects)
             const expiredDriver = RunWithAuthorizedPrivacyDriver(
                 [ID.REQ_TRUE_ZDR],
                 () => new DirectProbeModel('sk-exp'),
                 Date.now() + 60_000
             );
             MarkDriverPrivacyVerified(expiredDriver, [ID.REQ_TRUE_ZDR], Date.now() - 1000);
-            expect(() => expiredDriver.EmbedText()).toThrow(/AI privacy guard blocked/i);
+            await expect(expiredDriver.EmbedText()).rejects.toThrow(/AI privacy guard blocked/i);
         } finally {
             RegisterAIPrivacyDefaultRequirementsProvider(null);
         }

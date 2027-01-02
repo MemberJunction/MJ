@@ -118,7 +118,7 @@ import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
 import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
-import { ApplyRealtimePrivacyAuditFields, AssertRealtimePrivacyCompliance, type RealtimePrivacyAuditFields } from './realtime-privacy-guard';
+import { ApplyRealtimePrivacyAuditFields, AssertRealtimePrivacyCompliance, CreatePrivacyAuthorizedRealtimeDriverSync, type RealtimePrivacyAuditFields } from './realtime-privacy-guard';
 import { CollectDelegatedRunArtifacts, ExtractDirectActionArtifacts } from './realtime-artifact-helpers';
 import {
     ExtractRelayTicketId,
@@ -1443,7 +1443,7 @@ export class RealtimeClientSessionService {
         }
 
         try {
-            await AssertRealtimePrivacyCompliance(coAgent, resolution, clampedParams, undefined, contextUser, 'RealtimeClientSessionService.RefreshClientSessionCredential', input.APIKeys);
+            await AssertRealtimePrivacyCompliance(coAgent, resolution, clampedParams, undefined, contextUser, 'RealtimeClientSessionService.RefreshClientSessionCredential', input.APIKeys, snapshot.credentialScope);
             const clientConfig = await resolution.Model.RefreshClientSessionCredential(clampedParams, snapshot.existingSessionConfig);
             this.stampClientConfigTiming(clientConfig, clampedParams, resolution.Model);
             const newRelayTicketId = ExtractRelayTicketId(clientConfig.RelayUrl);
@@ -1522,7 +1522,7 @@ export class RealtimeClientSessionService {
             }
             const apiKey = resolveKey(snapshot.driverClass);
             if (apiKey) {
-                const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+                const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: snapshot.vendorID, ModelVendorID: snapshot.modelVendorID, DriverClass: snapshot.driverClass, AgentId: coAgent.ID, ApiKeys: apiKeys, CredentialScope: scope }, () => this.createModelInstance(snapshot.driverClass, apiKey));
                 if (instance) {
                     return {
                         Model: instance,
@@ -1540,7 +1540,7 @@ export class RealtimeClientSessionService {
 
         const apiKey = resolveKey(snapshot.driverClass);
         if (apiKey) {
-            const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+            const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: snapshot.modelID, VendorID: snapshot.vendorID, ModelVendorID: snapshot.modelVendorID, DriverClass: snapshot.driverClass, AgentId: coAgent.ID, ApiKeys: apiKeys, CredentialScope: scope }, () => this.createModelInstance(snapshot.driverClass, apiKey));
             if (instance) {
                 return {
                     Model: instance,
@@ -3580,7 +3580,7 @@ export class RealtimeClientSessionService {
             return null;
         }
 
-        const instance = this.createModelInstance(vendor.DriverClass, apiKey);
+        const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: vendor.VendorID, ModelVendorID: vendor.ModelVendorID, DriverClass: vendor.DriverClass }, () => this.createModelInstance(vendor.DriverClass, apiKey));
         if (!instance) {
             return null;
         }

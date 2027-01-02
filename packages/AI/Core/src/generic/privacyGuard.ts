@@ -13,10 +13,11 @@
  *    `RunWithAIPrivacyScope` frame was opened.
  * 2. **Monotonic scopes:** Nested `RunWithAIPrivacyScope` calls can only TIGHTEN (union) requirement IDs —
  *    never drop or weaken an outer or instance-default requirement.
- * 3. **Non-forgeable, time-bounded driver stamps (P0-3 / P2-4):** Driver authorizations live in an
- *    internal `WeakMap<object, DriverPrivacyStamp>` (never a `Symbol.for` property on the driver),
- *    expire automatically (`ExpiresAtMs`), and NEVER accept an empty/undefined wildcard to bypass
- *    active requirements.
+ * 3. **Time-bounded driver stamps (P0-3 / P2-4):** Driver authorizations live in an internal
+ *    `WeakMap<object, DriverPrivacyStamp>` (never a `Symbol.for` property on the driver), expire
+ *    automatically (`ExpiresAtMs`), and NEVER accept an empty/undefined wildcard to bypass active
+ *    requirements. (As an in-process TypeScript boundary, trusted runtime code shares the process;
+ *    application callers should route through `BaseModelRunner` or `AIEngine.CreateGovernedAIDriver`.)
  * 4. **Multi-copy safe (P2-11):** Runtime singleton state is shared across module copies via a
  *    single global registry slot while keeping the stamp `WeakMap` unexposed from driver instances.
  *
@@ -54,6 +55,7 @@ export interface DirectEndpointPrivacyRequest {
     VendorID?: string;
     ModelVendorID?: string;
     DriverClass?: string;
+    AgentId?: string | null;
     CredentialID?: string | null;
     CredentialSource?: string;
     HasVendorAddOnFeatures?: boolean;
@@ -158,8 +160,18 @@ function getEffectiveActiveRequirementIDs(): {
     if (state.DefaultRequirementsProvider) {
         try {
             defaultIds = state.DefaultRequirementsProvider();
-        } catch {
-            // Never swallow a configured scope; let evaluator surface broken metadata on governed paths
+        } catch (err) {
+            // Fail closed: if instance-default privacy requirements cannot be read, never silently
+            // return an empty list and allow direct driver calls to proceed unchecked.
+            const reason = err instanceof Error ? err.message : String(err);
+            const scopeFrame: AIPrivacyScopeFrame = activeScope ?? { RequirementIDs: [] };
+            const msg = `AI privacy guard failed closed: unable to read instance-default privacy requirements (${reason}).`;
+            if (state.ViolationFactory) {
+                throw state.ViolationFactory(msg, scopeFrame, 'BaseModel', 'DefaultRequirementsProvider');
+            }
+            const failErr = new Error(msg);
+            failErr.name = 'AIPrivacyViolationError';
+            throw failErr;
         }
     }
     const effectiveIds = mergeRequirementIDs(defaultIds, activeScope?.RequirementIDs);

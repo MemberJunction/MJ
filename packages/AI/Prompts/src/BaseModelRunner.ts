@@ -551,41 +551,7 @@ export abstract class BaseModelRunner {
     claimedCredentialId: string,
     params: AIPromptParams
   ): Promise<void> {
-    try {
-      await CredentialEngine.Instance.Config(false, params.contextUser);
-      const cred = CredentialEngine.Instance.getCredentialById?.(claimedCredentialId);
-      if (!cred || !cred.IsActive) {
-        throw new AIPrivacyViolationError(
-          null,
-          [],
-          `Claimed AIAPIKey.credentialId '${claimedCredentialId}' was not found or is inactive`
-        );
-      }
-      const resolved = await CredentialEngine.Instance.getCredential(cred.Name, {
-        contextUser: params.contextUser,
-        subsystem: 'AIPrivacyVerification',
-      });
-      const formatted = resolved?.values ? FormatCredentialValuesForAIDriver(resolved.values) : '';
-      const matched =
-        formatted === rawApiKey ||
-        Object.values(resolved?.values ?? {}).some((v) => typeof v === 'string' && v === rawApiKey);
-      if (!matched) {
-        throw new AIPrivacyViolationError(
-          null,
-          [],
-          `Supplied AIAPIKey value does not match stored MJ Credential '${cred.Name}' (${claimedCredentialId}); refusing unverified credential identity`
-        );
-      }
-    } catch (err) {
-      if (err instanceof AIPrivacyViolationError) {
-        throw err;
-      }
-      throw new AIPrivacyViolationError(
-        null,
-        [],
-        `Unable to verify AIAPIKey.credentialId '${claimedCredentialId}': ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    await AIEngine.Instance.VerifyCallerCredentialClaim(rawApiKey, claimedCredentialId, params.contextUser);
   }
 
   protected async ResolveCredentialForExecution(

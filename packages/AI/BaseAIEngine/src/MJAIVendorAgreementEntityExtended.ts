@@ -18,7 +18,19 @@ export class MJAIVendorAgreementEntityExtended extends MJAIVendorAgreementEntity
         if (this.IsSaved) {
             const statusField = this.GetFieldByName('Status');
             const originalStatus = String((statusField?.OldValue ?? this.Status) ?? '').trim().toLowerCase();
+            const newStatus = String(this.Status ?? '').trim().toLowerCase();
             if (originalStatus !== 'draft') {
+                if (statusField?.Dirty && newStatus === 'draft') {
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'Status',
+                            `Cannot revert an AI Vendor Agreement from '${String(statusField.OldValue)}' back to 'Draft'. Create a new agreement instead.`,
+                            statusField.Value,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
+
                 const typeField = this.GetFieldByName('AgreementType');
                 if (typeField?.Dirty && String(typeField.OldValue ?? '').toLowerCase() !== String(typeField.Value ?? '').toLowerCase()) {
                     result.Errors.push(

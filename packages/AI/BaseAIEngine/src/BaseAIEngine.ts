@@ -1135,8 +1135,15 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         RegisterAIPrivacyViolationFactory((message) => new AIPrivacyViolationError(null, [], message));
         RegisterAIPrivacyDefaultRequirementsProvider(() => {
             const ids: string[] = [];
-            const inst = this.InstanceDefaultPrivacyRequirementID;
-            if (inst) ids.push(inst);
+            // Read cached arrays directly (never via GetConfigData) and independently so neither
+            // lookup can throw PermissionConstrainedError or mask the other.
+            const setting = this._privacyApplicationSettings.find(
+                (s) => typeof s.Name === 'string' && s.Name.trim().toLowerCase() === 'ai.defaultprivacyrequirementid'
+            );
+            const rawInst = setting?.Value?.trim();
+            if (rawInst && rawInst.length > 0) {
+                ids.push(rawInst);
+            }
             const defaultCfg = this._configurations.find(
                 (c) => c.IsDefault === true && typeof c.Status === 'string' && c.Status.trim().toLowerCase() === 'active'
             );
