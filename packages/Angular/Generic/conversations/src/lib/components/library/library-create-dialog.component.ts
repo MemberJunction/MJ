@@ -156,8 +156,7 @@ function isMediaStarterKind(kind: LibraryStarterKind): boolean {
       <mj-dialog
         [Title]="DialogTitle"
         [Visible]="true"
-        [Width]="680"
-        [MinWidth]="420"
+        Width="min(94vw, 680px)"
         (Close)="Cancel()"
       >
         <div class="create-dialog-body" data-testid="library-create-dialog">
@@ -1277,16 +1276,35 @@ function isMediaStarterKind(kind: LibraryStarterKind): boolean {
         cursor: pointer;
       }
 
-      @media (max-width: 600px) {
+      @media (max-width: 640px) {
         .starter-grid,
         .media-starter-grid {
           grid-template-columns: 1fr;
         }
         .create-mode-tabs {
-          flex-wrap: wrap;
+          overflow-x: auto;
+          flex-wrap: nowrap;
+          scrollbar-width: none;
+        }
+        .create-mode-tabs::-webkit-scrollbar {
+          display: none;
+        }
+        .create-mode-tab {
+          flex: 0 0 auto;
+          min-height: 36px;
+          padding: 8px 12px;
         }
         .field-row {
           flex-direction: column;
+        }
+        .synth-target-row {
+          flex-direction: column;
+        }
+        .synth-target-pill {
+          min-height: 38px;
+        }
+        .synth-source-meta {
+          display: none;
         }
       }
     `,
@@ -1863,8 +1881,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
       <mj-dialog
         [Title]="'Export to Connected Drive: ' + Item.Name + ' (v' + EffectiveVersionNumber + ')'"
         [Visible]="true"
-        [Width]="540"
-        [MinWidth]="380"
+        Width="min(94vw, 540px)"
         (Close)="Cancelled.emit()"
       >
         <div class="export-dialog-body" data-testid="library-export-drive-dialog">
@@ -1975,6 +1992,8 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
         flex-direction: column;
         gap: var(--mj-space-4);
         padding: var(--mj-space-2) 0;
+        max-height: 70vh;
+        overflow-y: auto;
       }
 
       .field-row {
@@ -2026,6 +2045,12 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
       .stateless-note i {
         color: var(--mj-brand-primary);
         margin-top: 2px;
+      }
+
+      @media (max-width: 640px) {
+        .field-row {
+          flex-direction: column;
+        }
       }
     `,
   ],

@@ -3,6 +3,13 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useExplorerCounts } from '@/hooks/useExplorer';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -23,22 +30,44 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function ExplorerHomeScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const counts = useExplorerCounts();
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.navTop}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+            <View
+                style={[
+                    styles.navTop,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
-                <View style={{ flex: 1 }} />
+                {viewport.IsLandscape ? (
+                    <Text style={styles.compactTitle}>Data Explorer</Text>
+                ) : (
+                    <View style={{ flex: 1 }} />
+                )}
             </View>
 
-            <ScrollView contentContainerStyle={styles.scroll}>
-                <View style={styles.hero}>
-                    <Text style={styles.h1}>Data Explorer</Text>
-                    <Text style={styles.copy}>Browse entities, open saved views, run queries, view dashboards.</Text>
-                </View>
+            <ScrollView
+                contentContainerStyle={[
+                    styles.scroll,
+                    bodyHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 16, 32) },
+                ]}
+            >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
+                {!viewport.IsLandscape ? (
+                    <View style={styles.hero}>
+                        <Text style={styles.h1}>Data Explorer</Text>
+                        <Text style={styles.copy}>Browse entities, open saved views, run queries, view dashboards.</Text>
+                    </View>
+                ) : null}
 
                 <View style={styles.tileGrid}>
                     <Tile
@@ -78,6 +107,7 @@ export default function ExplorerHomeScreen() {
                         onPress={() => router.push('/explorer/dashboards')}
                     />
                 </View>
+                </View>
             </ScrollView>
         </SafeAreaView>
     );
@@ -110,15 +140,17 @@ function Tile({
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
-    navTop: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
+    navTop: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    compactTitle: { flex: 1, fontSize: 17, fontWeight: Type.bold, color: Colors.ink },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
     scroll: { paddingBottom: 32 },
+    landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
 
-    hero: { paddingHorizontal: 22, paddingTop: 6 },
+    hero: { paddingHorizontal: 8, paddingTop: 6 },
     h1: { fontSize: 30, fontWeight: Type.bold, letterSpacing: -0.6, color: Colors.ink },
     copy: { color: Colors.ink3, fontSize: 14, lineHeight: 21, marginTop: 6 },
 
-    tileGrid: { paddingHorizontal: 14, paddingTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+    tileGrid: { paddingTop: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
     tile: { width: '47.5%', backgroundColor: Colors.surface, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, padding: 16, minHeight: 130, justifyContent: 'space-between', ...Shadow.card },
     tileWide: { width: '100%' },
     tileIcon: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },

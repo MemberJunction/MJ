@@ -1,5 +1,5 @@
-import { useCallback, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { SvgXml } from 'react-native-svg';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
@@ -13,6 +13,11 @@ import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ResolveMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
 import { HtmlWebViewRenderer, ShouldUseHtmlWebView } from '@/artifacts/HtmlWebViewRenderer';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
+import {
+    ComputeChartCanvasWidth,
+    MIN_CHART_CANVAS_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -32,6 +37,8 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Horizontal padding a host applies around this content, used to size charts. */
 const BODY_PADDING = 16; // Matches screen horizontal scroll padding
+/** Combined left + right inner padding of `styles.chartCard` (14px * 2). */
+const CHART_CARD_HORIZONTAL_PADDING_PX = 28; // Subtracted from card outer width to derive SVG canvas width
 
 /** Props for {@link ArtifactContentView}. */
 export interface ArtifactContentViewProps {
@@ -40,6 +47,12 @@ export interface ArtifactContentViewProps {
     readonly OnBeforeNavigate?: () => void;
     /** Whether User View artifacts show the 1-tap "Open in Data Explorer" button (default true). */
     readonly ShowOpenInExplorer?: boolean;
+    /**
+     * Optional outer container width cap (px) when rendered inside a width-constrained column
+     * (such as the 760pt landscape tablet reading column in `MobileArtifactViewer`) so native
+     * SVG charts size to the actual container instead of overflowing the right edge.
+     */
+    readonly ContainerWidth?: number;
 }
 
 /**
@@ -49,10 +62,31 @@ export function ArtifactContentView({
     artifact,
     OnBeforeNavigate,
     ShowOpenInExplorer = true,
+    ContainerWidth,
 }: ArtifactContentViewProps) {
     const styles = UseThemedStyles(createStyles);
-    const { width } = useWindowDimensions();
-    const contentWidth = Math.max(220, width - BODY_PADDING * 2);
+    const viewport = UseMobileViewport();
+    const [measuredChartCardWidth, setMeasuredChartCardWidth] = useState<number | null>(null);
+
+    useEffect(() => {
+        setMeasuredChartCardWidth(null);
+    }, [viewport.Width, viewport.Height, ContainerWidth]);
+
+    const contentWidth = ComputeChartCanvasWidth({
+        ViewportWidth: viewport.Width,
+        LeftInset: viewport.Insets.left,
+        RightInset: viewport.Insets.right,
+        HorizontalPadding: BODY_PADDING * 2,
+        MaxWidth: ContainerWidth,
+    });
+    const effectiveChartCardWidth =
+        measuredChartCardWidth !== null && measuredChartCardWidth > 0
+            ? Math.min(measuredChartCardWidth, contentWidth)
+            : contentWidth;
+    const chartCanvasWidth = Math.max(
+        MIN_CHART_CANVAS_WIDTH_PX,
+        effectiveChartCardWidth - CHART_CARD_HORIZONTAL_PADDING_PX,
+    );
 
     if (artifact.kind === 'desktop-fallback') {
         return (
@@ -117,8 +151,17 @@ export function ArtifactContentView({
             return <CodeView code={JSON.stringify(artifact.Json, null, 2)} language="json" />;
         case 'chart':
             return artifact.chart ? (
-                <View style={styles.chartCard}>
-                    <Chart Spec={artifact.chart} Width={contentWidth - 28} />
+                <View
+                    style={styles.chartCard}
+                    testID="artifact-chart-card"
+                    onLayout={(event) => {
+                        const width = Math.floor(event.nativeEvent.layout.width);
+                        if (width > 0) {
+                            setMeasuredChartCardWidth((prev) => (prev === width ? prev : width));
+                        }
+                    }}
+                >
+                    <Chart Spec={artifact.chart} Width={chartCanvasWidth} />
                 </View>
             ) : (
                 <CodeView code={JSON.stringify(artifact.Json ?? artifact.content, null, 2)} language="json" />

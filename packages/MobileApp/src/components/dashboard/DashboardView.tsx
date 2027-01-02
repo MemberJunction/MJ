@@ -1,8 +1,9 @@
 import { useMemo, type ReactNode } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import { DashboardPartCard } from '@/dashboards/DashboardPartRenderers';
 import { useDashboard } from '@/hooks/useExplorer';
+import { ComputeHorizontalSafePadding, UseMobileViewport } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -37,9 +38,11 @@ export function DashboardView({
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { width } = useWindowDimensions();
-    const isTablet = width >= TABLET_BREAKPOINT_DP;
+    const viewport = UseMobileViewport();
+    const isTablet = viewport.Width >= TABLET_BREAKPOINT_DP;
     const { dashboard, loading, error } = useDashboard(id);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const noticeHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     const subtitle = useMemo(() => {
         if (!dashboard) return 'Loading…';
@@ -53,7 +56,12 @@ export function DashboardView({
             {renderHeader?.({ Name: dashboard?.name ?? 'Dashboard', Subtitle: subtitle })}
 
             {dashboard && dashboard.DesktopOnlyCount > 0 ? (
-                <View style={styles.notice}>
+                <View
+                    style={[
+                        styles.notice,
+                        { marginLeft: noticeHorizPad.paddingLeft, marginRight: noticeHorizPad.paddingRight },
+                    ]}
+                >
                     <View style={{ marginTop: 1 }}>
                         <Icons.Sparkle size={14} color={Colors.warn} strokeWidth={2.2} />
                     </View>
@@ -81,7 +89,14 @@ export function DashboardView({
                     </Text>
                 </View>
             ) : (
-                <ScrollView contentContainerStyle={[styles.body, isTablet && styles.bodyTablet]}>
+                <ScrollView
+                    contentContainerStyle={[
+                        styles.body,
+                        isTablet && styles.bodyTablet,
+                        bodyHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom + 20, 40) },
+                    ]}
+                >
                     {dashboard.Parts.map((part) => {
                         const isWidePart = isTablet && (part.ColSpan ?? 0) >= 8;
                         return (

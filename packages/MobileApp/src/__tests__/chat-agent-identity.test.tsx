@@ -11,12 +11,22 @@ const pepper = vi.hoisted(() => ({
 
 vi.mock('expo-router', () => ({ useLocalSearchParams: () => ({ id: 'new-chat' }), router: {} }));
 vi.mock('expo-clipboard', () => ({}));
-vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }));
+vi.mock('react-native-safe-area-context', () => ({
+    SafeAreaView: 'SafeAreaView',
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 vi.mock('react-native-svg', () => ({ default: 'Svg', Path: 'Path', Circle: 'Circle', Rect: 'Rect', Polyline: 'Polyline' }));
 vi.mock('@/providers/mj-provider', () => ({ UseMJ: () => ({}) }));
 vi.mock('@/data/services/attachments', () => ({}));
 vi.mock('@/data/services/attachment-upload-service', () => ({}));
-vi.mock('@/data/preferences', () => ({ GetDefaultAgentId: () => undefined, GetDefaultAgentName: () => undefined }));
+vi.mock('@/data/preferences', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/data/preferences')>();
+    return {
+        ...actual,
+        GetDefaultAgentId: () => undefined,
+        GetDefaultAgentName: () => undefined,
+    };
+});
 vi.mock('@/data/pending-chat-handoff', () => ({ ConsumePendingChatHandoff: () => ({ Prompt: 'Hello', Attachment: null }) }));
 vi.mock('@/hooks/useConversations', () => ({
     useConversation: () => ({ Data: { Conversation: { ID: 'new-chat', Name: 'Hello' }, Messages: [], Artifacts: [] } }),

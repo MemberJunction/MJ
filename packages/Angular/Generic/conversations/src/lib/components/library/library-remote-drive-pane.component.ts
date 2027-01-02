@@ -426,6 +426,7 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
       .remote-drive-actions {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: var(--mj-space-2);
       }
 
@@ -442,7 +443,8 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
 
       .remote-list-pane {
         overflow: auto;
-        min-height: 280px;
+        -webkit-overflow-scrolling: touch;
+        min-height: 220px;
       }
 
       .remote-state {
@@ -527,7 +529,8 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: var(--mj-space-3);
+        flex-wrap: wrap;
+        gap: var(--mj-space-2-5, 10px);
         padding: var(--mj-space-3) var(--mj-space-4);
         background: var(--mj-bg-surface-card);
         border-bottom: 1px solid var(--mj-border-default);
@@ -622,12 +625,76 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
       }
 
       @media (max-width: 960px) {
-        .remote-drive-body.has-preview {
-          grid-template-columns: 1fr;
+        .remote-drive-toolbar {
+          padding: var(--mj-space-3);
         }
+
+        .remote-drive-actions {
+          width: 100%;
+        }
+
+        .remote-drive-actions mj-page-search {
+          flex: 1 1 180px;
+          min-width: 0;
+        }
+
+        .remote-drive-body.has-preview {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        }
+
+        .remote-drive-body.has-preview .remote-list-pane {
+          min-height: 0;
+        }
+
         .remote-preview-pane {
+          min-height: 0;
+          overflow: hidden;
           border-left: none;
           border-top: 1px solid var(--mj-border-default);
+        }
+
+        .remote-pdf-frame {
+          min-height: 0;
+        }
+      }
+
+      @media (max-width: 640px) {
+        .remote-drive-breadcrumb {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          scrollbar-width: none;
+          max-width: 100%;
+        }
+
+        .remote-drive-breadcrumb::-webkit-scrollbar {
+          display: none;
+        }
+
+        .remote-live-pill {
+          display: none;
+        }
+
+        .remote-table thead th,
+        .remote-row td {
+          padding: 9px 10px;
+        }
+
+        .remote-table th:nth-child(2),
+        .remote-row td:nth-child(2),
+        .remote-table th:nth-child(4),
+        .remote-row td:nth-child(4) {
+          display: none;
+        }
+
+        .remote-preview-header {
+          padding: var(--mj-space-2-5, 10px) var(--mj-space-3);
+        }
+
+        .preview-header-actions {
+          width: 100%;
+          justify-content: flex-end;
+          flex-wrap: wrap;
         }
       }
     `,

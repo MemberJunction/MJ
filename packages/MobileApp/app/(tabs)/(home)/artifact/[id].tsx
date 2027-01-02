@@ -1,6 +1,7 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import type { ArtifactSource } from '@/data/services/artifacts';
 import { MobileArtifactViewer } from '@/artifacts/MobileArtifactViewer';
+import { NavigateBackOrFallback } from '@/navigation/chrome-layout';
 
 /**
  * Single-artifact detail screen (`/artifact/[id]`).
@@ -25,7 +26,7 @@ export default function ArtifactDetailScreen() {
             ArtifactID={id}
             Source={artifactSource}
             VersionID={versionId ?? null}
-            OnClose={() => router.back()}
+            OnClose={() => NavigateBackOrFallback()}
             CloseStyle="back"
             ShowBottomBar
             BottomBarBackLabel={artifactSource === 'artifact' ? 'Back to artifacts' : 'Back to conversation'}

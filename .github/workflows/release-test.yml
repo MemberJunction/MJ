@@ -526,7 +526,9 @@ jobs:
     # — never on workflow_call from publish.yml.
     if: (github.event_name == 'schedule' && inputs.force_unit_tests != true) || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
-    runs-on: ubuntu-latest
+    # Playwright 1.58 can't install Chromium on Ubuntu 26.04, which ubuntu-latest now points to.
+    # Go back to ubuntu-latest once the repo's Playwright version supports it.
+    runs-on: ubuntu-24.04
     env:
       TURBO_CACHE_DIR: .turbo/cache
     steps:
@@ -662,26 +664,32 @@ jobs:
           DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
-          docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
-              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
-                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
-              USE [mj];
-              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
-                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
-              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
-              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
-              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
-              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
-              IF NOT EXISTS (SELECT 1 FROM __mj.[User] WHERE LOWER(Email) = 'admin@memberjunction.org')
-              BEGIN
-                DECLARE @uid UNIQUEIDENTIFIER = '11111111-1111-4111-8111-111111111101';
-                INSERT INTO __mj.[User] (ID, Name, FirstName, LastName, Email, Type, IsActive)
-                VALUES (@uid, 'Release Test Admin', 'Release', 'Admin', 'admin@memberjunction.org', 'Owner', 1);
-                INSERT INTO __mj.[UserRole] (ID, UserID, RoleID)
-                SELECT NEWID(), @uid, ID FROM __mj.[Role] WHERE Name IN ('Developer', 'Integration', 'UI');
-              END
-            "
+          # The metadata makes more entities sensitive, and MJAPI refuses to start without their policies.
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
+          # The mssql-tools image's sqlcmd corrupts -Q text over about 1,000 characters, so pipe this
+          # script to the newer sqlcmd in the SQL Server container. -I turns on QUOTED_IDENTIFIER.
+          docker exec -i sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b -I <<'SQL'
+          IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+            CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+          USE [mj];
+          IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+            CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+          GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+          ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+          ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+          ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+          IF NOT EXISTS (SELECT 1 FROM __mj.[User] WHERE LOWER(Email) = 'admin@memberjunction.org')
+          BEGIN
+            DECLARE @uid UNIQUEIDENTIFIER = '11111111-1111-4111-8111-111111111101';
+            INSERT INTO __mj.[User] (ID, Name, FirstName, LastName, Email, Type, IsActive)
+            VALUES (@uid, 'Release Test Admin', 'Release', 'Admin', 'admin@memberjunction.org', 'Owner', 1);
+            INSERT INTO __mj.[UserRole] (ID, UserID, RoleID)
+            SELECT NEWID(), @uid, ID FROM __mj.[Role] WHERE Name IN ('Developer', 'Integration', 'UI');
+          END
+          GO
+          SQL
           (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' MJ_DEV_AUTH_ENABLED="${{ steps.prereq.outputs.AUTH_MODE == 'local' && 'true' || 'false' }}" MJ_DEV_AUTH_DEFAULT_EMAIL='admin@memberjunction.org' INBOX_HMAC_SECRET='ci-ephemeral-inbox-hmac-secret-32bytes-min' MJ_BASE_ENCRYPTION_KEY='cmVsY2VydC1lcGhlbWVyYWwtYWVzMjU2LWtleS0zMmI=' NODE_ENV=development node dist/index.js &> /tmp/mjapi.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4001/healthcheck >/dev/null 2>&1 && break

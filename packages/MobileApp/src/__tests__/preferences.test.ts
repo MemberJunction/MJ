@@ -53,6 +53,9 @@ import {
     CycleAppearance,
     GetVoiceResponses,
     SetVoiceResponses,
+    GetShowChatThreadSwitcher,
+    SetShowChatThreadSwitcher,
+    ShouldShowChatQuickThreadSwitcher,
     SetDefaultAgent,
     GetDefaultAgentId,
     GetDefaultAgentName,
@@ -210,6 +213,45 @@ describe('preferences (MMKV cache + UserInfoEngine sync)', () => {
             expect(GetVoiceResponses()).toBe(false);
             expect(PrefsStorage.getBoolean(PrefKeys.pushNotifications)).toBe(true);
             expect(PrefsStorage.getBoolean(PrefKeys.faceIdLock)).toBe(true);
+        });
+    });
+
+    describe('showChatThreadSwitcher', () => {
+        it('defaults to false, syncs via UserInfoEngine, and auto-hides in landscape', async () => {
+            userSettingsState.currentUser = { ID: 'user-thread-strip-1' };
+            expect(GetShowChatThreadSwitcher()).toBe(false);
+            expect(
+                ShouldShowChatQuickThreadSwitcher({
+                    PreferenceEnabled: GetShowChatThreadSwitcher(),
+                    IsLandscape: false,
+                    ChipCount: 3,
+                }),
+            ).toBe(false);
+
+            SetShowChatThreadSwitcher(true);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(GetShowChatThreadSwitcher()).toBe(true);
+            expect(userSettingsState.settings.get(USER_SETTING_KEYS.showChatThreadSwitcher)).toBe('true');
+            expect(
+                ShouldShowChatQuickThreadSwitcher({
+                    PreferenceEnabled: true,
+                    IsLandscape: false,
+                    ChipCount: 3,
+                }),
+            ).toBe(true);
+            expect(
+                ShouldShowChatQuickThreadSwitcher({
+                    PreferenceEnabled: true,
+                    IsLandscape: true,
+                    ChipCount: 3,
+                }),
+            ).toBe(false);
+
+            ClearUserScopedPreferences();
+            userSettingsState.settings.delete(USER_SETTING_KEYS.showChatThreadSwitcher);
+            expect(GetShowChatThreadSwitcher()).toBe(false);
         });
     });
 

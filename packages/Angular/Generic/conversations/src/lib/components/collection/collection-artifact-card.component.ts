@@ -62,8 +62,8 @@ import { ArtifactIconService } from '@memberjunction/ng-artifacts';
     .card-icon { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 8px; background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface)); color: var(--mj-brand-primary); font-size: 20px; }
 
     .card-content { flex: 1; min-width: 0; }
-    .card-header { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
-    .artifact-name { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+    .artifact-name { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
     .version-badge { padding: 2px 8px; background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface)); color: var(--mj-status-warning); border-radius: 3px; font-size: 11px; font-weight: 600; font-family: monospace; }
     .artifact-type { padding: 2px 8px; background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface)); color: var(--mj-brand-primary); border-radius: 3px; font-size: 11px; font-weight: 500; text-transform: uppercase; }
 
@@ -72,10 +72,20 @@ import { ArtifactIconService } from '@memberjunction/ng-artifacts';
     .artifact-meta { display: flex; gap: 16px; font-size: 12px; color: var(--mj-text-disabled); }
     .meta-item { display: flex; align-items: center; gap: 4px; }
 
-    .card-actions { display: none; align-items: center; gap: 4px; }
+    .card-actions { display: none; align-items: center; gap: 4px; flex-shrink: 0; }
     .artifact-card:hover .card-actions { display: flex; }
     .action-btn { padding: 8px; background: transparent; border: none; cursor: pointer; border-radius: 4px; color: var(--mj-text-muted); transition: all 150ms ease; }
     .action-btn:hover { background: var(--mj-bg-surface-sunken); color: var(--mj-brand-primary); }
+
+    @media (hover: none), (max-width: 960px) {
+      .card-actions { display: flex; }
+    }
+
+    @media (max-width: 640px) {
+      .artifact-card { flex-wrap: wrap; padding: 12px; gap: 12px; }
+      .card-icon { width: 40px; height: 40px; font-size: 18px; flex-shrink: 0; }
+      .card-actions { width: 100%; justify-content: flex-end; border-top: 1px solid var(--mj-border-subtle); padding-top: 8px; }
+    }
   `]
 })
 export class CollectionArtifactCardComponent implements OnInit, OnChanges {
