@@ -27,10 +27,36 @@ export * from './Lists';
 // Export AI components as resources (BaseResourceComponent-based)
 export {
   ExecutionMonitoringComponent,
+  LoadExecutionMonitoringResource,
   PromptManagementComponent,
   AgentConfigurationComponent,
   ModelManagementComponent,
   SystemConfigurationComponent,
+  AIRealtimeBridgesResourceComponent,
+  LoadAIRealtimeBridgesResource,
+  BaseAIWorkspaceContainerComponent,
+  AIOperateContainerComponent,
+  LoadAIOperateContainer,
+  AIGovernanceContainerComponent,
+  LoadAIGovernanceContainer,
+  AIInfraContainerComponent,
+  LoadAIInfraContainer,
+  AIBuildContainerComponent,
+  LoadAIBuildContainer,
+  AIObserveContainerComponent,
+  LoadAIObserveContainer,
+  AIGovernanceAgreementsComponent,
+  LoadAIGovernanceAgreements,
+  AIGovernanceRequirementsComponent,
+  LoadAIGovernanceRequirements,
+  AIGovernanceCredentialsComponent,
+  LoadAIGovernanceCredentials,
+  AIGovernanceSimulatorComponent,
+  LoadAIGovernanceSimulator,
+  AIGovernanceRedactionComponent,
+  LoadAIGovernanceRedaction,
+  AIGovernanceAuditComponent,
+  LoadAIGovernanceAudit,
   KPICardComponent,
   LiveExecutionWidgetComponent,
   TimeSeriesChartComponent,
@@ -63,6 +89,7 @@ export {
   UsageExplorerComponent,
   LoadUsageExplorer
 } from './AI/index';
+export * from './AI/governance/ai-governance-core';
 
 // Knowledge Hub components
 export {

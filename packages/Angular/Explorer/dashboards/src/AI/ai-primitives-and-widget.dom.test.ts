@@ -25,6 +25,7 @@ import {
     MJStatTileComponent,
     MJSurfaceComponent,
 } from '@memberjunction/ui-primitives-core/angular';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { AIAgentActivityWidgetComponent } from './components/widgets/ai-agent-activity-widget.component';
 import { AIOverviewHubComponent } from './components/overview/ai-overview-hub.component';
 
@@ -60,6 +61,8 @@ function createNavServiceStub(): NavigationService {
         ResourceReattached$: new Subject() as NavigationService['ResourceReattached$'],
         ObserveTabQueryParams: () => of({}),
         UpdateTabQueryParams: () => true,
+        SetAgentContext: vi.fn(),
+        SetAgentClientTools: vi.fn(),
         OpenEntityRecord: vi.fn(() => 'tab-ai-run'),
         OpenNavItemByName: vi.fn(async () => 'tab-ai-nav'),
     };
@@ -171,7 +174,7 @@ describe('AI Primitives & AIAgentActivityWidgetComponent (DOM)', () => {
         void CompositeKey;
     });
 
-    it('renders AIOverviewHubComponent with mj-surface, 4 mj-stat-tile cards, 5 mj-card tiles, and mj-badge stat pills', async () => {
+    it('renders AIOverviewHubComponent with mj-surface, 4 mj-stat-tile cards, 9 mj-card tiles, and mj-badge stat pills', async () => {
         const engine = AIEngineBase.Instance;
         vi.spyOn(engine, 'Agents', 'get').mockReturnValue([
             { ID: 'A1', Name: 'Skip', Status: 'Active' },
@@ -191,10 +194,17 @@ describe('AI Primitives & AIAgentActivityWidgetComponent (DOM)', () => {
         vi.spyOn(engine, 'PromptCategories', 'get').mockReturnValue([] as typeof engine.PromptCategories);
         vi.spyOn(engine, 'ModelTypes', 'get').mockReturnValue([] as typeof engine.ModelTypes);
         vi.spyOn(engine, 'ModelVendors', 'get').mockReturnValue([] as typeof engine.ModelVendors);
+        vi.spyOn(engine, 'Configurations', 'get').mockReturnValue([] as typeof engine.Configurations);
+        vi.spyOn(engine, 'ConfigurationParams', 'get').mockReturnValue([] as typeof engine.ConfigurationParams);
+        vi.spyOn(engine, 'VendorAgreements', 'get').mockReturnValue([] as typeof engine.VendorAgreements);
+        vi.spyOn(engine, 'VendorAgreementTerms', 'get').mockReturnValue([] as typeof engine.VendorAgreementTerms);
+        vi.spyOn(engine, 'PrivacyRequirements', 'get').mockReturnValue([] as typeof engine.PrivacyRequirements);
+        vi.spyOn(engine, 'VendorAgreementCredentials', 'get').mockReturnValue([] as typeof engine.VendorAgreementCredentials);
 
         const fixture = renderComponentFixture(AIOverviewHubComponent, {
             imports: [
                 StubLoadingComponent,
+                MJButtonDirective,
                 MJSurfaceComponent,
                 MJCardComponent,
                 MJStatTileComponent,
@@ -219,8 +229,9 @@ describe('AI Primitives & AIAgentActivityWidgetComponent (DOM)', () => {
         expect(fixture.componentInstance.ModelCount).toBe(2);
         expect(query(fixture, 'mj-surface.stats-strip')).not.toBeNull();
         expect(queryAll(fixture, 'mj-surface.stats-strip mj-stat-tile').length).toBe(4);
-        expect(queryAll(fixture, 'mj-card.nav-card').length).toBe(6);
-        expect(queryAll(fixture, 'mj-card.nav-card mj-badge').length).toBeGreaterThanOrEqual(8);
+        expect(queryAll(fixture, 'mj-card.nav-card').length).toBe(9);
+        expect(queryAll(fixture, 'mj-card.nav-card mj-badge').length).toBeGreaterThanOrEqual(12);
+        expect(query(fixture, '.gov-posture-bar')).not.toBeNull();
 
         const navSpy = vi.spyOn(fixture.componentInstance, 'NavigateToTab');
         const firstCard = query(fixture, 'mj-card.nav-card') as HTMLElement;

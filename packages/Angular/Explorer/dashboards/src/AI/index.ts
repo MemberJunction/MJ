@@ -60,3 +60,25 @@ export * from './components/analytics/realtime/realtime-transcripts.component';
 
 // Overview Hub
 export * from './components/overview/ai-overview-hub.component';
+
+// Realtime Bridges Resource
+export * from './components/system/ai-realtime-bridges-resource.component';
+
+// Governance L0 Core (headless policy evaluation, freshness, health, audit parsing)
+export * from './governance/ai-governance-core';
+
+// AI App v2 5-Group Workspace Containers (Operate / Govern / Infra / Build / Observe)
+export * from './workspace/base-ai-workspace-container.component';
+export * from './workspace/ai-operate-container.component';
+export * from './workspace/ai-governance-container.component';
+export * from './workspace/ai-infra-container.component';
+export * from './workspace/ai-build-container.component';
+export * from './workspace/ai-observe-container.component';
+
+// AI Governance Hub Resource Components
+export * from './components/governance/ai-governance-agreements.component';
+export * from './components/governance/ai-governance-requirements.component';
+export * from './components/governance/ai-governance-credentials.component';
+export * from './components/governance/ai-governance-simulator.component';
+export * from './components/governance/ai-governance-redaction.component';
+export * from './components/governance/ai-governance-audit.component';

@@ -20,7 +20,7 @@ export const MOVED_NAV_ITEMS: readonly MovedNavItem[] = [
   { FromApplication: 'Chat', FromNavItem: 'Tasks', ToApplication: 'Chat', ToNavItem: 'Agent Activity' },
   { FromApplication: 'Chat', FromNavItem: 'Collections', ToApplication: 'Chat', ToNavItem: 'Library' },
   // Declarative application consolidations (Status: 'Deprecated' sources or renamed host apps)
-  { FromApplication: 'Agent Feedback', FromApplicationPath: 'agent-feedback', FromNavItem: 'All Feedback', ToApplication: 'AI', ToNavItem: 'Feedback', FromApplicationRetired: true },
+  { FromApplication: 'Agent Feedback', FromApplicationPath: 'agent-feedback', FromNavItem: 'All Feedback', ToApplication: 'AI', ToNavItem: 'Observe', FromApplicationRetired: true, ToQueryParams: { section: 'feedback' } },
   { FromApplication: 'File Browser', FromApplicationPath: 'file-browser', FromNavItem: 'Browse Files', ToApplication: 'Library', ToNavItem: 'File Browser', FromApplicationRetired: true },
   { FromApplication: 'Realtime Recordings', FromApplicationPath: 'realtime-recordings', FromNavItem: 'Recordings', ToApplication: 'Notetaker', ToNavItem: 'Recordings', FromApplicationRetired: true },
   { FromApplication: 'Theme Studio', FromApplicationPath: 'theme-studio', FromNavItem: 'Theme Studio', ToApplication: 'Appearance Studio', ToNavItem: 'Theme Studio', FromApplicationRetired: true },
@@ -45,6 +45,16 @@ export const MOVED_NAV_ITEMS: readonly MovedNavItem[] = [
   { FromApplication: 'Admin', FromNavItem: 'Metadata Overrides', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'metadata-overrides' } },
   // Integrations redesign consolidation (5 tabs -> 4 tabs, Connector analytics consolidated into Activity)
   { FromApplication: 'Integrations', FromNavItem: 'Connector analytics', ToApplication: 'Integrations', ToNavItem: 'Activity', ToQueryParams: { view: 'telemetry' } },
+  // AI App v2 5-group consolidation (9 flat tabs -> Operate / Govern / Infra / Build / Observe)
+  { FromApplication: 'AI', FromNavItem: 'Overview', ToApplication: 'AI', ToNavItem: 'Operate', ToQueryParams: { section: 'overview' } },
+  { FromApplication: 'AI', FromNavItem: 'Agent Requests', ToApplication: 'AI', ToNavItem: 'Operate', ToQueryParams: { section: 'agent-requests' } },
+  { FromApplication: 'AI', FromNavItem: 'Agents', ToApplication: 'AI', ToNavItem: 'Build', ToQueryParams: { section: 'agents' } },
+  { FromApplication: 'AI', FromNavItem: 'Prompts', ToApplication: 'AI', ToNavItem: 'Build', ToQueryParams: { section: 'prompts' } },
+  { FromApplication: 'AI', FromNavItem: 'MCP', ToApplication: 'AI', ToNavItem: 'Build', ToQueryParams: { section: 'mcp' } },
+  { FromApplication: 'AI', FromNavItem: 'Models', ToApplication: 'AI', ToNavItem: 'Infra', ToQueryParams: { section: 'models' } },
+  { FromApplication: 'AI', FromNavItem: 'Configuration', ToApplication: 'AI', ToNavItem: 'Infra', ToQueryParams: { section: 'configurations' } },
+  { FromApplication: 'AI', FromNavItem: 'Analytics', ToApplication: 'AI', ToNavItem: 'Observe', ToQueryParams: { section: 'executive-summary' } },
+  { FromApplication: 'AI', FromNavItem: 'Feedback', ToApplication: 'AI', ToNavItem: 'Observe', ToQueryParams: { section: 'feedback' } },
 ];
 
 /** True when two names are the same without regard to case or outer spaces. */

@@ -226,11 +226,11 @@ import {
     MJAISkillEntity,
     MJAISkillPermissionEntity,
     MJAISkillSearchScopeEntity,
+    MJAISkillSubAgentEntity,
+    MJAIUsageTypeEntity,
     MJAIVendorAgreementCredentialEntity,
     MJAIVendorAgreementEntity,
     MJAIVendorAgreementTermEntity,
-    MJAISkillSubAgentEntity,
-    MJAIUsageTypeEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -1101,11 +1101,23 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (179 classes)
+// @memberjunction/ng-dashboards (192 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
@@ -1180,6 +1192,7 @@ import {
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -1504,21 +1517,21 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillEntity,
     MJAISkillPermissionEntity,
     MJAISkillSearchScopeEntity,
+    MJAISkillSubAgentEntity,
+    MJAIUsageTypeEntity,
     MJAIVendorAgreementCredentialEntity,
     MJAIVendorAgreementEntity,
     MJAIVendorAgreementTermEntity,
-    MJAISkillSubAgentEntity,
-    MJAIUsageTypeEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
-    MJAIVendorTypeEntity,
-    MJAPIApplicationEntity,
-    MJAPIApplicationScopeEntity,
-    MJAPIKeyApplicationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIVendorTypeEntity,
+    MJAPIApplicationEntity,
+    MJAPIApplicationScopeEntity,
+    MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
@@ -1715,14 +1728,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityPermissionEntity,
     MJEntityRecordDocumentEntity,
     MJEntityRelationshipDisplayComponentEntity,
-    MJEntityRelationshipEntity,
-    MJEntitySettingEntity,
-    MJEntityUniqueKeyEntity,
-    MJEnvironmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityRelationshipEntity,
+    MJEntitySettingEntity,
+    MJEntityUniqueKeyEntity,
+    MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
@@ -1919,14 +1932,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
-    MJResourcePermissionEntity,
-    MJResourcePermissionEntityExtended,
-    MJResourceTypeEntity,
-    MJRoleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJResourcePermissionEntity,
+    MJResourcePermissionEntityExtended,
+    MJResourceTypeEntity,
+    MJRoleEntity,
     MJRowLevelSecurityFilterEntity,
     MJRubricBandEntity,
     MJRubricCategoryEntity,
@@ -2123,6 +2136,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GridViewType,
     HierarchyViewType,
     KanbanViewType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MapViewType,
     PivotViewType,
     TagCloudViewType,
@@ -2130,10 +2147,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -2311,10 +2324,26 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TagEngineBase,
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
@@ -2334,10 +2363,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
     AdminTopMembersWidgetComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AdminUsageAIComponent,
     AdminUsageContentComponent,
     AdminUsageMembersComponent,
@@ -2390,6 +2415,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -2522,7 +2548,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1175;
+export const CLASS_REGISTRATIONS_COUNT = 1188;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

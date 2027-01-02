@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T207 - AI Governance Hub and Policy Simulator",
+    "Description": "Open the AI application at http://localhost:4200/app/ai and click Govern in the top navigation bar. Walk the Governance Hub left-rail sections in order, waiting 10-30s for pages to load rather than navigating away: (1) Vendor Agreements & Terms — confirm the vendor directory and agreements panel render cleanly (or a valid empty state); (2) click Privacy Requirements in the left rail — confirm the seeded privacy policies (such as True ZDR and No Training) and the Monotonic Inheritance Visualizer render; (3) click Credential Bindings in the left rail — confirm the optional agreements/credentials informational banner and bindings table render; (4) click Policy Simulator in the left rail — confirm the 6-step evaluation controls and live verdict banner render; (5) click Redaction Modes and Compliance Audit in the left rail — confirm both sections load cleanly with no errors.",
+    "InputDefinition": "{\n  \"goal\": \"Open the AI application at http://localhost:4200/app/ai and click Govern in the top navigation bar. Walk the Governance Hub left-rail sections in order, waiting 10-30s for pages to load rather than navigating away: (1) Vendor Agreements & Terms — confirm the vendor directory and agreements panel render cleanly (or a valid empty state); (2) click Privacy Requirements in the left rail — confirm the seeded privacy policies (such as True ZDR and No Training) and the Monotonic Inheritance Visualizer render; (3) click Credential Bindings in the left rail — confirm the optional agreements/credentials informational banner and bindings table render; (4) click Policy Simulator in the left rail — confirm the 6-step evaluation controls and live verdict banner render; (5) click Redaction Modes and Compliance Audit in the left rail — confirm both sections load cleanly with no errors.\",\n  \"startUrl\": \"http://localhost:4200/app/ai\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t207@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/ai\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 55,\n  \"judgeValidationCriteria\": [\n    \"The AI application top navigation bar shows the 5 groups (Operate, Govern, Infra, Build, Observe) and Govern opens with its 6-section left navigation rail\",\n    \"Privacy Requirements displays seeded policies and the Monotonic Inheritance Visualizer\",\n    \"Credential Bindings shows the optional-credentials transparency alert and Policy Simulator renders its 6-step trace and live verdict banner\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 55,
+      "maxExecutionTime": 660000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.7,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.3,
+          "config": {
+            "pattern": "^http://localhost:4200/app/ai"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.7,
+        "url-match": 0.3
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,ai,governance",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "7B97914F-D8BF-42FA-BA8B-39D5A705628C"
+  }
+}

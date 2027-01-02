@@ -1,0 +1,27 @@
+<div class="ai-workspace-shell">
+    <mj-left-nav
+        [attr.data-mj-tour-anchor]="'ai.' + GroupKey + '.nav'"
+        [MobileTitle]="GroupTitle"
+        [Sections]="NavSections"
+        [ActiveId]="ActiveSection"
+        [Collapsible]="true"
+        [Collapsed]="RailCollapsed"
+        [Resizable]="true"
+        [Width]="RailWidth"
+        [MinWidth]="MinRailWidth"
+        [MaxWidth]="MaxRailWidth"
+        [DefaultWidth]="DefaultRailWidth"
+        (CollapsedChange)="OnRailCollapsedChange($event)"
+        (WidthChange)="OnRailWidthChange($event)"
+        (WidthChangeEnd)="OnRailWidthChangeEnd($event)"
+        (ItemClicked)="OnNavItemClicked($event)">
+    </mj-left-nav>
+    <mj-left-nav-content
+        [attr.data-mj-tour-anchor]="'ai.' + GroupKey + '.content'"
+        [Loading]="IsLoading"
+        [Error]="LoadError">
+        <mj-surface class="ai-workspace-surface" Level="bare" [Frameless]="true" Padding="none">
+            <ng-container #contentHost></ng-container>
+        </mj-surface>
+    </mj-left-nav-content>
+</div>

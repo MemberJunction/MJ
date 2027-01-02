@@ -40,23 +40,25 @@ interface NavItem {
     changeDetection: ChangeDetectionStrategy.OnPush,
     selector: 'app-ai-analytics-resource',
     template: `
-      <mj-page-layout>
-        <!-- Outer chrome — pure identity. Every control (filter-popover,
-             TimeRange chips, Compare, Export) lives in the per-section
-             <mj-page-header-interior> card below because each section
-             configures its own filter fields and time-range options. -->
+        <mj-page-layout>
+        <!-- Outer chrome — hidden when hosted inside Observe's unified single-rail shell
+             so there is zero doubled header or nested left rail. -->
+        @if (!EmbeddedInObserve) {
         <mj-page-header
             Title="AI Analytics"
             Icon="fa-solid fa-chart-line"
             Subtitle="Performance, cost, and usage analytics">
         </mj-page-header>
+        }
         <mj-page-body [Padding]="false" class="analytics-shell">
+            @if (!EmbeddedInObserve) {
             <mj-left-nav
                 MobileTitle="Analytics"
                 [Sections]="navSections"
                 [ActiveId]="ActiveSection"
                 (ItemClicked)="onNavItemClicked($event)">
             </mj-left-nav>
+            }
 
             <mj-left-nav-content>
             <!-- Per-section interior chrome owns the complete control surface
@@ -734,6 +736,23 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
         return this.OnNavItemClicked(item);
     }
 
+    /** True when hosted inside the 5-group Observe container (suppresses duplicate outer header & left rail). */
+    public get EmbeddedInObserve(): boolean {
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        return Boolean(cfg?.['embeddedInObserve']);
+    }
+
+    /** Called by `AIObserveContainerComponent` when switching analytics rail items on the cached instance. */
+    public ApplyNavigationConfig(config: Record<string, unknown>): void {
+        const initialSection = typeof config['initialSection'] === 'string' ? config['initialSection'] : '';
+        if (initialSection && !initialSection.startsWith('divider') && this.NavItems.some(i => i.Key === initialSection)) {
+            this.instrumentation.ClearSectionLoadErrors();
+            this.ActiveSection = initialSection;
+            this.publishAgentContext();
+            this.cdr.detectChanges();
+        }
+    }
+
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
         this.instrumentation.Provider = this.ProviderToUse;
@@ -753,6 +772,10 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
         this.recomputeOptionLists();
         await this.loadUserSettings();
         this.applyQueryParams(this.GetQueryParams());
+        const initCfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        if (initCfg?.['initialSection']) {
+            this.ApplyNavigationConfig(initCfg);
+        }
         // Final rebuild: covers both the initial section and any section restored
         // from user settings, now that the option lists are populated.
         this.recomputeFilterFields();

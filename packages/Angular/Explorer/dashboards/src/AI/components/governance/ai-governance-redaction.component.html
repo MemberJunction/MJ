@@ -1,0 +1,151 @@
+<mj-page-layout>
+    <mj-page-header
+        data-mj-tour-anchor="ai.govern.redaction.header"
+        Title="PII Redaction Modes"
+        Icon="fa-solid fa-eye-slash"
+        Subtitle="Manage platform PII redaction drivers (MJ: Redaction Modes) applied by PIIEgressInterceptor before prompt or pipeline egress.">
+        <div meta>
+            <mj-stat-badge
+                Icon="fa-solid fa-user-shield"
+                [Count]="FilteredModes.length"
+                [Total]="Modes.length"
+                Label="redaction modes">
+            </mj-stat-badge>
+        </div>
+        <div actions>
+            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+            <button mjButton variant="primary" size="sm" (click)="CreateNewMode()">
+                <i class="fa-solid fa-plus"></i> New Redaction Mode
+            </button>
+        </div>
+        <div toolbar>
+            <mj-page-search
+                Placeholder="Search redaction modes or driver class..."
+                [Value]="SearchTerm"
+                (ValueChange)="SearchTerm = $event">
+            </mj-page-search>
+            <div class="gov-chip-row">
+                <mj-filter-chip Label="All" [Active]="ReversibilityFilter === 'all'" (Clicked)="ReversibilityFilter = 'all'"></mj-filter-chip>
+                <mj-filter-chip Label="Reversible (Vault)" [Active]="ReversibilityFilter === 'reversible'" (Clicked)="ReversibilityFilter = 'reversible'"></mj-filter-chip>
+                <mj-filter-chip Label="Irreversible" [Active]="ReversibilityFilter === 'irreversible'" (Clicked)="ReversibilityFilter = 'irreversible'"></mj-filter-chip>
+            </div>
+        </div>
+    </mj-page-header>
+
+    <mj-page-body>
+        <div class="gov-body">
+            @if (LoadError) {
+                <mj-alert Variant="error" Title="Failed to load redaction modes" [Message]="LoadError"></mj-alert>
+            }
+
+            @if (IsLoading) {
+                <div class="gov-loading">
+                    <mj-loading text="Loading PII redaction modes..." size="large"></mj-loading>
+                </div>
+            } @else if (FilteredModes.length === 0) {
+                <mj-empty-state
+                    Icon="fa-solid fa-eye-slash"
+                    Title="No redaction modes found"
+                    Message="Register an MJ: Redaction Modes plugin (Redact, Mask, Hash, Replace, Pseudonymize) to scrub sensitive payloads prior to AI egress."
+                    ActionText="Create Redaction Mode"
+                    ActionIcon="fa-solid fa-plus"
+                    (Action)="CreateNewMode()">
+                </mj-empty-state>
+            } @else {
+                <div class="gov-table-wrap">
+                    <table class="gov-table">
+                        <thead>
+                            <tr>
+                                <th>Mode</th>
+                                <th>Driver Class</th>
+                                <th>Reversibility</th>
+                                <th>Order</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (mode of FilteredModes; track mode.ID) {
+                                <tr class="gov-row-clickable" (click)="InspectMode(mode)">
+                                    <td>
+                                        <div class="gov-flex-gap">
+                                            <i [class]="mode.IconClass || 'fa-solid fa-user-shield'"></i>
+                                            <div>
+                                                <div class="gov-vendor-name">{{ mode.Name }}</div>
+                                                @if (mode.Description) {
+                                                    <div class="gov-muted">{{ mode.Description }}</div>
+                                                }
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td class="gov-mono">{{ mode.DriverClass }}</td>
+                                    <td>
+                                        <mj-badge [Tone]="mode.IsReversible ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                                            {{ mode.IsReversible ? 'Reversible (Vault)' : 'Irreversible' }}
+                                        </mj-badge>
+                                    </td>
+                                    <td class="gov-mono">{{ mode.DisplayOrder }}</td>
+                                    <td>
+                                        <mj-badge [Tone]="mode.Status === 'Active' ? 'success' : 'neutral'" Variant="subtle" Size="xs" Pill Dot>
+                                            {{ mode.Status }}
+                                        </mj-badge>
+                                    </td>
+                                    <td>
+                                        <button mjButton variant="flat" size="sm" (click)="OpenModeRecord(mode.ID); $event.stopPropagation()">
+                                            Open Record
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </mj-page-body>
+
+    <mj-slide-panel
+        [Visible]="DetailVisible"
+        [WidthPx]="480"
+        [MinWidthPx]="380"
+        (Closed)="CloseDetail()">
+        @if (SelectedMode) {
+            <div class="gov-drawer-flow">
+                <div class="gov-drawer-head">
+                    <div>
+                        <h3 class="gov-panel-title">{{ SelectedMode.Name }}</h3>
+                        <div class="gov-mono gov-muted">{{ SelectedMode.DriverClass }}</div>
+                    </div>
+                    <button mjButton variant="icon" size="sm" (click)="CloseDetail()" title="Close">
+                        <i class="fa-solid fa-times"></i>
+                    </button>
+                </div>
+                <div class="gov-drawer-body">
+                    <div class="gov-flex-gap">
+                        <mj-badge [Tone]="SelectedMode.IsReversible ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                            {{ SelectedMode.IsReversible ? 'Reversible (PIIVault)' : 'Irreversible Transform' }}
+                        </mj-badge>
+                        <mj-badge [Tone]="SelectedMode.Status === 'Active' ? 'success' : 'neutral'" Variant="subtle" Size="xs" Pill Dot>
+                            {{ SelectedMode.Status }}
+                        </mj-badge>
+                    </div>
+                    @if (SelectedMode.Description) {
+                        <p class="gov-muted" style="margin: 0;">{{ SelectedMode.Description }}</p>
+                    }
+                    <div class="gov-field">
+                        <label class="gov-field-label">DefaultConfig JSON</label>
+                        <pre class="gov-json-pre">{{ FormatConfigJSON(SelectedMode.DefaultConfig) }}</pre>
+                    </div>
+                </div>
+                <div class="gov-drawer-foot">
+                    <button mjButton variant="primary" size="sm" (click)="OpenModeRecord(SelectedMode.ID)">
+                        <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Full Record
+                    </button>
+                    <button mjButton variant="secondary" size="sm" (click)="CloseDetail()">
+                        Close
+                    </button>
+                </div>
+            </div>
+        }
+    </mj-slide-panel>
+</mj-page-layout>

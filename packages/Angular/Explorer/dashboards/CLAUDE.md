@@ -126,6 +126,9 @@ The shell component waits for `onFirstResourceLoadComplete()` before hiding the 
 | Duplicates | **deep — see the dedicated block below** | SelectEntityDocument, RunDuplicateDetection, FilterDuplicatesByEntity, SetDuplicateDisplayMode, RefreshDuplicateDetection |
 | Vectors | **deep — see the dedicated block below** | RefreshVectors, SyncVectorsForEntity, SetVectorViewMode, OpenVectorEntityDocument, GoToVectorConfiguration |
 | Feature Pipelines | **deep — see the dedicated KH block below** | RunFeaturePipeline, SearchFeaturePipelines, RefreshFeaturePipelines, OpenFeaturePipelineEditor |
+| AI App 5-Group Containers (`Operate` / `Govern` / `Infra` / `Build` / `Observe`) | AIWorkspaceGroup, ActiveSection, ActiveSectionLabel, AvailableSections | SwitchAIWorkspaceSection |
+| AI Command Center (`AIMonitorResource`) | Surface, ActiveAgentCount, ModelCount, PromptCount, VendorCount, ZdrReadyModels, GovernanceAlerts | *(navigational hub — uses workspace `SwitchAIWorkspaceSection`)* |
+| AI Governance Hub (`Agreements`, `Requirements`, `Credentials`, `Simulator`, `Redaction`, `Audit`) | Surface, ActiveSection, ItemCount, FilteredCount, VisibleNames (bounded 25), AlertCount, live simulator Verdict/Allowed/Failures | Read-only context & safe simulator navigation (`FollowRemediation`, `SimulateRequirement`) — 🔒 no unconfirmed contract/policy/credential writes exposed to agents |
 
 #### KH Config / Feature Pipelines / Scheduling — deep ("hardcore") enrichment, Data-Explorer depth
 

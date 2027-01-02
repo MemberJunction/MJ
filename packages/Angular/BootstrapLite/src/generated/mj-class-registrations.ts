@@ -226,11 +226,11 @@ import {
     MJAISkillEntity,
     MJAISkillPermissionEntity,
     MJAISkillSearchScopeEntity,
+    MJAISkillSubAgentEntity,
+    MJAIUsageTypeEntity,
     MJAIVendorAgreementCredentialEntity,
     MJAIVendorAgreementEntity,
     MJAIVendorAgreementTermEntity,
-    MJAISkillSubAgentEntity,
-    MJAIUsageTypeEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -1174,21 +1174,21 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillEntity,
     MJAISkillPermissionEntity,
     MJAISkillSearchScopeEntity,
+    MJAISkillSubAgentEntity,
+    MJAIUsageTypeEntity,
     MJAIVendorAgreementCredentialEntity,
     MJAIVendorAgreementEntity,
     MJAIVendorAgreementTermEntity,
-    MJAISkillSubAgentEntity,
-    MJAIUsageTypeEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
-    MJAIVendorTypeEntity,
-    MJAPIApplicationEntity,
-    MJAPIApplicationScopeEntity,
-    MJAPIKeyApplicationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIVendorTypeEntity,
+    MJAPIApplicationEntity,
+    MJAPIApplicationScopeEntity,
+    MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
@@ -1385,14 +1385,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityPermissionEntity,
     MJEntityRecordDocumentEntity,
     MJEntityRelationshipDisplayComponentEntity,
-    MJEntityRelationshipEntity,
-    MJEntitySettingEntity,
-    MJEntityUniqueKeyEntity,
-    MJEnvironmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityRelationshipEntity,
+    MJEntitySettingEntity,
+    MJEntityUniqueKeyEntity,
+    MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
@@ -1589,14 +1589,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
-    MJResourcePermissionEntity,
-    MJResourcePermissionEntityExtended,
-    MJResourceTypeEntity,
-    MJRoleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJResourcePermissionEntity,
+    MJResourcePermissionEntityExtended,
+    MJResourceTypeEntity,
+    MJRoleEntity,
     MJRowLevelSecurityFilterEntity,
     MJRubricBandEntity,
     MJRubricCategoryEntity,
@@ -1793,6 +1793,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HierarchyViewType,
     KanbanViewType,
     MapViewType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     PivotViewType,
     TagCloudViewType,
     TimelineViewType,
@@ -1800,10 +1804,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
     AudioArtifactViewerComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,

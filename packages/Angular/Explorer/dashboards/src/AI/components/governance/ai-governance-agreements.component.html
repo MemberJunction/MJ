@@ -1,0 +1,508 @@
+<mj-page-layout>
+    <mj-page-header
+        data-mj-tour-anchor="ai.govern.agreements.header"
+        Title="Vendor Agreements & Terms"
+        Icon="fa-solid fa-file-contract"
+        Subtitle="Manage Standard vs. Custom contracts and append-only effective-dated privacy terms. Agreements are optional until a privacy requirement is attached.">
+        <div meta>
+            @if (ActiveAlertCount > 0) {
+                <mj-stat-badge
+                    Icon="fa-solid fa-triangle-exclamation"
+                    [Count]="ActiveAlertCount"
+                    Label="vendors need attention"
+                    Variant="warning">
+                </mj-stat-badge>
+            } @else {
+                <mj-stat-badge
+                    Icon="fa-solid fa-shield-check"
+                    [Count]="Engine.VendorAgreements.length"
+                    Label="agreements"
+                    Variant="success">
+                </mj-stat-badge>
+            }
+        </div>
+        <div actions>
+            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+            @if (SelectedAgreement) {
+                <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="VerifyActiveTerms()">
+                    <i class="fa-solid fa-check-double"></i> Verify Terms
+                </button>
+                <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="OpenTermRolloverDialog()">
+                    <i class="fa-solid fa-plus"></i> New Effective Version
+                </button>
+            }
+        </div>
+    </mj-page-header>
+
+    <mj-page-body>
+        <div class="gov-body">
+            @if (LoadError) {
+                <mj-alert Variant="error" Title="Failed to load vendor agreements" [Message]="LoadError"></mj-alert>
+            }
+
+            @if (IsLoading) {
+                <div class="gov-loading">
+                    <mj-loading text="Loading vendor agreements and terms..." size="large"></mj-loading>
+                </div>
+            } @else {
+                <div class="gov-master-detail">
+                    <!-- Vendor Master Rail -->
+                    <div class="gov-vendor-rail">
+                        <div class="gov-vendor-rail-head">
+                            <div class="gov-vendor-rail-title">
+                                <span>AI Vendors ({{ FilteredVendors.length }})</span>
+                                <span>Health</span>
+                            </div>
+                            <input
+                                type="text"
+                                class="gov-input"
+                                placeholder="Filter vendors..."
+                                [(ngModel)]="VendorSearch" />
+                        </div>
+                        <div class="gov-vendor-list">
+                            @for (vendor of FilteredVendors; track vendor.VendorID) {
+                                <button
+                                    type="button"
+                                    class="gov-vendor-row"
+                                    [class.active]="vendor.VendorID === SelectedVendorId"
+                                    (click)="SelectVendor(vendor.VendorID)">
+                                    <div>
+                                        <div class="gov-vendor-name">{{ vendor.VendorName }}</div>
+                                        <div class="gov-vendor-meta">
+                                            {{ vendor.ActiveAgreementCount }} active · {{ vendor.EndpointCount }} endpoint{{ vendor.EndpointCount === 1 ? '' : 's' }}
+                                        </div>
+                                    </div>
+                                    <span
+                                        class="gov-health-dot"
+                                        [class]="'gov-health-dot gov-health-dot--' + vendor.HealthTone"
+                                        [title]="vendor.HealthLabel">
+                                    </span>
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    <!-- Detail Pane -->
+                    <div class="gov-form-grid">
+                        @if (SelectedVendor) {
+                            <div class="gov-panel">
+                                <div class="gov-panel-head">
+                                    <div>
+                                        <div class="gov-flex-gap">
+                                            <h3 class="gov-panel-title">{{ SelectedVendor.Name }}</h3>
+                                            @if (SelectedVendorHealth?.IsModelDeveloper) {
+                                                <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>Model Developer</mj-badge>
+                                            }
+                                            @if (SelectedVendorHealth?.IsInferenceProvider) {
+                                                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>Inference Provider</mj-badge>
+                                            }
+                                        </div>
+                                        <p class="gov-panel-subtitle">
+                                            At most one Active Standard agreement per vendor; Custom agreements govern linked MJ: Credentials accounts.
+                                        </p>
+                                    </div>
+                                    <button mjButton variant="secondary" size="sm" (click)="OpenCreateAgreementDialog()">
+                                        <i class="fa-solid fa-plus"></i> Add Agreement
+                                    </button>
+                                </div>
+
+                                <div class="gov-panel-body">
+                                    @if (SelectedVendorAgreements.length === 0) {
+                                        <mj-empty-state
+                                            Icon="fa-solid fa-file-contract"
+                                            Title="No agreements recorded for {{ SelectedVendor.Name }}"
+                                            Message="Workloads with no Privacy Requirement still run freely. Add a Standard or Custom agreement to govern ZDR or No Training policies."
+                                            ActionText="Create Agreement"
+                                            ActionIcon="fa-solid fa-plus"
+                                            (Action)="OpenCreateAgreementDialog()">
+                                        </mj-empty-state>
+                                    } @else {
+                                        <div class="gov-agreement-grid">
+                                            @for (ag of SelectedVendorAgreements; track ag.ID) {
+                                                @let renewal = GetRenewalInfo(ag);
+                                                <div
+                                                    class="gov-agreement-card"
+                                                    [class.active]="ag.ID === SelectedAgreementId"
+                                                    (click)="SelectAgreement(ag.ID)">
+                                                    <div class="gov-flex-between">
+                                                        <mj-badge
+                                                            [Tone]="ag.AgreementType === 'Custom' ? 'info' : 'neutral'"
+                                                            Variant="subtle"
+                                                            Size="xs"
+                                                            Pill>
+                                                            {{ ag.AgreementType }}
+                                                        </mj-badge>
+                                                        <div class="gov-flex-gap">
+                                                            @if (renewal.NeedsRenewalAlert) {
+                                                                <mj-badge [Tone]="renewal.Tone" Variant="subtle" Size="xs" Pill>
+                                                                    <i class="fa-solid fa-clock"></i> {{ renewal.Label }}
+                                                                </mj-badge>
+                                                            }
+                                                            <mj-badge
+                                                                [Tone]="ag.Status === 'Active' ? 'success' : (ag.Status === 'Draft' ? 'warning' : 'neutral')"
+                                                                Variant="subtle"
+                                                                Size="xs"
+                                                                Pill
+                                                                Dot>
+                                                                {{ ag.Status }}
+                                                            </mj-badge>
+                                                        </div>
+                                                    </div>
+
+                                                    <div class="gov-vendor-name">{{ ag.Name }}</div>
+                                                    <div class="gov-muted">
+                                                        Effective {{ FormatDateShort(ag.EffectiveFrom) }} &rarr; {{ FormatDateShort(ag.EffectiveTo) }}
+                                                    </div>
+
+                                                    @if (GetAgreementRefLabel(ag)) {
+                                                        <div class="gov-mono gov-muted">{{ GetAgreementRefLabel(ag) }}</div>
+                                                    }
+
+                                                    <div class="gov-flex-between">
+                                                        <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>
+                                                            {{ GetBoundCredentialCount(ag.ID) }} bound credential{{ GetBoundCredentialCount(ag.ID) === 1 ? '' : 's' }}
+                                                        </mj-badge>
+                                                        <div class="gov-flex-gap">
+                                                            <button
+                                                                mjButton
+                                                                variant="flat"
+                                                                size="sm"
+                                                                (click)="OpenEditAgreementDialog(ag); $event.stopPropagation()">
+                                                                Edit
+                                                            </button>
+                                                            <button
+                                                                mjButton
+                                                                variant="flat"
+                                                                size="sm"
+                                                                (click)="OpenAgreementRecord(ag.ID); $event.stopPropagation()">
+                                                                Record
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            }
+                                        </div>
+
+                                        @if (SelectedAgreement) {
+                                            <div class="gov-flex-between" style="margin-bottom: 12px;">
+                                                <div>
+                                                    <h4 class="gov-panel-title">Append-Only Terms Ledger — {{ SelectedAgreement.Name }}</h4>
+                                                    <p class="gov-panel-subtitle">
+                                                        Effective privacy facts are immutable once active. Close EffectiveTo and append a successor version to record vendor policy changes.
+                                                    </p>
+                                                </div>
+                                                <div class="gov-chip-row">
+                                                    <mj-filter-chip
+                                                        Label="Active Today"
+                                                        [Active]="!ShowTermHistory"
+                                                        (Clicked)="SetShowTermHistory(false)">
+                                                    </mj-filter-chip>
+                                                    <mj-filter-chip
+                                                        [Label]="'Full History (' + SelectedAgreementAllTermCount + ')'"
+                                                        [Active]="ShowTermHistory"
+                                                        (Clicked)="SetShowTermHistory(true)">
+                                                    </mj-filter-chip>
+                                                </div>
+                                            </div>
+
+                                            @if (SelectedAgreementTerms.length === 0) {
+                                                <mj-empty-state
+                                                    Icon="fa-solid fa-scale-balanced"
+                                                    Title="No terms recorded for this agreement"
+                                                    Message="Append an effective-dated term version documenting retention, cache storage, training, human review, and content rights."
+                                                    ActionText="Append First Term"
+                                                    ActionIcon="fa-solid fa-plus"
+                                                    (Action)="OpenTermRolloverDialog()">
+                                                </mj-empty-state>
+                                            } @else {
+                                                <div class="gov-table-wrap">
+                                                    <table class="gov-table">
+                                                        <thead>
+                                                            <tr>
+                                                                <th>Scope / Model</th>
+                                                                <th>Max Retention</th>
+                                                                <th>Cache Storage</th>
+                                                                <th>Trains on Data</th>
+                                                                <th>Human Review</th>
+                                                                <th>Content Rights</th>
+                                                                <th>Window &amp; Freshness</th>
+                                                                <th>Actions</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            @for (term of SelectedAgreementTerms; track term.ID) {
+                                                                @let freshness = GetTermFreshness(term);
+                                                                <tr [class.gov-row-historical]="IsTermHistorical(term)">
+                                                                    <td>
+                                                                        <div class="gov-vendor-name">{{ GetModelName(term.ModelID) }}</div>
+                                                                        <div class="gov-flex-gap" style="margin-top: 4px;">
+                                                                            @if (!term.ModelID) {
+                                                                                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>General</mj-badge>
+                                                                            } @else {
+                                                                                <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>Model Exception</mj-badge>
+                                                                            }
+                                                                            @if (term.AppliesOnAllPlatforms) {
+                                                                                <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>All Platforms Mandate</mj-badge>
+                                                                            }
+                                                                            @if (IsCustomExemptionTerm(term)) {
+                                                                                <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>Custom Exemption</mj-badge>
+                                                                            }
+                                                                        </div>
+                                                                    </td>
+                                                                    <td>
+                                                                        @if (term.MaxRetentionDays == null) {
+                                                                            <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>Unknown (Fail Closed)</mj-badge>
+                                                                        } @else {
+                                                                            <mj-badge [Tone]="term.MaxRetentionDays === 0 ? 'success' : 'warning'" Variant="subtle" Size="xs" Pill>
+                                                                                {{ term.MaxRetentionDays === 0 ? '0 days (ZDR)' : term.MaxRetentionDays + ' days' }}
+                                                                            </mj-badge>
+                                                                        }
+                                                                    </td>
+                                                                    <td>
+                                                                        @if (!term.CacheStorage) {
+                                                                            <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>Unknown</mj-badge>
+                                                                        } @else {
+                                                                            <mj-badge [Tone]="term.CacheStorage === 'Persisted' ? 'warning' : 'success'" Variant="subtle" Size="xs" Pill>
+                                                                                {{ term.CacheStorage }}
+                                                                            </mj-badge>
+                                                                        }
+                                                                    </td>
+                                                                    <td>
+                                                                        @if (term.TrainsOnData == null) {
+                                                                            <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>Unknown</mj-badge>
+                                                                        } @else {
+                                                                            <mj-badge [Tone]="term.TrainsOnData ? 'danger' : 'success'" Variant="subtle" Size="xs" Pill>
+                                                                                {{ term.TrainsOnData ? 'Yes' : 'No' }}
+                                                                            </mj-badge>
+                                                                        }
+                                                                    </td>
+                                                                    <td>
+                                                                        @if (!term.HumanReview) {
+                                                                            <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>Unknown</mj-badge>
+                                                                        } @else {
+                                                                            <mj-badge [Tone]="term.HumanReview === 'Never' ? 'success' : 'warning'" Variant="subtle" Size="xs" Pill>
+                                                                                {{ term.HumanReview }}
+                                                                            </mj-badge>
+                                                                        }
+                                                                    </td>
+                                                                    <td>
+                                                                        @if (term.ClaimsContentRights == null) {
+                                                                            <mj-badge Tone="warning" Variant="subtle" Size="xs" Pill>Unknown</mj-badge>
+                                                                        } @else {
+                                                                            <mj-badge [Tone]="term.ClaimsContentRights ? 'danger' : 'success'" Variant="subtle" Size="xs" Pill>
+                                                                                {{ term.ClaimsContentRights ? 'Yes' : 'No' }}
+                                                                            </mj-badge>
+                                                                        }
+                                                                    </td>
+                                                                    <td>
+                                                                        <div class="gov-mono">{{ FormatDateShort(term.EffectiveFrom) }} &rarr; {{ FormatDateShort(term.EffectiveTo) }}</div>
+                                                                        <div style="margin-top: 4px;">
+                                                                            <mj-badge [Tone]="freshness.Tone" Variant="subtle" Size="xs" Pill>{{ freshness.Label }}</mj-badge>
+                                                                        </div>
+                                                                    </td>
+                                                                    <td>
+                                                                        <button mjButton variant="flat" size="sm" (click)="OpenTermRecord(term.ID)">
+                                                                            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                                                                        </button>
+                                                                    </td>
+                                                                </tr>
+                                                            }
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            }
+                                        }
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </mj-page-body>
+</mj-page-layout>
+
+<!-- Create / Edit Agreement Dialog (Confirm LEFT, Cancel RIGHT) -->
+@if (ShowAgreementDialog) {
+    <mj-dialog
+        [Visible]="ShowAgreementDialog"
+        [Title]="AgreementDraft.Id ? 'Edit Vendor Agreement' : 'New Vendor Agreement'"
+        Width="600px"
+        (Close)="CloseAgreementDialog()">
+        <div class="gov-form-grid">
+            <div class="gov-field">
+                <label class="gov-field-label">Agreement Name</label>
+                <input type="text" class="gov-input" [(ngModel)]="AgreementDraft.Name" placeholder="e.g., Enterprise ZDR Addendum 2027" />
+            </div>
+            <div class="gov-form-row-2">
+                <div class="gov-field">
+                    <label class="gov-field-label">Agreement Type</label>
+                    <select class="gov-select" [(ngModel)]="AgreementDraft.AgreementType" [disabled]="!!AgreementDraft.Id && SelectedAgreement?.Status !== 'Draft'">
+                        <option value="Custom">Custom (Credential-Scoped)</option>
+                        <option value="Standard">Standard (Vendor Public Terms)</option>
+                    </select>
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Status</label>
+                    <select class="gov-select" [(ngModel)]="AgreementDraft.Status">
+                        <option value="Draft">Draft</option>
+                        <option value="Active">Active</option>
+                        <option value="Ended">Ended</option>
+                    </select>
+                </div>
+            </div>
+            <div class="gov-form-row-2">
+                <div class="gov-field">
+                    <label class="gov-field-label">Effective From (UTC)</label>
+                    <input type="date" class="gov-input" [(ngModel)]="AgreementDraft.EffectiveFrom" />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Effective To (Blank = Open-Ended)</label>
+                    <input type="date" class="gov-input" [(ngModel)]="AgreementDraft.EffectiveTo" />
+                </div>
+            </div>
+            <div class="gov-field">
+                <label class="gov-field-label">Document URL</label>
+                <input type="url" class="gov-input" [(ngModel)]="AgreementDraft.DocumentURL" placeholder="https://..." />
+            </div>
+            <div class="gov-form-row-3">
+                <div class="gov-field">
+                    <label class="gov-field-label">Account Identifier</label>
+                    <input type="text" class="gov-input" [(ngModel)]="AgreementDraft.AccountIdentifier" placeholder="org_..." />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Contract Reference</label>
+                    <input type="text" class="gov-input" [(ngModel)]="AgreementDraft.ContractReference" placeholder="MSA-ZDR-2027" />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Renewal Reminder (Days)</label>
+                    <input type="number" min="1" class="gov-input" [(ngModel)]="AgreementDraft.RenewalReminderDays" placeholder="30" />
+                </div>
+            </div>
+            <div class="gov-field">
+                <label class="gov-field-label">Description</label>
+                <textarea rows="2" class="gov-textarea" [(ngModel)]="AgreementDraft.Description"></textarea>
+            </div>
+        </div>
+        <mj-dialog-actions>
+            <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveAgreementDraft()">
+                <i class="fa-solid fa-floppy-disk"></i> Save Agreement
+            </button>
+            <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="CloseAgreementDialog()">
+                Cancel
+            </button>
+        </mj-dialog-actions>
+    </mj-dialog>
+}
+
+<!-- Append New Effective Term Version Dialog (Confirm LEFT, Cancel RIGHT) -->
+@if (ShowTermRolloverDialog) {
+    <mj-dialog
+        [Visible]="ShowTermRolloverDialog"
+        Title="Append New Effective Term Version"
+        Width="660px"
+        (Close)="CloseTermRolloverDialog()">
+        <div class="gov-form-grid">
+            <mj-alert
+                Variant="info"
+                Title="Append-Only History Guarantee"
+                Message="Saving closes any open-ended term for the same (Agreement, Model) scope at EffectiveTo = new EffectiveFrom and inserts a new immutable version.">
+            </mj-alert>
+
+            <div class="gov-form-row-2">
+                <div class="gov-field">
+                    <label class="gov-field-label">Scope (Model)</label>
+                    <select class="gov-select" [(ngModel)]="TermRolloverDraft.ModelID">
+                        <option value="">All Models (General Default)</option>
+                        @for (m of Engine.Models; track m.ID) {
+                            <option [value]="m.ID">{{ m.Name }}</option>
+                        }
+                    </select>
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Effective From (UTC Inclusive)</label>
+                    <input type="date" class="gov-input" [(ngModel)]="TermRolloverDraft.EffectiveFrom" />
+                </div>
+            </div>
+
+            <div class="gov-form-row-3">
+                <div class="gov-field">
+                    <label class="gov-field-label">Max Retention Days (Blank = Unknown)</label>
+                    <input type="number" min="0" class="gov-input" [(ngModel)]="TermRolloverDraft.MaxRetentionDays" placeholder="0 for ZDR" />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Cache Storage</label>
+                    <select class="gov-select" [(ngModel)]="TermRolloverDraft.CacheStorage">
+                        <option value="">Unknown (Fail Closed)</option>
+                        <option value="None">None</option>
+                        <option value="Memory Only">Memory Only</option>
+                        <option value="Persisted">Persisted</option>
+                    </select>
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Human Review</label>
+                    <select class="gov-select" [(ngModel)]="TermRolloverDraft.HumanReview">
+                        <option value="">Unknown (Fail Closed)</option>
+                        <option value="Never">Never</option>
+                        <option value="When Flagged">When Flagged</option>
+                        <option value="Allowed">Allowed</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="gov-form-row-2">
+                <div class="gov-field">
+                    <label class="gov-field-label">Trains on Data</label>
+                    <select class="gov-select" [(ngModel)]="TermRolloverDraft.TrainsOnData">
+                        <option value="">Unknown (Fail Closed)</option>
+                        <option value="false">No (Prohibited)</option>
+                        <option value="true">Yes (Permitted)</option>
+                    </select>
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Claims Content Rights</label>
+                    <select class="gov-select" [(ngModel)]="TermRolloverDraft.ClaimsContentRights">
+                        <option value="">Unknown (Fail Closed)</option>
+                        <option value="false">No</option>
+                        <option value="true">Yes</option>
+                    </select>
+                </div>
+            </div>
+
+            @if (TermRolloverDraft.ModelID) {
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Applies on All Platforms (Model Developer Mandate)</div>
+                        <div class="gov-toggle-sub">Overlays developer terms onto third-party inference hosts unless a Custom model exemption exists.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="TermRolloverDraft.AppliesOnAllPlatforms" AriaLabel="Applies on all platforms model developer mandate"></mj-switch>
+                </div>
+            }
+
+            <div class="gov-form-row-2">
+                <div class="gov-field">
+                    <label class="gov-field-label">Exemption Approval Reference (Configuration JSONType)</label>
+                    <input type="text" class="gov-input" [(ngModel)]="TermRolloverDraft.ExemptionApprovalReference" placeholder="APPROVAL-2027-01" />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Source URL</label>
+                    <input type="url" class="gov-input" [(ngModel)]="TermRolloverDraft.SourceURL" placeholder="https://..." />
+                </div>
+            </div>
+
+            <div class="gov-field">
+                <label class="gov-field-label">Verification Notes</label>
+                <textarea rows="2" class="gov-textarea" [(ngModel)]="TermRolloverDraft.VerificationNotes"></textarea>
+            </div>
+        </div>
+        <mj-dialog-actions>
+            <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveNewTermVersion()">
+                <i class="fa-solid fa-code-commit"></i> Close Prior &amp; Append Version
+            </button>
+            <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="CloseTermRolloverDialog()">
+                Cancel
+            </button>
+        </mj-dialog-actions>
+    </mj-dialog>
+}

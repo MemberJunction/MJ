@@ -1,0 +1,311 @@
+<mj-page-layout>
+    <mj-page-header
+        data-mj-tour-anchor="ai.govern.simulator.header"
+        Title="Live 6-Step Policy Simulator"
+        Icon="fa-solid fa-play"
+        Subtitle="Interactively evaluate the real AIPrivacyPolicyEvaluator across Model, Inference Provider, Agent/Prompt inheritance, and Credential mode with zero side effects.">
+        <div meta>
+            @if (Report) {
+                <mj-stat-badge
+                    [Icon]="Report.Allowed ? 'fa-solid fa-circle-check' : 'fa-solid fa-ban'"
+                    [Label]="Report.Allowed ? (Report.FastPathNoPolicy ? 'Fast Path' : 'Allowed') : 'Refused'"
+                    [Variant]="Report.Allowed ? (Report.VerdictTone === 'warning' ? 'warning' : 'success') : 'error'">
+                </mj-stat-badge>
+            }
+        </div>
+        <div actions>
+            <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+        </div>
+    </mj-page-header>
+
+    <mj-page-body>
+        <div class="gov-body">
+            @if (LoadError) {
+                <mj-alert Variant="error" Title="Simulator initialization error" [Message]="LoadError"></mj-alert>
+            }
+
+            @if (IsLoading) {
+                <div class="gov-loading">
+                    <mj-loading text="Loading live AI catalog for policy simulation..." size="large"></mj-loading>
+                </div>
+            } @else {
+                <!-- Data Classification Quick Presets -->
+                <div>
+                    <div class="gov-field-label" style="margin-bottom: 6px;">DATA CLASSIFICATION &amp; COMPLIANCE PRESETS</div>
+                    <div class="gov-chip-row">
+                        @for (preset of Presets; track preset.Key) {
+                            <mj-filter-chip
+                                [Label]="preset.Label"
+                                [Active]="ActivePresetKey === preset.Key"
+                                (Clicked)="ApplyPreset(preset)">
+                            </mj-filter-chip>
+                        }
+                    </div>
+                </div>
+
+                <div class="gov-sim-layout">
+                    <!-- Scenario Inputs Panel -->
+                    <div class="gov-panel">
+                        <div class="gov-panel-head">
+                            <h3 class="gov-panel-title">Scenario Inputs</h3>
+                            <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>Live Evaluator</mj-badge>
+                        </div>
+                        <div class="gov-panel-body">
+                            <div class="gov-form-grid">
+                                <div class="gov-field">
+                                    <label class="gov-field-label">Direct Privacy Requirement Override</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedRequirementId" (ngModelChange)="OnInputChanged()">
+                                        <option value="">None (Use Inherited Tiers Only)</option>
+                                        @for (req of Requirements; track req.ID) {
+                                            <option [value]="req.ID">{{ req.Name }} ({{ req.Status }})</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">AI Configuration (Optional)</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedConfigurationId" (ngModelChange)="OnInputChanged()">
+                                        <option value="">Default Configuration</option>
+                                        @for (cfg of Configurations; track cfg.ID) {
+                                            <option [value]="cfg.ID">{{ cfg.Name }}</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">AI Agent (Optional — Tests BaseAgent Inheritance)</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedAgentId" (ngModelChange)="OnInputChanged()">
+                                        <option value="">None</option>
+                                        @for (agent of Agents; track agent.ID) {
+                                            <option [value]="agent.ID">{{ agent.Name }}</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">AI Prompt (Optional — Tests Monotonic Join)</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedPromptId" (ngModelChange)="OnInputChanged()">
+                                        <option value="">None</option>
+                                        @for (prompt of Prompts; track prompt.ID) {
+                                            <option [value]="prompt.ID">{{ prompt.Name }}</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">AI Model</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedModelId" (ngModelChange)="OnModelChanged()">
+                                        @for (model of Models; track model.ID) {
+                                            <option [value]="model.ID">{{ model.Name }}</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">Inference Provider Endpoint (AIModelVendor)</label>
+                                    <select class="gov-select" [(ngModel)]="SelectedModelVendorId" (ngModelChange)="OnInputChanged()">
+                                        @if (EndpointsForSelectedModel.length === 0) {
+                                            <option value="">No inference provider endpoints configured</option>
+                                        }
+                                        @for (ep of EndpointsForSelectedModel; track ep.ID) {
+                                            <option [value]="ep.ID">{{ GetEndpointLabel(ep) }}</option>
+                                        }
+                                    </select>
+                                </div>
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">Credential Source</label>
+                                    <select class="gov-select" [(ngModel)]="CredentialMode" (ngModelChange)="OnInputChanged()">
+                                        <option value="env-var">Env Var Fallback (AI_VENDOR_API_KEY__*)</option>
+                                        <option value="linked">Stored MJ: Credentials Account</option>
+                                        <option value="keyless">Keyless Local Inference</option>
+                                        <option value="consumer-subscription">Consumer CLI Subscription (Fail Closed)</option>
+                                    </select>
+                                </div>
+
+                                @if (CredentialMode === 'linked') {
+                                    <div class="gov-field">
+                                        <label class="gov-field-label">MJ Credential</label>
+                                        <select class="gov-select" [(ngModel)]="SelectedCredentialId" (ngModelChange)="OnInputChanged()">
+                                            <option value="">Unlinked / None</option>
+                                            @for (cred of CredentialOptions; track cred.ID) {
+                                                <option [value]="cred.ID">{{ cred.Name }}</option>
+                                            }
+                                        </select>
+                                    </div>
+                                }
+
+                                <div class="gov-field">
+                                    <label class="gov-field-label">Evaluate As-Of Date (UTC Rollover Check)</label>
+                                    <input type="date" class="gov-input" [(ngModel)]="AsOfDate" (ngModelChange)="OnInputChanged()" />
+                                </div>
+
+                                <div class="gov-toggle-row">
+                                    <div>
+                                        <div class="gov-toggle-title">Provider Add-On Features</div>
+                                        <div class="gov-toggle-sub">web_search / file_search / code_interpreter / remote MCP</div>
+                                    </div>
+                                    <mj-switch [(ngModel)]="HasVendorAddOnFeatures" (ngModelChange)="OnInputChanged()" AriaLabel="Include vendor-hosted add-on tools"></mj-switch>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Evaluation Trace & Output Panel -->
+                    <div class="gov-form-grid">
+                        @if (Report) {
+                            <!-- Verdict Banner -->
+                            <div [class]="'gov-verdict gov-verdict--' + Report.VerdictTone">
+                                <div>
+                                    <h3 class="gov-verdict-title">{{ Report.VerdictLabel }}</h3>
+                                    <p class="gov-verdict-detail">{{ Report.VerdictDetail }}</p>
+                                </div>
+                                <mj-badge [Tone]="Report.VerdictTone" Variant="subtle" Size="sm" Pill>
+                                    {{ Report.Allowed ? 'PASS' : (Report.Evaluation?.Failures?.length ?? 1) + ' FAIL' }}
+                                </mj-badge>
+                            </div>
+
+                            <!-- Actionable Remediation Hints -->
+                            @if (Report.RemediationHints.length > 0) {
+                                <div class="gov-panel">
+                                    <div class="gov-panel-head">
+                                        <h3 class="gov-panel-title">
+                                            <i class="fa-solid fa-wrench"></i> Remediation Hints
+                                        </h3>
+                                    </div>
+                                    <div class="gov-panel-body">
+                                        <div class="gov-remediation-list">
+                                            @for (hint of Report.RemediationHints; track hint.Field) {
+                                                <div class="gov-remediation-item">
+                                                    <div>
+                                                        <div class="gov-vendor-name">{{ hint.Title }}</div>
+                                                        <div class="gov-muted">{{ hint.ActionText }}</div>
+                                                    </div>
+                                                    <button mjButton variant="secondary" size="sm" (click)="FollowRemediation(hint)">
+                                                        Open {{ hint.TargetTab }} &rarr;
+                                                    </button>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+
+                            <!-- 6-Step Resolution Trace -->
+                            <div class="gov-step-list">
+                                @for (step of Report.Steps; track step.StepNumber) {
+                                    <div class="gov-step-card">
+                                        <div class="gov-step-head">
+                                            <div class="gov-flex-gap">
+                                                <span class="gov-step-num">{{ step.StepNumber }}</span>
+                                                <span class="gov-vendor-name">{{ step.Title }}</span>
+                                            </div>
+                                            <mj-badge [Tone]="step.BadgeTone" Variant="subtle" Size="xs" Pill>
+                                                {{ step.BadgeLabel }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-step-body">
+                                            <div>{{ step.Summary }}</div>
+                                            @if (step.Detail) {
+                                                <div class="gov-muted" style="margin-top: 6px;">{{ step.Detail }}</div>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+
+                            <!-- Field-by-Field Violations Table -->
+                            @if (Report.Evaluation && Report.Evaluation.Failures.length > 0) {
+                                <div class="gov-panel">
+                                    <div class="gov-panel-head">
+                                        <h3 class="gov-panel-title">Policy Failure Breakdown</h3>
+                                    </div>
+                                    <div class="gov-panel-body">
+                                        <div class="gov-table-wrap">
+                                            <table class="gov-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Field</th>
+                                                        <th>Required</th>
+                                                        <th>Actual</th>
+                                                        <th>Source</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @for (f of Report.Evaluation.Failures; track f.Field + f.Source) {
+                                                        <tr>
+                                                            <td class="gov-mono gov-vendor-name">{{ f.Field }}</td>
+                                                            <td>{{ f.Required }}</td>
+                                                            <td><mj-badge Tone="danger" Variant="subtle" Size="xs" Pill>{{ f.Actual }}</mj-badge></td>
+                                                            <td><mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ f.Source }}</mj-badge></td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+
+                            <!-- Failover Candidate Preview -->
+                            @if (Report.FailoverCandidates.length > 0) {
+                                <div class="gov-panel">
+                                    <div class="gov-panel-head">
+                                        <div>
+                                            <h3 class="gov-panel-title">Failover Candidate Preview</h3>
+                                            <p class="gov-panel-subtitle">
+                                                Evaluates every inference endpoint for this model so failover never silently downgrades privacy guarantees.
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div class="gov-panel-body">
+                                        <div class="gov-table-wrap">
+                                            <table class="gov-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Priority</th>
+                                                        <th>Inference Provider</th>
+                                                        <th>HostingType</th>
+                                                        <th>Agreement</th>
+                                                        <th>Failover Eligibility</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @for (cand of Report.FailoverCandidates; track cand.ModelVendorID) {
+                                                        <tr>
+                                                            <td class="gov-mono">P{{ cand.Priority }}</td>
+                                                            <td class="gov-vendor-name">{{ cand.VendorName }}</td>
+                                                            <td>
+                                                                <mj-badge
+                                                                    [Tone]="cand.HostingType === 'Self-Hosted' ? 'success' : (cand.HostingType === 'Unknown' ? 'danger' : 'warning')"
+                                                                    Variant="subtle"
+                                                                    Size="xs"
+                                                                    Pill>
+                                                                    {{ cand.HostingType }}
+                                                                </mj-badge>
+                                                            </td>
+                                                            <td>{{ cand.AgreementName || 'None' }}</td>
+                                                            <td>
+                                                                <mj-badge
+                                                                    [Tone]="cand.ZdrEligible ? 'success' : 'danger'"
+                                                                    Variant="subtle"
+                                                                    Size="xs"
+                                                                    Pill>
+                                                                    {{ cand.ZdrEligible ? 'Eligible' : ('Skipped: ' + cand.ZdrSummary) }}
+                                                                </mj-badge>
+                                                            </td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </mj-page-body>
+</mj-page-layout>
