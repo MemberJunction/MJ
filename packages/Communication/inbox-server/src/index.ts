@@ -20,6 +20,7 @@ export * from './registries/collaboration-scope-guard.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
+export * from './registries/google-chat-channel-provider.js';
 export * from './registries/slack-channel-provider.js';
 export * from './registries/teams-channels-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
@@ -40,6 +41,7 @@ export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-recipient-search.js';
+export * from './engine/inbox-person-profile.js';
 export * from './engine/inbox-account-sync-lease.js';
 export * from './engine/inbox-background-sync-policy.js';
 export * from './engine/inbox-service.js';
@@ -76,6 +78,7 @@ import {
   RescheduleOrCancelBookingAction,
   ScheduleCalendarInviteAction,
 } from './scheduling/index.js';
+import { GoogleChatInboxProvider } from './registries/google-chat-channel-provider.js';
 import { TeamsDelegatedChannelsInboxProvider } from './registries/teams-channels-provider.js';
 import {
   GetSharedInboxService,
@@ -90,6 +93,7 @@ import {
   type InboxCheckAgentEmailAvailabilityInput,
   type InboxCheckAgentEmailAvailabilityOutput,
   InboxSearchRecipientsServerOperation,
+  InboxGetPersonProfileServerOperation,
 } from './operations/inbox-remote-operations.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { RunView } from '@memberjunction/core';
@@ -197,7 +201,9 @@ export function LoadInboxServer(): void {
   void InboxListDiscoverableChannelsServerOperation;
   void InboxUpdateChannelSubscriptionServerOperation;
   void InboxSearchRecipientsServerOperation;
+  void InboxGetPersonProfileServerOperation;
   void TeamsDelegatedChannelsInboxProvider;
+  void GoogleChatInboxProvider;
   void InboxServiceBackgroundSyncExecutor;
   void GetInboxBriefingSummaryAction;
   void SearchInboxMessagesAction;

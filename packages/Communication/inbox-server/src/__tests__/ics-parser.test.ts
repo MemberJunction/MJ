@@ -250,4 +250,35 @@ describe('RFC 5545 Generic ICS Calendar Parser (ics-parser.ts)', () => {
     expect(extracted.Attachments).toHaveLength(1);
     expect(extracted.Attachments[0]?.ID).toBe('att-named-ics');
   });
+
+  it('parses RFC 5545 METHOD:REPLY responses with distinct Organizer, Responder, and ResponseVerb', () => {
+    const replyIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'METHOD:REPLY',
+      'BEGIN:VEVENT',
+      'UID:setup-call-2026@example.com',
+      'SUMMARY:Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+      'DTSTART:20261229T180000Z',
+      'DTEND:20261229T183000Z',
+      'ORGANIZER;CN="Amith Nagarajan":mailto:amith@example.com',
+      'ATTENDEE;PARTSTAT=ACCEPTED;CN="Shankar Sundarajan":mailto:shankar@example.com',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = ParseIcsCalendarInvite(replyIcs, {
+      SelfEmail: 'amith@example.com',
+      SenderEmail: 'shankar@example.com',
+      SenderName: 'Shankar Sundarajan',
+      FallbackSubject: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.MeetingMessageType).toBe('Response');
+    expect(parsed?.ResponseVerb).toBe('Accepted');
+    expect(parsed?.Organizer).toEqual({ Name: 'Amith Nagarajan', Email: 'amith@example.com' });
+    expect(parsed?.Responder).toEqual({ Name: 'Shankar Sundarajan', Email: 'shankar@example.com' });
+    expect(parsed?.CanRespond).toBe(false);
+  });
 });

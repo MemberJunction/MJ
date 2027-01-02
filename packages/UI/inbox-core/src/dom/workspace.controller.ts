@@ -92,6 +92,7 @@ import {
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
+import { RecordRecentEmoji } from '../engines/emoji-catalog.engine.js';
 import {
   DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
   DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
@@ -139,6 +140,7 @@ import {
   type InboxMessageActionOfferModel,
   type InboxMessageModel,
   type InboxOutboxTicketModel,
+  type InboxParticipantModel,
   type InboxPromotionTargetModel,
   type InboxRecipientCandidate,
   type InboxReplySubmission,
@@ -169,6 +171,10 @@ import {
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
+import type {
+  InboxPersonIdentitySeed,
+  InboxPersonProfileModel,
+} from '../engines/person-hovercard.engine.js';
 import type {
   InboxListDiscoverableChannelsResult,
   InboxUpdateChannelSubscriptionRequest,
@@ -405,6 +411,7 @@ export interface InboxWorkspaceControllerCallbacks {
     request: InboxRespondToMeetingInviteRequest,
   ) => Promise<InboxRespondToMeetingInviteResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  OnResolvePersonProfile?: (seed: InboxPersonIdentitySeed) => Promise<InboxPersonProfileModel | null>;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnLayoutChange?: (prefs: InboxWorkspaceLayoutPrefs) => void;
   OnRemoteSearch?: (query: string) => Promise<InboxSearchResultItem[]>;
@@ -1113,13 +1120,15 @@ export class MJInboxWorkspaceController {
       next.ThreadViewMode !== previous.ThreadViewMode ||
       next.InspectorCollapsed !== previous.InspectorCollapsed ||
       next.HtmlEmailCanvasMode !== previous.HtmlEmailCanvasMode ||
-      !areStringListsEqual(next.TrustedImageSenders, previous.TrustedImageSenders)
+      !areStringListsEqual(next.TrustedImageSenders, previous.TrustedImageSenders) ||
+      !areStringListsEqual(next.RecentReactionEmojis, previous.RecentReactionEmojis)
     ) {
       this.threadDetailCtrl?.Update({
         ThreadViewMode: next.ThreadViewMode,
         InspectorCollapsed: next.InspectorCollapsed,
         HtmlEmailCanvasMode: next.HtmlEmailCanvasMode ?? 'match-theme',
         TrustedImageSenders: next.TrustedImageSenders ?? [],
+        RecentReactionEmojis: next.RecentReactionEmojis ?? [],
       });
     }
     if (
@@ -1524,8 +1533,8 @@ export class MJInboxWorkspaceController {
     return list.filter((t) => idKeys.has(t.ID.trim().toLowerCase()));
   }
 
-  public OpenComposeModal(): void {
-    this.composeModalCtrl?.Open();
+  public OpenComposeModal(prefill?: { To?: InboxParticipantModel[] }): boolean {
+    return this.composeModalCtrl?.Open(prefill) ?? false;
   }
 
   /** Cancel an active queued Server Undo Outbox message by ID (same path as inline `[Undo]` button). */
@@ -2788,6 +2797,15 @@ export class MJInboxWorkspaceController {
         this.OpenAttachmentPreview(message, attachment);
       },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
+      RecentReactionEmojis: this.layoutPrefs.RecentReactionEmojis ?? [],
+      OnRecordRecentEmoji: (emoji) => {
+        const nextRecents = RecordRecentEmoji(
+          this.layoutPrefs.RecentReactionEmojis ?? [],
+          emoji,
+        );
+        this.persistStreamPrefs({ RecentReactionEmojis: nextRecents });
+        this.threadDetailCtrl?.Update({ RecentReactionEmojis: nextRecents });
+      },
       OnRespondToMeetingInvite: this.callbacks.OnRespondToMeetingInvite
         ? (request) => this.handleRespondToMeetingInvite(request)
         : undefined,
@@ -2803,6 +2821,25 @@ export class MJInboxWorkspaceController {
         this.pushToast('Proposed alternative times added to your reply draft.', 'info');
       },
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      OnResolvePersonProfile: this.callbacks.OnResolvePersonProfile,
+      OnComposeToPerson: (email, displayName) => {
+        const applied = this.OpenComposeModal({
+          To: [
+            {
+              Address: email,
+              Name: displayName?.trim() || email,
+              Role: 'To',
+              IsExternal: false,
+            },
+          ],
+        });
+        if (!applied) {
+          this.pushToast(
+            `You already have a draft open — finish or close it to compose to ${displayName?.trim() || email}.`,
+            'info',
+          );
+        }
+      },
       OnConfirmSenderCandidate: this.callbacks.OnConfirmSenderCandidate
         ? (req) => this.handleConfirmSenderCandidate(req)
         : undefined,

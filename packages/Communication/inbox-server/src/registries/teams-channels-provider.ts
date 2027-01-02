@@ -21,7 +21,7 @@ import {
   ShouldIncludeChannel,
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
-  TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
@@ -47,7 +47,6 @@ import {
   GRAPH_V1_BASE_URL,
   InboxAudienceMismatchError,
   InboxChannelError,
-  NormalizeReactionTypeForTeams,
   ParseRetryAfterSeconds,
   ParseTeamsGraphAttachments,
   ParseTeamsGraphReactions,
@@ -628,7 +627,7 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     SupportedReplyModes: ['reply'],
     SupportsRecipientEditing: false,
     SupportsSubjectEditing: true,
-    ReactionPalette: [...TEAMS_ALLOWED_EMOJIS],
+    ReactionPalette: [...TEAMS_QUICK_REACTIONS],
     SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
@@ -649,7 +648,10 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     SupportsReactions: true,
     ReactionCapabilities: {
       Supported: true,
-      AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      RequireUnicodeEmoji: true,
+      QuickReactions: [...TEAMS_QUICK_REACTIONS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
@@ -661,7 +663,10 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }
@@ -1283,7 +1288,8 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ reactionType: NormalizeReactionTypeForTeams(validation.CanonicalEmoji) }),
+        // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction requires the literal Unicode emoji (e.g. "👍", "🎉", "🚀"), not legacy keys like "like".
+        body: JSON.stringify({ reactionType: validation.CanonicalEmoji }),
         signal: AbortSignal.timeout(TEAMS_CHANNEL_FETCH_TIMEOUT_MS),
       });
       if (res.ok || res.status === 204) {

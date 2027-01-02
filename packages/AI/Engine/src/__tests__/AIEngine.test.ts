@@ -55,6 +55,7 @@ vi.mock('@memberjunction/ai', async () => {
         parseBase64DataUrl: vi.fn(),
         ApplyEmbeddingInputPrefix,
         GetActiveAIPrivacyScope,
+        RegisterAIPrivacyDirectEvaluator: vi.fn(),
         RunWithAuthorizedPrivacyDriver,
         MarkDriverPrivacyVerified,
         RunWithAIPrivacyScope,

@@ -83,9 +83,12 @@ import {
   NormalizeChannelSubContainerName,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
+  NormalizePersonLookupKey,
   ParseChannelSubscriptionFromSyncPolicy,
   ResolveThreadDisplaySenderName,
   ValidateSafeHttpsUrl,
+  type InboxPersonIdentitySeed,
+  type InboxPersonProfileModel,
   type ChannelSubscriptionConfig,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
@@ -340,6 +343,7 @@ export interface InboxThreadSummaryRow {
   ReactionCapabilities?: InboxReactionCapabilities;
   Capabilities?: Partial<InboxChannelCapabilitiesModel>;
   ChannelIconUrl?: string | null;
+  ThreadAvatarUrl?: string | null;
   ContainerName?: string | null;
   SubContainerName?: string | null;
   ContainerDeepLinkUrl?: string | null;
@@ -1437,6 +1441,26 @@ class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.GetParticipantAvatar';
 }
 
+class InboxGetPersonProfileClientOperation extends BaseRemotableOperation<
+  {
+    Email?: string | null;
+    DisplayName?: string | null;
+    ExternalUserID?: string | null;
+    AccountID?: string | null;
+    ProviderType?: string | null;
+    BypassCache?: boolean;
+  },
+  {
+    Success: boolean;
+    ProfileJSON?: string;
+    Cached?: boolean;
+    Cacheable?: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.GetPersonProfile';
+}
+
 class InboxListMessageActionsClientOperation extends BaseRemotableOperation<
   { ThreadID: string; MessageID?: string | null },
   {
@@ -1491,6 +1515,8 @@ export function ScrubRevokedThreadState(
     ...thread,
     Subject: '',
     Snippet: '',
+    ChannelIconUrl: null,
+    ThreadAvatarUrl: null,
     SenderExternalUserID: null,
     LastMessageDirection: null,
     LastMessageSenderName: null,
@@ -2007,6 +2033,8 @@ export class InboxRemoteDataAdapter {
         ...thread,
         Subject: '',
         Snippet: '',
+        ChannelIconUrl: null,
+        ThreadAvatarUrl: null,
         LastMessageDirection: undefined,
         LastMessageSenderName: undefined,
         LastMessageSenderAddress: undefined,
@@ -2898,6 +2926,47 @@ export class InboxRemoteDataAdapter {
           ? res.Output.DataUrl.trim()
           : null;
       return { Ok: ok, DataUrl: dataUrl };
+    });
+  }
+
+  /**
+   * Resolve a provider-enriched person profile + caller-visible MJ linked records via
+   * `Inbox.GetPersonProfile`, backed by user-scoped `InboxEngine` caching and in-flight deduplication.
+   */
+  public async GetPersonProfile(
+    seed: InboxPersonIdentitySeed,
+  ): Promise<InboxPersonProfileModel | null> {
+    const key = NormalizePersonLookupKey(seed);
+    return InboxEngine.GetOrFetchPersonProfile(this.provider, key, async (bypassServerCache) => {
+      const res = await new InboxGetPersonProfileClientOperation().Execute(
+        {
+          Email: seed.Email ?? null,
+          DisplayName: seed.DisplayName ?? null,
+          ExternalUserID: seed.ExternalUserID ?? null,
+          AccountID: seed.AccountID ?? null,
+          ProviderType: seed.ProviderType ?? null,
+          ...(bypassServerCache ? { BypassCache: true } : {}),
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output?.Success || !res.Output.ProfileJSON) {
+        return { Ok: false, Profile: null, Cacheable: false };
+      }
+      const parsed = JSON.parse(res.Output.ProfileJSON) as InboxPersonProfileModel;
+      if (!parsed || typeof parsed !== 'object') {
+        return { Ok: false, Profile: null, Cacheable: false };
+      }
+      return {
+        Ok: true,
+        Cacheable: res.Output.Cacheable !== false,
+        Profile: {
+          ...parsed,
+          BusinessPhones: Array.isArray(parsed.BusinessPhones) ? [...parsed.BusinessPhones] : [],
+          LinkedRecords: Array.isArray(parsed.LinkedRecords)
+            ? parsed.LinkedRecords.map((r) => ({ ...r }))
+            : [],
+        },
+      };
     });
   }
 
@@ -4493,6 +4562,8 @@ export class InboxRemoteDataAdapter {
       AudienceHash?: string;
       ReactionCapabilitiesJSON?: string;
       AudienceRecipientsJSON?: string;
+      ChannelIconUrl?: string | null;
+      ThreadAvatarUrl?: string | null;
     },
     accounts: ReadonlyArray<InboxAccountModel>,
     internalDomains: ReadonlyArray<string>,
@@ -4570,11 +4641,26 @@ export class InboxRemoteDataAdapter {
     let hydratedContainerName: string | null = thread.ContainerName ?? null;
     let hydratedSubContainerName: string | null = thread.SubContainerName ?? null;
     let hydratedContainerDeepLinkUrl: string | null = thread.ContainerDeepLinkUrl ?? null;
+    let hydratedChannelIconUrl: string | null =
+      output.ChannelIconUrl ?? output.ThreadAvatarUrl ?? thread.ChannelIconUrl ?? thread.ThreadAvatarUrl ?? null;
     let hydratedIsDmConversation = false;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
       const metaJson = rawMessages[i]?.MetadataJSON;
       if (!metaJson) continue;
       const metaObj = safeParseRecord<Record<string, unknown>>(metaJson, {});
+      if (!hydratedChannelIconUrl) {
+        const rawIcon =
+          typeof metaObj['channelIconUrl'] === 'string'
+            ? metaObj['channelIconUrl']
+            : typeof metaObj['chatIconUrl'] === 'string'
+              ? metaObj['chatIconUrl']
+              : typeof metaObj['threadAvatarUrl'] === 'string'
+                ? metaObj['threadAvatarUrl']
+                : null;
+        if (rawIcon && (/^https:\/\//i.test(rawIcon.trim()) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIcon.trim()))) {
+          hydratedChannelIconUrl = rawIcon.trim();
+        }
+      }
       if (!latestProvenance) {
         const prov = metaObj['triageProvenance'];
         if (prov && typeof prov === 'object' && !Array.isArray(prov)) {
@@ -4722,6 +4808,9 @@ export class InboxRemoteDataAdapter {
       Tags: tags.length > 0 ? tags : thread.Tags,
       AudienceHash: authoritativeAudienceHash,
       AudienceRecipients: authoritativeAudienceRecipients,
+      ...(hydratedChannelIconUrl
+        ? { ChannelIconUrl: hydratedChannelIconUrl, ThreadAvatarUrl: hydratedChannelIconUrl }
+        : {}),
       ...(!hydratedIsDmConversation && hydratedContainerName
         ? { ContainerName: hydratedContainerName }
         : {}),
@@ -5594,7 +5683,12 @@ export class InboxRemoteDataAdapter {
             },
           }
         : {}),
-      ...(summary?.ChannelIconUrl ? { ChannelIconUrl: summary.ChannelIconUrl } : {}),
+      ...(() => {
+        const resolvedIconUrl = summary?.ChannelIconUrl ?? summary?.ThreadAvatarUrl ?? null;
+        return resolvedIconUrl
+          ? { ChannelIconUrl: resolvedIconUrl, ThreadAvatarUrl: resolvedIconUrl }
+          : {};
+      })(),
       ...(summary?.ContainerName ? { ContainerName: summary.ContainerName } : {}),
       ...(summary?.SubContainerName ? { SubContainerName: summary.SubContainerName } : {}),
       ...(summary?.ContainerDeepLinkUrl
@@ -5942,6 +6036,7 @@ function resolveFriendlyThreadChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
   if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') return 'Teams Channels';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
+  if (driverClass === 'GoogleChat' || lower === 'google chat') return 'Google Chat';
   return rawDisplayName;
 }
 
