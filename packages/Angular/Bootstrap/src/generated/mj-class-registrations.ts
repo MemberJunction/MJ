@@ -2356,10 +2356,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
