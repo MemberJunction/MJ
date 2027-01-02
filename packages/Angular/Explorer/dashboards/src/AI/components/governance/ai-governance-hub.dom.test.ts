@@ -4,12 +4,10 @@ import { FormsModule } from '@angular/forms';
 import { of, Subject } from 'rxjs';
 import type { IMetadataProvider, RunViewParams, TransactionGroupBase } from '@memberjunction/core';
 import type {
-    MJAIAgentEntity,
     MJAIConfigurationEntity,
     MJAIModelEntity,
     MJAIModelVendorEntity,
     MJAIPrivacyRequirementEntity,
-    MJAIPromptEntity,
     MJAIVendorAgreementCredentialEntity,
     MJAIVendorAgreementEntity,
     MJAIVendorAgreementTermEntity,
@@ -217,8 +215,8 @@ function stubAIEngine(options: {
         options.futureLinkEffectiveFrom ? [link] : [],
     );
     vi.spyOn(engine, 'Configurations', 'get').mockReturnValue([] as MJAIConfigurationEntity[]);
-    vi.spyOn(engine, 'Agents', 'get').mockReturnValue([] as MJAIAgentEntity[]);
-    vi.spyOn(engine, 'Prompts', 'get').mockReturnValue([] as MJAIPromptEntity[]);
+    vi.spyOn(engine, 'Agents', 'get').mockReturnValue([]);
+    vi.spyOn(engine, 'Prompts', 'get').mockReturnValue([]);
     vi.spyOn(engine, 'VendorsByID', 'get').mockReturnValue(new Map([[VENDOR_ID, vendor]]));
     vi.spyOn(engine, 'VendorAgreementsByID', 'get').mockReturnValue(new Map([[AG_ID, agreement]]));
     vi.spyOn(engine, 'ActiveStandardAgreementByVendorID', 'get').mockReturnValue(new Map([[VENDOR_ID, agreement]]));
@@ -502,7 +500,7 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
     });
 
     it('renders AIGovernanceRedactionComponent listing MJ: Redaction Modes with interior chrome', async () => {
-        const provider = CreateFakeProvider({
+        const provider = CreateFakeProvider<Partial<MJRedactionModeEntity>>({
             runViewResults: () => [
                 {
                     ID: 'RM-1',
@@ -512,7 +510,7 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
                     IsReversible: true,
                     IsBuiltIn: true,
                     Status: 'Active',
-                } as MJRedactionModeEntity,
+                },
             ],
         });
         const fixture = renderComponentFixture(AIGovernanceRedactionComponent, {

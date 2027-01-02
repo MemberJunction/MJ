@@ -95,7 +95,7 @@ describe('AI App v2 5-Group Workspace Containers (DOM)', () => {
         stubClassFactory();
         stubUserInfoEngine();
         const nav = createNavStub({ section: 'requests' });
-        const notifySpy = vi.spyOn(AIOperateContainerComponent.prototype, 'NotifyLoadComplete');
+        const notifySpy = vi.fn();
 
         const fixture = renderComponentFixture(AIOperateContainerComponent, {
             imports: [MJLeftNavComponent, MJLeftNavContentComponent, MJSurfaceComponent, MJButtonDirective],
@@ -104,6 +104,9 @@ describe('AI App v2 5-Group Workspace Containers (DOM)', () => {
             inputs: {
                 Provider: CreateFakeProvider(),
                 ParentTabId: 'tab-operate',
+            },
+            setup: (instance) => {
+                instance.LoadCompleteEvent = notifySpy;
             },
         });
         await fixture.componentInstance.ngOnInit();
@@ -118,6 +121,7 @@ describe('AI App v2 5-Group Workspace Containers (DOM)', () => {
         await fixture.componentInstance.NavigateToSection('requests');
         fixture.detectChanges();
         expect(fixture.componentInstance.ActiveSection).toBe('agent-requests');
+        expect(fixture.componentInstance.LoadComplete).toBe(true);
         expect(notifySpy).toHaveBeenCalledTimes(1);
         expect(query(fixture, 'mj-left-nav')).not.toBeNull();
         expect(query(fixture, '.stub-child-resource')).not.toBeNull();

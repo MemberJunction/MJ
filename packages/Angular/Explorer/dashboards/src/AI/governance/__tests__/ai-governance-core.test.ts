@@ -130,6 +130,7 @@ function makeModelVendor(overrides: Partial<MJAIModelVendorEntity>): MJAIModelVe
 
 function makeCatalog(options: {
     vendors?: MJAIVendorEntity[];
+    models?: Array<{ ID: string; Name: string }>;
     modelVendors?: MJAIModelVendorEntity[];
     agreements?: MJAIVendorAgreementEntity[];
     terms?: MJAIVendorAgreementTermEntity[];
@@ -144,13 +145,18 @@ function makeCatalog(options: {
         { ID: VENDOR_ACME_ID, Name: 'Acme Inference' } as MJAIVendorEntity,
         { ID: VENDOR_DEV_ID, Name: 'OmniModel Labs' } as MJAIVendorEntity,
     ];
+    const models = options.models ?? [{ ID: MODEL_TITAN_ID, Name: 'Titan-X' }];
     const modelVendors = options.modelVendors ?? [makeModelVendor({})];
     const agreements = options.agreements ?? [makeAgreement({})];
     const terms = options.terms ?? [makeTerm({})];
     const requirements = options.requirements ?? [makeRequirement({})];
     const agreementCredentials = options.agreementCredentials ?? [];
+    const configurations = options.configurations ?? [];
+    const agents = options.agents ?? [];
+    const prompts = options.prompts ?? [];
 
     const vendorsByID = new Map(vendors.map((v) => [NormalizeUUID(v.ID), v]));
+    const modelsByID = new Map(models.map((m) => [NormalizeUUID(m.ID), m]));
     const agreementsByID = new Map(agreements.map((a) => [NormalizeUUID(a.ID), a]));
     const requirementsByID = new Map(requirements.map((r) => [NormalizeUUID(r.ID), r]));
     const activeStandardByVendor = new Map<string, MJAIVendorAgreementEntity>();
@@ -184,17 +190,35 @@ function makeCatalog(options: {
 
     return {
         InstanceDefaultPrivacyRequirementID: options.instanceDefaultReqId ?? null,
-        Configurations: options.configurations ?? [],
-        Agents: options.agents ?? [],
-        Prompts: options.prompts ?? [],
+        Configurations: configurations,
         ModelVendors: modelVendors,
         VendorsByID: vendorsByID,
+        ModelsByID: modelsByID,
         PrivacyRequirementsByID: requirementsByID,
         VendorAgreementsByID: agreementsByID,
         ActiveStandardAgreementByVendorID: activeStandardByVendor,
         ActiveAgreementCredentialByCredentialID: activeCredLink,
         TermsByAgreementID: termsByAgreement,
         ModelDevelopersByModelID: modelDevsByModel,
+        GetConfigurationChain: (configurationId: string): MJAIConfigurationEntity[] => {
+            const chain: MJAIConfigurationEntity[] = [];
+            const seen = new Set<string>();
+            let currentId: string | null | undefined = configurationId;
+            while (currentId) {
+                const key = NormalizeUUID(currentId);
+                if (seen.has(key)) break;
+                seen.add(key);
+                const cfg = configurations.find((c) => UUIDsEqual(c.ID, key));
+                if (!cfg) break;
+                chain.push(cfg);
+                currentId = cfg.ParentID;
+            }
+            return chain;
+        },
+        GetAgentByID: (agentId: string): MJAIAgentEntity | undefined =>
+            agents.find((a) => UUIDsEqual(a.ID, agentId)),
+        GetPromptByID: (promptId: string): MJAIPromptEntity | undefined =>
+            prompts.find((p) => UUIDsEqual(p.ID, promptId)),
         IsInferenceProvider: (mv) => mv.Type !== 'Model Developer',
         IsModelDeveloper: (mv) => mv.Type === 'Model Developer',
     };
@@ -442,10 +466,10 @@ describe('AI Governance L0 Core (ai-governance-core)', () => {
 
     it('generates distinct remediation hints for HostingType, CredentialAgreement, VendorAddOnFeatures, and TermStaleness', () => {
         const hints = BuildRemediationHints([
-            { Field: 'HostingType', Required: 'Self-Hosted', Actual: 'Unknown', Source: 'ModelVendor', Message: 'm1' },
-            { Field: 'CredentialAgreement', Required: 'Active credential agreement', Actual: 'Environment', Source: 'Agreement', Message: 'm2' },
-            { Field: 'VendorAddOnFeatures', Required: 'false', Actual: 'true', Source: 'ModelVendor', Message: 'm3' },
-            { Field: 'TermStaleness', Required: '<= 90d', Actual: '120d', Source: 'VendorTerm', Message: 'm4' },
+            { Field: 'HostingType', Required: 'Self-Hosted', Actual: 'Unknown', Source: 'Endpoint' },
+            { Field: 'CredentialAgreement', Required: 'Active credential agreement', Actual: 'Environment', Source: 'Credential' },
+            { Field: 'VendorAddOnFeatures', Required: 'false', Actual: 'true', Source: 'Request' },
+            { Field: 'TermStaleness', Required: '<= 90d', Actual: '120d', Source: 'VendorTerm' },
         ]);
         expect(hints.map((h) => h.TargetSection)).toEqual(['models', 'credentials', 'requirements', 'agreements']);
     });
