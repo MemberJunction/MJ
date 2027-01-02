@@ -61,11 +61,16 @@ function agentOption(agent: MJAIAgentEntity): AgentOption {
 
 /** Synchronous first paint for an explicit mention or preference in the warm roster. */
 export function GetCachedTargetAgent(text: string, preferredAgentId?: string): AgentOption | null {
-    const roster = MentionAutocomplete.Instance.getAvailableAgents();
-    const mention = text ? ConversationsRuntime.Instance.Mentions.parseMentions(text, roster, undefined).agentMention : null;
-    const id = mention?.id ?? preferredAgentId;
-    const match = id && roster.find(agent => UUIDsEqual(agent.ID, id));
-    return match ? agentOption(match) : null;
+    try {
+        const roster = MentionAutocomplete.Instance.getAvailableAgents();
+        const mention = text ? ConversationsRuntime.Instance.Mentions.parseMentions(text, roster, undefined).agentMention : null;
+        const id = mention?.id ?? preferredAgentId?.trim();
+        const match = id && roster.find(agent => UUIDsEqual(agent.ID, id));
+        return match ? agentOption(match) : null;
+    } catch {
+        // MentionAutocomplete may not be initialized yet
+        return null;
+    }
 }
 
 /** Last resort while the default resolver is loading, using the runtime's root progress label. */

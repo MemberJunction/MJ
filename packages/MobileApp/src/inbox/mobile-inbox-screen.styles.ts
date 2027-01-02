@@ -21,6 +21,43 @@ export const CreateMobileInboxStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.line2,
             gap: 4,
         },
+        surfaceSwitcherLandscape: {
+            marginTop: Spacing.xs,
+            marginBottom: Spacing.xs,
+            padding: 2,
+        },
+        surfaceSwitcherInRow: {
+            flex: 1,
+            marginHorizontal: 0,
+            marginTop: 0,
+            marginBottom: 0,
+            padding: 2,
+        },
+        landscapeTopBar: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: Spacing.sm,
+            paddingVertical: 4,
+            backgroundColor: Colors.surface,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.line2,
+        },
+        landscapeTitleGroup: {
+            flexDirection: 'row',
+            alignItems: 'baseline',
+            gap: 6,
+            flexShrink: 1,
+        },
+        landscapeTitle: {
+            fontSize: 16,
+            fontWeight: Type.bold,
+            color: Colors.ink,
+            letterSpacing: -0.3,
+        },
+        landscapeSubtitle: {
+            fontSize: 11.5,
+            color: Colors.ink3,
+        },
         header: {
             paddingHorizontal: Spacing.lg,
             paddingTop: Spacing.xs,
@@ -76,6 +113,10 @@ export const CreateMobileInboxStyles = (Colors: MobileColorPalette) =>
             paddingVertical: 8,
             paddingHorizontal: 10,
             borderRadius: Radius.md,
+        },
+        segmentedBtnCompact: {
+            paddingVertical: 5,
+            paddingHorizontal: 8,
         },
         segmentedBtnActive: {
             backgroundColor: Colors.surface,

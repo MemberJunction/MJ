@@ -13,6 +13,12 @@ import {
     type MobileApplication,
 } from '@/host/applications';
 import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileResource';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { useMJ } from '@/providers/mj-provider';
 
 /**
@@ -35,12 +41,15 @@ import { useMJ } from '@/providers/mj-provider';
 export default function AppShellScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { appId, navItem } = useLocalSearchParams<{ appId: string; navItem?: string }>();
     const router = useRouter();
     const { status } = useMJ();
     const [app, setApp] = useState<MobileApplication | null>(null);
     const [loading, setLoading] = useState(true);
     const [activeItem, setActiveItem] = useState<MobileNavItem | null>(null);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.md);
+    const tabsHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
 
     // Same readiness gate as the launcher: a deep link can reach this screen before the MJ
     // provider has a token, and metadata access throws on an unset provider. The terminal states
@@ -94,9 +103,9 @@ export default function AppShellScreen() {
     if (!app) {
         return (
             <SafeAreaView style={styles.screen} edges={['top']}>
-                <View style={styles.header}>
+                <View style={[styles.header, viewport.IsLandscape && styles.headerLandscape, headerHorizPad]}>
                     <Pressable
-                        onPress={() => router.back()}
+                        onPress={() => NavigateBackOrFallback('/(tabs)/(home)', router)}
                         accessibilityRole="button"
                         accessibilityLabel="Back"
                         style={styles.backBtn}
@@ -104,7 +113,7 @@ export default function AppShellScreen() {
                         <Icons.ChevronLeft size={22} color={Colors.ink} />
                     </Pressable>
                 </View>
-                <View style={styles.centered}>
+                <View style={[styles.centered, tabsHorizPad]}>
                     <Text style={styles.emptyTitle}>Application not found</Text>
                     <Text style={styles.muted}>
                         {status === 'ready'
@@ -120,33 +129,65 @@ export default function AppShellScreen() {
 
     return (
         <SafeAreaView style={styles.screen} edges={['top']}>
-            <View style={styles.header}>
+            <View
+                testID="app-shell-header"
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && styles.headerLandscape,
+                    headerHorizPad,
+                ]}
+            >
                 <Pressable
-                    onPress={() => router.back()}
+                    onPress={() => NavigateBackOrFallback('/(tabs)/(home)', router)}
                     accessibilityRole="button"
                     accessibilityLabel="Back"
                     style={styles.backBtn}
                 >
                     <Icons.ChevronLeft size={22} color={Colors.ink} />
                 </Pressable>
-                <View style={styles.headerText}>
-                    <Text style={styles.title} numberOfLines={1}>
+                <View style={[styles.headerText, viewport.IsLandscape && styles.headerTextLandscape]}>
+                    <Text style={[styles.title, viewport.IsLandscape && styles.titleLandscape]} numberOfLines={1}>
                         {resource?.Title ?? app.Name}
                     </Text>
                     {activeItem &&
                     activeItem.Label.trim().toLowerCase() !==
                         (resource?.Title ?? app.Name).trim().toLowerCase() ? (
-                        <Text style={styles.subtitle}>{activeItem.Label}</Text>
+                        <Text style={styles.subtitle} numberOfLines={1}>{activeItem.Label}</Text>
                     ) : null}
                 </View>
+                {viewport.IsLandscape && app.NavItems.length > 1 ? (
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        style={styles.tabStripInline}
+                        contentContainerStyle={styles.tabsInline}
+                    >
+                        {app.NavItems.map((item) => {
+                            const active = item.Label === activeItem?.Label;
+                            return (
+                                <Pressable
+                                    key={item.Label}
+                                    onPress={() => setActiveItem(item)}
+                                    accessibilityRole="tab"
+                                    accessibilityState={{ selected: active }}
+                                    style={[styles.tab, styles.tabCompact, active && styles.tabActive]}
+                                >
+                                    <Text style={[styles.tabText, active && styles.tabTextActive]}>
+                                        {item.Label}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </ScrollView>
+                ) : null}
             </View>
 
-            {app.NavItems.length > 1 ? (
+            {!viewport.IsLandscape && app.NavItems.length > 1 ? (
                 <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     style={styles.tabStrip}
-                    contentContainerStyle={styles.tabs}
+                    contentContainerStyle={[styles.tabs, tabsHorizPad]}
                 >
                     {app.NavItems.map((item) => {
                         const active = item.Label === activeItem?.Label;
@@ -201,16 +242,29 @@ function NotOnMobile({ label }: { label: string }) {
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: Colors.bg },
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.xxl, gap: Spacing.sm },
-    header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: Spacing.md, paddingTop: Spacing.md, paddingBottom: Spacing.sm, gap: Spacing.sm },
+    header: { flexDirection: 'row', alignItems: 'center', paddingTop: Spacing.md, paddingBottom: Spacing.sm, gap: Spacing.sm },
+    headerLandscape: {
+        height: COMPACT_HEADER_HEIGHT_PX,
+        paddingTop: 0,
+        paddingBottom: 0,
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
+    },
     backBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
     headerText: { flex: 1 },
+    headerTextLandscape: { flex: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'baseline', gap: 6 },
     title: { fontSize: 20, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    titleLandscape: { fontSize: 16 },
     subtitle: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
     // `flexGrow: 0` keeps the horizontal strip at its natural height; without it the
     // ScrollView expands to fill the column and the tabs render as full-height bars.
     tabStrip: { flexGrow: 0, flexShrink: 0 },
-    tabs: { paddingHorizontal: Spacing.lg, paddingBottom: Spacing.sm, gap: Spacing.sm, alignItems: 'center' },
+    tabStripInline: { flexGrow: 0, flexShrink: 1, marginLeft: 'auto' },
+    tabs: { paddingBottom: Spacing.sm, gap: Spacing.sm, alignItems: 'center' },
+    tabsInline: { gap: Spacing.xs, alignItems: 'center' },
     tab: { paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderRadius: Radius.pill, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
+    tabCompact: { paddingHorizontal: 10, paddingVertical: 5 },
     tabActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
     tabText: { fontSize: 13, color: Colors.ink2, fontWeight: Type.semibold },
     tabTextActive: { color: Colors.inverse },

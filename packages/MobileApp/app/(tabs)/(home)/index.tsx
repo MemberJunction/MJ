@@ -22,6 +22,11 @@ import {
 } from '@/host/applications';
 import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { Greeting } from '@/navigation/greeting';
+import {
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -77,6 +82,8 @@ export default function HomeScreen() {
 function HomeScreenContent() {
     const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const scrollHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const {
         status,
         activeServerUrl,
@@ -162,7 +169,7 @@ function HomeScreenContent() {
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <ScrollView
-                contentContainerStyle={styles.scroll}
+                contentContainerStyle={[styles.scroll, scrollHorizPad]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
@@ -177,6 +184,7 @@ function HomeScreenContent() {
                     />
                 }
             >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 <Text style={styles.greeting}>
                     {Greeting(user?.FirstName || user?.Name || null)}
                 </Text>
@@ -328,6 +336,7 @@ function HomeScreenContent() {
                         OnPress={() => router.push('/apps')}
                     />
                 </Section>
+                </View>
             </ScrollView>
         </SafeAreaView>
     );
@@ -401,7 +410,8 @@ function Tile({
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
-    scroll: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 28 },
+    scroll: { paddingTop: 10, paddingBottom: 28 },
+    landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
 
     greeting: { fontSize: 25, fontWeight: Type.bold, color: Colors.ink, letterSpacing: -0.5 },
     sub: { fontSize: 14, color: Colors.ink3, marginTop: 5, lineHeight: 20 },

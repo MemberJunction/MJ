@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
     Image,
+    Keyboard,
     KeyboardAvoidingView,
     Platform,
     Pressable,
@@ -59,6 +60,13 @@ import {
     MobileThreadAttachments,
     MobileThreadInviteCard,
 } from '@/inbox/MobileThreadInviteAndAttachments';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseHideBottomTabBar,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { DeriveMobileTheme, UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -197,7 +205,21 @@ export function MobileInboxThreadDetail({
 }: MobileInboxThreadDetailProps) {
     const { Colors, IsDark } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    UseHideBottomTabBar(true, 'inbox-thread-detail');
     const isUnifiedThread = Thread.Source !== 'notifications';
+    const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+    useEffect(() => {
+        const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+        const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+        const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+        const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, []);
 
     const [messages, setMessages] = useState<readonly InboxMessageItem[]>(() => {
         if (InitialMessages !== undefined) return InitialMessages;
@@ -584,13 +606,26 @@ export function MobileInboxThreadDetail({
         setReplyText((prev) => (prev.trim().length > 0 ? `${prev}\n${proposal}` : proposal));
     }, []);
 
+    const topBarHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.md);
+    const scrollHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
+    const replyBottomPad = keyboardVisible
+        ? Spacing.sm
+        : Math.max(viewport.Insets.bottom, Spacing.sm);
+
     return (
         <KeyboardAvoidingView
             style={styles.container}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             testID="mobile-inbox-thread-detail"
         >
-            <View style={styles.topBar} testID="inbox-detail-topbar">
+            <View
+                style={[
+                    styles.topBar,
+                    viewport.IsLandscape && styles.topBarLandscape,
+                    topBarHorizPad,
+                ]}
+                testID="inbox-detail-topbar"
+            >
                 <Pressable
                     testID="inbox-detail-back"
                     accessibilityRole="button"
@@ -669,9 +704,14 @@ export function MobileInboxThreadDetail({
 
             <ScrollView
                 style={styles.scroll}
-                contentContainerStyle={styles.scrollContent}
+                contentContainerStyle={[
+                    styles.scrollContent,
+                    scrollHorizPad,
+                    !isUnifiedThread && { paddingBottom: Math.max(viewport.Insets.bottom + 16, Spacing.xxl) },
+                ]}
                 showsVerticalScrollIndicator={false}
             >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 <View style={styles.headerCard}>
                     <View style={styles.headerTitleRow}>
                         {effectiveChannelIconUrl && !iconLoadFailed ? (
@@ -952,10 +992,19 @@ export function MobileInboxThreadDetail({
                         })}
                     </View>
                 )}
+                </View>
             </ScrollView>
 
             {isUnifiedThread ? (
-                <View style={styles.replyContainer} testID="inbox-reply-composer">
+                <View
+                    style={[
+                        styles.replyContainer,
+                        topBarHorizPad,
+                        { paddingBottom: replyBottomPad },
+                    ]}
+                    testID="inbox-reply-composer"
+                >
+                    <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                     {Thread.IsExternal ? (
                         <View style={styles.externalNotice}>
                             <Icons.Shield size={12} color={Colors.warn} />
@@ -1011,6 +1060,7 @@ export function MobileInboxThreadDetail({
                                 />
                             )}
                         </Pressable>
+                    </View>
                     </View>
                 </View>
             ) : null}
@@ -1130,12 +1180,21 @@ const createStyles = (Colors: MobileColorPalette) =>
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
-            paddingHorizontal: Spacing.md,
             paddingVertical: Spacing.sm,
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: Colors.line2,
             backgroundColor: Colors.bg,
             gap: Spacing.sm,
+        },
+        topBarLandscape: {
+            height: COMPACT_HEADER_HEIGHT_PX,
+            paddingVertical: 0,
+        },
+        landscapeColumn: {
+            width: '100%',
+            maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+            alignSelf: 'center',
+            gap: Spacing.md,
         },
         backBtn: {
             flexDirection: 'row',
@@ -1173,7 +1232,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.danger,
         },
         scroll: { flex: 1 },
-        scrollContent: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
+        scrollContent: { paddingTop: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
         headerCard: {
             backgroundColor: Colors.surface,
             borderRadius: Radius.lg,
@@ -1482,8 +1541,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderTopWidth: StyleSheet.hairlineWidth,
             borderTopColor: Colors.line2,
             backgroundColor: Colors.surface,
-            paddingHorizontal: Spacing.md,
-            paddingVertical: Spacing.sm,
+            paddingTop: Spacing.sm,
             gap: Spacing.xs,
         },
         externalNotice: {
