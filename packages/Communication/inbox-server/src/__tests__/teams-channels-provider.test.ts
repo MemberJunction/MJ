@@ -21,6 +21,7 @@ import {
   ResolveTeamsChannelMessageReadState,
   TeamsDelegatedChannelsInboxProvider,
 } from '../registries/teams-channels-provider.js';
+import { UpsertSyncedMessage } from '../registries/base-channel-provider.js';
 import {
   AllowInMemoryAccountSyncLeaseForTestProvider,
   InboxAudienceMismatchError,
@@ -2061,6 +2062,118 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
           LatestSelfMessageMs: null,
         }),
       ).toEqual({ IsRead: false, HasExplicitReadState: false });
+    });
+
+    it('preserves authoritative per-message unread state when an older sent email is backfilled between two unread inbound emails', async () => {
+      const { provider, threads, messages } = makeInMemoryProvider();
+      const baseCtx = makeContext(provider);
+      const emailCtx: InboxChannelProviderContext = {
+        ...baseCtx,
+        ChannelType: {
+          ...baseCtx.ChannelType,
+          Name: 'OutlookGraph',
+          DisplayName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+        } as unknown as MJInboxChannelTypeEntity,
+      };
+      AllowInMemoryAccountSyncLeaseForTestProvider(provider);
+
+      // T1 unread inbound email
+      await UpsertSyncedMessage(emailCtx, {
+        ProviderThreadID: 'outlook-conv-1',
+        ProviderMessageID: 'email-msg-t1',
+        SourceChannelKind: 'Email',
+        Direction: 'Inbound',
+        SenderName: 'Bob',
+        SenderAddress: 'bob@contoso.com',
+        Recipients: [{ Name: 'Alice', Address: 'alice@contoso.com', Role: 'To', IsExternal: false }],
+        Subject: 'Quarterly Plan',
+        BodyPlainText: 'First unread message',
+        ReceivedAt: new Date('2026-12-29T10:00:00.000Z'),
+        IsRead: false,
+      });
+      // T3 newer unread inbound email
+      await UpsertSyncedMessage(emailCtx, {
+        ProviderThreadID: 'outlook-conv-1',
+        ProviderMessageID: 'email-msg-t3',
+        SourceChannelKind: 'Email',
+        Direction: 'Inbound',
+        SenderName: 'Bob',
+        SenderAddress: 'bob@contoso.com',
+        Recipients: [{ Name: 'Alice', Address: 'alice@contoso.com', Role: 'To', IsExternal: false }],
+        Subject: 'Quarterly Plan',
+        BodyPlainText: 'Follow-up unread message',
+        ReceivedAt: new Date('2026-12-29T12:00:00.000Z'),
+        IsRead: false,
+      });
+      // T2 backfilled older sent email must NOT mark T1 unread email as read!
+      await UpsertSyncedMessage(emailCtx, {
+        ProviderThreadID: 'outlook-conv-1',
+        ProviderMessageID: 'email-msg-t2',
+        SourceChannelKind: 'Email',
+        Direction: 'Outbound',
+        OutboundVerified: true,
+        SenderName: 'Alice',
+        SenderAddress: 'alice@contoso.com',
+        Recipients: [{ Name: 'Bob', Address: 'bob@contoso.com', Role: 'To', IsExternal: false }],
+        Subject: 'Re: Quarterly Plan',
+        BodyPlainText: 'Backfilled sent reply at T2',
+        SentAt: new Date('2026-12-29T11:00:00.000Z'),
+        ReceivedAt: new Date('2026-12-29T11:00:00.000Z'),
+        IsRead: true,
+      });
+
+      const t1 = messages.find((m) => m['ProviderMessageID'] === 'email-msg-t1');
+      const t3 = messages.find((m) => m['ProviderMessageID'] === 'email-msg-t3');
+      expect(t1?.['IsRead']).toBe(false);
+      expect(t3?.['IsRead']).toBe(false);
+      expect(threads[0]?.['IsRead']).toBe(false);
+      expect(threads[0]?.['UnreadCount']).toBe(2);
+    });
+
+    it('never zeroes thread UnreadCount when reconciling an earlier inbound message fails Save()', async () => {
+      const { provider, threads, messages } = makeInMemoryProvider();
+      const ctx = makeContext(provider);
+      AllowInMemoryAccountSyncLeaseForTestProvider(provider);
+
+      await UpsertSyncedMessage(ctx, {
+        ProviderThreadID: 'teams-channel-team1::19:ch@thread.tacv2::root9',
+        ProviderMessageID: 'teams-channel-team1::19:ch@thread.tacv2::root9::root9',
+        SourceChannelKind: 'Teams',
+        Direction: 'Inbound',
+        SenderName: 'Bob',
+        SenderAddress: 'bob@contoso.com',
+        Recipients: [],
+        Subject: 'Failing save test',
+        BodyPlainText: 'Unread root',
+        ReceivedAt: new Date('2026-12-29T10:00:00.000Z'),
+        IsRead: false,
+      });
+
+      // Force the persisted inbound message Save() to fail (return false)
+      const rootRow = messages.find((m) => String(m['ProviderMessageID']).endsWith('::root9'))!;
+      rootRow['Save'] = vi.fn(async () => false);
+
+      await UpsertSyncedMessage(ctx, {
+        ProviderThreadID: 'teams-channel-team1::19:ch@thread.tacv2::root9',
+        ProviderMessageID: 'teams-channel-team1::19:ch@thread.tacv2::root9::reply9',
+        SourceChannelKind: 'Teams',
+        Direction: 'Outbound',
+        OutboundVerified: true,
+        SenderName: 'Alice',
+        SenderAddress: 'alice@contoso.com',
+        Recipients: [],
+        Subject: 'Failing save test',
+        BodyPlainText: 'Self reply',
+        SentAt: new Date('2026-12-29T10:05:00.000Z'),
+        ReceivedAt: new Date('2026-12-29T10:05:00.000Z'),
+        IsRead: true,
+      });
+
+      // Because Save() returned false, rootRow stays unread AND thread keeps UnreadCount = 1!
+      expect(rootRow['IsRead']).toBe(false);
+      expect(threads[0]?.['IsRead']).toBe(false);
+      expect(threads[0]?.['UnreadCount']).toBe(1);
     });
   });
 });

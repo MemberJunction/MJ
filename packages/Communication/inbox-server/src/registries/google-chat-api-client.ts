@@ -138,6 +138,7 @@ interface GoogleChatWireMessage {
   argumentText?: string;
   sender?: GoogleChatWireUser;
   thread?: { name?: string };
+  threadReply?: boolean;
   space?: { name?: string; displayName?: string; spaceType?: string };
   annotations?: GoogleChatWireAnnotation[];
   attachment?: GoogleChatWireAttachment[];
@@ -202,6 +203,8 @@ export interface GoogleChatMessage {
   MessageID: string;
   ThreadName: string | null;
   ThreadID: string | null;
+  /** True when Google Chat marks this message as an in-thread reply (governed by `threadReadState`, not `spaceReadState`). */
+  ThreadReply: boolean;
   CreateTime: string | null;
   LastUpdateTime: string | null;
   IsDeleted: boolean;
@@ -348,6 +351,7 @@ function mapWireMessage(raw: GoogleChatWireMessage, fallbackSpaceId: string): Go
     MessageID: msgId,
     ThreadName: threadName,
     ThreadID: threadId,
+    ThreadReply: raw.threadReply === true,
     CreateTime: raw.createTime?.trim() || null,
     LastUpdateTime: raw.lastUpdateTime?.trim() || null,
     IsDeleted: Boolean(raw.deleteTime || raw.deletionMetadata?.deletionType),

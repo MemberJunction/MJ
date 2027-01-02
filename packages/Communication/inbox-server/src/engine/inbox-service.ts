@@ -96,6 +96,7 @@ import {
 } from '@memberjunction/inbox-core';
 import {
   IsInboxChannelDriverEnabledForOrg,
+  MaxIsoTimestamp,
 } from '../registries/google-chat-channel-provider.js';
 import {
   ClearInboxRecipientSearchCache,
@@ -29933,7 +29934,26 @@ function computeSyncedThreadCursorTimestamp(
     }
     return highestTs;
   }
-  if (sourceKind === 'Teams' || channelDriverClass === 'GoogleChat') {
+  if (channelDriverClass === 'GoogleChat') {
+    let latestIso: string | null = null;
+    for (const msg of syncedMessages) {
+      const meta = parseJsonObject(msg.MetadataJSON);
+      const rawCreate = typeof meta.gchatCreateTime === 'string' && meta.gchatCreateTime.trim()
+        ? meta.gchatCreateTime.trim()
+        : null;
+      const fallbackRaw = msg.ReceivedAt ?? msg.SentAt;
+      const candidate =
+        rawCreate ??
+        (fallbackRaw && Number.isFinite(new Date(fallbackRaw).getTime())
+          ? new Date(fallbackRaw).toISOString()
+          : null);
+      if (candidate) {
+        latestIso = MaxIsoTimestamp(latestIso, candidate);
+      }
+    }
+    return latestIso;
+  }
+  if (sourceKind === 'Teams') {
     let latestMs: number | null = null;
     for (const msg of syncedMessages) {
       const rawTime = msg.ReceivedAt ?? msg.SentAt;

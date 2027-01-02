@@ -137,9 +137,21 @@ function createInMemoryInboxProvider(options?: {
         const providerThreadId = parseEq(filter, 'ProviderThreadID');
         const likeMatch = /ProviderThreadID\s+LIKE\s+'([^']*)'/i.exec(filter);
         const likePrefix = likeMatch ? likeMatch[1].replace(/%$/, '') : null;
+        const inMatch = /ProviderThreadID\s+IN\s*\(([^)]+)\)/i.exec(filter);
+        const inValues = inMatch
+          ? new Set(
+              inMatch[1]
+                .split(',')
+                .map((s) => s.trim().replace(/^'|'$/g, ''))
+                .filter(Boolean),
+            )
+          : null;
         const id = parseEq(filter, 'ID');
         const unreadOnly = /IsRead\s*=\s*0/i.test(filter);
         const matched = threads.filter((t) => {
+          if (inValues && !inValues.has(t.ProviderThreadID)) {
+            return false;
+          }
           if (providerThreadId && likePrefix) {
             if (t.ProviderThreadID !== providerThreadId && !t.ProviderThreadID.startsWith(likePrefix)) {
               return false;
@@ -1767,6 +1779,287 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
           LatestSelfMessageMs: null,
         }),
       ).toEqual({ IsRead: false, HasExplicitReadState: false });
+    });
+
+    it.each([1, 41])('keeps %i unread threaded replies after a quiet sync (independent threadReadState & deferred lookup reconciliation)', async (n) => {
+      const { provider, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-threaded-reconcile',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      let quiet = false;
+      const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/S_TH', displayName: 'Threaded', spaceType: 'SPACE' }],
+          });
+        }
+        if (url.includes('/spaceReadState')) {
+          return jsonResponse(n === 41 ? {} : { lastReadTime: at(quiet ? 1 : 3) });
+        }
+        if (url.includes('/threadReadState')) {
+          return jsonResponse({ lastReadTime: at(3) });
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        return jsonResponse({
+          messages: quiet
+            ? []
+            : Array.from({ length: n }, (_, i) => ({
+                name: `spaces/S_TH/messages/m${i}`,
+                text: `reply ${i}`,
+                threadReply: true,
+                thread: { name: `spaces/S_TH/threads/T${i}` },
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                createTime: at(2),
+              })),
+        });
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const first = await driver.SyncAccount(createContext(provider), false);
+      quiet = true;
+      const ctx2 = createContext(provider);
+      ctx2.Account.SyncCursorJSON = first.NextCursorJSON ?? null;
+      await driver.SyncAccount(ctx2, false);
+
+      expect(messages.filter((m) => !m.IsRead)).toHaveLength(n);
+    });
+
+    it('preserves sub-millisecond RFC-3339 precision on MarkRead PATCH and excludes unsent outbox placeholders', async () => {
+      const { provider, threads, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-precision-token',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      const patchBodies: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/threadReadState') && (init?.method ?? 'GET').toUpperCase() === 'PATCH') {
+          patchBodies.push(String(init?.body ?? ''));
+          return jsonResponse({ name: 'users/me/spaces/S_PREC/threads/T_PREC/threadReadState' }, 200);
+        }
+        return jsonResponse({}, 404);
+      });
+
+      // Seed a thread with a real synced message carrying microsecond createTime + a newer queued outbox placeholder
+      threads.push({
+        ID: 'thr-prec-1',
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: ALICE_USER.ID,
+        ProviderThreadID: BuildGoogleChatThreadProviderId('S_PREC', 'T_PREC'),
+        Subject: 'Precision',
+        Snippet: 'hi',
+        IsRead: false,
+        UnreadCount: 1,
+        MessageCount: 2,
+        Status: 'Open',
+      });
+      messages.push(
+        {
+          ID: 'msg-real-1',
+          ThreadID: 'thr-prec-1',
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: ALICE_USER.ID,
+          ProviderMessageID: BuildGoogleChatMessageProviderId('S_PREC', 'm1'),
+          SourceChannelKind: 'Other',
+          Direction: 'Inbound',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@meridian.example',
+          Subject: 'Precision',
+          BodyPlainText: 'hi',
+          IsRead: false,
+          MetadataJSON: JSON.stringify({ gchatCreateTime: '2026-12-29T11:00:00.123456Z' }),
+          AttachmentsJSON: null,
+          ReceivedAt: new Date('2026-12-29T11:00:00.123Z'),
+        },
+        {
+          ID: 'msg-queued-placeholder',
+          ThreadID: 'thr-prec-1',
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: ALICE_USER.ID,
+          ProviderMessageID: 'outbox-local-999',
+          SourceChannelKind: 'Other',
+          Direction: 'Outbound',
+          SenderName: 'Alice',
+          SenderAddress: 'alice@meridian.example',
+          Subject: 'Precision',
+          BodyPlainText: 'queued',
+          IsRead: true,
+          MetadataJSON: null,
+          AttachmentsJSON: null,
+          ReceivedAt: new Date('2026-12-29T11:05:00.000Z'),
+          ...({ OutboxState: 'Queued Undo' } as Record<string, unknown>),
+        },
+      );
+
+      const driver = new GoogleChatInboxProvider();
+      const ctx = createContext(provider);
+      const res = await driver.ApplyAction(ctx, {
+        Action: 'MarkRead',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('S_PREC', 'T_PREC'),
+        MessageProviderIDs: [],
+      });
+      expect(res.PropagatedToSource).toBe(true);
+      expect(patchBodies).toHaveLength(1);
+      expect(JSON.parse(patchBodies[0]!)).toEqual({ lastReadTime: '2026-12-29T11:00:00.123456Z' });
+
+      // Thread with ONLY a queued placeholder emits ZERO PATCH calls
+      threads.push({
+        ID: 'thr-queued-only',
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: ALICE_USER.ID,
+        ProviderThreadID: BuildGoogleChatThreadProviderId('S_PREC', 'T_QONLY'),
+        Subject: 'Queued',
+        Snippet: 'queued',
+        IsRead: false,
+        UnreadCount: 1,
+        MessageCount: 1,
+        Status: 'Open',
+      });
+      messages.push({
+        ID: 'msg-qonly-1',
+        ThreadID: 'thr-queued-only',
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: ALICE_USER.ID,
+        ProviderMessageID: 'outbox-local-only',
+        SourceChannelKind: 'Other',
+        Direction: 'Outbound',
+        SenderName: 'Alice',
+        SenderAddress: 'alice@meridian.example',
+        Subject: 'Queued',
+        BodyPlainText: 'queued',
+        IsRead: true,
+        MetadataJSON: null,
+        AttachmentsJSON: null,
+        ReceivedAt: new Date('2026-12-29T11:10:00.000Z'),
+        ...({ OutboxState: 'Sending' } as Record<string, unknown>),
+      });
+
+      const qOnlyRes = await driver.ApplyAction(ctx, {
+        Action: 'MarkRead',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('S_PREC', 'T_QONLY'),
+        MessageProviderIDs: [],
+      });
+      expect(qOnlyRes.PropagatedToSource).toBe(false);
+      expect(patchBodies).toHaveLength(1);
+    });
+
+    it('preserves manual Google Chat MarkUnread across quiet syncs until native read watermark genuinely advances, and never corrupts thread UnreadCount on failed Save()', async () => {
+      const { provider, threads, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-manual-unread-token',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      let spaceReadTime = '2026-12-29T12:00:00.000Z';
+      let quiet = false;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/S_MAN', displayName: 'Manual Unread', spaceType: 'SPACE' }],
+          });
+        }
+        if (url.includes('/spaceReadState')) {
+          return jsonResponse({ lastReadTime: spaceReadTime });
+        }
+        if (url.includes('/threadReadState')) {
+          return jsonResponse({ lastReadTime: spaceReadTime });
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        return jsonResponse({
+          messages: quiet
+            ? []
+            : [
+                {
+                  name: 'spaces/S_MAN/messages/m1',
+                  createTime: '2026-12-29T11:00:00.000Z',
+                  text: 'Already read message',
+                  sender: { name: 'users/2002', displayName: 'Bob' },
+                  thread: { name: 'spaces/S_MAN/threads/T_MAN' },
+                },
+              ],
+        });
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const first = await driver.SyncAccount(createContext(provider), false);
+      expect(messages[0]?.IsRead).toBe(true);
+
+      // User manually marks the thread unread locally
+      messages[0]!.IsRead = false;
+      threads[0]!.IsRead = false;
+      threads[0]!.UnreadCount = 1;
+      await driver.ApplyAction(createContext(provider), {
+        Action: 'MarkUnread',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('S_MAN', 'T_MAN'),
+        MessageProviderIDs: [],
+      });
+
+      // Quiet sync with UNCHANGED native watermark must NOT clear the user's manual unread state!
+      quiet = true;
+      const ctx2 = createContext(provider);
+      ctx2.Account.SyncCursorJSON = first.NextCursorJSON ?? null;
+      await driver.SyncAccount(ctx2, false);
+      expect(messages[0]?.IsRead).toBe(false);
+      expect(threads[0]?.IsRead).toBe(false);
+      expect(threads[0]?.UnreadCount).toBe(1);
+
+      // Once native watermark genuinely advances, reconciliation retires the override and marks read!
+      spaceReadTime = '2026-12-29T13:00:00.000Z';
+      const ctx3 = createContext(provider);
+      ctx3.Account.SyncCursorJSON = first.NextCursorJSON ?? null;
+      await driver.SyncAccount(ctx3, false);
+      expect(messages[0]?.IsRead).toBe(true);
+      expect(threads[0]?.IsRead).toBe(true);
+      expect(threads[0]?.UnreadCount).toBe(0);
+
+      // Failed inbound message Save() must NEVER zero out thread.UnreadCount!
+      messages[0]!.IsRead = false;
+      threads[0]!.IsRead = false;
+      threads[0]!.UnreadCount = 1;
+      const origRunView = provider.RunView;
+      provider.RunView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        const res = await (origRunView as unknown as (p: { EntityName: string; ExtraFilter?: string }) => Promise<{ Success: boolean; Results: Array<Record<string, unknown>> }>)(params);
+        if (params.EntityName === 'MJ: Inbox Messages') {
+          return {
+            ...res,
+            Results: res.Results.map((row) => ({ ...row, Save: async () => false })),
+          };
+        }
+        return res;
+      }) as typeof provider.RunView;
+
+      const ctx4 = createContext(provider);
+      ctx4.Account.SyncCursorJSON = first.NextCursorJSON ?? null;
+      const res4 = await driver.SyncAccount(ctx4, false);
+      expect(messages[0]?.IsRead).toBe(false);
+      expect(threads[0]?.IsRead).toBe(false);
+      expect(threads[0]?.UnreadCount).toBe(1);
+      // Failed thread is re-queued in PendingReadStateThreads for retry on the next sweep!
+      const parsedCursor4 = ParseGoogleChatSyncCursor(res4.NextCursorJSON, false);
+      expect(parsedCursor4.PendingReadStateThreads?.['S_MAN']).toContain('T_MAN');
     });
   });
 });

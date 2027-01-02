@@ -537,14 +537,53 @@ export function SerializeGoogleChatSyncCursor(
   return JSON.stringify(base);
 }
 
-/** Return the chronologically newer ISO-8601 timestamp string of two candidates. */
+const RFC3339_FRACTIONAL_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * Parse an RFC-3339 / ISO-8601 timestamp into exact epoch nanoseconds (`bigint`) so sub-millisecond
+ * provider timestamps (e.g. Google Chat `11:00:00.123456Z`) never lose precision during comparison.
+ */
+export function ParseRfc3339ToEpochNanos(raw: string | null | undefined): bigint | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = RFC3339_FRACTIONAL_RE.exec(trimmed);
+  if (match) {
+    const wholeSecMs = Date.parse(`${match[1]}${match[3]}`);
+    if (!Number.isFinite(wholeSecMs)) return null;
+    const fracNanos = match[2] ? BigInt(match[2].padEnd(9, '0').slice(0, 9)) : 0n;
+    return BigInt(Math.trunc(wholeSecMs)) * 1_000_000n + fracNanos;
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return BigInt(Math.trunc(ms)) * 1_000_000n;
+}
+
+/**
+ * Compare two RFC-3339 / ISO-8601 timestamps with full nanosecond precision.
+ * Returns `-1`, `0`, or `1`, or `null` if either timestamp is invalid.
+ */
+export function CompareRfc3339Timestamps(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): number | null {
+  const aNs = ParseRfc3339ToEpochNanos(a);
+  const bNs = ParseRfc3339ToEpochNanos(b);
+  if (aNs === null || bNs === null) return null;
+  if (aNs < bNs) return -1;
+  if (aNs > bNs) return 1;
+  return 0;
+}
+
+/** Return the chronologically newer ISO-8601/RFC-3339 timestamp string of two candidates verbatim. */
 export function MaxIsoTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
-  const aMs = a ? Date.parse(a) : Number.NaN;
-  const bMs = b ? Date.parse(b) : Number.NaN;
-  if (!Number.isFinite(aMs) && !Number.isFinite(bMs)) return null;
-  if (!Number.isFinite(aMs)) return b!.trim();
-  if (!Number.isFinite(bMs)) return a!.trim();
-  return bMs > aMs ? b!.trim() : a!.trim();
+  const aNs = ParseRfc3339ToEpochNanos(a);
+  const bNs = ParseRfc3339ToEpochNanos(b);
+  if (aNs === null && bNs === null) return null;
+  if (aNs === null) return b!.trim();
+  if (bNs === null) return a!.trim();
+  return bNs > aNs ? b!.trim() : a!.trim();
 }
 
 /**
