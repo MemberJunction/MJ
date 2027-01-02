@@ -469,4 +469,139 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
       accessibleSpy.mockRestore();
     }
   });
+
+  it('ExecuteView requests TotalRowCount (SkipTotalRowCount: false) and appends entity PK tiebreak to saved-view and PlatformSQL OrderBy without duplicates', async () => {
+    const { entity, unrestrictedUser } = createMockEntityWithFls('SecretMargin');
+
+    const savedViewWithNonUniqueSort = {
+      ID: 'ffffffff-0000-0000-0000-000000000001',
+      Name: 'Deals By Stage',
+      Description: 'Sorted by non-unique Stage column',
+      EntityID: entity.ID,
+      Entity: 'Deals',
+      CategoryID: null,
+      IsShared: true,
+      IsDefault: false,
+      UserID: unrestrictedUser.ID,
+      UserCanView: true,
+      UserCanEdit: false,
+      UserCanDelete: false,
+      FilterState: null,
+      WhereClause: null,
+      OrderByClause: 'Stage ASC',
+      GridState: null,
+      DisplayState: null,
+      SortState: null,
+      AlternateBaseView: null,
+    } as unknown as MJUserViewEntityExtended;
+
+    const savedViewAlreadyWithPk = {
+      ...savedViewWithNonUniqueSort,
+      ID: 'ffffffff-0000-0000-0000-000000000002',
+      Name: 'Deals With PK',
+      OrderByClause: 'Stage ASC, [ID] DESC',
+    } as unknown as MJUserViewEntityExtended;
+
+    const engineSpy = vi.spyOn(UserViewEngine.Instance, 'Config').mockResolvedValue();
+    const allViewsSpy = vi
+      .spyOn(UserViewEngine.Instance, 'AllViews', 'get')
+      .mockReturnValue([savedViewWithNonUniqueSort, savedViewAlreadyWithPk]);
+    const accessibleSpy = vi
+      .spyOn(UserViewEngine.Instance, 'GetAccessibleViewsForEntity')
+      .mockReturnValue([savedViewWithNonUniqueSort, savedViewAlreadyWithPk]);
+
+    try {
+      const mockProvider: ViewingMetadataSource = {
+        CurrentUser: unrestrictedUser,
+        Entities: [entity],
+        EntityByName: (name: string) => (name === 'Deals' ? entity : undefined),
+      };
+
+      const capturedCalls: Array<{ SkipTotalRowCount?: boolean; OrderBy?: unknown; MaxRows?: number; StartRow?: number }> = [];
+      const TOTAL_SERVER_ROWS = 1500;
+      const mockRunView: ViewingRunViewSource = {
+        RunView: vi.fn(async (params) => {
+          capturedCalls.push({
+            SkipTotalRowCount: params.SkipTotalRowCount,
+            OrderBy: params.OrderBy,
+            MaxRows: params.MaxRows,
+            StartRow: params.StartRow,
+          });
+          const count = Math.min(params.MaxRows ?? 10, 10);
+          return {
+            Success: true,
+            Results: Array.from({ length: count }, (_, idx) => ({ ID: `id-${idx + 1}`, Name: `Deal ${idx + 1}`, Stage: 'Open' })),
+            RowCount: count,
+            // Mirrors real RunView: omits TotalRowCount whenever SkipTotalRowCount is true!
+            TotalRowCount: params.SkipTotalRowCount ? undefined : TOTAL_SERVER_ROWS,
+            ExecutionTime: 4,
+            ErrorMessage: '',
+          };
+        }),
+      };
+
+      const transport = CreateInRealmViewingTransport(mockProvider, mockRunView);
+
+      // 1. Saved view with non-unique OrderByClause gets SkipTotalRowCount: false, real TotalRowCount (1,500), and PK tiebreak
+      const res1 = await transport.ExecuteView({
+        viewId: savedViewWithNonUniqueSort.ID,
+        entityName: 'Deals',
+        startRow: 0,
+        maxRows: 1000,
+      });
+      expect(capturedCalls[0]?.SkipTotalRowCount).toBe(false);
+      expect(capturedCalls[0]?.OrderBy).toBe('Stage ASC, [ID] ASC');
+      expect(res1.TotalRowCount).toBe(TOTAL_SERVER_ROWS);
+
+      // 2. Saved view whose OrderByClause already contains [ID] must NOT duplicate ID
+      await transport.ExecuteView({
+        viewId: savedViewAlreadyWithPk.ID,
+        entityName: 'Deals',
+        startRow: 0,
+        maxRows: 25,
+      });
+      expect(capturedCalls[1]?.OrderBy).toBe('Stage ASC, [ID] DESC');
+
+      // 3. Explicit caller orderBy without PK gets PK appended; with qualified PK does not duplicate
+      await transport.ExecuteView({
+        entityName: 'Deals',
+        orderBy: 'Amount DESC',
+        startRow: 25,
+        maxRows: 25,
+      });
+      expect(capturedCalls[2]?.OrderBy).toBe('Amount DESC, [ID] ASC');
+
+      await transport.ExecuteView({
+        entityName: 'Deals',
+        orderBy: 'crm.vwDeals.[ID] DESC',
+        startRow: 25,
+        maxRows: 25,
+      });
+      expect(capturedCalls[3]?.OrderBy).toBe('crm.vwDeals.[ID] DESC');
+
+      // 4. PlatformSQL OrderBy uses PostgreSQL double quotes on .postgresql and bracket quotes on .sqlserver/.default
+      const pgView = {
+        ...savedViewWithNonUniqueSort,
+        ID: 'ffffffff-0000-0000-0000-000000000003',
+        Name: 'Deals PlatformSQL',
+        OrderByClause: { default: 'Stage ASC', sqlserver: '[Stage] ASC', postgresql: '"Stage" ASC' },
+      } as unknown as MJUserViewEntityExtended;
+      allViewsSpy.mockReturnValue([savedViewWithNonUniqueSort, savedViewAlreadyWithPk, pgView]);
+      await transport.ExecuteView({
+        viewId: pgView.ID,
+        entityName: 'Deals',
+        startRow: 0,
+        maxRows: 25,
+      });
+      expect(capturedCalls[4]?.OrderBy).toEqual({
+        default: 'Stage ASC, [ID] ASC',
+        sqlserver: '[Stage] ASC, [ID] ASC',
+        postgresql: '"Stage" ASC, "ID" ASC',
+      });
+    } finally {
+      engineSpy.mockRestore();
+      allViewsSpy.mockRestore();
+      accessibleSpy.mockRestore();
+    }
+  });
 });

@@ -25,6 +25,7 @@ import {
   type CellContextMenuEvent,
   type CellValueChangedEvent,
   type ColDef,
+  type FilterChangedEvent,
   type GridApi,
   type GridOptions,
   type ICellEditorComp,
@@ -302,6 +303,196 @@ function ensureAgGridRegistered(): void {
 function detectJsdomEnvironment(doc: Document | null): boolean {
   const ua = doc?.defaultView?.navigator?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
   return /jsdom|happy-dom/i.test(ua);
+}
+
+interface AgSimpleFilterCondition {
+  readonly filterType?: string;
+  readonly type?: string;
+  readonly filter?: unknown;
+  readonly filterTo?: unknown;
+  readonly dateFrom?: string | null;
+  readonly dateTo?: string | null;
+  readonly values?: readonly (string | null)[];
+}
+
+interface AgCompoundFilterEntry extends AgSimpleFilterCondition {
+  readonly operator?: 'AND' | 'OR' | string;
+  readonly conditions?: readonly AgSimpleFilterCondition[];
+  readonly condition1?: AgSimpleFilterCondition;
+  readonly condition2?: AgSimpleFilterCondition;
+}
+
+function parseAgFilterDateDayUtc(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  }
+  const str = String(value).trim();
+  if (!str) return null;
+  const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month - 1, day);
+    }
+  }
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+}
+
+function parseAgFilterNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function evaluateSimpleAgCondition(rawValue: unknown, cond: AgSimpleFilterCondition): boolean {
+  const filterType = (cond.filterType ?? '').toLowerCase();
+  const op = cond.type ?? '';
+
+  if (filterType === 'set' || Array.isArray(cond.values)) {
+    const values = cond.values ?? [];
+    const normalized = rawValue === null || rawValue === undefined ? null : String(rawValue);
+    return values.some((v) => (v === null || v === undefined ? normalized === null : String(v) === normalized));
+  }
+
+  if (filterType === 'number') {
+    const num = parseAgFilterNumber(rawValue);
+    if (op === 'blank') return num === null;
+    if (op === 'notBlank') return num !== null;
+    if (num === null) return false;
+    const target = parseAgFilterNumber(cond.filter);
+    if (op === 'inRange') {
+      const targetTo = parseAgFilterNumber(cond.filterTo);
+      if (target === null || targetTo === null) return true;
+      const low = Math.min(target, targetTo);
+      const high = Math.max(target, targetTo);
+      return num > low && num < high;
+    }
+    if (target === null) return true;
+    switch (op) {
+      case 'equals':
+        return num === target;
+      case 'notEqual':
+        return num !== target;
+      case 'lessThan':
+        return num < target;
+      case 'lessThanOrEqual':
+        return num <= target;
+      case 'greaterThan':
+        return num > target;
+      case 'greaterThanOrEqual':
+        return num >= target;
+      default:
+        return true;
+    }
+  }
+
+  if (filterType === 'date') {
+    const cellDay = parseAgFilterDateDayUtc(rawValue);
+    if (op === 'blank') return cellDay === null;
+    if (op === 'notBlank') return cellDay !== null;
+    if (cellDay === null) return false;
+    const fromDay = parseAgFilterDateDayUtc(cond.dateFrom);
+    if (op === 'inRange') {
+      const toDay = parseAgFilterDateDayUtc(cond.dateTo);
+      if (fromDay === null || toDay === null) return true;
+      const low = Math.min(fromDay, toDay);
+      const high = Math.max(fromDay, toDay);
+      return cellDay > low && cellDay < high;
+    }
+    if (fromDay === null) return true;
+    switch (op) {
+      case 'equals':
+        return cellDay === fromDay;
+      case 'notEqual':
+        return cellDay !== fromDay;
+      case 'lessThan':
+        return cellDay < fromDay;
+      case 'lessThanOrEqual':
+        return cellDay <= fromDay;
+      case 'greaterThan':
+        return cellDay > fromDay;
+      case 'greaterThanOrEqual':
+        return cellDay >= fromDay;
+      default:
+        return true;
+    }
+  }
+
+  // Default: AG Grid text / boolean column filter semantics (case-insensitive)
+  const isBlank = rawValue === null || rawValue === undefined || String(rawValue).trim() === '';
+  if (op === 'blank') return isBlank;
+  if (op === 'notBlank') return !isBlank;
+  const needle = cond.filter === null || cond.filter === undefined ? '' : String(cond.filter).toLowerCase();
+  if (!needle && op !== 'equals' && op !== 'notEqual') return true;
+  if (rawValue === null || rawValue === undefined) {
+    return op === 'notEqual' || op === 'notContains';
+  }
+  const cellText = String(rawValue).toLowerCase();
+  switch (op) {
+    case 'contains':
+      return cellText.includes(needle);
+    case 'notContains':
+      return !cellText.includes(needle);
+    case 'equals':
+      return cellText === needle;
+    case 'notEqual':
+      return cellText !== needle;
+    case 'startsWith':
+      return cellText.startsWith(needle);
+    case 'endsWith':
+      return cellText.endsWith(needle);
+    default:
+      return true;
+  }
+}
+
+function evaluateColumnAgFilter(rawValue: unknown, entry: AgCompoundFilterEntry): boolean {
+  const op = typeof entry.operator === 'string' ? entry.operator.toUpperCase() : '';
+  if (op === 'AND' || op === 'OR') {
+    const conditions: AgSimpleFilterCondition[] = Array.isArray(entry.conditions)
+      ? entry.conditions.filter((c): c is AgSimpleFilterCondition => Boolean(c && typeof c === 'object'))
+      : [entry.condition1, entry.condition2].filter((c): c is AgSimpleFilterCondition => Boolean(c && typeof c === 'object'));
+    if (conditions.length === 0) return true;
+    return op === 'OR'
+      ? conditions.some((c) => evaluateSimpleAgCondition(rawValue, c))
+      : conditions.every((c) => evaluateSimpleAgCondition(rawValue, c));
+  }
+  return evaluateSimpleAgCondition(rawValue, entry);
+}
+
+/**
+ * Evaluates an AG Grid Community column filter model (`gridApi.getFilterModel()`) against a
+ * single record so paginated grids holding all rows in memory can filter across every page
+ * before computing totals and slicing the active page.
+ */
+export function MatchesAgColumnFilterModel(
+  record: DisplayRecord,
+  filterModel: Readonly<Record<string, unknown>> | null | undefined,
+  fieldsByName?: ReadonlyMap<string, IDataFieldSchema>,
+  isFieldDenied?: (fieldName: string) => boolean,
+): boolean {
+  if (!filterModel) return true;
+  for (const [colId, rawEntry] of Object.entries(filterModel)) {
+    if (!rawEntry || typeof rawEntry !== 'object') continue;
+    const fieldName = fieldsByName?.get(colId.toLowerCase())?.Name ?? colId;
+    const rawValue = isFieldDenied?.(fieldName) ? undefined : (record[fieldName] ?? record[colId]);
+    if (!evaluateColumnAgFilter(rawValue, rawEntry as AgCompoundFilterEntry)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Shared context passed into pure-DOM AG Grid cell renderers. */
@@ -1093,12 +1284,16 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private lastShowColumnFilters = false;
   private lastAppliedSortKey = '';
   private lastAppliedQuickFilter = '';
+  private lastAppliedAgFilterSig = '';
   private lastAppliedSchemaName = '';
   private pendingSemanticScrollTop = 0;
   private pendingPagerFocusAttr: string | null = null;
   private lastRowSelectionSig = '';
   private syncingAgSelection = false;
   private syncingAgSort = false;
+  private syncingAgFilter = false;
+  private agColumnFilterModel: Record<string, unknown> | null = null;
+  private agColumnFilterSignature = '';
   private activeContextMenuEl: HTMLElement | null = null;
   private contextMenuDismissHandler: ((ev: Event) => void) | null = null;
   private agRendererContext: GridRendererContext;
@@ -1361,8 +1556,12 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       this.updateAgToolbarChrome(this.GetFilteredRecords());
       return;
     }
-    if (this.isPagerVisible() && this.controlledPage === undefined) {
-      this.internalPage = 1;
+    if (this.isPagerVisible()) {
+      if (this.controlledPage === undefined) {
+        this.internalPage = 1;
+      } else if (this.controlledPage > 1 && !this.externalPagination) {
+        this.requestPageChange(1, this.resolveEffectivePageSize());
+      }
     }
     if (this.IsMounted) this.Refresh();
   }
@@ -1566,6 +1765,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   public override set Records(value: readonly DisplayRecord[]) {
+    this.pruneStaleSelections(value, this.schema, this.keyField, this.externalPagination);
     super.Records = value;
     this.pruneMeasuredDetailHeights(value);
     this.applyAutoExpandIfNeeded();
@@ -1576,6 +1776,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   public override Update(patch: Partial<MJGridControllerOptions>): void {
+    if (patch.Records !== undefined) {
+      this.pruneStaleSelections(
+        patch.Records,
+        patch.Schema !== undefined ? patch.Schema : this.schema,
+        patch.KeyField !== undefined ? patch.KeyField : this.keyField,
+        patch.ExternalPagination !== undefined ? Boolean(patch.ExternalPagination) : this.externalPagination,
+      );
+    }
     super.Update(patch);
     if (patch.Records !== undefined) {
       this.pruneMeasuredDetailHeights(patch.Records);
@@ -1851,6 +2059,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agDensityButtons.clear();
     this.measuredDetailHeights.clear();
     this.lastColumnSignature = '';
+    this.agColumnFilterModel = null;
+    this.agColumnFilterSignature = '';
   }
 
   protected override OnConfigChange(): void {
@@ -1886,8 +2096,15 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     ensureAgGridRegistered();
     this.pendingSemanticScrollTop = 0;
     const fields = this.resolveOrderedFields();
+    const fieldsByName = new Map<string, IDataFieldSchema>();
+    for (const f of fields) fieldsByName.set(f.Name.toLowerCase(), f);
+    if (this.config.showColumnFilters !== true && this.agColumnFilterModel !== null) {
+      this.agColumnFilterModel = null;
+      this.agColumnFilterSignature = '';
+    }
     const preFilterAllRows = this.isPagerVisible() && !this.externalPagination;
-    const filtered = preFilterAllRows ? this.applyQuickFilter(records, fields) : records;
+    const quickFiltered = preFilterAllRows ? this.applyQuickFilter(records, fields) : records;
+    const filtered = preFilterAllRows ? this.applyAgColumnFilters(quickFiltered, fieldsByName) : quickFiltered;
     const sorted = this.buildSortedRecords(filtered);
     const visiblePageRecords = this.resolveVisiblePageRecords(sorted);
     const totalsScopeRecords = this.externalPagination ? visiblePageRecords : sorted;
@@ -1898,8 +2115,6 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const baseRowHeight = this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
     const detailHeight = this.resolveDefaultDetailHeight();
 
-    const fieldsByName = new Map<string, IDataFieldSchema>();
-    for (const f of fields) fieldsByName.set(f.Name.toLowerCase(), f);
     const detailRecords = new Map<string, DisplayRecord>();
     const rowData = this.buildFlattenedAgRows(visiblePageRecords, detailRecords);
     this.agRendererContext = {
@@ -2022,6 +2237,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         },
         onSelectionChanged: (ev: SelectionChangedEvent<GridRowEnvelope>) => this.handleAgSelectionChanged(ev),
         onSortChanged: (ev: SortChangedEvent<GridRowEnvelope>) => this.handleAgSortChanged(ev),
+        onFilterChanged: (ev: FilterChangedEvent<GridRowEnvelope>) => this.handleAgFilterChanged(ev),
         onCellValueChanged: (ev: CellValueChangedEvent<GridRowEnvelope>) => this.handleAgCellValueChanged(ev),
         onRowDoubleClicked: (ev: RowDoubleClickedEvent<GridRowEnvelope>) => this.handleAgRowDoubleClicked(ev),
         onCellContextMenu: (ev: CellContextMenuEvent<GridRowEnvelope>) => this.handleAgCellContextMenu(ev),
@@ -2071,6 +2287,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       } finally {
         this.lastAppliedSortKey = this.currentSortKey();
         this.lastAppliedQuickFilter = this.quickFilterText;
+        this.lastAppliedAgFilterSig = this.agColumnFilterSignature;
         this.lastAppliedSchemaName = this.schema?.Name ?? '';
         this.syncingAgSort = false;
         this.syncingAgSelection = false;
@@ -2083,11 +2300,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
     this.syncingAgSort = true;
     this.syncingAgSelection = true;
+    this.syncingAgFilter = true;
     try {
       if (colSignature !== this.lastColumnSignature) {
         const showFiltersNow = this.config.showColumnFilters === true;
         this.gridApi.setGridOption('columnDefs', this.buildAgColumnDefs(fields));
         if (this.lastShowColumnFilters && !showFiltersNow) {
+          this.agColumnFilterModel = null;
+          this.agColumnFilterSignature = '';
           this.gridApi.setFilterModel(null);
         }
         this.lastColumnSignature = colSignature;
@@ -2121,6 +2341,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     } finally {
       this.syncingAgSort = false;
       this.syncingAgSelection = false;
+      this.syncingAgFilter = false;
     }
   }
 
@@ -2134,6 +2355,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       colSignature === this.lastColumnSignature &&
       this.currentSortKey() === this.lastAppliedSortKey &&
       this.quickFilterText === this.lastAppliedQuickFilter &&
+      this.agColumnFilterSignature === this.lastAppliedAgFilterSig &&
       (this.schema?.Name ?? '') === this.lastAppliedSchemaName
     );
   }
@@ -2142,6 +2364,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.lastColumnSignature = colSignature;
     this.lastAppliedSortKey = this.currentSortKey();
     this.lastAppliedQuickFilter = this.quickFilterText;
+    this.lastAppliedAgFilterSig = this.agColumnFilterSignature;
     this.lastAppliedSchemaName = this.schema?.Name ?? '';
   }
 
@@ -2613,6 +2836,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     for (const f of fields) {
       const isNumeric = f.DataType === 'number';
       const isSorted = this.sortField !== null && this.sortField.toLowerCase() === f.Name.toLowerCase();
+      const isColFilterable = allowColumnFilters && f.Capabilities?.Filterable !== false;
       const colDef: ColDef<GridRowEnvelope> = {
         field: f.Name,
         colId: f.Name,
@@ -2620,7 +2844,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         width: ColumnLayoutEngine.EstimateColumnWidth(f),
         sortable: f.Capabilities?.Sortable !== false,
         ...((this.externalSort || this.isPagerVisible()) && f.Capabilities?.Sortable !== false ? { comparator: () => 0 } : {}),
-        filter: allowColumnFilters && f.Capabilities?.Filterable !== false,
+        filter: isColFilterable,
+        ...(isColFilterable && this.externalPagination
+          ? { filterParams: { filterPlaceholder: 'Filter this page…' } }
+          : {}),
         resizable: true,
         ...(isSorted && this.sortDirection ? { sort: this.sortDirection } : {}),
         ...(pinnedLeft.has(f.Name.toLowerCase()) ? { pinned: 'left' as const } : {}),
@@ -2855,6 +3082,27 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agHostEl.style.minHeight = '0';
   }
 
+  /** Drops selected keys that no longer exist when a full local dataset is replaced (preserving cross-page selections in externalPagination mode). */
+  private pruneStaleSelections(
+    nextRecords: readonly DisplayRecord[],
+    nextSchema: typeof this.schema,
+    nextKeyField: string,
+    isExternalPagination: boolean,
+  ): void {
+    if (isExternalPagination || this.selectedKeys.size === 0) return;
+    const validKeys = new Set<string>();
+    const stableKeys = ResolveStableRowKeys(nextRecords, nextSchema, nextKeyField, this.GetDeniedFieldSet());
+    for (let i = 0; i < stableKeys.length; i++) {
+      const key = stableKeys[i];
+      if (key) validKeys.add(key.toLowerCase());
+    }
+    for (const key of Array.from(this.selectedKeys)) {
+      if (!validKeys.has(key.toLowerCase())) {
+        this.selectedKeys.delete(key);
+      }
+    }
+  }
+
   /** Retain measured heights for rows still present so refreshes avoid collapsing expanded rows back to the default height. */
   private pruneMeasuredDetailHeights(nextRecords: readonly DisplayRecord[]): void {
     if (this.measuredDetailHeights.size === 0) return;
@@ -2875,6 +3123,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return [
       this.rowExpandable ? 'exp' : 'noexp',
       this.externalSort ? 'extsort' : 'localsort',
+      this.externalPagination ? 'extpage' : 'localpage',
       this.isPagerVisible() ? 'paged' : 'unpaged',
       this.config.showColumnFilters === true ? 'flt' : 'noflt',
       this.config.enableInlineEdit ? 'edit' : 'ro',
@@ -3003,6 +3252,25 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     if (!this.externalSort && this.isPagerVisible() && this.IsMounted) {
       if (this.controlledPage === undefined) {
         this.internalPage = 1;
+      }
+      this.Refresh();
+    }
+  }
+
+  private handleAgFilterChanged(ev: FilterChangedEvent<GridRowEnvelope>): void {
+    if (this.syncingAgFilter || this.destroyed) return;
+    const rawModel = ev.api.getFilterModel() as Record<string, unknown> | null;
+    const hasEntries = Boolean(rawModel && Object.keys(rawModel).length > 0);
+    const nextModel = hasEntries ? rawModel : null;
+    const nextSig = nextModel ? JSON.stringify(nextModel) : '';
+    if (nextSig === this.agColumnFilterSignature) return;
+    this.agColumnFilterModel = nextModel;
+    this.agColumnFilterSignature = nextSig;
+    if (this.isPagerVisible() && !this.externalPagination && this.IsMounted) {
+      if (this.controlledPage === undefined) {
+        this.internalPage = 1;
+      } else if (this.controlledPage > 1) {
+        this.requestPageChange(1, this.resolveEffectivePageSize());
       }
       this.Refresh();
     }
@@ -3795,6 +4063,17 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     table.querySelectorAll('td[data-mj-roving-group="grid-cells"]').forEach((cell) => {
       cell.setAttribute('tabindex', '-1');
     });
+  }
+
+  private applyAgColumnFilters(
+    records: readonly DisplayRecord[],
+    fieldsByName: ReadonlyMap<string, IDataFieldSchema>,
+  ): DisplayRecord[] {
+    if (!this.agColumnFilterModel) return [...records];
+    const model = this.agColumnFilterModel;
+    return records.filter((rec) =>
+      MatchesAgColumnFilterModel(rec, model, fieldsByName, (name) => this.IsFieldDenied(name)),
+    );
   }
 
   private applyQuickFilter(records: readonly DisplayRecord[], fields: readonly IDataFieldSchema[]): DisplayRecord[] {

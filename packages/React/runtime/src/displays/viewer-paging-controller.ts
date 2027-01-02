@@ -246,6 +246,8 @@ export interface AdaptiveViewerOptions<TMeta> {
   readonly InitialPageSize: number;
   /** Threshold at or below which all rows are cached in memory (`full` mode). */
   readonly MaxCachedRows: number;
+  /** Optional explicit cap on rows exposed to non-grid displays (e.g. caller's `MaxRows` prop). */
+  readonly MaxNonGridRows?: number;
   /** Maximum pages cached in partial mode (oldest evicted first). */
   readonly MaxCachedPages?: number;
   /** Performs one SQL/utility fetch. */
@@ -258,6 +260,9 @@ export interface AdaptiveViewerOptions<TMeta> {
 
 export interface AdaptiveViewerState {
   readonly PageRows: readonly DisplayRecord[];
+  /** Full in-memory cached dataset in `full` mode (uncapped by `MaxNonGridRows`) for client-paged Grid. */
+  readonly AllCachedRows: readonly DisplayRecord[];
+  /** Rows exposed to non-grid displays (Chart, Cards, Kanban, Pivot, etc.), honoring `MaxNonGridRows` when set. */
   readonly AllRowsForNonGrid: readonly DisplayRecord[];
   readonly CurrentPage: number;
   readonly PageSize: number;
@@ -283,7 +288,13 @@ export function UseAdaptivePagedDataset<TMeta>(
 ): AdaptiveViewerState {
   const safeInitialPageSize = Math.max(1, Math.floor(options.InitialPageSize || DEFAULT_VIEWER_PAGE_SIZE));
   const safeCacheLimit = Math.max(1, Math.floor(options.MaxCachedRows || DEFAULT_VIEWER_MAX_CACHED_ROWS));
+  const safeMaxNonGridRows =
+    typeof options.MaxNonGridRows === 'number' && options.MaxNonGridRows > 0
+      ? Math.floor(options.MaxNonGridRows)
+      : undefined;
   const safeMaxCachedPages = Math.max(1, Math.floor(options.MaxCachedPages ?? MAX_CACHED_VIEWER_PAGES));
+  const currentResetSig = `${options.Enabled}|${options.ResetKey}|${safeCacheLimit}`;
+  const lastResetSigRef = UseCompatibleRef<string>(reactLib, currentResetSig);
 
   const [pageRows, setPageRows] = reactLib.useState<DisplayRecord[]>([]);
   const [allSortedRows, setAllSortedRows] = reactLib.useState<DisplayRecord[]>([]);
@@ -608,12 +619,18 @@ export function UseAdaptivePagedDataset<TMeta>(
     [safeCacheLimit, safeMaxCachedPages, fetchServerPage],
   );
 
-  // Sync prop-level PageSize updates cleanly
+  // Sync prop-level PageSize updates cleanly (including while the first load is still in flight)
   reactLib.useEffect(() => {
     if (safeInitialPageSize !== pageSizeRef.current) {
       pageSizeRef.current = safeInitialPageSize;
       setPageSize(safeInitialPageSize);
-      if (cacheModeRef.current === 'full' && allSortedRowsRef.current) {
+      // If ResetKey/Enabled/MaxCachedRows also changed in this render, let the reset effect below issue the single load
+      if (lastResetSigRef.current !== currentResetSig) {
+        return;
+      }
+      if (cacheModeRef.current === 'loading') {
+        runInitialLoad(safeInitialPageSize, activeSortRef.current);
+      } else if (cacheModeRef.current === 'full' && allSortedRowsRef.current) {
         currentPageRef.current = 1;
         setCurrentPage(1);
         setPageRows(allSortedRowsRef.current.slice(0, safeInitialPageSize));
@@ -621,10 +638,11 @@ export function UseAdaptivePagedDataset<TMeta>(
         fetchServerPage(1, safeInitialPageSize, activeSortRef.current, true);
       }
     }
-  }, [safeInitialPageSize]);
+  }, [safeInitialPageSize, currentResetSig, runInitialLoad, fetchServerPage]);
 
   // Reset to page 1 & reload whenever view/query/filter/parameters/limit change
   reactLib.useEffect(() => {
+    lastResetSigRef.current = currentResetSig;
     activeSortRef.current = null;
     setActiveSort(null);
     setNoticeMessage(null);
@@ -641,7 +659,7 @@ export function UseAdaptivePagedDataset<TMeta>(
       return;
     }
     runInitialLoad(pageSizeRef.current, null);
-  }, [options.Enabled, options.ResetKey, safeCacheLimit]);
+  }, [options.Enabled, options.ResetKey, safeCacheLimit, currentResetSig, runInitialLoad]);
 
   const handlePageChange = reactLib.useCallback(
     (nextPageRaw: number, nextPageSizeRaw: number) => {
@@ -731,9 +749,18 @@ export function UseAdaptivePagedDataset<TMeta>(
     fetchServerPage(failed.Page, failed.PageSize, failed.Sort, false);
   }, [runInitialLoad, fetchServerPage]);
 
+  const allRowsForNonGrid = reactLib.useMemo(() => {
+    const raw = cacheMode === 'full' ? allSortedRows : initialWindowRows;
+    if (safeMaxNonGridRows !== undefined && raw.length > safeMaxNonGridRows) {
+      return raw.slice(0, safeMaxNonGridRows);
+    }
+    return raw;
+  }, [cacheMode, allSortedRows, initialWindowRows, safeMaxNonGridRows]);
+
   return {
     PageRows: pageRows,
-    AllRowsForNonGrid: cacheMode === 'full' ? allSortedRows : initialWindowRows,
+    AllCachedRows: allSortedRows,
+    AllRowsForNonGrid: allRowsForNonGrid,
     CurrentPage: currentPage,
     PageSize: pageSize,
     TotalRowCount: totalRowCount,

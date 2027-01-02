@@ -1,16 +1,24 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
+import { EntityInfo, UserInfo } from '@memberjunction/core';
+import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, SortState } from '@memberjunction/display-core';
 import type {
   ComponentUtilities,
   SimpleExecuteQueryParams,
   SimpleExecuteViewParams,
 } from '@memberjunction/interactive-component-types';
+import {
+  CreateInRealmViewingTransport,
+  CreateViewingUtilities,
+  type ViewingMetadataSource,
+  type ViewingRunViewSource,
+} from '../utilities/viewing-utilities';
 import {
   CANONICAL_VIEW_TYPE_IDS,
   CreateMJDisplayRegistry,
@@ -36,6 +44,7 @@ interface InteractiveGridProps {
   ExternalPagination?: boolean;
   ExternalSort?: boolean;
   Sort?: readonly SortState[];
+  SelectedKeys?: readonly string[];
   Config?: Record<string, unknown>;
   OnPageChange?: (args: { Page: number; PageSize: number }) => void;
   OnSortChange?: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null; Sort: readonly SortState[] }) => void;
@@ -1052,6 +1061,336 @@ describe('MJ#8311 — React <UserViewViewer> and <QueryViewer> adaptive caching 
     await waitForCondition(() => {
       expect(qMounted.container.querySelector('[data-testid="mj-query-viewer"]')?.getAttribute('data-cache-mode')).toBe('partial');
       expect(qMounted.container.querySelector('[data-testid="grid-page-indicator"]')?.textContent).toBe('Page 2 of 15');
+    });
+  });
+
+  it('switches real UserViewViewer + CreateInRealmViewingTransport into SQL partial mode when RunView omits TotalRowCount on SkipTotalRowCount=true and preserves PK tiebreak on saved view sorts', async () => {
+    const adminRoleId = 'aaaaaaaa-1111-0000-0000-000000000001';
+    const user = new UserInfo(undefined, {
+      ID: 'bbbbbbbb-1111-0000-0000-000000000001',
+      Name: 'Tester',
+      Email: 'tester@example.com',
+      UserRoles: [{ UserID: 'bbbbbbbb-1111-0000-0000-000000000001', RoleID: adminRoleId, Role: 'Admin' }],
+    });
+    const entity = new EntityInfo({
+      ID: 'cccccccc-1111-0000-0000-000000000001',
+      Name: 'Orders',
+      BaseView: 'vwOrders',
+      BaseTable: 'Order',
+      SchemaName: 'dbo',
+      Fields: [
+        { ID: 'f-1', EntityID: 'cccccccc-1111-0000-0000-000000000001', Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, DefaultInView: true },
+        { ID: 'f-2', EntityID: 'cccccccc-1111-0000-0000-000000000001', Name: 'Status', DisplayName: 'Status', Type: 'nvarchar', Sequence: 2, DefaultInView: true },
+      ],
+      Permissions: [{ RoleID: adminRoleId, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+    });
+    entity.GetDeniedReadFields = () => new Set<string>();
+
+    const savedView = {
+      ID: 'eeeeeeee-1111-0000-0000-000000000001',
+      Name: 'Orders By Status',
+      EntityID: entity.ID,
+      Entity: 'Orders',
+      CategoryID: null,
+      IsShared: true,
+      IsDefault: true,
+      UserID: user.ID,
+      UserCanView: true,
+      UserCanEdit: false,
+      UserCanDelete: false,
+      FilterState: null,
+      WhereClause: null,
+      OrderByClause: 'Status ASC',
+      GridState: null,
+      DisplayState: null,
+      SortState: null,
+      AlternateBaseView: null,
+      ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid,
+    } as unknown as MJUserViewEntityExtended;
+
+    const engineSpy = vi.spyOn(UserViewEngine.Instance, 'Config').mockResolvedValue();
+    const allViewsSpy = vi.spyOn(UserViewEngine.Instance, 'AllViews', 'get').mockReturnValue([savedView]);
+    const accessibleSpy = vi.spyOn(UserViewEngine.Instance, 'GetAccessibleViewsForEntity').mockReturnValue([savedView]);
+
+    try {
+      const TOTAL = 1500;
+      const ds = createVirtualSqlDataset(TOTAL, 'ord');
+      const runViewCalls: Array<{ SkipTotalRowCount?: boolean; OrderBy?: unknown; StartRow?: number; MaxRows?: number }> = [];
+      const mockRunView: ViewingRunViewSource = {
+        RunView: async (params) => {
+          runViewCalls.push({
+            SkipTotalRowCount: params.SkipTotalRowCount,
+            OrderBy: params.OrderBy,
+            StartRow: params.StartRow,
+            MaxRows: params.MaxRows,
+          });
+          const slice = ds.querySlice({ startRow: params.StartRow, maxRows: params.MaxRows, desc: false });
+          return {
+            Success: true,
+            Results: slice.rows,
+            RowCount: slice.rows.length,
+            TotalRowCount: params.SkipTotalRowCount ? undefined : TOTAL,
+            ExecutionTime: 2,
+            ErrorMessage: '',
+          };
+        },
+      };
+      const mockProvider: ViewingMetadataSource = {
+        CurrentUser: user,
+        Entities: [entity],
+        EntityByName: (name: string) => (name === 'Orders' ? entity : undefined),
+      };
+      const transport = CreateInRealmViewingTransport(mockProvider, mockRunView);
+      const realViews = CreateViewingUtilities(transport, user);
+      const { registry } = createInteractiveRegistry();
+      const ViewComp = registry.UserViewViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+
+      const { container } = mount(
+        React.createElement(ViewComp, {
+          ViewID: savedView.ID,
+          EntityName: 'Orders',
+          PageSize: 25,
+          Utilities: { views: realViews, md: { Entities: [entity] } } as unknown as ComponentUtilities,
+        }),
+      );
+
+      await waitForCondition(() => {
+        expect(container.querySelector('[data-cache-mode="partial"]')).toBeTruthy();
+        expect(container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–25 of 1,500');
+      });
+      expect(runViewCalls[0]?.SkipTotalRowCount).toBe(false);
+      expect(runViewCalls[0]?.OrderBy).toBe('Status ASC, [ID] ASC');
+
+      // Page 60 reaches final rows 1,476–1,500 with saved sort + PK tiebreak preserved
+      flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="btn-last"]')!.click());
+      await waitForCondition(() => {
+        expect(container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1,476–1,500 of 1,500');
+      });
+      expect(runViewCalls.at(-1)?.OrderBy).toBe('Status ASC, [ID] ASC');
+    } finally {
+      engineSpy.mockRestore();
+      allViewsSpy.mockRestore();
+      accessibleSpy.mockRestore();
+    }
+  });
+
+  it('honors MaxRows smaller than PageSize or MaxCachedRows on non-grid displays while keeping full Grid dataset uncapped', async () => {
+    const buildQueryProps = (totalRows: number) => {
+      const ds = createVirtualSqlDataset(totalRows);
+      const mockUtilities = {
+        queries: {
+          ExecuteQuery: async (params: SimpleExecuteQueryParams) => {
+            const slice = ds.querySlice({ startRow: params.startRow, maxRows: params.maxRows, desc: false });
+            return {
+              Query: { ID: `q-${totalRows}`, Name: 'Chart Query', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Chart },
+              Schema: null,
+              DisplayConfiguration: null,
+              RunQueryResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+              TotalRowCount: slice.total,
+            };
+          },
+          ListQueries: async () => [],
+        },
+      } as unknown as ComponentUtilities;
+      return mockUtilities;
+    };
+
+    const { registry } = createInteractiveRegistry();
+    const QueryComp = registry.QueryViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+
+    // Case 1: Chart, MaxRows={10} on 200 rows -> 10 rows + notice
+    const m1 = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-200',
+        ViewType: 'Chart',
+        PageSize: 25,
+        MaxRows: 10,
+        Utilities: buildQueryProps(200),
+      }),
+    );
+    await waitForCondition(() => {
+      expect(m1.container.querySelector('[data-widget="ChartDisplay"]')?.getAttribute('data-row-count')).toBe('10');
+    });
+    expect(m1.container.querySelector('[data-testid="mj-viewer-partial-notice"]')?.textContent).toContain('first 10 of 200');
+
+    // Case 2: Chart, MaxRows={10} on 20 rows (fewer than PageSize=25) -> 10 rows + notice
+    const m2 = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-20',
+        ViewType: 'Chart',
+        PageSize: 25,
+        MaxRows: 10,
+        Utilities: buildQueryProps(20),
+      }),
+    );
+    await waitForCondition(() => {
+      expect(m2.container.querySelector('[data-widget="ChartDisplay"]')?.getAttribute('data-row-count')).toBe('10');
+    });
+    expect(m2.container.querySelector('[data-testid="mj-viewer-partial-notice"]')?.textContent).toContain('first 10 of 20');
+
+    // Case 3: Chart, MaxRows={50} MaxCachedRows={1000} on 200 rows -> Chart gets 50 rows + notice; switching to Grid shows all 200 rows
+    const m3 = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-200',
+        ViewType: 'Chart',
+        PageSize: 25,
+        MaxRows: 50,
+        MaxCachedRows: 1000,
+        Utilities: buildQueryProps(200),
+      }),
+    );
+    await waitForCondition(() => {
+      expect(m3.container.querySelector('[data-widget="ChartDisplay"]')?.getAttribute('data-row-count')).toBe('50');
+    });
+    expect(m3.container.querySelector('[data-testid="mj-viewer-partial-notice"]')?.textContent).toContain('first 50 of 200');
+    flushSync(() => m3.container.querySelector<HTMLButtonElement>('[data-testid="mj-data-viewer-tab-grid"]')!.click());
+    await waitForCondition(() => {
+      expect(m3.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–25 of 200');
+    });
+    expect(m3.container.querySelector('[data-testid="mj-viewer-partial-notice"]')).toBeNull();
+
+    // Case 4: Chart, MaxRows={10} on 5 rows -> 5 rows and NO partial notice
+    const m4 = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-5',
+        ViewType: 'Chart',
+        PageSize: 25,
+        MaxRows: 10,
+        Utilities: buildQueryProps(5),
+      }),
+    );
+    await waitForCondition(() => {
+      expect(m4.container.querySelector('[data-widget="ChartDisplay"]')?.getAttribute('data-row-count')).toBe('5');
+    });
+    expect(m4.container.querySelector('[data-testid="mj-viewer-partial-notice"]')).toBeNull();
+  });
+
+  it('restarts initial load cleanly if PageSize prop or sort changes during loading, ignores stale slow initial loads, and clears selection on parameter reload', async () => {
+    const ds = createVirtualSqlDataset(200);
+    const { registry, getLastGridProps } = createInteractiveRegistry();
+    const pendingResolvers: Array<() => void> = [];
+    const seenSelectedKeyProps: Array<readonly string[] | undefined> = [];
+
+    const mockUtilities = {
+      queries: {
+        ExecuteQuery: async (params: SimpleExecuteQueryParams) => {
+          const isHeld = pendingResolvers.length === 0 || params.parameters?.['Hold'] === true;
+          if (isHeld) {
+            await new Promise<void>((resolve) => {
+              pendingResolvers.push(resolve);
+            });
+          }
+          const slice = ds.querySlice({
+            startRow: params.startRow,
+            maxRows: params.maxRows,
+            desc: parseDescFromQueryOrderBy(params.orderBy),
+          });
+          return {
+            Query: { ID: 'q-race', Name: 'Race Query', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+            Schema: null,
+            DisplayConfiguration: null,
+            RunQueryResult: { Success: true, Results: slice.rows, TotalRowCount: slice.total },
+            TotalRowCount: slice.total,
+          };
+        },
+        ListQueries: async () => [],
+      },
+    } as unknown as ComponentUtilities;
+
+    const QueryComp = registry.QueryViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+    const mounted = mount(
+      React.createElement(QueryComp, {
+        QueryID: 'q-race',
+        PageSize: 25,
+        MaxCachedRows: 50,
+        Parameters: { Region: 'East', Hold: true },
+        Utilities: mockUtilities,
+      }),
+    );
+
+    // Wait for first initial load (PageSize=25) to be in flight while cacheMode === 'loading'
+    await waitForCondition(() => {
+      expect(pendingResolvers.length).toBe(1);
+    });
+    expect(mounted.container.querySelector('[data-cache-mode="loading"]')).toBeTruthy();
+
+    // Change PageSize prop to 50 BEFORE first load finishes!
+    mounted.rerender(
+      React.createElement(QueryComp, {
+        QueryID: 'q-race',
+        PageSize: 50,
+        MaxCachedRows: 50,
+        Parameters: { Region: 'East', Hold: true },
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      expect(pendingResolvers.length).toBe(2);
+    });
+
+    // Resolve the second (PageSize=50) fetch first, then resolve the stale first (PageSize=25) fetch
+    pendingResolvers[1]!();
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–50 of 200');
+    });
+    pendingResolvers[0]!();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Stale 25-row initial response must NOT overwrite the 50-row Page 1!
+    expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–50 of 200');
+    expect(mounted.container.querySelector('[data-testid="grid-row-ids"]')?.textContent?.split(',').length).toBe(50);
+
+    // Clicking Next advances cleanly to rows 51–100 (zero skipped rows 26..50!)
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-next"]')!.click());
+    await waitForCondition(() => {
+      expect(pendingResolvers.length).toBe(3);
+    });
+    pendingResolvers[2]!();
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 51–100 of 200');
+    });
+
+    // Parameter reload emits a one-shot SelectedKeys=[] clear signal then returns to uncontrolled undefined
+    seenSelectedKeyProps.push(getLastGridProps()?.SelectedKeys);
+    mounted.rerender(
+      React.createElement(QueryComp, {
+        QueryID: 'q-race',
+        PageSize: 50,
+        MaxCachedRows: 50,
+        Parameters: { Region: 'West', Hold: false },
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-testid="grid-summary"]')?.textContent).toBe('Showing 1–50 of 200');
+    });
+    // After clearing selection on reload, SelectedKeys returns to undefined so user interactions stay uncontrolled
+    expect(getLastGridProps()?.SelectedKeys).toBeUndefined();
+
+    // Sort click while cacheMode === 'loading' restarts initial load with the requested sort instead of stranding in 'loading'
+    const heldBeforeSort = pendingResolvers.length;
+    mounted.rerender(
+      React.createElement(QueryComp, {
+        QueryID: 'q-race',
+        PageSize: 50,
+        MaxCachedRows: 50,
+        Parameters: { Region: 'North', Hold: true },
+        Utilities: mockUtilities,
+      }),
+    );
+    await waitForCondition(() => {
+      expect(pendingResolvers.length).toBeGreaterThan(heldBeforeSort);
+      expect(mounted.container.querySelector('[data-cache-mode="loading"]')).toBeTruthy();
+    });
+    const heldAfterReload = pendingResolvers.length;
+    flushSync(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="btn-sort-rank-desc"]')!.click());
+    await waitForCondition(() => {
+      expect(pendingResolvers.length).toBeGreaterThan(heldAfterReload);
+    });
+    pendingResolvers[pendingResolvers.length - 1]!();
+    await waitForCondition(() => {
+      expect(mounted.container.querySelector('[data-cache-mode="partial"]')).toBeTruthy();
+      expect(mounted.container.querySelector('[data-testid="grid-row-ids"]')?.textContent?.split(',')[0]).toBe('all-200');
     });
   });
 });

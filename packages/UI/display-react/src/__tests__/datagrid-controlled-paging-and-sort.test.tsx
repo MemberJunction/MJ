@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DisplayRecord, SortState } from '@memberjunction/display-core';
+import { MJGridController } from '@memberjunction/display-core/dom';
 import { DataGrid, type AfterSortChangeEventArgs, type PageChangeEventArgs } from '../index.js';
 
 function makeRows(count: number, startIdx: number = 0): DisplayRecord[] {
@@ -245,5 +246,126 @@ describe('MJ#8311 — React <DataGrid /> controlled page, sort, and total-count 
     fireEvent.change(sizeSelect, { target: { value: '10' } });
     expect(onPageChange).toHaveBeenCalledWith(expect.objectContaining({ Page: 1, PageSize: 10 }));
     expect(container.querySelectorAll('tbody tr').length).toBe(10);
+  });
+
+  it('prunes stale selections on local Data reload while preserving cross-page selections in ExternalPagination mode until explicitly cleared', () => {
+    // 1. Local mode (!ExternalPagination): selecting row id-1 and reloading with rows 10..15 drops stale selection
+    const local = render(<DataGrid Data={makeRows(5, 0)} />);
+    const row1 = local.container.querySelector<HTMLTableRowElement>('tbody tr[data-mj-row-key="id-1"]')!;
+    fireEvent.click(row1);
+    expect(local.container.querySelector('[data-mj-grid-count="true"]')?.textContent).toContain('1 selected');
+
+    local.rerender(<DataGrid Data={makeRows(5, 10)} />);
+    expect(local.container.querySelector('[data-mj-grid-count="true"]')?.textContent).not.toContain('selected');
+    local.unmount();
+
+    // 2. ExternalPagination mode: selecting id-1 on Page 1 survives switching to Page 2, and clears when SelectedKeys=[]
+    const ext = render(
+      <DataGrid
+        Data={makeRows(5, 0)}
+        Page={1}
+        PageSize={5}
+        TotalRowCount={20}
+        ExternalPagination={true}
+      />,
+    );
+    fireEvent.click(ext.container.querySelector<HTMLTableRowElement>('tbody tr[data-mj-row-key="id-1"]')!);
+    expect(ext.container.querySelector('[data-mj-grid-count="true"]')?.textContent).toContain('1 selected');
+
+    ext.rerender(
+      <DataGrid
+        Data={makeRows(5, 5)}
+        Page={2}
+        PageSize={5}
+        TotalRowCount={20}
+        ExternalPagination={true}
+      />,
+    );
+    expect(ext.container.querySelector('[data-mj-grid-count="true"]')?.textContent).toContain('1 selected');
+
+    ext.rerender(
+      <DataGrid
+        Data={makeRows(5, 10)}
+        Page={1}
+        PageSize={5}
+        TotalRowCount={20}
+        ExternalPagination={true}
+        SelectedKeys={[]}
+      />,
+    );
+    expect(ext.container.querySelector('[data-mj-grid-count="true"]')?.textContent).not.toContain('selected');
+  });
+
+  it('exercises real AG Grid mode (UseSemanticTable: false): column filter searches across ALL in-memory pages, updates totals, and labels page-only placeholder in ExternalPagination mode', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    // 100 rows: Amount = 1..100 (sum = 5,050; first 25 sum = 325)
+    const hundredRows: DisplayRecord[] = Array.from({ length: 100 }, (_, i) => ({
+      ID: `id-${i + 1}`,
+      Name: `Item ${String(i + 1).padStart(4, '0')}`,
+      Amount: i + 1,
+    }));
+
+    const ctrl = new MJGridController({
+      Container: host,
+      Records: hundredRows,
+      AriaLabel: 'Deals grid',
+      UseSemanticTable: false,
+      Config: {
+        showPager: true,
+        pageSize: 25,
+        showColumnFilters: true,
+        showTotalsFooter: true,
+        columnSummaries: { Amount: 'sum' },
+      },
+    });
+
+    try {
+      const api = ctrl.GetGridApi();
+      expect(api).not.toBeNull();
+
+      // Page 1 shows 25 rows, footer total covers ALL 100 rows (5,050)
+      const initialRowData = api!.getGridOption('rowData') ?? [];
+      expect(initialRowData).toHaveLength(25);
+      const initialFooter = api!.getGridOption('pinnedBottomRowData') ?? [];
+      expect(String(initialFooter[0]?.['Amount'] ?? '')).toContain('5,050');
+
+      // Apply an AG Grid column filter targeting a row on Page 4 (Item 0080): MUST find it across all 100 in-memory rows!
+      api!.setFilterModel({
+        Name: { filterType: 'text', type: 'contains', filter: 'Item 0080' },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const filteredRowData = api!.getGridOption('rowData') ?? [];
+      expect(filteredRowData).toHaveLength(1);
+      expect(filteredRowData[0]?.['Name']).toBe('Item 0080');
+      const filteredFooter = api!.getGridOption('pinnedBottomRowData') ?? [];
+      expect(String(filteredFooter[0]?.['Amount'] ?? '')).toContain('80');
+      expect(host.querySelector('[data-mj-grid-pager-summary="true"]')?.textContent).toBe('Showing 1–1 of 1');
+
+      // Clearing the AG Grid column filter restores all 100 rows (page 1 = 25 rows, total 5,050)
+      api!.setFilterModel(null);
+      await new Promise((r) => setTimeout(r, 20));
+      expect((api!.getGridOption('rowData') ?? []).length).toBe(25);
+      expect(host.querySelector('[data-mj-grid-pager-summary="true"]')?.textContent).toBe('Showing 1–25 of 100');
+
+      // Switching to ExternalPagination mode adds page-only filterPlaceholder on filterable column defs & page-only footer label
+      ctrl.SyncPaginationState({
+        Page: 1,
+        PageSize: 25,
+        TotalRowCount: 1500,
+        ExternalPagination: true,
+        ExternalSort: true,
+      });
+      ctrl.Records = hundredRows.slice(0, 25);
+
+      const colDefs = api!.getGridOption('columnDefs') as Array<{ field?: string; filterParams?: { filterPlaceholder?: string } }>;
+      const nameCol = colDefs.find((c) => c.field === 'Name');
+      expect(nameCol?.filterParams?.filterPlaceholder).toBe('Filter this page…');
+      const partialFooter = api!.getGridOption('pinnedBottomRowData') ?? [];
+      expect(Object.values(partialFooter[0] ?? {}).some((v) => String(v).includes('Page'))).toBe(true);
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
   });
 });

@@ -11,6 +11,7 @@ import {
   EntityInfo,
   IMetadataProvider,
   OmitDeniedFieldKeys,
+  PlatformSQL,
   ProjectEntityValueRowsForUser,
   RunView,
   RunViewParams,
@@ -456,6 +457,165 @@ export interface ViewingRunViewSource {
   }>;
 }
 
+function popTrailingOrderWord(text: string): { rest: string; word: string } {
+  const trimmed = text.trimEnd();
+  let idx = trimmed.length;
+  while (idx > 0 && !/\s/.test(trimmed[idx - 1]!)) {
+    idx -= 1;
+  }
+  return {
+    rest: trimmed.slice(0, idx).trimEnd(),
+    word: trimmed.slice(idx),
+  };
+}
+
+function stripOrderDirectionSuffix(term: string): string {
+  let text = term.trim();
+  const tail1 = popTrailingOrderWord(text);
+  const w1 = tail1.word.toUpperCase();
+  if ((w1 === 'FIRST' || w1 === 'LAST') && tail1.rest.length > 0) {
+    const tail2 = popTrailingOrderWord(tail1.rest);
+    if (tail2.word.toUpperCase() === 'NULLS' && tail2.rest.length > 0) {
+      text = tail2.rest;
+    }
+  }
+  const dirTail = popTrailingOrderWord(text);
+  const dirWord = dirTail.word.toUpperCase();
+  if ((dirWord === 'ASC' || dirWord === 'DESC') && dirTail.rest.length > 0) {
+    text = dirTail.rest;
+  }
+  return text;
+}
+
+function splitTopLevelOrderByTerms(orderByClause: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let inBracket = false;
+  let quoteChar: string | null = null;
+  for (let i = 0; i < orderByClause.length; i++) {
+    const ch = orderByClause[i]!;
+    if (quoteChar) {
+      if (ch === quoteChar) {
+        if (orderByClause[i + 1] === quoteChar) {
+          i += 1;
+        } else {
+          quoteChar = null;
+        }
+      }
+      continue;
+    }
+    if (inBracket) {
+      if (ch === ']') {
+        if (orderByClause[i + 1] === ']') {
+          i += 1;
+        } else {
+          inBracket = false;
+        }
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quoteChar = ch;
+    } else if (ch === '[') {
+      inBracket = true;
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === ',' && parenDepth === 0) {
+      parts.push(orderByClause.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(orderByClause.slice(start));
+  return parts;
+}
+
+/**
+ * Extracts lowercased base column names already referenced in a SQL `ORDER BY` clause so
+ * primary-key tiebreak columns can be appended without duplicating any column (SQL Server
+ * rejects repeated columns in an `ORDER BY` list).
+ */
+function extractOrderedColumnNamesLower(orderByClause: string): Set<string> {
+  const names = new Set<string>();
+  for (const part of splitTopLevelOrderByTerms(orderByClause)) {
+    const cleaned = stripOrderDirectionSuffix(part);
+    if (!cleaned) continue;
+    // Take the last dotted identifier segment (drops optional table/alias qualifier)
+    const segments = cleaned.split('.');
+    let col = (segments[segments.length - 1] ?? '').trim();
+    if (col.startsWith('[') && col.endsWith(']')) {
+      col = col.slice(1, -1).replace(/\]\]/g, ']');
+    } else if (col.startsWith('"') && col.endsWith('"')) {
+      col = col.slice(1, -1).replace(/""/g, '"');
+    } else if (col.startsWith('`') && col.endsWith('`')) {
+      col = col.slice(1, -1);
+    }
+    if (col.trim()) {
+      names.add(col.trim().toLowerCase());
+    }
+  }
+  return names;
+}
+
+function appendMissingPkClauses(
+  orderByText: string,
+  pkNames: readonly string[],
+  dialect: 'mssql' | 'postgresql' = 'mssql',
+): string {
+  const trimmed = orderByText.trim();
+  if (!trimmed || pkNames.length === 0) {
+    return trimmed;
+  }
+  const existing = extractOrderedColumnNamesLower(trimmed);
+  const extras: string[] = [];
+  for (const pk of pkNames) {
+    if (!existing.has(pk.toLowerCase())) {
+      existing.add(pk.toLowerCase());
+      const quoted =
+        dialect === 'postgresql'
+          ? `"${pk.replace(/"/g, '""')}" ASC`
+          : `[${pk.replace(/\]/g, ']]')}] ASC`;
+      extras.push(quoted);
+    }
+  }
+  return extras.length > 0 ? `${trimmed}, ${extras.join(', ')}` : trimmed;
+}
+
+/**
+ * Ensures any non-empty `OrderBy` (whether caller-supplied or inherited from a saved view's
+ * `OrderByClause` / `SortState`) ends with the entity's non-denied primary-key columns so
+ * SQL-paged fetches over tied sort values never skip or duplicate rows across pages.
+ */
+function appendEntityPrimaryKeyTiebreak(
+  orderBy: string | PlatformSQL | undefined,
+  entityInfo: EntityInfo,
+  denied: ReadonlySet<string>,
+): string | PlatformSQL | undefined {
+  if (!orderBy) return orderBy;
+  const pkNames: string[] = [];
+  if (Array.isArray(entityInfo.PrimaryKeys)) {
+    for (const pk of entityInfo.PrimaryKeys) {
+      if (pk?.Name && !denied.has(pk.Name.trim().toLowerCase())) {
+        pkNames.push(pk.Name);
+      }
+    }
+  }
+  if (pkNames.length === 0) return orderBy;
+
+  if (typeof orderBy === 'string') {
+    const updated = appendMissingPkClauses(orderBy, pkNames, 'mssql');
+    return updated || undefined;
+  }
+  const updatedPlatform: PlatformSQL = {
+    default: orderBy.default ? appendMissingPkClauses(orderBy.default, pkNames, 'mssql') : orderBy.default,
+    ...(orderBy.sqlserver !== undefined ? { sqlserver: appendMissingPkClauses(orderBy.sqlserver, pkNames, 'mssql') } : {}),
+    ...(orderBy.postgresql !== undefined ? { postgresql: appendMissingPkClauses(orderBy.postgresql, pkNames, 'postgresql') } : {}),
+  };
+  return updatedPlatform;
+}
+
 function findMatchingUserView(
   views: readonly MJUserViewEntityExtended[],
   selector: SimpleViewSelector,
@@ -692,8 +852,11 @@ export function CreateInRealmViewingTransport(
         DeniedReadFields: denied,
       });
 
+      const resolvedOrderBy = appendEntityPrimaryKeyTiebreak(plan.DataParams.OrderBy, entityInfo, denied);
       const runParams: RunViewParams = {
         ...plan.DataParams,
+        SkipTotalRowCount: false,
+        ...(resolvedOrderBy !== undefined ? { OrderBy: resolvedOrderBy } : {}),
         ResultType: 'simple',
         CacheLocal: params.cacheLocal ?? plan.DataParams.CacheLocal,
         IgnoreMaxRows: params.ignoreMaxRows ?? plan.DataParams.IgnoreMaxRows,

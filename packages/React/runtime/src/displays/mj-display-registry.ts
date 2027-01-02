@@ -789,6 +789,8 @@ function createDataViewerComponent(
   };
 }
 
+const EMPTY_SELECTED_KEYS: readonly string[] = [];
+
 function createUserViewViewerComponent(
   reactLib: DisplayReactRuntime,
   dataViewer: DisplayComponentFn<MJDataViewerProps>,
@@ -897,6 +899,7 @@ function createUserViewViewerComponent(
         : typeof MaxRows === 'number' && MaxRows > 0
           ? Math.floor(MaxRows)
           : DEFAULT_VIEWER_MAX_CACHED_ROWS;
+    const explicitMaxNonGridRows = typeof MaxRows === 'number' && MaxRows > 0 ? Math.floor(MaxRows) : undefined;
 
     const resetKey = reactLib.useMemo(
       () =>
@@ -911,11 +914,26 @@ function createUserViewViewerComponent(
       [selectedViewId, ViewName, EntityName, ExtraFilter, activeDraftEdited, activeDraftRevision, activeDraftFilter],
     );
 
+    const [resetSelectionKeys, setResetSelectionKeys] = reactLib.useState<readonly string[] | undefined>(undefined);
+    const lastSelectionResetKeyRef = UseCompatibleRef<string>(reactLib, resetKey);
+    reactLib.useEffect(() => {
+      if (lastSelectionResetKeyRef.current !== resetKey) {
+        lastSelectionResetKeyRef.current = resetKey;
+        setResetSelectionKeys(EMPTY_SELECTED_KEYS);
+      }
+    }, [resetKey]);
+    reactLib.useEffect(() => {
+      if (resetSelectionKeys !== undefined) {
+        setResetSelectionKeys(undefined);
+      }
+    }, [resetSelectionKeys]);
+
     const adaptive = UseAdaptivePagedDataset<{ View: SimpleUserViewInfo | null }>(reactLib, {
       Enabled: Boolean(Utilities?.views && (selectedViewId || ViewName || EntityName)),
       ResetKey: resetKey,
       InitialPageSize: initialPageSize,
       MaxCachedRows: effectiveCacheLimit,
+      MaxNonGridRows: explicitMaxNonGridRows,
       FetchPage: async (req) => {
         const isDraftEmpty =
           !activeDraftFilter ||
@@ -1193,9 +1211,13 @@ function createUserViewViewerComponent(
     const resolvedDisplayType = selectedDisplayMode ?? ResolveDisplayTypeName(effectiveViewType) ?? 'Grid';
     const isGridMode = resolvedDisplayType === 'Grid';
     const isPartialMode = adaptive.CacheMode === 'partial';
+    const showPartialNotice =
+      adaptive.CacheMode !== 'loading' &&
+      adaptive.TotalRowCount > 0 &&
+      (isPartialMode || (!isGridMode && adaptive.AllRowsForNonGrid.length < adaptive.TotalRowCount));
 
     const partialNoticeNode =
-      isPartialMode && adaptive.TotalRowCount > 0
+      showPartialNotice
         ? h(
             'div',
             {
@@ -1239,13 +1261,16 @@ function createUserViewViewerComponent(
       partialNoticeNode,
       statusNode,
       h(dataViewer, {
-        Data: isGridMode && isPartialMode ? adaptive.PageRows : adaptive.AllRowsForNonGrid,
+        Data: isGridMode
+          ? (isPartialMode ? adaptive.PageRows : adaptive.AllCachedRows)
+          : adaptive.AllRowsForNonGrid,
         EntityName: activeView?.Entity ?? EntityName,
         ViewType: resolvedDisplayType,
         DisplayConfiguration: effectiveViewDisplayConfig,
         Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
         ReadOnly,
+        ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
         Page: adaptive.CurrentPage,
         PageSize: adaptive.PageSize,
         TotalRowCount: isPartialMode ? adaptive.TotalRowCount : undefined,
@@ -1353,6 +1378,7 @@ function createQueryViewerComponent(
         : typeof MaxRows === 'number' && MaxRows > 0
           ? Math.floor(MaxRows)
           : DEFAULT_VIEWER_MAX_CACHED_ROWS;
+    const explicitMaxNonGridRows = typeof MaxRows === 'number' && MaxRows > 0 ? Math.floor(MaxRows) : undefined;
 
     const serializedParameters = reactLib.useMemo(() => StableSerializeViewerValue(Parameters), [Parameters]);
     const resetKey = reactLib.useMemo(
@@ -1366,6 +1392,20 @@ function createQueryViewerComponent(
       [selectedQueryId, QueryName, CategoryPath, serializedParameters],
     );
 
+    const [resetSelectionKeys, setResetSelectionKeys] = reactLib.useState<readonly string[] | undefined>(undefined);
+    const lastSelectionResetKeyRef = UseCompatibleRef<string>(reactLib, resetKey);
+    reactLib.useEffect(() => {
+      if (lastSelectionResetKeyRef.current !== resetKey) {
+        lastSelectionResetKeyRef.current = resetKey;
+        setResetSelectionKeys(EMPTY_SELECTED_KEYS);
+      }
+    }, [resetKey]);
+    reactLib.useEffect(() => {
+      if (resetSelectionKeys !== undefined) {
+        setResetSelectionKeys(undefined);
+      }
+    }, [resetSelectionKeys]);
+
     const adaptive = UseAdaptivePagedDataset<{
       Query: SimpleQueryInfo | null;
       Schema: SimpleDatasetSchemaSummary | null;
@@ -1375,6 +1415,7 @@ function createQueryViewerComponent(
       ResetKey: resetKey,
       InitialPageSize: initialPageSize,
       MaxCachedRows: effectiveCacheLimit,
+      MaxNonGridRows: explicitMaxNonGridRows,
       RecoverOnOrderByRefusal: true,
       FetchPage: async (req) => {
         const tiebreakKeys = req.Sort
@@ -1557,9 +1598,13 @@ function createQueryViewerComponent(
     const resolvedDisplayType = selectedDisplayMode ?? ResolveDisplayTypeName(effectiveQueryViewType) ?? 'Grid';
     const isGridMode = resolvedDisplayType === 'Grid';
     const isPartialMode = adaptive.CacheMode === 'partial';
+    const showPartialNotice =
+      adaptive.CacheMode !== 'loading' &&
+      adaptive.TotalRowCount > 0 &&
+      (isPartialMode || (!isGridMode && adaptive.AllRowsForNonGrid.length < adaptive.TotalRowCount));
 
     const partialNoticeNode =
-      isPartialMode && adaptive.TotalRowCount > 0
+      showPartialNotice
         ? h(
             'div',
             {
@@ -1603,13 +1648,16 @@ function createQueryViewerComponent(
       noticeNode,
       statusNode,
       h(dataViewer, {
-        Data: isGridMode && isPartialMode ? adaptive.PageRows : adaptive.AllRowsForNonGrid,
+        Data: isGridMode
+          ? (isPartialMode ? adaptive.PageRows : adaptive.AllCachedRows)
+          : adaptive.AllRowsForNonGrid,
         Schema: schema,
         ViewType: resolvedDisplayType,
         DisplayConfiguration: effectiveQueryDisplayConfig,
         Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
         ReadOnly: true,
+        ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
         Page: adaptive.CurrentPage,
         PageSize: adaptive.PageSize,
         TotalRowCount: isPartialMode ? adaptive.TotalRowCount : undefined,
