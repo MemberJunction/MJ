@@ -285,24 +285,16 @@ function isPlainObj(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasAnyNonWhitespaceOwnKey(obj: Record<string, unknown>): boolean {
-    for (const k in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, k) && k.trim().length > 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function extractExplicitColumnNames(rawCols: unknown): string[] | undefined {
     if (!Array.isArray(rawCols)) return undefined;
     const out: string[] = [];
     for (const c of rawCols) {
+        const candidate = typeof c === 'string' ? c : isPlainObj(c) ? (c.name ?? c.field) : undefined;
         const raw =
-            typeof c === 'string'
-                ? c
-                : isPlainObj(c)
-                  ? String(c.name ?? c.field ?? '')
+            typeof candidate === 'string'
+                ? candidate
+                : typeof candidate === 'number' && Number.isFinite(candidate)
+                  ? String(candidate)
                   : '';
         if (raw.trim().length > 0) {
             out.push(raw);
@@ -325,7 +317,22 @@ function hasCopyableRows(rows: readonly unknown[], explicitColumns?: readonly st
     if (explicitColumns && explicitColumns.some((c) => c.trim().length > 0)) {
         return true;
     }
-    return hasAnyNonWhitespaceOwnKey(firstObj);
+    let whitespaceKeys: string[] | null = null;
+    for (const k in firstObj) {
+        if (!Object.prototype.hasOwnProperty.call(firstObj, k)) continue;
+        if (k.trim().length > 0) return true;
+        if (!whitespaceKeys) whitespaceKeys = [];
+        whitespaceKeys.push(k);
+    }
+    if (!whitespaceKeys) return false;
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!isPlainObj(row)) continue;
+        for (const k of whitespaceKeys) {
+            if (formatReadableNestedValue(row[k]).trim().length > 0) return true;
+        }
+    }
+    return false;
 }
 
 function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly string[]): string {

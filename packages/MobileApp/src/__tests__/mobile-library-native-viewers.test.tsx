@@ -2251,6 +2251,9 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
             { Payload: { rows: [{}, { A: 1 }] }, Expected: false },
             { Payload: { Results: [], rows: [{ A: 1 }] }, Expected: false },
             { Payload: { interpretation: 'Summary only', rows: [] }, Expected: true },
+            { Payload: { columns: [{ name: { toString: 'x' } }], rows: [{ A: 3 }] }, Expected: true },
+            { Payload: { rows: [{ ' ': 'value' }] }, Expected: true },
+            { Payload: { rows: [{ ' ': '' }] }, Expected: false },
         ];
         for (const tc of dataParityCases) {
             const raw = JSON.stringify(tc.Payload);
