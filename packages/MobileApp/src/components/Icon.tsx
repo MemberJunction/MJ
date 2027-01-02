@@ -37,6 +37,12 @@ const D = (props: IconProps & { children: React.ReactNode }) => {
  * `color` as their fill rather than stroke.
  */
 export const Icons = {
+    Robot: (p: IconProps) => (
+        <D {...p}>
+            <Rect x={3} y={6} width={18} height={15} rx={4} />
+            <Path d="M12 6V2H9M8 11v2m8-2v2m-6 4h4" />
+        </D>
+    ),
     Menu: (p: IconProps) => (<D {...p}><Path d="M3 6h18M3 12h18M3 18h18" /></D>),
     Plus: (p: IconProps) => (<D {...p}><Path d="M12 5v14M5 12h14" /></D>),
     Search: (p: IconProps) => (<D {...p}><Circle cx={11} cy={11} r={7} /><Path d="M21 21l-4-4" /></D>),
