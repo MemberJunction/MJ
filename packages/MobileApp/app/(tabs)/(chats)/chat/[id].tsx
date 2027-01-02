@@ -32,10 +32,13 @@ import { GetDefaultAgentId } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
 import { ArtifactMessageCard } from '@/chat/artifacts/ArtifactMessageCard';
+import { ActionableCommandsBar } from '@/chat/commands/ActionableCommandsBar';
 import { AgentProgressCard } from '@/chat/progress/AgentProgressCard';
+import {
+    MobileArtifactViewerModal,
+    type ActiveArtifactSheetRequest,
+} from '@/artifacts/MobileArtifactViewer';
 import { Metadata } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
-import type { MJConversationArtifactEntity } from '@memberjunction/core-entities';
 import { MJComposer } from '@/chat/composer/MJComposer';
 import { useConversation, useConversations } from '@/hooks/useConversations';
 import { UseConversationStreaming } from '@/hooks/useConversationStreaming';
@@ -82,6 +85,7 @@ export default function ChatThreadScreen() {
     const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
     const [pendingUserText, setPendingUserText] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(null);
+    const [activeArtifactSheet, setActiveArtifactSheet] = useState<ActiveArtifactSheetRequest | null>(null);
     const scrollRef = useRef<ScrollView>(null);
     const uploadAbortRef = useRef<AbortController | null>(null);
 
@@ -120,6 +124,7 @@ export default function ChatThreadScreen() {
         setUploadProgress(null);
         setPendingUserText(null);
         setSendError(null);
+        setActiveArtifactSheet(null);
         autoSentRef.current = false;
         return () => {
             uploadAbortRef.current?.abort();
@@ -323,9 +328,9 @@ export default function ChatThreadScreen() {
                                     <MessageRenderer
                                         key={item.message.id}
                                         message={item.message}
-                                        artifacts={view.artifacts}
                                         streamedProgress={item.message.kind === 'agent' && item.message.Status === 'In-Progress' ? streamedProgress : null}
                                         onSuggestPress={(prompt) => void handleSend(prompt)}
+                                        onOpenArtifact={(req) => setActiveArtifactSheet(req)}
                                         sending={sending}
                                     />
                                 ) : (
@@ -402,7 +407,11 @@ export default function ChatThreadScreen() {
                     <View style={{ height: 10 }} />
                 </ScrollView>
 
-                <ArtifactDockHandle conversationId={view.id} count={view.artifacts.length} />
+                <ArtifactDockHandle conversationId={view.id} count={view.artifactCount} />
+                <MobileArtifactViewerModal
+                    Request={activeArtifactSheet}
+                    OnClose={() => setActiveArtifactSheet(null)}
+                />
                 {uploadProgress ? (
                     <View style={styles.uploadBanner} accessibilityRole="progressbar">
                         <View style={styles.uploadBannerTop}>
@@ -541,15 +550,15 @@ function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip
  */
 function MessageRenderer({
     message,
-    artifacts,
     streamedProgress,
     onSuggestPress,
+    onOpenArtifact,
     sending,
 }: {
     message: AdaptedMessage;
-    artifacts: MJConversationArtifactEntity[];
     streamedProgress?: string | null;
     onSuggestPress?: (prompt: string) => void;
+    onOpenArtifact?: (req: ActiveArtifactSheetRequest) => void;
     sending?: boolean;
 }) {
     const { Colors } = UseTheme();
@@ -599,11 +608,45 @@ function MessageRenderer({
             {message.Status === 'In-Progress' ? (
                 <AgentProgressCard Message={streamedProgress} AgentName={message.Agent.name} />
             ) : null}
-            {message.artifactId ? (
-                <ArtifactMessageCard
-                    ArtifactID={message.artifactId}
-                    Name={ArtifactNameFor(artifacts, message.artifactId)}
-                    TypeName={ArtifactTypeFor(artifacts, message.artifactId)}
+            {message.Artifacts.length > 0 ? (
+                <View>
+                    {message.Artifacts.map((art) => (
+                        <ArtifactMessageCard
+                            key={`${art.ArtifactID}:${art.ArtifactVersionID ?? 'latest'}`}
+                            ArtifactID={art.ArtifactID}
+                            ArtifactVersionID={art.ArtifactVersionID}
+                            Source={art.Source}
+                            Name={art.Name}
+                            TypeName={art.TypeName}
+                            Version={art.VersionNumber}
+                            OnPress={
+                                onOpenArtifact
+                                    ? () =>
+                                          onOpenArtifact({
+                                              ArtifactID: art.ArtifactID,
+                                              ArtifactVersionID: art.ArtifactVersionID,
+                                              Source: art.Source,
+                                          })
+                                    : undefined
+                            }
+                        />
+                    ))}
+                </View>
+            ) : null}
+            {message.ActionableCommands.length > 0 ? (
+                <ActionableCommandsBar
+                    Commands={message.ActionableCommands}
+                    Disabled={sending}
+                    OnOpenArtifact={
+                        onOpenArtifact
+                            ? (artifactId, source, versionId) =>
+                                  onOpenArtifact({
+                                      ArtifactID: artifactId,
+                                      Source: source,
+                                      ArtifactVersionID: versionId ?? null,
+                                  })
+                            : undefined
+                    }
                 />
             ) : null}
             {message.Status === 'Complete' && message.Body.trim().length > 0 ? (
@@ -645,14 +688,6 @@ function MessageRenderer({
             ) : null}
         </View>
     );
-}
-
-function ArtifactNameFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
-    return artifacts.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null;
-}
-
-function ArtifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
-    return artifacts.find((a) => UUIDsEqual(a.ID, id))?.ArtifactType ?? null;
 }
 
 /** Splits user text on `@mention` tokens and wraps mentions in emphasized `<Text>`. */

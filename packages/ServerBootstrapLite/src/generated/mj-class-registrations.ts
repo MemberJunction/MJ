@@ -2139,7 +2139,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (128 classes)
+// @memberjunction/inbox-server (129 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2169,6 +2169,7 @@ import {
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
+    GoogleChatInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
@@ -4251,6 +4252,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
+    GoogleChatInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
@@ -4442,11 +4444,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
     WorkQueueListDeadLettersServerOperation,
-    WorkQueueListPartitionsServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
     HelloWorldHandler,
@@ -4471,7 +4473,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2003;
+export const CLASS_REGISTRATIONS_COUNT = 2004;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

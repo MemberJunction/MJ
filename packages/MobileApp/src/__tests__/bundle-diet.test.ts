@@ -247,64 +247,73 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/dashboards-core', null)).toBeNull();
         expect(entityTransformer.KEPT_MOBILE_ENTITY_CLASSES.has('MJUserPushDeviceEntity')).toBe(true);
 
-        // Mobile Data Explorer executes only the planner/formatter closure. The barrel's
-        // other `export *` targets are unused on Hermes and collapse to an empty ESM module.
+        // Mobile Data Explorer + Views executes the planner, narrow-field projection (MJ#8653),
+        // ChartSeriesEngine, view-config schemas, and formatter closure. Unused desktop barrel
+        // targets collapse to an empty ESM module.
         const viewingRoot = '/repo/packages/UI/viewing-core/dist';
         for (const kept of [
             'index.js',
             'filters/filter-pill.adapter.js',
-            'query/viewer-query-planner.js',
+            'projections/chart-series.engine.js',
             'query/view-type-required-fields.util.js',
+            'query/viewer-query-planner.js',
+            'schema/entity-schema.adapter.js',
+            'schema/sql-type-mapping.util.js',
+            'types/view-config-schemas.js',
             'utils/field-formatter.core.js',
             'utils/record.util.js',
+            'utils/smart-view-defaults.js',
         ]) {
             expect(
                 bundleDiet.ResolveMobileBundleDietStub(`./${kept}`, `${viewingRoot}/${kept}`),
                 kept,
             ).toBeNull();
         }
-        const displayRoot = '/repo/packages/UI/display-core/dist';
-        for (const kept of [
-            'index.js',
-            'events/index.js',
-            'engines/master-detail.engine.js',
-            'types/display-config.js',
-            'types/view-type-config-schemas.js',
-            'utils/date-utils.js',
-            'utils/field-formatter.engine.js',
-            'utils/field-name-tokens.util.js',
-            'utils/id-compare.util.js',
-        ]) {
-            expect(
-                bundleDiet.ResolveMobileBundleDietStub(`./${kept}`, `${displayRoot}/${kept}`),
-                kept,
-            ).toBeNull();
-        }
         for (const unused of [
-            'engines/hierarchy-layout.engine.js',
-            'engines/graph-layout.engine.js',
-            'engines/diagram-hierarchy.js',
-            'engines/pivot-aggregator.engine.js',
-        ]) {
-            expect(
-                bundleDiet.ResolveMobileBundleDietStub(`./${unused}`, `${displayRoot}/${unused}`),
-                unused,
-            ).toBe(bundleDiet.VIEWING_CORE_UNUSED_STUB);
-        }
-        for (const unused of [
-            'types/view-config-schemas.js',
-            'projections/chart-series.engine.js',
             'projections/pivot-aggregator.engine.js',
             'projections/timeline-gantt.engine.js',
             'projections/calendar-placement.js',
             'projections/kanban-grouping.engine.js',
             'editing/grid-edit-session.util.js',
             'workspace/workspace-draft-state.js',
-            'utils/smart-view-defaults.js',
         ]) {
             expect(
                 bundleDiet.ResolveMobileBundleDietStub(`./${unused}`, `${viewingRoot}/${unused}`),
                 unused,
+            ).toBe(bundleDiet.VIEWING_CORE_UNUSED_STUB);
+        }
+        const displayRoot = '/repo/packages/UI/display-core/dist';
+        for (const keptDisplay of [
+            'index.js',
+            'engines/chart-series.engine.js',
+            'engines/master-detail.engine.js',
+            'events/index.js',
+            'types/dataset-schema.js',
+            'types/display-config.js',
+            'types/view-type-config-schemas.js',
+            'utils/date-utils.js',
+            'utils/field-formatter.engine.js',
+            'utils/field-name-tokens.util.js',
+            'utils/id-compare.util.js',
+            'utils/smart-display-defaults.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${keptDisplay}`, `${displayRoot}/${keptDisplay}`),
+                keptDisplay,
+            ).toBeNull();
+        }
+        for (const unusedDisplay of [
+            'engines/gantt-cpm.engine.js',
+            'engines/kanban-grouping.engine.js',
+            'engines/hierarchy-layout.engine.js',
+            'engines/graph-layout.engine.js',
+            'engines/diagram-hierarchy.js',
+            'engines/pivot-aggregator.engine.js',
+            'dom/keyboard-map.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${unusedDisplay}`, `${displayRoot}/${unusedDisplay}`),
+                unusedDisplay,
             ).toBe(bundleDiet.VIEWING_CORE_UNUSED_STUB);
         }
         expect(readFileSync(bundleDiet.VIEWING_CORE_UNUSED_STUB, 'utf8')).toContain('export {}');

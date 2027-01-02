@@ -245,6 +245,40 @@
                                         </div>
                                     }
 
+                                    @if (card.InboxChannels.length > 0) {
+                                        <div class="ca-admin-channels" [attr.data-testid]="'ca-admin-channels-' + card.Type.Code">
+                                            <div class="ca-admin-channels__header">
+                                                <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+                                                <span>Unified Inbox Channels</span>
+                                            </div>
+                                            @for (ch of card.InboxChannels; track ch.ID) {
+                                                <div
+                                                    class="ca-admin-channel-row"
+                                                    [attr.data-channel-driver]="ch.DriverClass">
+                                                    <div class="ca-admin-channel-row__info">
+                                                        <span class="ca-admin-channel-row__name">
+                                                            <i [class]="ch.Icon || 'fa-solid fa-comments'" aria-hidden="true"></i>
+                                                            {{ ch.DisplayName || ch.Name }}
+                                                        </span>
+                                                        @if (ch.DriverClass === 'GoogleChat') {
+                                                            <span class="ca-admin-channel-row__hint">
+                                                                Google Workspace only · requires Chat API enabled in Google Cloud Console
+                                                            </span>
+                                                        }
+                                                    </div>
+                                                    <mj-switch
+                                                        [AriaLabel]="'Toggle ' + (ch.DisplayName || ch.Name) + ' for organization'"
+                                                        [ngModel]="ch.IsActive"
+                                                        (ngModelChange)="OnInboxChannelOrgSwitchChange(card.Type, ch, $event)"
+                                                        OnLabel="Enabled"
+                                                        OffLabel="Disabled"
+                                                        [Disabled]="!card.Type.EnabledForOrg || BusyKeys.has('org-inbox-channel:' + ch.ID)">
+                                                    </mj-switch>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+
                                     <div class="ca-card__footer">
                                         <div class="ca-org-switch-row">
                                             <span class="ca-org-switch-label">Org Access</span>

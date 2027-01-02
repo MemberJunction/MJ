@@ -37,39 +37,52 @@ const WEB_STREAMS_STUB = path.join(STUBS_DIR, 'web-streams-stub.cjs');
 const HERMES_BUILTIN_SHIM = path.join(STUBS_DIR, 'hermes-builtin-shim.cjs');
 
 /**
- * `@memberjunction/viewing-core` files the mobile Data Explorer actually executes.
- * `explorer.ts` imports `FieldFormatterCore` and `ViewerQueryPlanner`. The planner
- * pulls the filter-pill adapter, record-util, and view-type-required-fields util.
- * Everything else under `dist/` is reached only because `dist/index.js` is `export *`,
- * and is replaced with {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
+ * `@memberjunction/viewing-core` files the mobile Data Explorer & Views surface actually executes:
+ * - `ViewerQueryPlanner` + `ResolveViewTypeRequiredFields` (`MJ#8653` narrow-field projection)
+ * - `ChartSeriesEngine` (bar, line, area, pie/donut, scatter, dual-axis combo chart aggregation)
+ * - `FindViewTypeConfigEntry` / `NormalizeBuiltInViewTypeName` (`view-config-schemas.js`)
+ * - `FieldFormatterCore`, `EntitySchemaAdapter`, `sql-type-mapping.util`, `smart-view-defaults`
+ * Everything else under `dist/` (Pivot, Kanban, Gantt, Calendar, Cluster, Spatial, Grid editing,
+ * Interoperability) is reached only via `dist/index.js` `export *` and collapses to
+ * {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
  */
 const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
   'filters/filter-pill.adapter.js',
-  'query/viewer-query-planner.js',
+  'projections/chart-series.engine.js',
   'query/view-type-required-fields.util.js',
+  'query/viewer-query-planner.js',
+  'schema/entity-schema.adapter.js',
+  'schema/sql-type-mapping.util.js',
+  'types/view-config-schemas.js',
   'utils/field-formatter.core.js',
   'utils/record.util.js',
+  'utils/smart-view-defaults.js',
 ]);
 
 /**
- * `@memberjunction/display-core` pure-L0 helper files transitively executed by
- * `@memberjunction/viewing-core` on mobile (`FieldFormatterEngine`, `SafeCssColor`,
- * `CollectDisplayConfigRequiredFields`, `NormalizeBuiltInViewTypeName`). Everything
- * else under `dist/` (desktop projection/layout engines pulling `@memberjunction/diagram-core`,
- * `d3`, `ag-grid-community`, etc.) is reached only via `dist/index.js` `export *` and
- * is replaced with {@link VIEWING_CORE_UNUSED_STUB}.
+ * `@memberjunction/display-core` pure-L0 helper files transitively executed by the kept
+ * `@memberjunction/viewing-core` modules on mobile (`ChartSeriesEngine`,
+ * `ResolveViewTypeRequiredFields`, `FindViewTypeConfigEntry`, `FieldFormatterEngine`,
+ * `SafeCssColor`, `CollectDisplayConfigRequiredFields`, `NormalizeBuiltInViewTypeName`).
+ * Everything else under `dist/` (desktop Gantt/Kanban/Pivot/Graph/Hierarchy/Cluster/Spatial/
+ * DOM-keyboard-map engines pulling `@memberjunction/diagram-core`, `d3`, `ag-grid-community`,
+ * etc.) is reached only via `dist/index.js` `export *` and collapses to
+ * {@link VIEWING_CORE_UNUSED_STUB} to protect the Hermes bundle budget (ADR-3).
  */
 const DISPLAY_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
-  'events/index.js',
+  'engines/chart-series.engine.js',
   'engines/master-detail.engine.js',
+  'events/index.js',
+  'types/dataset-schema.js',
   'types/display-config.js',
   'types/view-type-config-schemas.js',
   'utils/date-utils.js',
   'utils/field-formatter.engine.js',
   'utils/field-name-tokens.util.js',
   'utils/id-compare.util.js',
+  'utils/smart-display-defaults.js',
 ]);
 
 /**
@@ -353,7 +366,7 @@ const STUB_MANIFEST = Object.freeze([
     matchKind: 'custom',
     predicate: IsUnusedViewingCoreDistFile,
     rationale:
-      'Keeps only the 6 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+      'Keeps only the planner, narrow-field projection, ChartSeriesEngine, and formatter files mobile Data Explorer & Views execute while collapsing unused `export *` barrel targets to empty ESM.',
   }),
   createManifestEntry({
     id: 'display-core-unused-desktop-exports',
@@ -363,7 +376,7 @@ const STUB_MANIFEST = Object.freeze([
     matchKind: 'custom',
     predicate: IsUnusedDisplayCoreDistFile,
     rationale:
-      'Keeps only the pure-L0 display-core formatter, master-detail field collector, and view-type schema helpers used by viewing-core while collapsing unused desktop projection/diagram engines to empty ESM.',
+      'Keeps only the pure-L0 display-core chart, config, master-detail field collector, date, and formatter helpers transitively imported by kept viewing-core files while collapsing unused desktop projection/diagram engines (Gantt, Kanban, Pivot, Graph, Hierarchy, Spatial, DOM) to empty ESM.',
   }),
   createManifestEntry({
     id: 'inbox-core-unused-desktop-exports',

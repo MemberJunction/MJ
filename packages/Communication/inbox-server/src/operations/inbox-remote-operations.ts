@@ -341,11 +341,13 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
   }
 }
 
-/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context and authoritative caller-visible audience recipients (R5-L2). */
+/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context, authoritative caller-visible audience recipients (R5-L2), and resolved custom channel/chat icon URLs. */
 export interface InboxGetThreadOutputWithAudience extends InboxGetThreadOutput {
   FrontDoorContextJSON?: string;
   AudienceRecipientsJSON?: string;
   ReactionCapabilitiesJSON?: string;
+  ChannelIconUrl?: string | null;
+  ThreadAvatarUrl?: string | null;
 }
 
 /** Typed extension of {@link InboxPreviewAudienceInput} carrying an optional caller-owned draft ID (R5-L2). */
@@ -406,6 +408,8 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
         ? { AudienceRecipientsJSON: JSON.stringify(res.AudienceRecipients) }
         : {}),
       ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
+      ...(res.ChannelIconUrl ? { ChannelIconUrl: res.ChannelIconUrl } : {}),
+      ...(res.ThreadAvatarUrl ? { ThreadAvatarUrl: res.ThreadAvatarUrl } : {}),
     };
   }
 }
@@ -1313,13 +1317,13 @@ function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] 
 }
 
 function normalizeComposeTargetInput(
-  target: InboxComposeTargetInput | undefined,
+  target: InboxComposeTargetInput | InboxComposeTarget | undefined,
 ): { Ok: true; Target: InboxComposeTarget | null } | { Ok: false; Error: string } {
   if (target === undefined || target === null) {
     return { Ok: true, Target: null };
   }
   if (typeof target !== 'object' || Array.isArray(target)) {
-    return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams).' };
+    return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams | TeamsChannel | GoogleChat).' };
   }
   if (target.Source === 'Email') {
     return { Ok: true, Target: { Source: 'Email' } };
@@ -1343,17 +1347,31 @@ function normalizeComposeTargetInput(
     }
     return { Ok: true, Target: { Source: 'Teams', ChatID: target.ChatID.trim() } };
   }
-  if ((target as { Source?: string }).Source === 'TeamsChannel') {
-    const tc = target as unknown as { TeamID?: unknown; ChannelID?: unknown };
-    if (typeof tc.TeamID !== 'string' || !tc.TeamID.trim() || typeof tc.ChannelID !== 'string' || !tc.ChannelID.trim()) {
+  if (target.Source === 'TeamsChannel') {
+    if (typeof target.TeamID !== 'string' || !target.TeamID.trim() || typeof target.ChannelID !== 'string' || !target.ChannelID.trim()) {
       return { Ok: false, Error: 'TeamsChannel ComposeTarget requires non-empty TeamID and ChannelID.' };
     }
     return {
       Ok: true,
-      Target: { Source: 'TeamsChannel', TeamID: tc.TeamID.trim(), ChannelID: tc.ChannelID.trim() },
+      Target: { Source: 'TeamsChannel', TeamID: target.TeamID.trim(), ChannelID: target.ChannelID.trim() },
     };
   }
-  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, or TeamsChannel.' };
+  if (target.Source === 'GoogleChat') {
+    const spaceId = typeof target.SpaceID === 'string' ? target.SpaceID.trim() : '';
+    if (!spaceId) {
+      return { Ok: false, Error: 'GoogleChat ComposeTarget requires a non-empty SpaceID.' };
+    }
+    const rawThreadId = typeof target.ThreadID === 'string' ? target.ThreadID.trim() : '';
+    return {
+      Ok: true,
+      Target: {
+        Source: 'GoogleChat',
+        SpaceID: spaceId,
+        ThreadID: rawThreadId || null,
+      },
+    };
+  }
+  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, TeamsChannel, or GoogleChat.' };
 }
 
 function normalizeCalendarResponseInput(

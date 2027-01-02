@@ -10,6 +10,29 @@
 /** 10-second undo grace window after a 1-tap archive or snooze triage action. */
 export const INBOX_UNDO_WINDOW_MS = 10_000; // 10s user undo grace period before finalizing triage action
 
+/** Maximum inline linked-record pills rendered in the Mobile Thread Detail header before overflowing into the Connected sheet. */
+export const MAX_INLINE_HEADER_LINK_PILLS = 2; // keeps mobile thread headers compact on large group chats while preserving quick 1-tap access
+
+/** Safe raster base64 data URL pattern allowed for thread/channel custom icons on mobile. */
+const SAFE_MOBILE_ICON_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i;
+
+/** Compact participant record shown in mobile thread headers and participant sheets. */
+export interface InboxThreadParticipant {
+    readonly Name: string;
+    readonly Address?: string | null;
+    readonly ExternalUserID?: string | null;
+    readonly IsSelf?: boolean;
+    readonly IsExternal?: boolean;
+}
+
+/** Compact summary computed for a thread's participant stack (e.g. `"Matt, Caitlin + 25"`). */
+export interface InboxCompactParticipantSummary {
+    readonly DisplayParticipants: readonly InboxThreadParticipant[];
+    readonly AllParticipants: readonly InboxThreadParticipant[];
+    readonly SummaryText: string;
+    readonly TotalCount: number;
+    readonly OverflowCount: number;
+}
 /** Default snooze duration when tapping 1-tap Snooze on mobile. */
 export const DEFAULT_INBOX_SNOOZE_HOURS = 3; // 3-hour mobile quick-snooze default
 
@@ -32,6 +55,8 @@ export type InboxSemanticLinkKind = 'entity' | 'document' | 'commitment';
 export interface InboxLinkedEntity {
     /** Optional `MJ: Inbox Entity Links.ID` for server-backed Confirm/Dismiss feedback. */
     readonly LinkID?: string;
+    /** All underlying `MJ: Inbox Entity Links.ID` values merged into this deduplicated record so Confirm/Dismiss applies to every row. */
+    readonly LinkIDs?: readonly string[];
     readonly EntityName: string;
     readonly RecordID: string;
     readonly Label: string;
@@ -75,6 +100,12 @@ export interface InboxThreadMeetingInvite {
     readonly JoinUrl?: string | null;
     readonly JoinProviderLabel?: string | null;
     readonly MyResponseStatus?: 'None' | 'Accepted' | 'Tentative' | 'Declined';
+    /** Semantic kind of calendar/meeting message (`Request`, `Response`, `Cancellation`, `Update`). */
+    readonly MeetingMessageType?: 'Request' | 'Response' | 'Cancellation' | 'Update';
+    /** Specific decision sent on a Meeting Response notice (`Accepted` / `Tentative` / `Declined`). */
+    readonly ResponseVerb?: 'Accepted' | 'Tentative' | 'Declined';
+    /** Display name or email of the responder on a Meeting Response notice. */
+    readonly ResponderName?: string | null;
     /** True when the event was cancelled (hides Join & RSVP controls). */
     readonly IsCancelled?: boolean;
     /** False when the user cannot respond (e.g. organizer copy, response notice, or cancellation). */
@@ -126,6 +157,16 @@ export interface InboxThreadItem {
     readonly Attachments?: readonly InboxAttachmentPreviewItem[];
     /** Provider-declared capability flags controlling Archive/Delete/Trash affordances. */
     readonly Capabilities?: InboxThreadCapabilities;
+    /** Optional custom channel/team logo URL (`https://` or raster `data:image/*;base64,...`). */
+    readonly ChannelIconUrl?: string | null;
+    /** Canonical alias for custom thread/chat avatar logo URL. */
+    readonly ThreadAvatarUrl?: string | null;
+    /** Optional deduplicated thread participant list (powers compact mobile header stack & sheet). */
+    readonly Participants?: readonly InboxThreadParticipant[];
+    /** Optional parent Team / Workspace name for channel-threaded conversations. */
+    readonly ContainerName?: string | null;
+    /** Optional sub-container / channel name without leading `#`. */
+    readonly SubContainerName?: string | null;
 }
 
 /**
@@ -332,7 +373,7 @@ export function ToggleInboxThreadStarred(
     return changed ? { ...state, Threads: nextThreads, LastError: null } : state;
 }
 
-/** Marks a linked record Confirmed or Dismissed inside a thread (used by Connected Records sheet). */
+/** Marks a linked record Confirmed or Dismissed inside a thread (case-insensitive matching to stay consistent with deduplication). */
 export function UpdateInboxEntityLinkStatus(
     state: InboxTriageState,
     threadKey: string,
@@ -340,11 +381,19 @@ export function UpdateInboxEntityLinkStatus(
     recordId: string,
     action: 'confirm' | 'dismiss',
 ): InboxTriageState {
+    const threadLower = threadKey.trim().toLowerCase();
+    const entityLower = entityName.trim().toLowerCase();
+    const recordLower = recordId.trim().toLowerCase();
     let changed = false;
     const nextThreads = state.Threads.map((t) => {
-        if (t.ThreadKey !== threadKey) return t;
+        if (t.ThreadKey.trim().toLowerCase() !== threadLower) return t;
         const nextLinks = t.LinkedEntities.map((link) => {
-            if (link.EntityName !== entityName || link.RecordID !== recordId) return link;
+            if (
+                link.EntityName.trim().toLowerCase() !== entityLower ||
+                link.RecordID.trim().toLowerCase() !== recordLower
+            ) {
+                return link;
+            }
             changed = true;
             return action === 'confirm'
                 ? { ...link, Confirmed: true, Dismissed: false }
@@ -529,6 +578,260 @@ export function GetUndoRemainingSeconds(
     const remainingMs = pending.ExpiresAtMs - nowMs;
     if (remainingMs <= 0) return 0;
     return Math.ceil(remainingMs / 1000);
+}
+
+/**
+ * Validates and resolves a safe custom icon URL (`https://` or raster `data:image/*;base64,...`)
+ * from `ChannelIconUrl` or `ThreadAvatarUrl`, checking each candidate independently so an
+ * empty or unsafe `ChannelIconUrl` still falls back to a valid `ThreadAvatarUrl`.
+ */
+export function ResolveSafeMobileThreadIconUrl(
+    thread: Pick<InboxThreadItem, 'ChannelIconUrl' | 'ThreadAvatarUrl'>,
+): string | null {
+    for (const candidate of [thread.ChannelIconUrl, thread.ThreadAvatarUrl]) {
+        const trimmed = (candidate ?? '').trim();
+        if (!trimmed) continue;
+        if (/^https:\/\//i.test(trimmed) || SAFE_MOBILE_ICON_DATA_URL_RE.test(trimmed)) {
+            return trimmed;
+        }
+    }
+    return null;
+}
+
+const UUID_LIKE_LABEL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isRichDisplayLabel(label: string, recordId: string): boolean {
+    const trimmed = label.trim();
+    if (!trimmed) return false;
+    if (trimmed.toLowerCase() === recordId.trim().toLowerCase()) return false;
+    if (UUID_LIKE_LABEL_RE.test(trimmed)) return false;
+    return true;
+}
+
+function scoreLinkedEntity(link: InboxLinkedEntity): number {
+    let score = 0;
+    if (link.Confirmed) score += 1000;
+    if (!link.Dismissed) score += 200;
+    if (isRichDisplayLabel(link.Label, link.RecordID)) score += 100;
+    if (typeof link.Confidence === 'number' && Number.isFinite(link.Confidence)) {
+        score += Math.min(100, Math.max(0, link.Confidence));
+    }
+    if (link.Rationale) score += 20;
+    if (link.MetadataRows && link.MetadataRows.length > 0) score += 15;
+    if (link.LinkID) score += 5;
+    return score;
+}
+
+function collectUniqueLinkIds(a: InboxLinkedEntity, b?: InboxLinkedEntity): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (id: string | undefined): void => {
+        const trimmed = (id ?? '').trim();
+        if (!trimmed) return;
+        const lower = trimmed.toLowerCase();
+        if (seen.has(lower)) return;
+        seen.add(lower);
+        out.push(trimmed);
+    };
+    add(a.LinkID);
+    for (const id of a.LinkIDs ?? []) add(id);
+    if (b) {
+        add(b.LinkID);
+        for (const id of b.LinkIDs ?? []) add(id);
+    }
+    return out;
+}
+
+/**
+ * Deduplicates linked entity records by canonical `(EntityName, RecordID)` (case-insensitive)
+ * so threads with many per-message `MJ: Inbox Entity Links` rows pointing to the same entity
+ * record never render repeated duplicate pills. Preserves all underlying `LinkIDs` so Confirm
+ * and Dismiss mutations propagate to every merged row on the server.
+ */
+export function DeduplicateInboxLinkedEntities(
+    links: readonly InboxLinkedEntity[],
+): InboxLinkedEntity[] {
+    if (links.length === 0) return [];
+    const byKey = new Map<string, InboxLinkedEntity>();
+    for (const link of links) {
+        const entityKey = link.EntityName.trim().toLowerCase();
+        const recordKey = link.RecordID.trim().toLowerCase();
+        if (!entityKey || !recordKey) continue;
+        const key = `${entityKey}::${recordKey}`;
+        const existing = byKey.get(key);
+        if (!existing) {
+            const ids = collectUniqueLinkIds(link);
+            byKey.set(key, ids.length > 0 ? { ...link, LinkID: ids[0], LinkIDs: ids } : link);
+            continue;
+        }
+        const preferred = scoreLinkedEntity(link) > scoreLinkedEntity(existing) ? link : existing;
+        const secondary = preferred === link ? existing : link;
+        const mergedIds = collectUniqueLinkIds(preferred, secondary);
+        const bestLabel = isRichDisplayLabel(preferred.Label, preferred.RecordID)
+            ? preferred.Label
+            : isRichDisplayLabel(secondary.Label, secondary.RecordID)
+              ? secondary.Label
+              : preferred.Label || secondary.Label;
+        byKey.set(key, {
+            ...preferred,
+            LinkID: mergedIds[0] ?? preferred.LinkID ?? secondary.LinkID,
+            ...(mergedIds.length > 0 ? { LinkIDs: mergedIds } : {}),
+            Label: bestLabel,
+            SourcePath: preferred.SourcePath ?? secondary.SourcePath,
+            Rationale: preferred.Rationale ?? secondary.Rationale,
+            Confidence: preferred.Confidence ?? secondary.Confidence,
+            MetadataRows:
+                preferred.MetadataRows && preferred.MetadataRows.length > 0
+                    ? preferred.MetadataRows
+                    : secondary.MetadataRows,
+            Confirmed: Boolean(preferred.Confirmed || secondary.Confirmed),
+            Dismissed: Boolean(
+                !preferred.Confirmed && !secondary.Confirmed && (preferred.Dismissed || secondary.Dismissed),
+            ),
+        });
+    }
+    return [...byKey.values()];
+}
+
+/**
+ * Deduplicates thread participants by normalized `ExternalUserID`, `Address`, or unambiguous
+ * display `Name` (so Teams message senders lacking an email address still merge cleanly into
+ * `ExternalUserID`-keyed roster entries).
+ */
+export function DeduplicateInboxParticipants(
+    participants: readonly InboxThreadParticipant[],
+): InboxThreadParticipant[] {
+    if (participants.length === 0) return [];
+    const byKey = new Map<string, InboxThreadParticipant>();
+    const addrToKey = new Map<string, string>();
+    const extToKey = new Map<string, string>();
+    const nameToKey = new Map<string, string | null>(); // null marks an ambiguous duplicate display name
+
+    const registerName = (displayNameLower: string, targetKey: string): void => {
+        if (!displayNameLower || displayNameLower.includes('@') || UUID_LIKE_LABEL_RE.test(displayNameLower)) {
+            return;
+        }
+        if (!nameToKey.has(displayNameLower)) {
+            nameToKey.set(displayNameLower, targetKey);
+        } else if (nameToKey.get(displayNameLower) !== targetKey) {
+            nameToKey.set(displayNameLower, null);
+        }
+    };
+
+    for (const raw of participants) {
+        const name = (raw.Name ?? '').trim();
+        const addr = (raw.Address ?? '').trim();
+        const ext = (raw.ExternalUserID ?? '').trim();
+        const addrLower = addr.toLowerCase();
+        const extLower = ext.toLowerCase();
+        const nameLower = name.toLowerCase();
+        if (!name && !addr && !ext) continue;
+
+        let existingKey =
+            (extLower ? extToKey.get(extLower) : undefined) ??
+            (addrLower ? addrToKey.get(addrLower) : undefined);
+        // When a Teams message sender has only a display name (no address/ExternalUserID),
+        // or when an existing entry was name-only and we now receive an address/ExternalUserID,
+        // merge by unambiguous display name.
+        if (!existingKey && nameLower) {
+            const byName = nameToKey.get(nameLower);
+            if (byName) {
+                const candidate = byKey.get(byName);
+                const extConflict = Boolean(
+                    extLower && candidate?.ExternalUserID && candidate.ExternalUserID.toLowerCase() !== extLower,
+                );
+                const addrConflict = Boolean(
+                    addrLower && candidate?.Address && candidate.Address.toLowerCase() !== addrLower,
+                );
+                if (!extConflict && !addrConflict) {
+                    existingKey = byName;
+                }
+            }
+        }
+
+        const existing = existingKey ? byKey.get(existingKey) : undefined;
+        if (existing && existingKey) {
+            const merged: InboxThreadParticipant = {
+                Name:
+                    existing.Name && !UUID_LIKE_LABEL_RE.test(existing.Name) && !existing.Name.includes('@')
+                        ? existing.Name
+                        : name || existing.Name || addr || ext,
+                Address: existing.Address || addr || null,
+                ExternalUserID: existing.ExternalUserID || ext || null,
+                IsSelf: Boolean(existing.IsSelf || raw.IsSelf),
+                IsExternal: Boolean(existing.IsExternal || raw.IsExternal),
+            };
+            byKey.set(existingKey, merged);
+            if (addrLower) addrToKey.set(addrLower, existingKey);
+            if (extLower) extToKey.set(extLower, existingKey);
+            registerName(merged.Name.trim().toLowerCase(), existingKey);
+            continue;
+        }
+        const newKey = extLower || addrLower || nameLower;
+        const entry: InboxThreadParticipant = {
+            Name: name || addr || ext,
+            Address: addr || null,
+            ExternalUserID: ext || null,
+            IsSelf: Boolean(raw.IsSelf),
+            IsExternal: Boolean(raw.IsExternal),
+        };
+        byKey.set(newKey, entry);
+        if (addrLower) addrToKey.set(addrLower, newKey);
+        if (extLower) extToKey.set(extLower, newKey);
+        registerName(entry.Name.trim().toLowerCase(), newKey);
+    }
+
+    return [...byKey.values()];
+}
+
+function compactParticipantFirstName(participant: InboxThreadParticipant): string {
+    const cleanName = (participant.Name ?? '').trim();
+    if (cleanName && !cleanName.includes('@')) {
+        const firstToken = cleanName.split(/\s+/)[0] ?? cleanName;
+        return firstToken;
+    }
+    const addr = (participant.Address ?? cleanName).trim();
+    const atIdx = addr.indexOf('@');
+    return atIdx > 0 ? addr.slice(0, atIdx) : addr || 'Member';
+}
+
+/**
+ * Builds a compact participant summary string (e.g., `"Matt, Caitlin + 25"`) and stacked avatar list
+ * for large group chats on mobile. Prefers non-self peers when present.
+ */
+export function FormatCompactParticipantSummary(
+    participants: readonly InboxThreadParticipant[],
+    maxVisibleNames = 2,
+    maxVisibleAvatars = 3,
+): InboxCompactParticipantSummary {
+    const deduped = DeduplicateInboxParticipants(participants);
+    const peers = deduped.filter((p) => !p.IsSelf);
+    const effective = peers.length > 0 ? peers : deduped;
+    const totalCount = effective.length;
+    if (totalCount === 0) {
+        return {
+            DisplayParticipants: [],
+            AllParticipants: [],
+            SummaryText: '',
+            TotalCount: 0,
+            OverflowCount: 0,
+        };
+    }
+
+    const safeMaxNames = Math.max(1, maxVisibleNames);
+    const safeMaxAvatars = Math.max(1, maxVisibleAvatars);
+    const shownNames = effective.slice(0, safeMaxNames).map(compactParticipantFirstName);
+    const overflowCount = Math.max(0, totalCount - shownNames.length);
+    const summaryText =
+        overflowCount > 0 ? `${shownNames.join(', ')} + ${overflowCount}` : shownNames.join(', ');
+
+    return {
+        DisplayParticipants: effective.slice(0, safeMaxAvatars),
+        AllParticipants: deduped,
+        SummaryText: summaryText,
+        TotalCount: totalCount,
+        OverflowCount: overflowCount,
+    };
 }
 
 /**

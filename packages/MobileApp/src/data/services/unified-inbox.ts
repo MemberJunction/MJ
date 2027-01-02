@@ -23,12 +23,15 @@ import {
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     DEFAULT_INBOX_SNOOZE_HOURS,
+    DeduplicateInboxParticipants,
     NormalizeInboxChannel,
     NormalizeInboxPriority,
+    ResolveSafeMobileThreadIconUrl,
     type InboxChannel,
     type InboxMessageItem,
     type InboxThreadCapabilities,
     type InboxThreadItem,
+    type InboxThreadParticipant,
 } from '@/inbox/inbox-triage-state';
 import {
     MJ_INBOX_ENTITY_NAME,
@@ -121,6 +124,7 @@ export interface UnifiedInboxMessageRow {
     readonly IsRead?: boolean | null;
     readonly IsDraft?: boolean | null;
     readonly OutboxState?: string | null;
+    readonly MetadataJSON?: string | null;
     readonly __mj_CreatedAt?: Date | string | null;
 }
 
@@ -141,12 +145,17 @@ export interface UnifiedInboxChannelTypeRow {
     readonly CapabilitiesJSON?: string | null;
 }
 
-/** Optional sender & channel enrichment resolved from messages/accounts for a thread header. */
+/** Optional sender, channel, capability, icon, and participant enrichment resolved from messages/accounts/summaries. */
 export interface UnifiedInboxThreadEnrichment {
     readonly SenderName?: string | null;
     readonly Channel?: InboxChannel | null;
     readonly IsShared?: boolean;
     readonly Capabilities?: InboxThreadCapabilities;
+    readonly ChannelIconUrl?: string | null;
+    readonly ThreadAvatarUrl?: string | null;
+    readonly Participants?: readonly InboxThreadParticipant[];
+    readonly ContainerName?: string | null;
+    readonly SubContainerName?: string | null;
 }
 
 /** Result returned by {@link LoadInboxThreadMessagesFromMJ}. */
@@ -383,6 +392,17 @@ export function MapUnifiedInboxThreadRow(
         TriageSummary: row.TriageSummary?.trim() || null,
         TriageCategory: row.TriageCategory?.trim() || null,
         ...(enrichment?.Capabilities ? { Capabilities: enrichment.Capabilities } : {}),
+        ...(enrichment?.ChannelIconUrl
+            ? {
+                  ChannelIconUrl: enrichment.ChannelIconUrl,
+                  ThreadAvatarUrl: enrichment.ThreadAvatarUrl ?? enrichment.ChannelIconUrl,
+              }
+            : {}),
+        ...(enrichment?.Participants && enrichment.Participants.length > 0
+            ? { Participants: enrichment.Participants }
+            : {}),
+        ...(enrichment?.ContainerName ? { ContainerName: enrichment.ContainerName } : {}),
+        ...(enrichment?.SubContainerName ? { SubContainerName: enrichment.SubContainerName } : {}),
     };
 }
 
@@ -419,12 +439,87 @@ export function MapUnifiedInboxMessageRow(
     };
 }
 
+function parseMessageMetadataObject(raw: string | null | undefined): Record<string, unknown> | null {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+function parseParticipantsFromRawArray(raw: unknown): InboxThreadParticipant[] {
+    if (!Array.isArray(raw)) return [];
+    const out: InboxThreadParticipant[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        const name = String(rec['Name'] ?? '').trim();
+        const addr = String(rec['Address'] ?? '').trim();
+        const ext = String(rec['ExternalUserID'] ?? '').trim();
+        if (!name && !addr && !ext) continue;
+        out.push({
+            Name: name || addr || ext,
+            Address: addr || null,
+            ExternalUserID: ext || null,
+            IsSelf: rec['IsSelf'] === true,
+            IsExternal: rec['IsExternal'] === true,
+        });
+    }
+    return DeduplicateInboxParticipants(out);
+}
+
+interface RawServerThreadSummary {
+    readonly ThreadID?: string;
+    readonly SenderName?: string;
+    readonly ChannelIconUrl?: string | null;
+    readonly ThreadAvatarUrl?: string | null;
+    readonly ContainerName?: string | null;
+    readonly SubContainerName?: string | null;
+    readonly Participants?: unknown;
+}
+
+async function fetchServerThreadSummariesMap(
+    md: IMetadataProvider,
+    limit: number,
+    contextUser?: UserInfo,
+): Promise<UUIDMap<RawServerThreadSummary>> {
+    const map = new UUIDMap<RawServerThreadSummary>();
+    const opProvider = resolveRemoteOperationProvider(md);
+    if (!opProvider) return map;
+    try {
+        const res = await opProvider.RouteOperation<
+            { View: string; Limit: number },
+            { ThreadSummariesJSON?: string }
+        >('Inbox.ListThreads', { View: 'inbox', Limit: limit }, contextUser ? { user: contextUser } : {});
+        if (!res.Success || typeof res.Output?.ThreadSummariesJSON !== 'string') {
+            return map;
+        }
+        const parsed: unknown = JSON.parse(res.Output.ThreadSummariesJSON);
+        if (!Array.isArray(parsed)) return map;
+        for (const item of parsed) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const summary = item as RawServerThreadSummary;
+            if (typeof summary.ThreadID === 'string' && summary.ThreadID.trim()) {
+                map.Set(summary.ThreadID, summary);
+            }
+        }
+    } catch {
+        // Fail soft cleanly when Inbox.ListThreads is unavailable; RunView metadata enrichment still applies.
+    }
+    return map;
+}
+
 async function loadThreadEnrichmentMap(
     md: IMetadataProvider,
     rv: RunView,
     rows: readonly UnifiedInboxThreadRow[],
     userId: string,
     contextUser?: UserInfo,
+    options?: { readonly IncludeServerSummaries?: boolean },
 ): Promise<UUIDMap<UnifiedInboxThreadEnrichment>> {
     const enrichmentMap = new UUIDMap<UnifiedInboxThreadEnrichment>();
     if (rows.length === 0) return enrichmentMap;
@@ -541,7 +636,7 @@ async function loadThreadEnrichmentMap(
         const msgRes = await rv.RunView<UnifiedInboxMessageRow>(
             {
                 EntityName: MJ_INBOX_MESSAGES_ENTITY_NAME,
-                Fields: ['ID', 'ThreadID', 'SenderName', 'SenderAddress', 'SourceChannelKind', 'ReceivedAt'],
+                Fields: ['ID', 'ThreadID', 'SenderName', 'SenderAddress', 'SourceChannelKind', 'MetadataJSON', 'ReceivedAt'],
                 ExtraFilter: `ThreadID IN (${inClause}) AND OwnerUserID='${EscapeSQLString(userId)}'`,
                 OrderBy: 'ReceivedAt DESC, __mj_CreatedAt DESC',
                 MaxRows: MAX_ENRICHMENT_MESSAGES,
@@ -558,9 +653,47 @@ async function loadThreadEnrichmentMap(
         }
     }
 
+    const hasChannelOrChatThread = rows.some((row) => {
+        const acct = row.AccountID ? accountMap.Get(row.AccountID) : undefined;
+        const msg = latestMessageByThread.Get(row.ID);
+        const channelSource = acct?.ChannelType ?? msg?.SourceChannelKind ?? row.ChannelDisplayName ?? row.SourceChannelKind;
+        const normalized = channelSource ? NormalizeInboxChannel(channelSource) : null;
+        return normalized === 'teams' || normalized === 'slack';
+    });
+    const serverSummariesByThread =
+        options?.IncludeServerSummaries === true && hasChannelOrChatThread
+            ? await fetchServerThreadSummariesMap(md, rows.length, contextUser)
+            : new UUIDMap<RawServerThreadSummary>();
+
     for (const row of rows) {
         const acct = row.AccountID ? accountMap.Get(row.AccountID) : undefined;
         const msg = latestMessageByThread.Get(row.ID);
+        const serverSummary = serverSummariesByThread.Get(row.ID);
+        const meta = parseMessageMetadataObject(msg?.MetadataJSON);
+        const rawMetaIcon =
+            typeof meta?.['channelIconUrl'] === 'string'
+                ? meta['channelIconUrl']
+                : typeof meta?.['chatIconUrl'] === 'string'
+                  ? meta['chatIconUrl']
+                  : typeof meta?.['threadAvatarUrl'] === 'string'
+                    ? meta['threadAvatarUrl']
+                    : null;
+        const resolvedIconUrl = ResolveSafeMobileThreadIconUrl({
+            ChannelIconUrl: serverSummary?.ChannelIconUrl ?? serverSummary?.ThreadAvatarUrl ?? rawMetaIcon,
+        });
+        const summaryParticipants = parseParticipantsFromRawArray(serverSummary?.Participants);
+        const metaParticipants = parseParticipantsFromRawArray(meta?.['chatParticipants']);
+        const participants = summaryParticipants.length > 0 ? summaryParticipants : metaParticipants;
+        const containerName =
+            (typeof serverSummary?.ContainerName === 'string' && serverSummary.ContainerName.trim()) ||
+            (typeof meta?.['containerName'] === 'string' && meta['containerName'].trim()) ||
+            (typeof meta?.['teamsTeamName'] === 'string' && meta['teamsTeamName'].trim()) ||
+            null;
+        const subContainerName =
+            (typeof serverSummary?.SubContainerName === 'string' && serverSummary.SubContainerName.trim()) ||
+            (typeof meta?.['subContainerName'] === 'string' && meta['subContainerName'].trim()) ||
+            (typeof meta?.['teamsChannelName'] === 'string' && meta['teamsChannelName'].trim()) ||
+            null;
         const channelSource = acct?.ChannelType ?? msg?.SourceChannelKind ?? row.ChannelDisplayName ?? row.SourceChannelKind;
         let resolvedCaps = acct?.ChannelTypeID ? channelCapsByTypeId.Get(acct.ChannelTypeID) : undefined;
         const driverClass = acct?.ChannelTypeID ? driverByTypeId.Get(acct.ChannelTypeID) : undefined;
@@ -581,10 +714,20 @@ async function loadThreadEnrichmentMap(
             };
         }
         enrichmentMap.Set(row.ID, {
-            SenderName: msg?.SenderName ?? msg?.SenderAddress ?? acct?.DisplayLabel ?? null,
+            SenderName:
+                serverSummary?.SenderName?.trim() ||
+                msg?.SenderName ||
+                msg?.SenderAddress ||
+                acct?.DisplayLabel ||
+                null,
             Channel: channelSource ? NormalizeInboxChannel(channelSource) : null,
             IsShared: (acct?.AccountScope ?? '').trim().toLowerCase() === 'org shared',
             ...(resolvedCaps ? { Capabilities: resolvedCaps } : {}),
+            ChannelIconUrl: resolvedIconUrl,
+            ThreadAvatarUrl: resolvedIconUrl,
+            ...(participants.length > 0 ? { Participants: participants } : {}),
+            ...(containerName ? { ContainerName: containerName } : {}),
+            ...(subContainerName ? { SubContainerName: subContainerName } : {}),
         });
     }
 
@@ -653,7 +796,9 @@ export async function LoadUnifiedInboxThreadsFromMJ(
     }
 
     const rows = result.Results ?? [];
-    const enrichmentMap = await loadThreadEnrichmentMap(md, rv, rows, userId, contextUser);
+    const enrichmentMap = await loadThreadEnrichmentMap(md, rv, rows, userId, contextUser, {
+        IncludeServerSummaries: true,
+    });
     const seen = new UUIDSet();
     const mapped: InboxThreadItem[] = [];
     for (const row of rows) {

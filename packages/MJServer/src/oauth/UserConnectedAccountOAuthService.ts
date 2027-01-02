@@ -14,7 +14,9 @@ import { TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
     ExecuteConnectSecretAccountFlow,
     ExecuteDisconnectConnectedAccountFlow,
+    ExecuteSetInboxChannelTypeEnabledForOrgFlow,
     ExecuteSetTypeEnabledForOrgFlow,
+    type SetInboxChannelTypeEnabledForOrgResult,
 } from './connectedAccountOperations.js';
 import {
     AssertOAuthStateSecretConfigured,
@@ -1027,6 +1029,41 @@ export class UserConnectedAccountOAuthService {
         return ExecuteSetTypeEnabledForOrgFlow({
             Store: this.store,
             RawTypeCode: rawTypeCode,
+            User: user,
+            Enabled: enabled,
+            AuthorizationMetadata: options?.AuthorizationMetadata,
+        });
+    }
+
+    /**
+     * Returns runtime org-level enablement flags for opt-in Unified Inbox channel drivers
+     * (e.g. `{ GoogleChat: false }`), stored in `MJ: Application Settings` so metadata sync never clobbers them.
+     */
+    public async GetOptInInboxChannelOrgSettings(): Promise<Record<string, boolean>> {
+        if (typeof this.store.GetOptInInboxChannelOrgSettings !== 'function') {
+            return { GoogleChat: false };
+        }
+        return this.store.GetOptInInboxChannelOrgSettings();
+    }
+
+    /**
+     * Enables or disables a linked opt-in Unified Inbox channel type (e.g., Google Chat) organization-wide.
+     */
+    public async SetInboxChannelTypeEnabledForOrg(
+        rawTypeCode: string,
+        channelTypeId: string,
+        user: UserInfo,
+        enabled: boolean,
+        options?: {
+            AuthorizationMetadata?: Parameters<
+                typeof ExecuteSetInboxChannelTypeEnabledForOrgFlow
+            >[0]['AuthorizationMetadata'];
+        }
+    ): Promise<SetInboxChannelTypeEnabledForOrgResult> {
+        return ExecuteSetInboxChannelTypeEnabledForOrgFlow({
+            Store: this.store,
+            RawTypeCode: rawTypeCode,
+            ChannelTypeId: channelTypeId,
             User: user,
             Enabled: enabled,
             AuthorizationMetadata: options?.AuthorizationMetadata,

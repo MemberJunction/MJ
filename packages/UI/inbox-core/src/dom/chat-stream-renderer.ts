@@ -75,6 +75,7 @@ export interface ChatStreamRenderContext {
     action: 'add' | 'remove',
   ) => void;
   OnToggleMoreReactionsPicker: (messageID: string) => void;
+  OnOpenEmojiPicker?: (message: InboxMessageModel, anchorEl: HTMLElement) => void;
   OnDismissReactionError: (messageID: string) => void;
   OnBindReactionPillHover?: (
     anchorEl: HTMLElement,
@@ -487,6 +488,7 @@ function buildHoverActionPill(
       ButtonClassName: 'mj-inbox-chat-hover-btn mj-inbox-chat-hover-emoji mj-inbox-quick-react-btn',
       OnToggleReaction: ctx.OnToggleReaction,
       OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+      OnOpenEmojiPicker: ctx.OnOpenEmojiPicker,
     });
     pill.appendChild(quickGroup);
     pill.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-hover-sep'));
@@ -633,6 +635,7 @@ function buildCompactReactionPills(
     ShowQuickPicker: false,
     OnToggleReaction: ctx.OnToggleReaction,
     OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+    OnOpenEmojiPicker: ctx.OnOpenEmojiPicker,
     OnDismissError: ctx.OnDismissReactionError,
     OnBindReactionPillHover: ctx.OnBindReactionPillHover,
   });

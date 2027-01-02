@@ -12,6 +12,7 @@ import {
   GMAIL_API_BASE_URL,
   GRAPH_V1_BASE_URL,
   GmailOAuthInboxProvider,
+  GoogleChatInboxProvider,
   InboxArchiveOrSnoozeServerOperation,
   InboxChannelRegistry,
   InboxDeleteThreadServerOperation,
@@ -261,6 +262,7 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
         new TeamsDelegatedChatInboxProvider(),
         new TeamsDelegatedChannelsInboxProvider(),
         new SlackInboxProvider(),
+        new GoogleChatInboxProvider(),
         new MJCollaborationInboxProvider(),
       ]) {
         expect(chatProvider.Capabilities.SupportsArchive).toBe(false);

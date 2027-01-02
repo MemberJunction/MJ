@@ -8,13 +8,15 @@
  * Zero hardcoded hex colors.
  */
 
-import { useMemo, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import {
     CanArchiveInboxThread,
     CanDeleteInboxThread,
+    DeduplicateInboxLinkedEntities,
     INBOX_CHANNEL_LABELS,
+    ResolveSafeMobileThreadIconUrl,
     type InboxLinkedEntity,
     type InboxThreadItem,
 } from '@/inbox/inbox-triage-state';
@@ -89,7 +91,16 @@ export function MobileInboxSwipeRow({
 
     const channelAccent = ResolveInboxChannelAccent(Thread.Channel, Colors);
     const priorityColors = Thread.Priority ? ResolveInboxPriorityColors(Thread.Priority, Colors) : null;
-    const activeLinks = Thread.LinkedEntities.filter((l) => !l.Dismissed);
+    const activeLinks = useMemo(
+        () => DeduplicateInboxLinkedEntities(Thread.LinkedEntities).filter((l) => !l.Dismissed),
+        [Thread.LinkedEntities],
+    );
+    const channelIconUrl = ResolveSafeMobileThreadIconUrl(Thread);
+    const [iconLoadFailed, setIconLoadFailed] = useState<boolean>(false);
+
+    useEffect(() => {
+        setIconLoadFailed(false);
+    }, [channelIconUrl]);
 
     const cycleSwipe = () => {
         setSwipeMode((prev) =>
@@ -153,11 +164,25 @@ export function MobileInboxSwipeRow({
                         <View style={styles.rowLayout}>
                             <View style={styles.avatarWrap}>
                                 {Thread.IsUnread ? <View style={styles.unreadDot} /> : null}
-                                <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
-                                    <Text style={styles.avatarText}>
-                                        {initialsForSender(Thread.SenderName)}
-                                    </Text>
-                                </View>
+                                {channelIconUrl && !iconLoadFailed ? (
+                                    <View
+                                        style={styles.channelIconAvatar}
+                                        testID={`inbox-thread-icon-${Thread.ThreadKey}`}
+                                    >
+                                        <Image
+                                            source={{ uri: channelIconUrl }}
+                                            style={styles.channelIconImage}
+                                            accessibilityLabel={Thread.ContainerName || Thread.Subject}
+                                            onError={() => setIconLoadFailed(true)}
+                                        />
+                                    </View>
+                                ) : (
+                                    <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
+                                        <Text style={styles.avatarText}>
+                                            {initialsForSender(Thread.SenderName)}
+                                        </Text>
+                                    </View>
+                                )}
                             </View>
 
                             <View style={styles.contentCol}>
@@ -423,6 +448,22 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderRadius: 17,
             alignItems: 'center',
             justifyContent: 'center',
+        },
+        channelIconAvatar: {
+            width: 34,
+            height: 34,
+            borderRadius: Radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            backgroundColor: Colors.surface2,
+            overflow: 'hidden',
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        channelIconImage: {
+            width: 34,
+            height: 34,
+            borderRadius: Radius.md,
         },
         avatarText: { color: Colors.inverse, fontSize: 12, fontWeight: Type.bold },
         contentCol: { flex: 1, gap: 2 },

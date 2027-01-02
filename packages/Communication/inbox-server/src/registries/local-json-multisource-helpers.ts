@@ -22,6 +22,10 @@ import {
   type InboxMeetingResponseStatus,
 } from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import {
+  ExtractGoogleChatSpaceId,
+  ExtractGoogleChatThreadId,
+} from './google-chat-helpers.js';
 import type { InboxChannelCapabilities, InboxComposeTarget, PersistedInboxAttachmentMetadata } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
@@ -818,6 +822,17 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     const teamId = target.TeamID.trim();
     const channelId = target.ChannelID.trim();
     return teamId && channelId ? `teams-channel-${teamId}::${channelId}` : null;
+  }
+  if (target.Source === 'GoogleChat') {
+    const bareSpace = ExtractGoogleChatSpaceId(target.SpaceID);
+    if (!bareSpace) return null;
+    const rawThread = target.ThreadID?.trim() || '';
+    if (rawThread) {
+      const bareThread = ExtractGoogleChatThreadId(rawThread, bareSpace);
+      if (!bareThread) return null;
+      return `gchat-${bareSpace}::${bareThread}`;
+    }
+    return `gchat-${bareSpace}`;
   }
   const chatId = target.ChatID.trim();
   return chatId ? `teams-${chatId}` : null;

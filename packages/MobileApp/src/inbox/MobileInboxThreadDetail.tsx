@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
+    Image,
     KeyboardAvoidingView,
     Platform,
     Pressable,
@@ -11,6 +12,7 @@ import {
     View,
 } from 'react-native';
 import { UUIDsEqual } from '@memberjunction/global';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import {
     LoadInboxThreadMessagesFromMJ,
@@ -33,12 +35,18 @@ import type {
 import {
     CanArchiveInboxThread,
     CanDeleteInboxThread,
+    DeduplicateInboxLinkedEntities,
+    DeduplicateInboxParticipants,
+    FormatCompactParticipantSummary,
     INBOX_CHANNEL_LABELS,
+    MAX_INLINE_HEADER_LINK_PILLS,
+    ResolveSafeMobileThreadIconUrl,
     type InboxChannel,
     type InboxLinkedEntity,
     type InboxMessageItem,
     type InboxPriority,
     type InboxThreadItem,
+    type InboxThreadParticipant,
 } from '@/inbox/inbox-triage-state';
 import {
     MobileConnectedRecordsSheet,
@@ -184,7 +192,7 @@ export function MobileInboxThreadDetail({
     OnDismissLinkedEntity,
     InitialConnectedSheetOpen = false,
 }: MobileInboxThreadDetailProps) {
-    const { Colors } = UseTheme();
+    const { Colors, IsDark } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const isUnifiedThread = Thread.Source !== 'notifications';
 
@@ -203,6 +211,10 @@ export function MobileInboxThreadDetail({
 
     const [loadGeneration, setLoadGeneration] = useState<number>(0);
     const [liveLinkedEntities, setLiveLinkedEntities] = useState<readonly InboxLinkedEntity[]>([]);
+    const [liveParticipants, setLiveParticipants] = useState<readonly InboxThreadParticipant[]>([]);
+    const [liveChannelIconUrl, setLiveChannelIconUrl] = useState<string | null>(null);
+    const [iconLoadFailed, setIconLoadFailed] = useState<boolean>(false);
+    const [participantsSheetOpen, setParticipantsSheetOpen] = useState<boolean>(false);
     const [liveMeetingInvite, setLiveMeetingInvite] = useState<
         NonNullable<InboxThreadItem['MeetingInvite']> | null
     >(null);
@@ -223,6 +235,10 @@ export function MobileInboxThreadDetail({
         setReplyError(null);
         setReplyStatus(null);
         setLiveLinkedEntities([]);
+        setLiveParticipants([]);
+        setLiveChannelIconUrl(null);
+        setIconLoadFailed(false);
+        setParticipantsSheetOpen(false);
         setLiveMeetingInvite(null);
         setLiveAttachments([]);
         setLiveConflictCheck(null);
@@ -271,11 +287,13 @@ export function MobileInboxThreadDetail({
                 }
             });
 
-        // Also hydrate live server-FLS-projected LinkedEntities, MeetingInvite & Attachments via Inbox.GetThread
+        // Also hydrate live server-FLS-projected LinkedEntities, Participants, ChannelIconUrl, MeetingInvite & Attachments via Inbox.GetThread
         if (!OnLoadMessages) {
             void LoadUnifiedInboxThreadContextFromMJ(Thread.ThreadKey).then((ctx) => {
                 if (cancelled || !ctx.Available) return;
                 setLiveLinkedEntities(ctx.LinkedEntities);
+                setLiveParticipants(ctx.Participants);
+                setLiveChannelIconUrl(ctx.ChannelIconUrl ?? ctx.ThreadAvatarUrl ?? null);
                 setLiveMeetingInvite(ctx.MeetingInvite);
                 setLiveAttachments(ctx.Attachments);
             });
@@ -288,10 +306,51 @@ export function MobileInboxThreadDetail({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [Thread.ThreadKey, InitialMessages, OnLoadMessages, isUnifiedThread, loadGeneration]);
 
-    const effectiveLinkedEntities = useMemo(
-        () => (Thread.LinkedEntities.length > 0 ? Thread.LinkedEntities : liveLinkedEntities),
+    const deduplicatedLinkedEntities = useMemo(
+        () =>
+            DeduplicateInboxLinkedEntities(
+                Thread.LinkedEntities.length > 0 ? Thread.LinkedEntities : liveLinkedEntities,
+            ),
         [Thread.LinkedEntities, liveLinkedEntities],
     );
+    const effectiveLinkedEntities = useMemo(
+        () => deduplicatedLinkedEntities.filter((l) => !l.Dismissed),
+        [deduplicatedLinkedEntities],
+    );
+    const visibleHeaderLinks = useMemo(
+        () => effectiveLinkedEntities.slice(0, MAX_INLINE_HEADER_LINK_PILLS),
+        [effectiveLinkedEntities],
+    );
+    const hiddenHeaderLinkCount = Math.max(
+        0,
+        effectiveLinkedEntities.length - visibleHeaderLinks.length,
+    );
+    const effectiveChannelIconUrl = useMemo(
+        () =>
+            ResolveSafeMobileThreadIconUrl({
+                ChannelIconUrl: Thread.ChannelIconUrl ?? liveChannelIconUrl,
+                ThreadAvatarUrl: Thread.ThreadAvatarUrl ?? liveChannelIconUrl,
+            }),
+        [Thread.ChannelIconUrl, Thread.ThreadAvatarUrl, liveChannelIconUrl],
+    );
+    useEffect(() => {
+        setIconLoadFailed(false);
+    }, [effectiveChannelIconUrl]);
+
+    const participantSummary = useMemo(() => {
+        const messageSenders: InboxThreadParticipant[] = messages.map((m) => ({
+            Name: m.SenderName,
+            Address: m.SenderAddress,
+            IsSelf: m.Direction === 'Outbound',
+        }));
+        const rawParticipants =
+            Thread.Participants && Thread.Participants.length > 0
+                ? [...Thread.Participants, ...liveParticipants]
+                : liveParticipants.length > 0
+                  ? liveParticipants
+                  : messageSenders;
+        return FormatCompactParticipantSummary(DeduplicateInboxParticipants(rawParticipants));
+    }, [Thread.Participants, liveParticipants, messages]);
     const rawEffectiveInvite = Thread.MeetingInvite ?? liveMeetingInvite;
     const effectiveMeetingInvite = useMemo(() => {
         if (!rawEffectiveInvite) return null;
@@ -306,7 +365,13 @@ export function MobileInboxThreadDetail({
 
     // Live cross-calendar conflict check for embedded meeting invites when not injected by props
     useEffect(() => {
-        if (InviteConflictCheck !== null || !effectiveMeetingInvite?.MessageID || InitialMessages !== undefined) {
+        if (
+            InviteConflictCheck !== null ||
+            !effectiveMeetingInvite?.MessageID ||
+            InitialMessages !== undefined ||
+            effectiveMeetingInvite.IsCancelled ||
+            effectiveMeetingInvite.MeetingMessageType === 'Response'
+        ) {
             return undefined;
         }
         let cancelled = false;
@@ -318,7 +383,13 @@ export function MobileInboxThreadDetail({
         return () => {
             cancelled = true;
         };
-    }, [InviteConflictCheck, effectiveMeetingInvite?.MessageID, InitialMessages]);
+    }, [
+        InviteConflictCheck,
+        effectiveMeetingInvite?.MessageID,
+        effectiveMeetingInvite?.IsCancelled,
+        effectiveMeetingInvite?.MeetingMessageType,
+        InitialMessages,
+    ]);
 
     const handleEffectiveRespondToInvite = useCallback(
         (action: CalendarRsvpAction) => {
@@ -350,7 +421,13 @@ export function MobileInboxThreadDetail({
 
     const handleEffectiveLinkFeedback = useCallback(
         (link: InboxLinkedEntity, action: 'confirm' | 'dismiss') => {
-            const isFromLiveDetail = Thread.LinkedEntities.length === 0 && Boolean(link.LinkID);
+            const targetLinkIds =
+                link.LinkIDs && link.LinkIDs.length > 0
+                    ? link.LinkIDs
+                    : link.LinkID
+                      ? [link.LinkID]
+                      : [];
+            const isFromLiveDetail = Thread.LinkedEntities.length === 0 && targetLinkIds.length > 0;
             if (!isFromLiveDetail) {
                 if (action === 'confirm' && OnConfirmLinkedEntity) {
                     OnConfirmLinkedEntity(Thread.ThreadKey, link);
@@ -361,26 +438,45 @@ export function MobileInboxThreadDetail({
                     return;
                 }
             }
-            if (!link.LinkID) return;
-            const prevConfirmed = link.Confirmed;
-            const prevDismissed = link.Dismissed;
-            const targetLinkId = link.LinkID;
+            if (targetLinkIds.length === 0) return;
+            const targetEntityLower = link.EntityName.trim().toLowerCase();
+            const targetRecordLower = link.RecordID.trim().toLowerCase();
+            const matchesTarget = (l: InboxLinkedEntity): boolean =>
+                l.EntityName.trim().toLowerCase() === targetEntityLower &&
+                l.RecordID.trim().toLowerCase() === targetRecordLower;
+            const priorStateByIdx = new Map<number, { Confirmed?: boolean; Dismissed?: boolean }>();
             setLiveLinkedEntities((prev) =>
-                prev.map((l) =>
-                    l.LinkID && UUIDsEqual(l.LinkID, targetLinkId)
-                        ? action === 'confirm'
-                            ? { ...l, Confirmed: true, Dismissed: false }
-                            : { ...l, Dismissed: true, Confirmed: false }
-                        : l,
-                ),
+                prev.map((l, idx) => {
+                    if (!matchesTarget(l)) return l;
+                    priorStateByIdx.set(idx, { Confirmed: l.Confirmed, Dismissed: l.Dismissed });
+                    return action === 'confirm'
+                        ? { ...l, Confirmed: true, Dismissed: false }
+                        : { ...l, Dismissed: true, Confirmed: false };
+                }),
             );
-            void SubmitUnifiedInboxLinkFeedbackInMJ(targetLinkId, action).catch(() => {
+            void Promise.allSettled(
+                targetLinkIds.map((linkId) => SubmitUnifiedInboxLinkFeedbackInMJ(linkId, action)),
+            ).then((settled) => {
+                const failedIds: string[] = [];
+                settled.forEach((outcome, i) => {
+                    if (outcome.status === 'rejected') {
+                        const failedId = targetLinkIds[i];
+                        if (failedId) failedIds.push(failedId);
+                    }
+                });
+                if (failedIds.length === 0) return;
                 setLiveLinkedEntities((prev) =>
-                    prev.map((l) =>
-                        l.LinkID && UUIDsEqual(l.LinkID, targetLinkId)
-                            ? { ...l, Confirmed: prevConfirmed, Dismissed: prevDismissed }
-                            : l,
-                    ),
+                    prev.map((l, idx) => {
+                        if (!matchesTarget(l)) return l;
+                        const prior = priorStateByIdx.get(idx);
+                        return {
+                            ...l,
+                            LinkID: failedIds[0] ?? l.LinkID,
+                            LinkIDs: failedIds,
+                            Confirmed: prior?.Confirmed,
+                            Dismissed: prior?.Dismissed,
+                        };
+                    }),
                 );
             });
         },
@@ -447,6 +543,7 @@ export function MobileInboxThreadDetail({
         : null;
     const [connectedSheetOpen, setConnectedSheetOpen] = useState<boolean>(InitialConnectedSheetOpen);
     const [selectedLinkRecordId, setSelectedLinkRecordId] = useState<string | null>(null);
+    const [selectedLinkEntityName, setSelectedLinkEntityName] = useState<string | null>(null);
     const canSendReply = replyText.trim().length > 0 && !sendingReply;
 
     const handleProposeNewTime = useCallback((slots: readonly CalendarSuggestedTimeSlot[]) => {
@@ -546,9 +643,72 @@ export function MobileInboxThreadDetail({
                 showsVerticalScrollIndicator={false}
             >
                 <View style={styles.headerCard}>
-                    <Text style={styles.subject} testID="inbox-detail-subject">
-                        {Thread.Subject}
-                    </Text>
+                    <View style={styles.headerTitleRow}>
+                        {effectiveChannelIconUrl && !iconLoadFailed ? (
+                            <View
+                                style={styles.headerChannelIconWrap}
+                                testID="inbox-detail-channel-icon"
+                            >
+                                <Image
+                                    source={{ uri: effectiveChannelIconUrl }}
+                                    style={styles.headerChannelIconImage}
+                                    accessibilityLabel={Thread.ContainerName || Thread.Subject}
+                                    onError={() => setIconLoadFailed(true)}
+                                />
+                            </View>
+                        ) : null}
+                        <View style={styles.headerTitleCol}>
+                            {Thread.ContainerName || Thread.SubContainerName ? (
+                                <Text style={styles.headerEyebrow} numberOfLines={1}>
+                                    {[
+                                        Thread.ContainerName,
+                                        Thread.SubContainerName
+                                            ? `#${Thread.SubContainerName.replace(/^#/, '')}`
+                                            : null,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                </Text>
+                            ) : null}
+                            <Text style={styles.subject} testID="inbox-detail-subject">
+                                {Thread.Subject}
+                            </Text>
+                        </View>
+                    </View>
+
+                    {participantSummary.TotalCount >= 2 ? (
+                        <Pressable
+                            testID="inbox-detail-participants-trigger"
+                            accessibilityRole="button"
+                            accessibilityLabel={`View ${participantSummary.AllParticipants.length} participants`}
+                            onPress={() => setParticipantsSheetOpen(true)}
+                            style={styles.participantsRow}
+                        >
+                            <View style={styles.participantAvatarStack}>
+                                {participantSummary.DisplayParticipants.map((pt, idx) => (
+                                    <View
+                                        key={`${pt.ExternalUserID ?? pt.Address ?? pt.Name}-${idx}`}
+                                        style={[
+                                            styles.participantMiniAvatar,
+                                            idx > 0 && styles.participantMiniAvatarOverlap,
+                                        ]}
+                                    >
+                                        <Text style={styles.participantMiniAvatarText}>
+                                            {senderInitials(pt.Name)}
+                                        </Text>
+                                    </View>
+                                ))}
+                            </View>
+                            <Text
+                                style={styles.participantsSummaryText}
+                                testID="inbox-detail-participants-summary"
+                                numberOfLines={1}
+                            >
+                                {participantSummary.SummaryText}
+                            </Text>
+                            <Icons.ChevronRight size={13} color={Colors.ink3} />
+                        </Pressable>
+                    ) : null}
 
                     <View style={styles.pillRow}>
                         <View style={[styles.channelPill, { borderColor: channelColor }]}>
@@ -584,8 +744,8 @@ export function MobileInboxThreadDetail({
                     </View>
 
                     {effectiveLinkedEntities.length > 0 ? (
-                        <View style={styles.pillRow}>
-                            {effectiveLinkedEntities.map((linked) => {
+                        <View style={styles.pillRow} testID="inbox-detail-linked-pills-row">
+                            {visibleHeaderLinks.map((linked) => {
                                 const tone = ResolveSemanticLinkColors(linked.SemanticKind, Colors);
                                 const hasRichContext = Boolean(
                                     linked.Confidence != null ||
@@ -602,6 +762,7 @@ export function MobileInboxThreadDetail({
                                         onPress={() => {
                                             if (hasRichContext) {
                                                 setSelectedLinkRecordId(linked.RecordID);
+                                                setSelectedLinkEntityName(linked.EntityName);
                                                 setConnectedSheetOpen(true);
                                             } else {
                                                 OnOpenEntityRecord?.(linked.EntityName, linked.RecordID);
@@ -627,12 +788,15 @@ export function MobileInboxThreadDetail({
                                 accessibilityRole="button"
                                 onPress={() => {
                                     setSelectedLinkRecordId(effectiveLinkedEntities[0]?.RecordID ?? null);
+                                    setSelectedLinkEntityName(effectiveLinkedEntities[0]?.EntityName ?? null);
                                     setConnectedSheetOpen(true);
                                 }}
                                 style={styles.metaPill}
                             >
                                 <Text style={styles.metaPillText}>
-                                    Connected ({effectiveLinkedEntities.length})
+                                    {hiddenHeaderLinkCount > 0
+                                        ? `+${hiddenHeaderLinkCount} · Connected (${effectiveLinkedEntities.length})`
+                                        : `Connected (${effectiveLinkedEntities.length})`}
                                 </Text>
                             </Pressable>
                         </View>
@@ -806,14 +970,17 @@ export function MobileInboxThreadDetail({
                 Visible={connectedSheetOpen}
                 Links={effectiveLinkedEntities}
                 InitialSelectedRecordID={selectedLinkRecordId}
+                InitialSelectedEntityName={selectedLinkEntityName}
                 OnClose={() => setConnectedSheetOpen(false)}
                 OnConfirmLink={
-                    OnConfirmLinkedEntity || effectiveLinkedEntities.some((l) => Boolean(l.LinkID))
+                    OnConfirmLinkedEntity ||
+                    effectiveLinkedEntities.some((l) => Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)))
                         ? (link) => handleEffectiveLinkFeedback(link, 'confirm')
                         : undefined
                 }
                 OnDismissLink={
-                    OnDismissLinkedEntity || effectiveLinkedEntities.some((l) => Boolean(l.LinkID))
+                    OnDismissLinkedEntity ||
+                    effectiveLinkedEntities.some((l) => Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)))
                         ? (link) => handleEffectiveLinkFeedback(link, 'dismiss')
                         : undefined
                 }
@@ -822,6 +989,88 @@ export function MobileInboxThreadDetail({
                     OnOpenEntityRecord?.(entityName, recordID);
                 }}
             />
+            {participantsSheetOpen ? (
+                <LockAwareModal
+                    visible={participantsSheetOpen}
+                    transparent
+                    animationType="slide"
+                    onRequestClose={() => setParticipantsSheetOpen(false)}
+                    testID="mobile-participants-modal"
+                >
+                    <View style={styles.sheetBackdrop}>
+                        <View
+                            style={[
+                                styles.sheetScrim,
+                                IsDark && styles.sheetScrimDark,
+                            ]}
+                            pointerEvents="none"
+                        />
+                        <Pressable
+                            style={styles.sheetBackdropDismiss}
+                            onPress={() => setParticipantsSheetOpen(false)}
+                            accessibilityLabel="Close participants sheet"
+                        />
+                        <View style={styles.participantsSheet} testID="mobile-participants-sheet">
+                            <View style={styles.sheetHandle} />
+                            <View style={styles.participantsSheetTopRow}>
+                                <Text style={styles.participantsSheetTitle}>
+                                    Participants ({participantSummary.AllParticipants.length})
+                                </Text>
+                                <Pressable
+                                    testID="participants-sheet-close-btn"
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Close participants"
+                                    onPress={() => setParticipantsSheetOpen(false)}
+                                    style={styles.sheetCloseBtn}
+                                >
+                                    <Icons.X size={16} color={Colors.ink2} />
+                                </Pressable>
+                            </View>
+                            <ScrollView
+                                style={styles.participantsSheetScroll}
+                                contentContainerStyle={styles.participantsSheetList}
+                                showsVerticalScrollIndicator={false}
+                            >
+                                {participantSummary.AllParticipants.map((pt, idx) => (
+                                    <View
+                                        key={`${pt.ExternalUserID ?? pt.Address ?? pt.Name}-${idx}`}
+                                        testID={`participant-row-${idx}`}
+                                        style={styles.participantSheetRow}
+                                    >
+                                        <View style={styles.avatar}>
+                                            <Text style={styles.avatarText}>
+                                                {senderInitials(pt.Name)}
+                                            </Text>
+                                        </View>
+                                        <View style={styles.participantSheetInfo}>
+                                            <Text
+                                                style={styles.participantSheetName}
+                                                numberOfLines={1}
+                                            >
+                                                {pt.Name}
+                                                {pt.IsSelf ? ' (You)' : ''}
+                                            </Text>
+                                            {pt.Address ? (
+                                                <Text
+                                                    style={styles.participantSheetAddr}
+                                                    numberOfLines={1}
+                                                >
+                                                    {pt.Address}
+                                                </Text>
+                                            ) : null}
+                                        </View>
+                                        {pt.IsExternal ? (
+                                            <View style={styles.externalPill}>
+                                                <Text style={styles.externalPillText}>External</Text>
+                                            </View>
+                                        ) : null}
+                                    </View>
+                                ))}
+                            </ScrollView>
+                        </View>
+                    </View>
+                </LockAwareModal>
+            ) : null}
         </KeyboardAvoidingView>
     );
 }
@@ -879,6 +1128,162 @@ const createStyles = (Colors: MobileColorPalette) =>
             padding: 14,
             gap: 10,
             ...Shadow.card,
+        },
+        headerTitleRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+        },
+        headerChannelIconWrap: {
+            width: 38,
+            height: 38,
+            borderRadius: Radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            backgroundColor: Colors.surface2,
+            overflow: 'hidden',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+        },
+        headerChannelIconImage: {
+            width: 38,
+            height: 38,
+            borderRadius: Radius.md,
+        },
+        headerTitleCol: {
+            flex: 1,
+            minWidth: 0,
+            gap: 2,
+        },
+        headerEyebrow: {
+            fontSize: 11.5,
+            fontWeight: Type.semibold,
+            color: Colors.ink3,
+        },
+        participantsRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            paddingVertical: 4,
+            paddingHorizontal: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+        },
+        participantAvatarStack: {
+            flexDirection: 'row',
+            alignItems: 'center',
+        },
+        participantMiniAvatar: {
+            width: 22,
+            height: 22,
+            borderRadius: 11,
+            backgroundColor: Colors.brandSoft,
+            borderWidth: 1.5,
+            borderColor: Colors.surface,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        participantMiniAvatarOverlap: {
+            marginLeft: -7,
+        },
+        participantMiniAvatarText: {
+            fontSize: 9.5,
+            fontWeight: Type.bold,
+            color: Colors.brand,
+        },
+        participantsSummaryText: {
+            flex: 1,
+            fontSize: 12,
+            fontWeight: Type.medium,
+            color: Colors.ink2,
+        },
+        sheetBackdrop: {
+            flex: 1,
+            justifyContent: 'flex-end',
+            position: 'relative',
+        },
+        sheetScrim: {
+            ...StyleSheet.absoluteFillObject,
+            backgroundColor: Colors.ink,
+            opacity: 0.42,
+        },
+        sheetScrimDark: {
+            backgroundColor: Colors.bg,
+            opacity: 0.68,
+        },
+        sheetBackdropDismiss: {
+            flex: 1,
+            zIndex: 1,
+        },
+        participantsSheet: {
+            zIndex: 2,
+            backgroundColor: Colors.surface,
+            borderTopLeftRadius: Radius.xl,
+            borderTopRightRadius: Radius.xl,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            maxHeight: '72%',
+            paddingBottom: Spacing.xl,
+        },
+        sheetHandle: {
+            width: 38,
+            height: 4,
+            borderRadius: 2,
+            backgroundColor: Colors.line3,
+            alignSelf: 'center',
+            marginTop: Spacing.sm,
+            marginBottom: Spacing.xs,
+        },
+        participantsSheetTopRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: Spacing.lg,
+            paddingVertical: Spacing.sm,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.line,
+        },
+        participantsSheetTitle: {
+            fontSize: 16,
+            fontWeight: Type.bold,
+            color: Colors.ink,
+        },
+        sheetCloseBtn: {
+            width: 30,
+            height: 30,
+            borderRadius: 15,
+            backgroundColor: Colors.surface2,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        participantsSheetScroll: {
+            flexGrow: 0,
+        },
+        participantsSheetList: {
+            paddingHorizontal: Spacing.lg,
+            paddingTop: Spacing.sm,
+            paddingBottom: Spacing.lg,
+            gap: Spacing.sm,
+        },
+        participantSheetRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            paddingVertical: 4,
+        },
+        participantSheetInfo: {
+            flex: 1,
+            minWidth: 0,
+        },
+        participantSheetName: {
+            fontSize: 14,
+            fontWeight: Type.semibold,
+            color: Colors.ink,
+        },
+        participantSheetAddr: {
+            fontSize: 12,
+            color: Colors.ink3,
         },
         subject: {
             fontSize: 18,

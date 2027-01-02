@@ -1515,9 +1515,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     msgId: string,
     mailbox: string,
     extracted: ReturnType<typeof ExtractGmailMimeContent>,
+    envelope?: { SenderEmail?: string | null; SenderName?: string | null; Subject?: string | null },
   ): Promise<InboxMeetingInviteModel | null> {
+    const icsOptions = {
+      SelfEmail: mailbox,
+      SenderEmail: envelope?.SenderEmail,
+      SenderName: envelope?.SenderName,
+      FallbackSubject: envelope?.Subject,
+    };
     for (const rawIcs of extracted.InlineCalendarParts) {
-      const parsed = ParseIcsCalendarInvite(rawIcs, { SelfEmail: mailbox });
+      const parsed = ParseIcsCalendarInvite(rawIcs, icsOptions);
       if (parsed) return parsed;
     }
     for (const calAtt of extracted.CalendarAttachments) {
@@ -1528,9 +1535,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           'messages.attachments.get(ics)',
         );
         if (resp?.data) {
-          const parsed = ParseIcsCalendarInvite(DecodeGmailBase64UrlToUtf8(resp.data), {
-            SelfEmail: mailbox,
-          });
+          const parsed = ParseIcsCalendarInvite(DecodeGmailBase64UrlToUtf8(resp.data), icsOptions);
           if (parsed) return parsed;
         }
       } catch (err) {
@@ -1795,7 +1800,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
 
       const extracted = ExtractGmailMimeContent(fullMsg.payload);
-      const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted);
+      const msgHeaders = fullMsg.payload?.headers ?? [];
+      const parsedFromHeader = ParseRfc5322Address(getGmailHeaderValue(msgHeaders, 'From') ?? '');
+      const rawSubjectHeader = getGmailHeaderValue(msgHeaders, 'Subject');
+      const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted, {
+        SenderEmail: parsedFromHeader?.Address ?? null,
+        SenderName: parsedFromHeader?.Name ?? null,
+        Subject: rawSubjectHeader ? DecodeRfc2047EncodedWords(rawSubjectHeader).trim() : null,
+      });
       items.push(
         this.mapGmailMessageToSyncItem(
           fullMsg,

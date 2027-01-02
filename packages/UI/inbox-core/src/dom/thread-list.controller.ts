@@ -64,6 +64,7 @@ import {
   InboxDomListenerBag,
   InboxIdsEqual,
   ResolveAvatarToneIndex,
+  ResolveSafeThreadIconUrl,
   ResolveThreadSenderAvatarLookupId,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
@@ -2527,26 +2528,56 @@ export class MJInboxThreadListController {
 
   private buildChannelAvatarWithHashBadge(doc: Document, thread: InboxThreadModel): HTMLElement {
     const avatarWrap = CreateEl(doc, 'span', 'mj-inbox-avatar-badge-wrap mj-inbox-channel-avatar-wrap');
-    const authorLabel = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
-    const avatar = CreateEl(
-      doc,
-      'span',
-      'mj-inbox-avatar mj-inbox-channel-author-avatar',
-      ExtractInitials(authorLabel || '#'),
-    );
-    avatar.dataset['tone'] = String(
-      ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
-    );
-    avatar.dataset['size'] = 'list';
-    avatar.setAttribute('aria-hidden', 'true');
-    const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
-    AttachLazyAvatarPhoto(
-      avatar,
-      thread.AccountID,
-      senderLookupId,
-      this.options.OnResolveParticipantAvatar,
-      authorLabel,
-    );
+    const customIconUrl = ResolveSafeThreadIconUrl(thread);
+    const buildAuthorFallbackAvatar = (): HTMLElement => {
+      const authorLabel = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
+      const fallback = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-avatar mj-inbox-channel-author-avatar',
+        ExtractInitials(authorLabel || '#'),
+      );
+      fallback.dataset['tone'] = String(
+        ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
+      );
+      fallback.dataset['size'] = 'list';
+      fallback.setAttribute('aria-hidden', 'true');
+      const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
+      AttachLazyAvatarPhoto(
+        fallback,
+        thread.AccountID,
+        senderLookupId,
+        this.options.OnResolveParticipantAvatar,
+        authorLabel,
+      );
+      return fallback;
+    };
+
+    let avatar: HTMLElement;
+    if (customIconUrl) {
+      avatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
+      avatar.dataset['hasPhoto'] = 'true';
+      avatar.dataset['size'] = 'list';
+      avatar.dataset['testid'] = 'inbox-thread-channel-icon-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      const img = doc.createElement('img');
+      img.className = 'mj-inbox-avatar-img';
+      img.src = customIconUrl;
+      img.alt = thread.ContainerName || thread.Subject || 'Channel';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener(
+        'error',
+        () => {
+          if (!avatar.isConnected) return;
+          avatar.replaceWith(buildAuthorFallbackAvatar());
+        },
+        { once: true },
+      );
+      avatar.appendChild(img);
+    } else {
+      avatar = buildAuthorFallbackAvatar();
+    }
 
     const hashBadge = CreateEl(doc, 'span', 'mj-inbox-channel-hash-badge', '#');
     hashBadge.dataset['testid'] = 'inbox-channel-hash-badge';
@@ -2586,20 +2617,43 @@ export class MJInboxThreadListController {
     return snippetEl;
   }
 
-  private resolveThreadMeetingInvite(thread: InboxThreadModel): InboxMeetingInviteModel | null {
-    if (thread.MeetingInvite) return thread.MeetingInvite;
+  private resolveThreadMeetingInviteWithContext(thread: InboxThreadModel): {
+    Invite: InboxMeetingInviteModel;
+    Subject?: string | null;
+    SenderName?: string | null;
+    SenderAddress?: string | null;
+  } | null {
     for (let i = thread.Messages.length - 1; i >= 0; i--) {
-      if (thread.Messages[i]?.MeetingInvite) {
-        return thread.Messages[i]!.MeetingInvite ?? null;
+      const msg = thread.Messages[i];
+      if (msg?.MeetingInvite) {
+        return {
+          Invite: msg.MeetingInvite,
+          Subject: msg.Subject,
+          SenderName: msg.SenderName,
+          SenderAddress: msg.SenderAddress,
+        };
       }
+    }
+    if (thread.MeetingInvite) {
+      return {
+        Invite: thread.MeetingInvite,
+        Subject: thread.Subject,
+        SenderName: thread.SenderName,
+        SenderAddress: thread.SenderAddress,
+      };
     }
     return null;
   }
 
   private buildThreadMeetingPreview(doc: Document, thread: InboxThreadModel): HTMLElement | null {
-    const invite = this.resolveThreadMeetingInvite(thread);
-    if (!invite) return null;
-    const pillInfo = FormatMeetingStatusPill(invite);
+    const resolved = this.resolveThreadMeetingInviteWithContext(thread);
+    if (!resolved) return null;
+    const { Invite: invite } = resolved;
+    const pillInfo = FormatMeetingStatusPill(invite, {
+      Subject: resolved.Subject,
+      SenderName: resolved.SenderName,
+      SenderAddress: resolved.SenderAddress,
+    });
     const preview = CreateEl(doc, 'div', 'mj-inbox-thread-meeting-preview');
     preview.dataset['testid'] = `inbox-thread-meeting-preview-${thread.ID}`;
     preview.dataset['tone'] = pillInfo.Tone;
@@ -2607,7 +2661,7 @@ export class MJInboxThreadListController {
     const icon = CreateEl(
       doc,
       'i',
-      invite.MeetingMessageType === 'Cancellation'
+      pillInfo.Tone === 'cancelled' || pillInfo.Tone === 'declined'
         ? 'fa-regular fa-calendar-xmark'
         : 'fa-regular fa-calendar',
     );

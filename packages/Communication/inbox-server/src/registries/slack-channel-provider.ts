@@ -164,6 +164,15 @@ function isSlackAuthError(errorCode: string | undefined): boolean {
  * - Outbound posting/replies (`chat.postMessage`)
  * - Full unrestricted emoji reactions (`AllowedEmojis: null`) via `reactions.add` / `reactions.remove`
  */
+const SLACK_QUICK_REACTIONS: ReadonlyArray<string> = Object.freeze([
+  '👍',
+  '❤️',
+  '😂',
+  '🎉',
+  '👀',
+  '🙏',
+]);
+
 @RegisterClass(BaseInboxChannelProvider, 'Slack')
 export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'Slack';
@@ -173,7 +182,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     SupportedReplyModes: ['reply'],
     SupportsRecipientEditing: false,
     SupportsSubjectEditing: false,
-    ReactionPalette: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
+    ReactionPalette: [...SLACK_QUICK_REACTIONS],
     SupportsQuoteReply: true,
     SupportsRichHtml: false,
     SupportsThreads: true,
@@ -192,7 +201,13 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     ExternalAudienceAware: true,
     SupportsProviderSearch: false,
     SupportsReactions: true,
-    ReactionCapabilities: { Supported: true, AllowedEmojis: null, SupportsRemove: true },
+    ReactionCapabilities: {
+      Supported: true,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      QuickReactions: [...SLACK_QUICK_REACTIONS],
+      SupportsRemove: true,
+    },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: false,
@@ -205,7 +220,13 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
     if (channelType === 'Slack') {
-      return { Supported: true, AllowedEmojis: null, SupportsRemove: true };
+      return {
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...SLACK_QUICK_REACTIONS],
+        SupportsRemove: true,
+      };
     }
     return { ...UNSUPPORTED_REACTION_CAPABILITIES };
   }

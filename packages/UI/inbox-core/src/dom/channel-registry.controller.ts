@@ -166,6 +166,21 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
       SupportsOAuthReconnect: true,
     };
   }
+  if (norm === 'googlechat' || norm === 'google-chat' || norm === 'google_chat') {
+    return {
+      IconClass: 'fa-solid fa-comments',
+      ToneClass: 'mj-inbox-ca-icon--google-chat',
+      ProviderLabel: 'Google Chat',
+      ChannelNoun: 'Google Chat spaces & DMs',
+      DefaultScopes: [
+        'https://www.googleapis.com/auth/chat.spaces.readonly',
+        'https://www.googleapis.com/auth/chat.messages',
+        'https://www.googleapis.com/auth/chat.messages.reactions',
+        'https://www.googleapis.com/auth/chat.memberships.readonly',
+      ],
+      SupportsOAuthReconnect: true,
+    };
+  }
   if (norm === 'mjcollaboration') {
     return {
       IconClass: 'fa-solid fa-message',
