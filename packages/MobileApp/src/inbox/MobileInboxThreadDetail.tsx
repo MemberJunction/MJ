@@ -16,6 +16,8 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
+import { PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
+import { MobileHtmlEmailBody } from '@/inbox/MobileHtmlEmailBody';
 import {
     LoadInboxThreadMessagesFromMJ,
     SendInboxThreadReplyToMJ,
@@ -65,7 +67,7 @@ import {
     UseHideBottomTabBar,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
-import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { DeriveMobileTheme, UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Props for {@link MobileInboxThreadDetail}. */
@@ -569,6 +571,33 @@ export function MobileInboxThreadDetail({
     const [selectedLinkEntityName, setSelectedLinkEntityName] = useState<string | null>(null);
     const canSendReply = replyText.trim().length > 0 && !sendingReply;
 
+    // Pre-sanitize eligible HTML emails ONCE per message/theme change (never on reply keystrokes).
+    const preparedHtmlByMessageId = useMemo(() => {
+        const lightInk = DeriveMobileTheme('light').Colors.ink;
+        const darkInk = DeriveMobileTheme('dark').Colors.ink;
+        const map = new Map<string, string>();
+        for (const msg of messages) {
+            if (!msg.BodyHTML) continue;
+            const surfaceColor = msg.Direction === 'Outbound' ? Colors.brandSoft : Colors.surface;
+            const sanitized = PrepareRenderableEmailHtml(
+                msg.BodyHTML,
+                msg.SourceChannelKind,
+                msg.RawSourceChannelKind,
+                {
+                    IsDark,
+                    BaseSurfaceColor: surfaceColor,
+                    OnLightInk: lightInk,
+                    OnDarkInk: darkInk,
+                    BrandColor: Colors.brand,
+                },
+            );
+            if (sanitized) {
+                map.set(msg.ID, sanitized);
+            }
+        }
+        return map;
+    }, [messages, IsDark, Colors.brand, Colors.brandSoft, Colors.surface]);
+
     const handleProposeNewTime = useCallback((slots: readonly CalendarSuggestedTimeSlot[]) => {
         const best = slots[0];
         const proposal = best
@@ -941,9 +970,23 @@ export function MobileInboxThreadDetail({
                                             ) : null}
                                         </View>
                                     </View>
-                                    <Text style={styles.messageBody} selectable>
-                                        {msg.BodyText?.trim() || '(Empty message)'}
-                                    </Text>
+                                    {preparedHtmlByMessageId.has(msg.ID) && msg.BodyHTML ? (
+                                        <MobileHtmlEmailBody
+                                            Html={msg.BodyHTML}
+                                            PreSanitizedHtml={preparedHtmlByMessageId.get(msg.ID)}
+                                            FallbackPlainText={
+                                                msg.BodyText?.trim() || '(Empty message)'
+                                            }
+                                            SurfaceBackground={
+                                                isOutbound ? Colors.brandSoft : Colors.surface
+                                            }
+                                            TestID={`inbox-message-html-${msg.ID}`}
+                                        />
+                                    ) : (
+                                        <Text style={styles.messageBody} selectable>
+                                            {msg.BodyText?.trim() || '(Empty message)'}
+                                        </Text>
+                                    )}
                                 </View>
                             );
                         })}
