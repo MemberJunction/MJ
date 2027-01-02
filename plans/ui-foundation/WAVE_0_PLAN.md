@@ -58,8 +58,8 @@ Proposed sections, in order:
 4. **Cascade layer order.** Reset, foundation, primitives. Where the order is declared so every host gets it, and which Explorer globals move.
 5. **Layer service and announcer.** One base on CDK for dialog, sheet, panel, popover, menu, tooltip and toast: stacking, focus trap, dismiss, scroll lock, live-region announcements.
 6. **Surface, layer, row.** Each one's contract: what it is, named parts, exposed values and their scope (system, semantic, instance), events, accessibility guarantees.
-7. **Events.** Amith's two points: cancelable Before and After events, and what bubbles.
-8. **Where it sits in the L0 to L3 layering.** Amith's third point: which level each wave 0 piece is, and how that is enforced, not just documented.
+7. **Events.** Alex's two points: cancelable Before and After events, and what bubbles.
+8. **Where it sits in the L0 to L3 layering.** Alex's third point: which level each wave 0 piece is, and how that is enforced, not just documented.
 9. **Package shape (D9).** Entry points or chunk boundaries per primitive family, and tokens plus base styles as exported output so Elements stops vendoring by file path.
 10. **Intentional visible changes.** Button 44 to 40, inputs and dropdowns 38 to 40, view toggle 28 to 32, dark overlays one step lighter. Each with who converts it and in which wave.
 11. **Gate criteria.** Below.

@@ -1,6 +1,6 @@
 # MJ UI Naming Convention
 
-Written by Matt Chriest. Colin Brockman reviewed the draft on 2026-11-09 and agreed the seven open calls, then on 2026-11-10 agreed the five changes made after that review. The three surface decisions in tier 2 (overlays sit on elevated, sunken has no state tokens, card is a fill and not a level) are Matt's calls, made after Colin's second pass. Working copy: [Claude Doc](https://claude.ai/artifact/To8QVLiCRHssdhbMhBcpLp). This file is the version of record once merged. Companion to [UNIFIED_PLAN.md](UNIFIED_PLAN.md).
+Written by Core Engineer. Core Engineer reviewed the draft on 2026-11-09 and agreed the seven open calls, then on 2026-11-10 agreed the five changes made after that review. The three surface decisions in tier 2 (overlays sit on elevated, sunken has no state tokens, card is a fill and not a level) are Matt's calls, made after Colin's second pass. Working copy: [Claude Doc](https://claude.ai/artifact/To8QVLiCRHssdhbMhBcpLp). This file is the version of record once merged. Companion to [UNIFIED_PLAN.md](UNIFIED_PLAN.md).
 
 The convention every public CSS custom property, named part and region in the MJ UI kit follows, so one name predicts the next.
 

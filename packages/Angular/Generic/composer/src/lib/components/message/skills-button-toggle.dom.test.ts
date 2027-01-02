@@ -18,7 +18,7 @@ import type { ComposerSuggestionRequest, MentionSuggestion } from '../../compose
  * `document:mousedown` and exempts presses inside the EDITOR's host, while the Skills button is a
  * sibling of `<mj-mention-editor>`. A press on it therefore read as an outside press — mousedown
  * closed the dropdown, then click saw `SkillsActive` already false and reopened it. Reported by
- * @MattC-BC on #3731.
+ * PR #3731 review.
  *
  * So these tests fire events the way a browser does — bubbling `mousedown`, then `click` — instead
  * of calling handlers directly. Calling `OnSkillsClick()` by hand is exactly what hid the bug.
@@ -106,7 +106,7 @@ describe('Skills button — integrated toggle behaviour', () => {
   });
 
   it('emits BeforeSkillsOpened ONCE across two presses', async () => {
-    // Requested by @MattC-BC on #3731. The visible state and the emission count are different
+    // Requested during PR #3731 review. The visible state and the emission count are different
     // assertions: the toggle could look right while the second press still re-ran the open path,
     // double-counting for any host that meters skill usage off these events. Only counting catches
     // that, which is why it is asserted separately from the open/close test above.

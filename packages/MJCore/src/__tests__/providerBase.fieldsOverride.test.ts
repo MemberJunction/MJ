@@ -739,7 +739,7 @@ describe('ProviderBase Fields-Override Gate — cache-check parity regression', 
 });
 
 // ===========================================================================
-// Narrow→Wide cache coherence — proves Amith's poisoning-prevention invariant
+// Narrow→Wide cache coherence — proves the cache poisoning-prevention invariant
 // still holds after the gate fix.
 //
 // The invariant: when caching is active, ONE cache entry per entity+filter
@@ -759,7 +759,7 @@ function resetLocalCacheManager() {
     }
 }
 
-describe('ProviderBase Fields-Override Gate — narrow→wide cache coherence (Amith invariant)', () => {
+describe('ProviderBase Fields-Override Gate — narrow→wide cache coherence (Alex invariant)', () => {
     let provider: FieldsOverrideTestProvider;
     let cacheManager: LocalCacheManager;
     let mockStorage: MockCacheStorageProvider;
@@ -797,7 +797,7 @@ describe('ProviderBase Fields-Override Gate — narrow→wide cache coherence (A
 
     // Wide row that simulates what the DB returns when the override has rewritten
     // params.Fields to all entity columns (which is what should happen on a cache MISS
-    // for a cacheable entity — Amith's invariant).
+    // for a cacheable entity — the superset invariant).
     const WIDE_ROW: Record<string, unknown> = {
         ID: 'row-1',
         Name: 'Test Record',

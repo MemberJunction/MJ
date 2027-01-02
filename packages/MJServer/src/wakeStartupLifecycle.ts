@@ -1,5 +1,5 @@
 /**
- * @fileoverview Server startup / AIDP deployment wake guard lifecycle integration.
+ * @fileoverview Server startup / deployment wake guard lifecycle integration.
  *
  * Bridges MJServer's boot phase (`MJServerStartupState`) with `@memberjunction/ai-agents`'
  * `WakeStartupGuard` so deployment, metadata sync, and server startup initialization never emit
@@ -12,7 +12,7 @@
 import { WakeStartupGuard } from '@memberjunction/ai-agents';
 
 /**
- * Arms `WakeStartupGuard` when MJServer begins startup / AIDP deployment initialization.
+ * Arms `WakeStartupGuard` when MJServer begins startup / deployment initialization.
  */
 export function BeginServerWakeStartupGuard(reason: string = 'MJServer startup initialization', now?: Date): void {
     WakeStartupGuard.Instance.BeginStartupInitialization(reason, now);

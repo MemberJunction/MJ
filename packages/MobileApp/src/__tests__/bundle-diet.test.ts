@@ -286,8 +286,16 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         for (const keptDisplay of [
             'index.js',
             'engines/chart-series.engine.js',
+            'engines/master-detail.engine.js',
+            'events/index.js',
+            'types/dataset-schema.js',
+            'types/display-config.js',
             'types/view-type-config-schemas.js',
             'utils/date-utils.js',
+            'utils/field-formatter.engine.js',
+            'utils/field-name-tokens.util.js',
+            'utils/id-compare.util.js',
+            'utils/smart-display-defaults.js',
         ]) {
             expect(
                 bundleDiet.ResolveMobileBundleDietStub(`./${keptDisplay}`, `${displayRoot}/${keptDisplay}`),
@@ -297,8 +305,10 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         for (const unusedDisplay of [
             'engines/gantt-cpm.engine.js',
             'engines/kanban-grouping.engine.js',
-            'engines/pivot-aggregator.engine.js',
+            'engines/hierarchy-layout.engine.js',
             'engines/graph-layout.engine.js',
+            'engines/diagram-hierarchy.js',
+            'engines/pivot-aggregator.engine.js',
             'dom/keyboard-map.js',
         ]) {
             expect(
@@ -608,6 +618,12 @@ describe('ADR-3 Hermes Bundle Diet', () => {
             bundleDiet.ResolveMobileBundleDietStub(
                 './approvals.js',
                 '/repo/packages/MJCoreEntities/dist/custom/approvals.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './engines/projects.js',
+                '/repo/packages/MJCoreEntities/dist/engines/projects.js',
             ),
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
         expect(

@@ -42,7 +42,7 @@ function makeUser(): UserInfo {
     return {
         ID: USER_ID,
         Name: 'Alice',
-        Email: 'alice@bluecypress.io',
+        Email: 'alice@northstar.example',
         Type: 'User',
     } as unknown as UserInfo;
 }
@@ -58,7 +58,7 @@ describe('P2 — AgentFeedbackCoordinator attaches inline approval cards to pend
             AgentID: AGENT_ID,
             RequestForUserID: USER_ID,
             Status: 'Requested',
-            Request: `Approve outbound email (Send) from alice@bluecypress.io to bob@example.com: Board Update\n\n[approval-binding:${SAMPLE_DIGEST}]`,
+            Request: `Approve outbound email (Send) from alice@northstar.example to bob@example.com: Board Update\n\n[approval-binding:${SAMPLE_DIGEST}]`,
             Comments: JSON.stringify({ ApprovalBinding: { Version: 1, Digest: SAMPLE_DIGEST } }),
             ResponseSchema: null as string | null,
             OriginatingAgentRunID: null as string | null,
@@ -151,7 +151,7 @@ describe('P2 — AgentFeedbackCoordinator attaches inline approval cards to pend
         expect(existingRow.Request).toContain(`[approval-binding:${SAMPLE_DIGEST}]`);
         expect(decision.responseForm?.approval?.agentRequestId).toBe(BOUND_REQ_ID);
         expect(decision.responseForm?.approval?.targetSummary).toContain(
-            'Approve outbound email (Send) from alice@bluecypress.io to bob@example.com: Board Update'
+            'Approve outbound email (Send) from alice@northstar.example to bob@example.com: Board Update'
         );
         expect(decision.responseForm?.approval?.targetSummary).not.toContain('[approval-binding:');
     });

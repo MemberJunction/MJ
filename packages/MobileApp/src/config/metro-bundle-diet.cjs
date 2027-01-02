@@ -44,7 +44,7 @@ const HERMES_BUILTIN_SHIM = path.join(STUBS_DIR, 'hermes-builtin-shim.cjs');
  * - `FieldFormatterCore`, `EntitySchemaAdapter`, `sql-type-mapping.util`, `smart-view-defaults`
  * Everything else under `dist/` (Pivot, Kanban, Gantt, Calendar, Cluster, Spatial, Grid editing,
  * Interoperability) is reached only via `dist/index.js` `export *` and collapses to
- * {@link VIEWING_CORE_UNUSED_STUB}.
+ * {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
  */
 const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
@@ -61,10 +61,14 @@ const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
 ]);
 
 /**
- * `@memberjunction/display-core` L0 files executed transitively by the kept `@memberjunction/viewing-core`
- * modules (ChartSeriesEngine, ResolveViewTypeRequiredFields, FindViewTypeConfigEntry, FieldFormatterCore).
- * Collapses desktop-only Gantt/Kanban/Pivot/Graph/Hierarchy/Cluster/Spatial/DOM-keyboard-map engines
- * to {@link VIEWING_CORE_UNUSED_STUB} to protect the Hermes bundle budget (ADR-3).
+ * `@memberjunction/display-core` pure-L0 helper files transitively executed by the kept
+ * `@memberjunction/viewing-core` modules on mobile (`ChartSeriesEngine`,
+ * `ResolveViewTypeRequiredFields`, `FindViewTypeConfigEntry`, `FieldFormatterEngine`,
+ * `SafeCssColor`, `CollectDisplayConfigRequiredFields`, `NormalizeBuiltInViewTypeName`).
+ * Everything else under `dist/` (desktop Gantt/Kanban/Pivot/Graph/Hierarchy/Cluster/Spatial/
+ * DOM-keyboard-map engines pulling `@memberjunction/diagram-core`, `d3`, `ag-grid-community`,
+ * etc.) is reached only via `dist/index.js` `export *` and collapses to
+ * {@link VIEWING_CORE_UNUSED_STUB} to protect the Hermes bundle budget (ADR-3).
  */
 const DISPLAY_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
@@ -142,7 +146,7 @@ function IsUnusedViewingCoreDistFile(normalized) {
 
 /**
  * @param {string} normalized Posix absolute path.
- * @returns {boolean} True when the file is an unused display-core dist module.
+ * @returns {boolean} True when the file is an unused desktop-only display-core dist module.
  */
 function IsUnusedDisplayCoreDistFile(normalized) {
   const match = normalized.match(/\/packages\/UI\/display-core\/dist\/(.+\.js)$/);
@@ -365,14 +369,14 @@ const STUB_MANIFEST = Object.freeze([
       'Keeps only the planner, narrow-field projection, ChartSeriesEngine, and formatter files mobile Data Explorer & Views execute while collapsing unused `export *` barrel targets to empty ESM.',
   }),
   createManifestEntry({
-    id: 'display-core-unused-exports',
+    id: 'display-core-unused-desktop-exports',
     stubFile: 'viewing-core-unused.mjs',
     ownerPackage: '@memberjunction/display-core',
     category: 'bundle-size-shim',
     matchKind: 'custom',
     predicate: IsUnusedDisplayCoreDistFile,
     rationale:
-      'Keeps only the pure L0 display-core chart/config/date/formatter modules transitively imported by kept viewing-core files while collapsing unused desktop engines (Gantt, Kanban, Pivot, Graph, Hierarchy, Spatial, DOM) to empty ESM.',
+      'Keeps only the pure-L0 display-core chart, config, master-detail field collector, date, and formatter helpers transitively imported by kept viewing-core files while collapsing unused desktop projection/diagram engines (Gantt, Kanban, Pivot, Graph, Hierarchy, Spatial, DOM) to empty ESM.',
   }),
   createManifestEntry({
     id: 'inbox-core-unused-desktop-exports',
@@ -477,6 +481,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/engines\/SearchEngineBase\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/UserRoutineEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/interactive-forms\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/engines\/projects\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/tours\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,

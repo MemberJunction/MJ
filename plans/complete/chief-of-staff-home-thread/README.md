@@ -11,7 +11,7 @@
 
 | | |
 |---|---|
-| **Sponsor** | Amith Nagarajan |
+| **Sponsor** | Alex Morgan |
 | **Status** | Ruled 2026-12-02. Phase 0 done; the factory run starts with Phase 1a. |
 | **Repos** | MJ core (this plan), `bizapps-tasks` (meetings, transcripts, task proposals, Chief of Staff skills), `bizapps-tasks-github` (read only: the evidence check) |
 | **Linked pull requests** | MJ: this plan. bizapps-tasks: the Tasks plan. bizapps-software-factory (internal): the Phase 0 report. Numbers are in the pull request descriptions. Each wave of the build then opens its own pull request into `next`, linked back to this plan's. |
@@ -19,7 +19,7 @@
 
 ## 1. What this epic delivers
 
-One epic that makes a person's Chief of Staff (Amith's is Pepper) feel ambient:
+One epic that makes a person's Chief of Staff (Alex's is Pepper) feel ambient:
 
 1. **A home thread per person and agent.** Every chat, scheduled routine, event wake and inbound message on any MJ Comms channel (email, SMS and the others MJ Comms supports) for that agent lands in one conversation the person can see and change.
 2. **A meeting notes library.** Transcripts from Zoom, Teams and MJ's own capture become private notes kept as MJ Docs, browsable and searchable through scoped search.
@@ -102,7 +102,7 @@ The trust model is the same as today's app-layer RLS: the database trusts MJAPI 
 
 ### 4.3 The design
 
-**As much as possible in the base class; subclasses simple and dumb.** This is the rule for everything this epic builds (ruled by Amith, 2026-12-03). A decision, a branch, a safety rule or a piece of orchestration is written once, in the highest class that can hold it: `ProviderBase`, `DatabaseProviderBase`, `GenericDatabaseProvider`, or a generic engine. A database provider or driver supplies only what differs between databases: SQL text, a capability answer, a limit. If two subclasses contain the same `if`, it belongs in the base. A reviewer treats a decision made in a subclass as a defect.
+**As much as possible in the base class; subclasses simple and dumb.** This is the rule for everything this epic builds (ruled by Alex, 2026-12-03). A decision, a branch, a safety rule or a piece of orchestration is written once, in the highest class that can hold it: `ProviderBase`, `DatabaseProviderBase`, `GenericDatabaseProvider`, or a generic engine. A database provider or driver supplies only what differs between databases: SQL text, a capability answer, a limit. If two subclasses contain the same `if`, it belongs in the base. A reviewer treats a decision made in a subclass as a defect.
 
 **One generic layer, a driver per database.** The generic layer lives in `@memberjunction/sql-parser` (analysis), CodeGenLib (generation) and `GenericDatabaseProvider` (runtime stamping). The generic layer owns classification, the rules for combining roles, the rollout switch, regeneration triggers and the parity harness. A driver answers questions about its database and emits DDL, nothing else:
 
@@ -125,7 +125,7 @@ Classification is generic: it parses the filter, resolves what it reads, and com
 |---|---|
 | `Native` | Every column the filter reads exists on the base table (or an IS-A parent table, joined in the predicate); every object it reads is a base table or a function the driver can bind (schema-bound on SQL Server); it does not read its own table, or reads it only in a way the driver can express (PostgreSQL through a generated `SECURITY DEFINER` helper); all tokens map to stamped session keys. |
 | `View` | The filter reads view-only columns (denormalized names, virtual fields), reads `vw*` views that cannot be rewritten to base tables, or uses a construct the native predicate cannot hold. Enforced by a CodeGen-generated wrapper: the inner view `vwX_Unfiltered` and the public `vwX` that filters it. Rewritten references point at unfiltered objects, so filters never cascade or recurse. |
-| `Application` | The filter cannot be expressed in SQL on this platform. Enforced only by MJ's server, as today, and shown in the UI as a warning: per Amith's rule, a rule not enforced everywhere is not called RLS without saying so. Phase 0 found no filter in this class. |
+| `Application` | The filter cannot be expressed in SQL on this platform. Enforced only by MJ's server, as today, and shown in the UI as a warning: per Alex's rule, a rule not enforced everywhere is not called RLS without saying so. Phase 0 found no filter in this class. |
 
 **What is stored.** New columns on `MJ: Row Level Security Filters`:
 
@@ -241,7 +241,7 @@ Agent channels stay separate shared conversations; only a peer agent's private t
 
 **Channels in this epic:** SMS (Twilio), email (SendGrid Inbound Parse, Microsoft Graph, Gmail, and the existing utility mailbox moved onto the pipeline), Slack and Teams through their adapters. A new MJ Comms provider becomes an inbound channel by implementing the subscription and parsing methods and a sender resolver.
 
-**Acceptance.** An SMS from Amith's verified number to Pepper's number lands in his home thread labelled "SMS"; Pepper's reply goes back by SMS only when the user's `AIAgentUserPolicyCommunicationChannel` row for SMS allows it; an SMS with a bad Twilio signature is refused; an SMS from an unknown number is never treated as Amith's instruction; STOP opts the number out; an email to Pepper's mailbox lands in the same thread labelled with its sender.
+**Acceptance.** An SMS from Alex's verified number to Pepper's number lands in his home thread labelled "SMS"; Pepper's reply goes back by SMS only when the user's `AIAgentUserPolicyCommunicationChannel` row for SMS allows it; an SMS with a bad Twilio signature is refused; an SMS from an unknown number is never treated as Alex's instruction; STOP opts the number out; an email to Pepper's mailbox lands in the same thread labelled with its sender.
 
 ### 6.4 Long-running threads
 
@@ -257,7 +257,7 @@ Agent channels stay separate shared conversations; only a peer agent's private t
 - Filters inside the thread: all, only my chats, only proactive items.
 - Each turn shows its source (an email icon and sender, a routine name, a wake reason).
 
-**Acceptance.** A routine, a wake, an inbound email and an inbound SMS for Pepper all appear in Amith's home thread, labelled by source; changing the home thread redirects the next one; no user can read or set another user's home pointer.
+**Acceptance.** A routine, a wake, an inbound email and an inbound SMS for Pepper all appear in Alex's home thread, labelled by source; changing the home thread redirects the next one; no user can read or set another user's home pointer.
 
 ## 7. Workstream C, MJ core part: Field Suggestions
 
@@ -410,8 +410,8 @@ Rules:
 ## 11. Change log
 
 - 2026-12-02: plan drafted (Claude Docs); Phase 0 completed; decisions D1 to D9 ruled; plan moved here.
-- 2026-12-02: section 4.2 added, on how native RLS works with MJ's one shared login (raised by Robert Kihm), with the risks still to prove; Wave 2 split into a proof slice (2a) and the build (2b).
-- 2026-12-03: wave 2a reviewed clean; section 4.4 added with its results and the seven items wave 2b must include. Section 4.3 revised: the base-class rule (Amith), the driver reduced to capabilities and DDL, and the stamping template moved to `GenericDatabaseProvider` with four abstract members per provider.
+- 2026-12-02: section 4.2 added, on how native RLS works with MJ's one shared login (raised by Core Maintainer), with the risks still to prove; Wave 2 split into a proof slice (2a) and the build (2b).
+- 2026-12-03: wave 2a reviewed clean; section 4.4 added with its results and the seven items wave 2b must include. Section 4.3 revised: the base-class rule (Alex), the driver reduced to capabilities and DDL, and the stamping template moved to `GenericDatabaseProvider` with four abstract members per provider.
 - 2026-12-03: wave 2b merged (#7180), switched off. Carried into wave 3: a compile check when generated policies are applied, parity as the per-entity switch gate, PostgreSQL variants for the 16 app-layer-only filters (9 Tasks), the two feedback stored queries that read conversation tables, and RLS filters for the 14 sensitive entities (none has one today). Results in `wave-2b-enforcement-results.md`.
 - 2026-12-03: wave 1 follow-up merged (#7186): the conversation readable set is applied in SQL before paging and counting; Support and Compliance reads need an explicit scope and are audited per read. Wave 3 started.
 - 2026-12-03: sponsor schema rulings adopted — CodeGen-compiled RLS UUIDs approved with readable multi-line formatting + inline SQL row-name comments; `SMSChannelMode` replaced by normalized `AIAgentUserPolicyCommunicationChannel` bound to MJ Comms (`CommunicationBaseMessageTypeID`) with legacy channel columns deprecated via `metadata/entities/` JSON; `ConversationDetail.SourceType` replaced by metadata-seeded `ConversationDetailSourceType` (`metadata/conversation-detail-sources/`); section 8 redesigned as a 9-table horizontal MJ Core substrate (`Transcript`/`TranscriptionRun`/`TranscriptSegment` + `NotetakerType`/`NotetakerTemplate`/`NotetakerSession`/`NotetakerSessionParticipant`/`NotetakerRecordingShard`/`NotetakerNote`, `BaseNotetaker` plugin hierarchy, `MJOPUS1` dual-track reuse) landing in a dedicated pre-Wave 6 schema PR so `bizapps-tasks` uses real upward FKs instead of duplicating transcript blobs.

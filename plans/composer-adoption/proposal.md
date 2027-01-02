@@ -1,6 +1,6 @@
 # Composer Adoption Proposal — where `@memberjunction/ng-composer` goes next
 
-**Date:** 2026-07-03 · **Status:** Proposal for review (Amith) · **Basis:** two full-repo studies (omnibar deep-dive + all-surface sweep), file:line-verified.
+**Date:** 2026-07-03 · **Status:** Proposal for review (Alex) · **Basis:** two full-repo studies (omnibar deep-dive + all-surface sweep), file:line-verified.
 
 `ng-composer` is now a fully generic, leaf-level primitive: a mention/command editor with pluggable `ComposerTriggerProvider`s (`@RegisterClass` discovery or explicit lists), zero AI knowledge, graceful degradation to a plain editor when no providers are registered. The AI plugins (`@` agents, `#` entity/query types, `/` skills) live in `ng-conversations`; `mj-ai-composer` wraps the full surface for chat. This proposal ranks every credible adoption surface and the new providers worth defining.
 

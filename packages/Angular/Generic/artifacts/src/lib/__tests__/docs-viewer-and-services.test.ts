@@ -2321,20 +2321,20 @@ describe('MarkdownArtifactViewerComponent — Flow-First Continuous Block Transi
   });
 
   it('defaults to Simple Note Mode (EditingStyle === "simple"), supports switching to Advanced Block Mode ("blocks"), and always inserts new sections/blocks BELOW the active segment', () => {
-    const viewer = createEditableDocsViewer('# Amith Demo\n\nFirst section body.\n\n## Key Notes\n\nSecond section body.');
+    const viewer = createEditableDocsViewer('# Alex Demo\n\nFirst section body.\n\n## Key Notes\n\nSecond section body.');
     expect(viewer.EditingStyle).toBe('simple');
     expect(viewer.IsSimpleNoteMode).toBe(true);
     expect(viewer.DocumentSegments).toHaveLength(4);
 
-    // Focus the first heading ("# Amith Demo") and press Enter even with caret at offset 0 -> creates paragraph BELOW (index 1), never above
+    // Focus the first heading ("# Alex Demo") and press Enter even with caret at offset 0 -> creates paragraph BELOW (index 1), never above
     const firstSeg = viewer.DocumentSegments[0];
     viewer.OnSegmentFocusIn(firstSeg);
-    const headingAtZero = makeMockEditableElement('Amith Demo', 0, 0);
+    const headingAtZero = makeMockEditableElement('Alex Demo', 0, 0);
     const enterAtZero = makeKeyEvent('Enter', headingAtZero);
     viewer.OnEditableBlockKeydown(firstSeg, enterAtZero.event);
     expect(enterAtZero.prevented()).toBe(true);
     expect(viewer.DocumentSegments[0].BlockKind).toBe('heading');
-    expect(viewer.DocumentSegments[0].RawMarkdown).toBe('# Amith Demo');
+    expect(viewer.DocumentSegments[0].RawMarkdown).toBe('# Alex Demo');
     expect(viewer.DocumentSegments[1].BlockKind).toBe('paragraph');
     expect(viewer.DocumentSegments[1].RawMarkdown).toBe('');
 
