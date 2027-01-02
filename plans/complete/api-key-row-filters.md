@@ -2,7 +2,7 @@
 
 **Branch:** `claude/api-key-row-filters-98ev39`
 **Status:** v3.0 — IMPLEMENTED on this branch for the 6.1 release (WS1 + WS2 + WS3 keys-only, migration + CodeGen artifacts in `migrations/v6`, unit + integration test suites). This document is now the design record; §8's sequencing is historical.
-**Proposed implementation owner:** @jordanfanapour (cc @MarceloT-BC)
+**Proposed implementation owner:** @mj-maintainer (cc mj-maintainer)
 **Date:** 2026-08-02
 **Supersedes:** the original "Row-Level Filter Rules for MJ API Key Scopes" proposal (written against the public
 `@memberjunction/api-keys` README, without access to internals)
@@ -43,7 +43,7 @@
 > WS1's M1 (`CheckRecordRLS` escaping) and §5.4's `MarkupFilterText` hardening — WS1 rebases on it and keeps M5 + the
 > typed-CAST builder. **Plan status: implementation-ready; nothing blocks WS1.**
 >
-> **v2.3 changelog — post-approval review (PR #3409, MarceloT-BC; findings verified against source before adoption).**
+> **v2.3 changelog — post-approval review (PR #3409, mj-maintainer; findings verified against source before adoption).**
 > All six findings held. (M1) `CheckRecordRLS` interpolates the PK unescaped — a client-reachable RLS bypass; fixed in WS1
 > alongside (M5) the raw numeric branch of the projection builder. (M2) `MarkupFilterText` substitutes `"undefined"` for
 > own-but-undefined properties and never escapes values — §5.4 now extends the fail-closed rule to the `{{User*}}` surface.
@@ -958,19 +958,19 @@ Adding nullable columns with FKs is additive and consistent with
    means unrestricted; a row filter alongside it is incoherent, and either silent resolution is a bug. Rejected at authoring
    time on both sides, with a fail-closed runtime backstop for the cases authoring validation cannot catch (ceiling-granted
    `full_access`, independent edits, stale scope cache). Specified in §5.6.1.
-3. ~~**Application ceiling filters in v1, or keys only?**~~ — **RESOLVED 2026-08-04 (jordanfanapour): keys-only in v1.**
+3. ~~**Application ceiling filters in v1, or keys only?**~~ — **RESOLVED 2026-08-04 (mj-maintainer): keys-only in v1.**
    The `APIApplicationScope.RowFilterID` column stays (already in the staged migration, costs nothing unused), but WS3 does
    not build ceiling-filter enforcement to land. Non-breaking to add later; §5.5's composition formula marks the ceiling
    term as v2.
 4. ~~**Vocabulary size**~~ — **RESOLVED in §5.2** (review round 2): `ActingCompanyIDs` registered list-capable;
    `ActingCustomerID` considered and rejected (organizations cover it); scalar tokens documented as one-way doors.
-5. ~~**WS1 blast radius**~~ — **RESOLVED 2026-08-04 (jordanfanapour): treat as a pure bugfix.** No known deployment
+5. ~~**WS1 blast radius**~~ — **RESOLVED 2026-08-04 (mj-maintainer): treat as a pure bugfix.** No known deployment
    legitimately reassigns a filter-referenced column as a non-exempt principal under an Update RLS filter. Proceed as
    scoped — but §3.5's changeset-documentation requirement stands: "not aware of one" is not "confirmed none exist," and an
    affected deployment needs something to point at when a previously-succeeding update starts failing.
 6. ~~**Should WS1 and WS2 be their own PR?**~~ — **RESOLVED 2026-08-02: yes, split** (reviewer concurred). §8 Phase 1 ships
    as its own PR.
-7. ~~**Is the §2.2 exemption looseness worth its own fix now?**~~ — **RESOLVED 2026-08-04 (jordanfanapour): defer, own
+7. ~~**Is the §2.2 exemption looseness worth its own fix now?**~~ — **RESOLVED 2026-08-04 (mj-maintainer): defer, own
    ticket, not this feature.** Confirmed real, and sharper than §2.2 stated: `UserExemptFromRowLevelSecurity`
    (`entityInfo.ts:2231-2258`) exempts off the mere *absence* of a role's `*RLSFilterID`, never checking that role's
    `Can{Read,Create,Update,Delete}` flag or its `Type` — so a filtered "Sales Rep" user who also holds any second role
@@ -980,5 +980,5 @@ Adding nullable columns with FKs is additive and consistent with
    user is still bound by their key's filter. Not fixed here on purpose — correcting it changes who is exempt in every
    existing role-RLS deployment, and whether "a role with no filter and no grant" is intended blanket access in some
    deployment's convention needs its own audit first (§5.10 ticket 2).
-8. ~~**§5.10's v1 wholesale-deny**~~ — **RESOLVED in §5.10**: acked in review (MarceloT-BC) as (a)-now-(b)-roadmap, with
+8. ~~**§5.10's v1 wholesale-deny**~~ — **RESOLVED in §5.10**: acked in review (mj-maintainer) as (a)-now-(b)-roadmap, with
    the hard condition that the `AuthorizationError` names the row filter as cause and states the split-the-key remedy.

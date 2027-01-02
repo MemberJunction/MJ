@@ -301,7 +301,7 @@ describe('ConversationsRuntime', () => {
     });
 
     // ────────────────────────────────────────────────────────────────────
-    // Startup registration (@RegisterForStartup — Amith feedback)
+    // Startup registration (@RegisterForStartup — design review)
     // ────────────────────────────────────────────────────────────────────
 
     describe('@RegisterForStartup', () => {

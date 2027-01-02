@@ -3,7 +3,7 @@ PRD + Architecture: MemberJunction Computer Use (Vision→Action) Capability
 Start point for scope: This document covers everything discussed from the moment we rejoined the conversation with Caleb present (starting at: “Of course! Hi Caeleb, it’s great to have you in the loop…”) through the end of today’s audio discussion.
 
 Authors / stakeholders:
-	•	Product / Architecture: Amith Nagarajan
+	•	Product / Architecture: Alex Morgan
 	•	Implementation lead (prototype + initial integration): Caleb
 	•	Assistant: ChatGPT (to synthesize into PRD/architecture)
 

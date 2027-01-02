@@ -290,11 +290,11 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
             ],
         };
         const existingAccount = {
-            ID: 'uca-amith-m365',
+            ID: 'uca-alex-m365',
             TypeID: M365_TYPE_ID,
             Type: 'Microsoft 365',
-            Label: 'Amith Blue Cypress M365',
-            ExternalEmail: 'amith@bluecypress.io',
+            Label: 'Alex Northstar Industrial M365',
+            ExternalEmail: 'alex.morgan@northstar.example',
             Status: 'Connected',
             Scopes: 'User.Read Mail.ReadWrite',
         } as unknown as MJUserConnectedAccountEntity;
@@ -311,9 +311,9 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
                     {
                         ID: 'inbox-teams-ch-1',
                         ChannelTypeID: TEAMS_CHANNEL_ID,
-                        UserConnectedAccountID: 'uca-amith-m365',
+                        UserConnectedAccountID: 'uca-alex-m365',
                         DisplayLabel: 'Teams Channels',
-                        AddressOrHandle: 'amith@bluecypress.io',
+                        AddressOrHandle: 'alex.morgan@northstar.example',
                         IsActive: true,
                     },
                 ],
@@ -328,7 +328,7 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
                 ReconnectTarget: {
                     InboxAccountId: 'inbox-teams-ch-1',
                     DriverClass: 'TeamsDelegatedChannels',
-                    EmailOrHandle: 'amith@bluecypress.io',
+                    EmailOrHandle: 'alex.morgan@northstar.example',
                     RequiredScopes: [
                         'Team.ReadBasic.All',
                         'Channel.ReadBasic.All',
@@ -345,7 +345,7 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
         fixture.detectChanges();
 
         expect(fixture.componentInstance.DialogTitle).toBe('Reconnect Microsoft 365');
-        expect(fixture.componentInstance.ExistingAccount?.ID).toBe('uca-amith-m365');
+        expect(fixture.componentInstance.ExistingAccount?.ID).toBe('uca-alex-m365');
         expect(fixture.componentInstance.SelectedOAuthScopes.has('Team.ReadBasic.All')).toBe(true);
         expect(fixture.componentInstance.SelectedOAuthScopes.has('Channel.ReadBasic.All')).toBe(true);
         expect(fixture.componentInstance.SelectedOAuthScopes.has('ChannelMessage.Read.All')).toBe(true);

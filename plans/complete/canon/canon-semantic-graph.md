@@ -3,7 +3,7 @@
 ## Status
 - **Status**: **Phase G1 Substrate & Content Pipeline Graph Overlay in active implementation** (`feat/canon-first-onboarding-and-health`).
 - **Created**: 2026-10-23. **Revised**: 2026-11-02 — generalized `CanonConcept` into **`MJ: Graph Concepts` (`__mj.GraphConcept`)** scoped to `GraphID`, added `Graph.GraphType` (`'Canon' | 'Knowledge' | 'Network' | 'Custom'`), added `ContentSource.GraphID` + `IContentSourceGraphOverlayConfig` for the Content Pipeline `GraphStage`, and added deterministic `TaskGraph` DAG similarity and workflow telemetry in `@memberjunction/ai-core-plus`.
-- **Author**: Claude (Claude Code session), revised with Amith Nagarajan (`Canon-First: A Methodology for BCC`, 2026-11-02)
+- **Author**: Claude (Claude Code session), revised with Alex Morgan (`Canon-First: A Methodology for BCC`, 2026-11-02)
 - **Proposed owners**: Jordan (lead), Robert (review), Dray (`@dray-mc`)
 - **Branch**: `feat/canon-first-onboarding-and-health`
 - **Depends on**: [`plans/alternate-base-views.md`](../../alternate-base-views.md) Phase 1 for canon's alternate-view nodes, and Phase 5 for `Reads` edges to a specific alternate view. The graph substrate itself (G1) does not depend on it.

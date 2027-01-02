@@ -17,7 +17,7 @@ const OWNER_USER_ID = '11111111-1111-4111-8111-111111111111';
 
 function createMockProvider(): IMetadataProvider & IRemoteOperationProvider {
     return {
-        CurrentUser: { ID: OWNER_USER_ID, Name: 'Amith' } as UserInfo,
+        CurrentUser: { ID: OWNER_USER_ID, Name: 'Alex' } as UserInfo,
         RunView: vi.fn(async () => ({ Success: true, Results: [] })),
         GetEntityObject: vi.fn(),
         RouteOperation: vi.fn(async () => ({ Success: true, Output: {} })),

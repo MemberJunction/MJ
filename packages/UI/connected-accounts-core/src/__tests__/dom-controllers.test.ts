@@ -19,7 +19,7 @@ const M365_ACCOUNT: ConnectedAccountDescriptor = {
   ProviderName: 'Microsoft 365',
   ProviderCode: 'microsoft365',
   Label: 'Work',
-  IdentitySummary: 'amith@bluecypress.io',
+  IdentitySummary: 'alex.morgan@northstar.example',
   Status: 'Connected',
   AvailableScopes: [
     { Scope: 'User.Read', Label: 'Profile' },
@@ -348,7 +348,7 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
           ProviderName: 'Slack',
           ProviderCode: 'slack',
           Label: 'Workspace',
-          IdentitySummary: '@amith',
+          IdentitySummary: '@alex',
           AvailableScopes: [{ Scope: 'channels:read', Label: 'List Public Channels' }],
         },
         BindingId: null,

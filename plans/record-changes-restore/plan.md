@@ -2,9 +2,9 @@
 
 ## Live progress tracker
 
-This section is the working task list. Updated as each step lands. If a session dies, a new session can pick up by reading this section + the most recent commits on `amith-nagarajan/record-changes-restore`.
+This section is the working task list. Updated as each step lands. If a session dies, a new session can pick up by reading this section + the most recent commits on `alex-morgan/record-changes-restore`.
 
-**Branch:** `amith-nagarajan/record-changes-restore` (tracks `origin/amith-nagarajan/record-changes-restore`)
+**Branch:** `alex-morgan/record-changes-restore` (tracks `origin/alex-morgan/record-changes-restore`)
 
 | # | Task | Status | Commit |
 |---|---|---|---|
@@ -129,7 +129,7 @@ The mockup file in this folder (`mockup.html`) shows the actual visual treatment
 - **Delete**: "Re-create this record" (insert path, see un-delete section)
 
 ### Restored-from chip in the timeline
-When a row has `RestoredFromID` set, render a badge: *"↶ Restored from Apr 12, 2026 11:42 AM by Amith"*. Click jumps to and highlights the source row in the same timeline. Builds the version chain visually.
+When a row has `RestoredFromID` set, render a badge: *"↶ Restored from Apr 12, 2026 11:42 AM by Alex"*. Click jumps to and highlights the source row in the same timeline. Builds the version chain visually.
 
 ### Conditional, non-cluttering filter chips
 Today the timeline always renders `All / Updates / Creates / Deletes` regardless of what's actually present. Proposed rule (revised based on review):

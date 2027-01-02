@@ -117,7 +117,7 @@ describe('Realtime Co-Agent app awareness — integration', () => {
             App: { Name: 'Knowledge Hub', Description: '' },
             ActiveNavItem: { Name: 'Analytics' },
             OtherNavItems: [],
-            User: { Name: 'Amith', Roles: [] },
+            User: { Name: 'Alex', Roles: [] },
             View: { FreeText: 'looking at the cluster chart' },
             Capabilities: { Agents: [{ AgentID: 'skip-1', Name: 'Skip' }] },
         };

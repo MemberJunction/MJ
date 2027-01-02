@@ -59,7 +59,7 @@ export interface BusinessCentralConnectorConfig {
     TenantId: string;
     /** Business Central company ID (GUID). */
     CompanyId: string;
-    /** Business Central environment name, e.g. `production` or `AIDP_Next_UAT`. */
+    /** Business Central environment name, e.g. `production` or `sandbox-uat`. */
     Environment: string;
     /** Token authority host, without a trailing slash. */
     AuthorityHost: string;

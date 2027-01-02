@@ -12,7 +12,7 @@ Companion to the expansion plan at **[plans/integration-test-expansion/README.md
 
 ## Domain 0 — Exhaustive RunView + RunQuery feature coverage  *(new bundles: `runview-matrix`, `runview-features`, `runquery-catalog`, `runquery-features`)*
 
-The two most-used data primitives get **exhaustive, parameterized coverage** — every feature of `RunViewParams` exercised, and every catalog query run with valid parameter permutations. All **client-first over GraphQL**. Per Amith: pull full-width (no `MaxRows` shortcut on the sweeps) and cover aggregates + every other feature per entity. The per-entity sweep loads all 379 `EntityInfo` once, then loops.
+The two most-used data primitives get **exhaustive, parameterized coverage** — every feature of `RunViewParams` exercised, and every catalog query run with valid parameter permutations. All **client-first over GraphQL**. Requirement: pull full-width (no `MaxRows` shortcut on the sweeps) and cover aggregates + every other feature per entity. The per-entity sweep loads all 379 `EntityInfo` once, then loops.
 
 ### 0a. `runview-matrix` — every RunViewParams feature, swept across all 379 entities
 Each row is one authored check × N entities (conditional features skip entities that can't support them — recorded as `Skipped`, per A1, never silent-pass).

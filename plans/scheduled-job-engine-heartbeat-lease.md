@@ -26,8 +26,8 @@ These were settled on the issue thread — recording them so the rationale isn't
 
 | Question | Decision | Source |
 |---|---|---|
-| Heartbeat interval — fixed vs. per-job configurable? | **Fixed default.** Hardcoded constants, no config knob, no per-job override. | rkihm-BC comment |
-| Warn when a plugin runs > 80% of lease without beating? | **No.** Only worth it if surfaced meaningfully in the UI for investigation — out of scope here. | rkihm-BC comment |
+| Heartbeat interval — fixed vs. per-job configurable? | **Fixed default.** Hardcoded constants, no config knob, no per-job override. | mj-maintainer comment |
+| Warn when a plugin runs > 80% of lease without beating? | **No.** Only worth it if surfaced meaningfully in the UI for investigation — out of scope here. | mj-maintainer comment |
 | Should the engine auto-heartbeat at every `await` return point? | **No.** A `setInterval`/auto-beat would keep renewing the lease even while a plugin is wedged in `await something()`, masking exactly the hang we want to detect. Renewal MUST be driven by the plugin's own forward progress. | #2736 design discussion, issue body |
 | Migration path for plugins that don't heartbeat? | Today's fixed-lease behavior is preserved as the fallback. Heartbeating is purely opt-in. | issue body |
 | Which drivers demonstrate the pattern? | **All three** — Agent (per step), Action (per param + pre-invocation), IntegrationSync (per batch). | issue body + clarification |

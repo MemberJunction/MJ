@@ -2,7 +2,7 @@
 
 **Branch:** `knowledge-hub-classify-redesign` (work continues on the active feature branch)
 **Status:** Plan — in progress (see Progress Log at bottom)
-**Author:** Jordan Fanapour / Amith / Claude
+**Author:** Core Maintainer / Alex / Claude
 **Created:** 2026-06-02
 **Supersedes:** `classify-audit-and-analytics.md`, `classify-setup-and-onboarding.md`, `classify-ux-fixes-and-polish.md` (these three are folded into Phases 1/3/4 below and have been deleted)
 **Baseline (already merged):** [`knowledge-hub-classify-redesign.md`](./knowledge-hub-classify-redesign.md) — decomposition of the Classify monolith + config parity. This plan builds on that.
@@ -152,7 +152,7 @@ The defect this plan corrects — across Classify *and* Clustering — is **logi
 - [ ] **T2.10 — Wire cluster→agent context + (new) client tools.** Keep `SetAgentContext`; add `SetAgentClientTools` so the agent can trigger a clustering run from the UI (the dashboards table currently lists Clusters as context-only). Tools call the transport helper.
 - [ ] **T2.11 — Build, test, verify.** Build the new engine package, the transport helper, MJServer, the Action package, and the Angular packages. Unit tests: engine pipeline, `SuggestK`, vector-source adapters (mocked), transport helper (mocked GraphQL). Manual: run a clustering analysis end-to-end client-side; run one server-side via `RunClusterAnalysis`; save/load/share an analysis; invoke the Action with a mock agent/context.
 
-#### Cluster feature extensions (from Amith's KH-visualization bullets)
+#### Cluster feature extensions (from Alex's KH-visualization bullets)
 > Source-bullet mapping: 2D/3D → T2.12 · multi-entity → T2.13 · save/edit/regenerate labels → T2.14 (+ existing edit/save) · build & modify client tools → T2.15. (The "view type showing those records only / for a given entity" bullets are realized in **Phase 6**.)
 
 - [ ] **T2.12 — 2D & 3D projection + renderer.** Engine supports `nComponents: 2|3`; add a WebGL 3D scatter renderer beside the existing SVG 2D one. `ClusterConfig.Dimensions: 2|3`, persisted on `MJ: Cluster Analyses`. Default stays 2D. Renderer choice = decision D6.
@@ -231,10 +231,10 @@ The defect this plan corrects — across Classify *and* Clustering — is **logi
 
 ---
 
-## Phase 6 — ViewType Plug-in Architecture (GREENLIT — Amith, 2026-06-07)
+## Phase 6 — ViewType Plug-in Architecture (GREENLIT — Alex, 2026-06-07)
 
-> **Status: GREENLIT and detailed by Amith** (decision D7 = build it). Full verbatim design in
-> [`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`](./complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md).
+> **Status: GREENLIT and detailed by Alex** (decision D7 = build it). Full verbatim design in
+> [`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design.md`](./complete/data-explorer-user-views/p6-viewtype-plugin-design.md).
 > Build **all of the below EXCEPT T6.6 (filtered-view → cluster subset)**, which is queued for a
 > design discussion first.
 
@@ -244,7 +244,7 @@ for a given entity. Totally generic: anyone registers a **viewer** class (impl t
 + a **prop-sheet** class (impl the prop-sheet interface) + an availability predicate, and it appears
 in the `ng-entity-viewer` switcher dynamically.
 
-### Decisions locked (Amith, 2026-06-07)
+### Decisions locked (Alex, 2026-06-07)
 1. **`UserView.ViewTypeID` = the view's currently-selected view type** (added in the v5.40 migration).
    Today the selection is buried in `DisplayState.defaultMode`. Make `ViewTypeID` the source of truth.
    **Backfill migration** maps existing `DisplayState.defaultMode` → `ViewTypeID`, **resilient**: must
@@ -282,7 +282,7 @@ in the `ng-entity-viewer` switcher dynamically.
 - [ ] **T6.6 — (QUEUED, DISCUSS FIRST) filtered-view → cluster subset.** A filtered view must cluster only
   its rows though vectors exist for all rows. Candidate: join/sub-query the view's PK set (composite-PK
   aware) against `EntityRecordDocument` and pull vectors from its JSON (we do the cluster math ourselves,
-  not in the vector DB), provider-independent. **Do not build until discussed with Amith.**
+  not in the vector DB), provider-independent. **Do not build until discussed with Alex.**
 - [ ] **T6.7 — Client tools + tests.**
 
 ---
@@ -295,7 +295,7 @@ in the `ng-entity-viewer` switcher dynamically.
 - **D4 (T2.1) — Cluster analysis sharing scope.** Owner-private with explicit share, app-wide, or role-scoped? Affects the `MJ: Cluster Analyses` schema (owner/sharing columns).
 - **D5 (phase ordering) — Confirm Phase 2 (Clustering) before Phase 3 (Setup).** Rationale: seed taxonomy (T3.4) reuses the clustering engine, and clustering is the cleanest place to set the architecture. If the team would rather ship Classify onboarding first, swap Phases 2 and 3 — but then T3.4 must either wait for the engine or ship its fallback single-prompt path first.
 - **D6 (T2.12) — 3D rendering tech.** SVG can't do 3D; pick a renderer (three.js / `regl-scatterplot` / other WebGL). New dependency decision. Keep the 2D SVG path for 2D mode.
-- **D7 (Phase 6 go/no-go) — RESOLVED 2026-06-07: BUILD IT.** Amith greenlit the app-wide ViewType plug-in architecture with a detailed design (see Phase 6 + `plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`). Build all of Phase 6 except T6.6 (filtered-subset), which is queued for discussion.
+- **D7 (Phase 6 go/no-go) — RESOLVED 2026-06-07: BUILD IT.** Alex greenlit the app-wide ViewType plug-in architecture with a detailed design (see Phase 6 + `plans/complete/data-explorer-user-views/p6-viewtype-plugin-design.md`). Build all of Phase 6 except T6.6 (filtered-subset), which is queued for discussion.
 - **D8 (T6.1) — Visualization config storage.** `MJ: User View Visualizations` entity vs. JSON-only on `UserView.AdditionalVisualizationsConfig` vs. hybrid (code `@RegisterClass` registry for *types* + JSON/entity for per-view *instances*). Recommendation: hybrid.
 - **D9 (T2.13) — Multi-entity embedding compatibility.** Hard-block mixing entity docs with different embedding models/dimensions (recommended for v1, with a clear UI message), or attempt per-doc projection + alignment (harder, fuzzier)?
 
@@ -318,6 +318,6 @@ in the `ng-entity-viewer` switcher dynamically.
 
 > Append a dated entry each working session: phase/tasks touched, decisions, blockers, commit SHAs. Newest first.
 
-- **2026-06-07** — Phases 1–5 work landed on `knowledge-hub-classify-redesign` (PR #2737): clustering 3D/multi-entity/color-by + save UX; **taxonomy now generates a balanced governed hierarchy** (live cache + `parentIDForNew` governed nesting in BOTH bridges — the entity-source bridge was the real flat-taxonomy bug — + prompt rewrite + category-consolidation threshold; verified 0%→~71% nested); Content Item naming from entity name field; **Classify/Tags IA split** (no overlap); P2 onboarding; P3 global Activity indicator; tag-cache + NG0100 fixes; vector-health/duplicate-naming polish; **multi-provider provider-threading** through ClusteringEngine/EntityDocumentVectorSource/resolver/action; Transport-Layer Architecture guide. Full-repo unit suite 471/472 (lone `sql-converter` failure is a concurrency flake, passes standalone); fixed real mock-drift in content-autotagging + tag-engine + MJGlobal compliance. **Phase 6 GREENLIT** (D7) with Amith's detailed design — building all except T6.6 (filtered-subset, queued). Confirmed the `IDisplayState` JSONType→CodeGen mechanism for T6.2. Queued: Duplicates "flashy progress" bug.
-- **2026-06-03** — Expanded scope from Amith's KH-visualization bullets. Added cluster feature extensions to Phase 2 (T2.12 2D/3D, T2.13 multi-entity-doc clustering, T2.14 per-cluster label management, T2.15 build/modify client tools). Added **Phase 5 — Tag Clouds & the "Visualize" surface** (committed) reusing the existing `ng-word-cloud` + `TagCoOccurrenceEngine`. Added **Phase 6 — UserView Visualization Plug-in Architecture** as **optional/exploratory** (per-view `AdditionalVisualizationsConfig` JSONType + `MJ: User View Visualizations` entity + `@RegisterClass` plug-in registry with an `IsAvailableFor` predicate; cluster/tag-cloud/timeline as plug-ins). New decisions D6–D9 and risks R6–R8. Phase count now 0–6 (0–5 committed, 6 optional). No code changes yet.
+- **2026-06-07** — Phases 1–5 work landed on `knowledge-hub-classify-redesign` (PR #2737): clustering 3D/multi-entity/color-by + save UX; **taxonomy now generates a balanced governed hierarchy** (live cache + `parentIDForNew` governed nesting in BOTH bridges — the entity-source bridge was the real flat-taxonomy bug — + prompt rewrite + category-consolidation threshold; verified 0%→~71% nested); Content Item naming from entity name field; **Classify/Tags IA split** (no overlap); P2 onboarding; P3 global Activity indicator; tag-cache + NG0100 fixes; vector-health/duplicate-naming polish; **multi-provider provider-threading** through ClusteringEngine/EntityDocumentVectorSource/resolver/action; Transport-Layer Architecture guide. Full-repo unit suite 471/472 (lone `sql-converter` failure is a concurrency flake, passes standalone); fixed real mock-drift in content-autotagging + tag-engine + MJGlobal compliance. **Phase 6 GREENLIT** (D7) with Alex's detailed design — building all except T6.6 (filtered-subset, queued). Confirmed the `IDisplayState` JSONType→CodeGen mechanism for T6.2. Queued: Duplicates "flashy progress" bug.
+- **2026-06-03** — Expanded scope from Alex's KH-visualization bullets. Added cluster feature extensions to Phase 2 (T2.12 2D/3D, T2.13 multi-entity-doc clustering, T2.14 per-cluster label management, T2.15 build/modify client tools). Added **Phase 5 — Tag Clouds & the "Visualize" surface** (committed) reusing the existing `ng-word-cloud` + `TagCoOccurrenceEngine`. Added **Phase 6 — UserView Visualization Plug-in Architecture** as **optional/exploratory** (per-view `AdditionalVisualizationsConfig` JSONType + `MJ: User View Visualizations` entity + `@RegisterClass` plug-in registry with an `IsAvailableFor` predicate; cluster/tag-cloud/timeline as plug-ins). New decisions D6–D9 and risks R6–R8. Phase count now 0–6 (0–5 committed, 6 optional). No code changes yet.
 - **2026-06-02** — Plan authored. Unified the three Classify plans (audit/analytics, setup/onboarding, UX fixes) plus a new Clustering object-model phase into this single WBS. Established the Architectural Principles (§1: engine → resolver → transport helper → thin UI; Actions on top of engine for agents). Scoped Phase 0 Kendo hygiene (no live deps; ~86 stray refs/dead CSS/comments across ~25 files). No code changes yet. Open decisions D1–D5 pending. The three superseded plan files were folded in and deleted.
