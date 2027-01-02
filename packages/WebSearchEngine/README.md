@@ -183,6 +183,7 @@ agent change, no redeploy.
 | `PerplexityWebSearchProvider` | 30 | yes | Hits from the raw `/search` endpoint; Sonar only when an answer is asked for |
 | `GoogleCustomSearchWebSearchProvider` | 40 | no | **Discontinued 2027-01-01.** Present so existing keys keep working through the transition |
 | `DuckDuckGoWebSearchProvider` | 90 | no | Keyless last resort, Instant Answer API only. Answers a minority of queries — treat reliance on it as *unconfigured*. No HTML fallback, [by design](#why-duckduckgo-has-no-html-fallback) |
+| `KeenableWebSearchProvider` | — (opt-in) | no | No metadata row ships; add one with the `Priority` you want to enable it. Returns title/url/snippet hits, up to 50 per request |
 
 ### Why DuckDuckGo has no HTML fallback
 
@@ -212,6 +213,7 @@ environment variable:
 | Tavily | `apiKey` | `TAVILY_API_KEY` |
 | Perplexity | `apiKey` | `PERPLEXITY_API_KEY` |
 | Google Custom Search | `apiKey`, `cx` | `GOOGLE_CUSTOM_SEARCH_API_KEY`, `GOOGLE_CUSTOM_SEARCH_CX` |
+| Keenable | `apiKey` | `KEENABLE_API_KEY` |
 | DuckDuckGo | — | — |
 
 The fallback exists so a host upgrading from the per-vendor Actions does not have to migrate its

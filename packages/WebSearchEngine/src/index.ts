@@ -18,6 +18,7 @@ export * from './providers/TavilyWebSearchProvider';
 export * from './providers/PerplexityWebSearchProvider';
 export * from './providers/GoogleCustomSearchWebSearchProvider';
 export * from './providers/DuckDuckGoWebSearchProvider';
+export * from './providers/KeenableWebSearchProvider';
 export * from './providers/httpFailure';
 export * from './operations/WebSearchQueryOperation';
 
@@ -26,6 +27,7 @@ import { LoadTavilyWebSearchProvider } from './providers/TavilyWebSearchProvider
 import { LoadPerplexityWebSearchProvider } from './providers/PerplexityWebSearchProvider';
 import { LoadGoogleCustomSearchWebSearchProvider } from './providers/GoogleCustomSearchWebSearchProvider';
 import { LoadDuckDuckGoWebSearchProvider } from './providers/DuckDuckGoWebSearchProvider';
+import { LoadKeenableWebSearchProvider } from './providers/KeenableWebSearchProvider';
 import { LoadWebSearchOperations } from './operations/WebSearchQueryOperation';
 
 /**
@@ -41,6 +43,7 @@ export function LoadWebSearchProviders(): void {
     LoadPerplexityWebSearchProvider();
     LoadGoogleCustomSearchWebSearchProvider();
     LoadDuckDuckGoWebSearchProvider();
+    LoadKeenableWebSearchProvider();
     LoadWebSearchOperations();
 }
 
