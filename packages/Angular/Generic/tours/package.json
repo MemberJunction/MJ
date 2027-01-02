@@ -48,7 +48,7 @@
     "esbuild": "0.28.1",
     "jsdom": "^26.1.0",
     "sass": "^1.97.3",
-    "vitest": "^4.0.18",
+    "vitest": "^4.1.11",
     "zone.js": "^0.16.0"
   },
   "peerDependencies": {
