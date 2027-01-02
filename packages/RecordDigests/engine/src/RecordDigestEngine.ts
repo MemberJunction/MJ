@@ -492,7 +492,15 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
         };
     }
 
-    /** Returns authorized status telemetry for a single digest run. */
+    /**
+     * Returns authorized status telemetry for a single digest run, resolved either by
+     * `RecordDigestID` or by the caller's own `IdempotencyKey` (mirroring `Cancel`).
+     *
+     * Note: When a caller's request joined an in-flight build started by another user,
+     * its `MJ: Record Digest Requests` row points to that shared `RecordDigestID`, so
+     * `GetStatus({ IdempotencyKey })` returns the shared build's full `ActualCostUSD`
+     * (safe over-count for budget accounting).
+     */
     public async GetStatus(
         input: RecordDigestGetStatusInput,
         caller: UserInfo,
@@ -500,7 +508,25 @@ export class RecordDigestEngine extends BaseSingleton<RecordDigestEngine> {
     ): Promise<RecordDigestGetStatusOutput> {
         const md = provider ?? Metadata.Provider;
         const systemUser = await this.requireSystemUser(md);
-        const resolved = await this.resolveDigestForRead({ RecordDigestID: input.RecordDigestID }, md, systemUser);
+        const recordDigestId = input.RecordDigestID?.trim() || '';
+        const idempotencyKey = input.IdempotencyKey?.trim() || '';
+        if (!recordDigestId && !idempotencyKey) {
+            throw new Error('Record digest does not exist or you do not have access to it');
+        }
+
+        let targetDigestId = recordDigestId;
+        if (idempotencyKey) {
+            const req = await this.findRequestByIdempotency(caller.ID, idempotencyKey, md, systemUser);
+            if (!req || !req.RecordDigestID) {
+                throw new Error('Record digest does not exist or you do not have access to it');
+            }
+            if (recordDigestId && !UUIDsEqual(req.RecordDigestID, recordDigestId)) {
+                throw new Error('Record digest does not exist or you do not have access to it');
+            }
+            targetDigestId = req.RecordDigestID;
+        }
+
+        const resolved = await this.resolveDigestForRead({ RecordDigestID: targetDigestId }, md, systemUser);
         if (!resolved) {
             throw new Error('Record digest does not exist or you do not have access to it');
         }

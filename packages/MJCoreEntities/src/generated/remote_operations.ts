@@ -3695,10 +3695,12 @@ export interface RecordDigestBuildOutput {
     ErrorMessage?: string | null;
 }
 
-/** Input for `RecordDigest.GetStatus`. */
+/** Input for `RecordDigest.GetStatus`. Provide `RecordDigestID`, `IdempotencyKey`, or both. */
 export interface RecordDigestGetStatusInput {
-    /** RecordDigestID to inspect. */
-    RecordDigestID: string;
+    /** Optional RecordDigestID to inspect. */
+    RecordDigestID?: string;
+    /** Optional caller-owned IdempotencyKey previously passed to `RecordDigest.GetOrBuild` or `RecordDigest.Refresh`. */
+    IdempotencyKey?: string;
 }
 
 /** Output of `RecordDigest.GetStatus`. */
@@ -6363,7 +6365,7 @@ export class RecordDigestGetStatusOperation extends BaseRemotableOperation<Recor
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "record-digests:read";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_e9176a808e5a2069";
+    public readonly ContractFingerprint = "ro_fp_f78ec86a67c1505c";
 }
 
 // ============================================================
