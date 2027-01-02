@@ -115,6 +115,16 @@ export function SpreadsheetArtifactView({ Workbook, OnActiveSheetChange }: Sprea
                 ) : null}
             </View>
 
+            {/* Explicit disclosure if an extreme memory safety cap truncated a giant matrix/CSV */}
+            {activeSheet.IsTruncated ? (
+                <View style={styles.truncatedBanner} testID="spreadsheet-truncated-note">
+                    <Text style={styles.truncatedText}>
+                        Large workbook preview: showing {activeSheet.Rows.length.toLocaleString()} of{' '}
+                        {dimRows.toLocaleString()} rows ({dimCols.toLocaleString()} columns total).
+                    </Text>
+                </View>
+            ) : null}
+
             {/* Pagination disclosure when sheet exceeds single mobile viewport window */}
             {totalRowPages > 1 || totalColPages > 1 ? (
                 <View style={styles.pagerBar} testID="spreadsheet-pager">
@@ -371,6 +381,15 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         pagerBtnDisabled: { opacity: 0.45 },
         pagerText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink2 },
+        truncatedBanner: {
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.warnSoft,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.warn,
+        },
+        truncatedText: { fontSize: 12, fontWeight: Type.medium, color: Colors.warn },
 
         sheetTabsScroll: { flexGrow: 0 },
         sheetTabs: { gap: 6, paddingVertical: 2 },

@@ -10,12 +10,12 @@
  * - Collapsible Speaker Notes drawer
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { IsSafeImageUri } from '@/artifacts/safe-url';
 import { Icons } from '@/components/Icon';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { MarkdownDocumentView } from '@/artifacts/renderers/RichDocumentArtifactView';
 import type { ParsedSlide, ParsedSlideDeck, ParsedSlideRegion } from '@/artifacts/parsers/slide-deck-parser';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -36,6 +36,10 @@ function SlideRegionView({
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [imageFailed, setImageFailed] = useState(false);
+
+    useEffect(() => {
+        setImageFailed(false);
+    }, [Region.ImageUrl]);
 
     if (Region.Kind === 'big-number') {
         const isNegativeDelta = (Region.BigNumberDelta ?? '').trim().startsWith('-');
@@ -87,7 +91,9 @@ function SlideRegionView({
                 >
                     {tone}
                 </Text>
-                {Region.MarkdownContent ? <MarkdownView value={Region.MarkdownContent} /> : null}
+                {Region.MarkdownContent ? (
+                    <MarkdownDocumentView Content={Region.MarkdownContent} OnBeforeNavigate={OnBeforeNavigate} />
+                ) : null}
             </View>
         );
     }
@@ -190,7 +196,7 @@ function SlideRegionView({
     }
 
     if (!Region.MarkdownContent) return null;
-    return <MarkdownView value={Region.MarkdownContent} />;
+    return <MarkdownDocumentView Content={Region.MarkdownContent} OnBeforeNavigate={OnBeforeNavigate} />;
 }
 
 function SlideStageCard({
@@ -233,7 +239,7 @@ function SlideStageCard({
                     <View style={styles.regionsStack}>
                         {Slide.Regions.map((region) => (
                             <SlideRegionView
-                                key={region.RegionID}
+                                key={`${Slide.SlideID}:${region.RegionID}`}
                                 Region={region}
                                 OnBeforeNavigate={OnBeforeNavigate}
                             />

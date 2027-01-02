@@ -25,32 +25,57 @@ import type { MobileArtifactRendererProps } from '../BaseMobileArtifactRenderer'
  */
 
 const INITIAL_ROWS = 12; // Number of row cards rendered before "Show all" expansion
-const MAX_TABLE_COLUMNS = 12; // Caps horizontally scrollable table columns for smooth phone panning
-const MAX_CHART_POINTS = 14; // Caps auto-derived chart bars so x-axis labels stay readable on mobile
+const TABLE_ROWS_PER_PAGE = 50; // Paginates Data table grids without silently dropping rows past 100
+const TABLE_COLS_PER_PAGE = 12; // Windows wide Data table grids without silently dropping columns past 12
+const MAX_CHART_POINTS = 14; // Caps auto-derived chart bars so x-axis labels stay readable on mobile (disclosed when exceeded)
 
 type DataDisplayMode = 'cards' | 'table' | 'chart';
 
 function columnLabel(col: unknown, fallback: string): string {
-    const c = col as { displayName?: unknown; headerName?: unknown; name?: unknown } | null;
-    for (const v of [c?.displayName, c?.headerName, c?.name]) {
-        if (typeof v === 'string' && v.trim().length > 0) return v;
+    if (typeof col === 'string' && col.trim().length > 0) return col.trim();
+    const c = col as { displayName?: unknown; headerName?: unknown; name?: unknown; field?: unknown } | null;
+    for (const v of [c?.displayName, c?.headerName, c?.name, c?.field]) {
+        if (typeof v === 'string' && v.trim().length > 0) return v.trim();
     }
     return fallback;
 }
 
 function columnField(col: unknown, index: number): string {
+    if (typeof col === 'string' && col.trim().length > 0) return col.trim();
     const c = col as { name?: unknown; field?: unknown } | null;
     for (const v of [c?.name, c?.field]) {
-        if (typeof v === 'string' && v.trim().length > 0) return v;
+        if (typeof v === 'string' && v.trim().length > 0) return v.trim();
     }
     return String(index);
 }
 
-function cellText(value: unknown): string {
-    if (value === null || value === undefined) return '—';
+function formatReadableNestedCell(value: unknown, depth: number = 0): string {
+    if (value === null || value === undefined) return '';
     if (typeof value === 'string') return value;
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-    return JSON.stringify(value);
+    if (depth > 2) return '…';
+    if (Array.isArray(value)) {
+        const items = value
+            .map((v) => formatReadableNestedCell(v, depth + 1))
+            .filter((s) => s.length > 0);
+        return items.join(', ');
+    }
+    if (typeof value === 'object') {
+        const pairs = Object.entries(value as Record<string, unknown>)
+            .map(([k, v]) => {
+                const formatted = formatReadableNestedCell(v, depth + 1);
+                return formatted ? `${k}: ${formatted}` : '';
+            })
+            .filter((s) => s.length > 0);
+        return pairs.join(', ');
+    }
+    return '';
+}
+
+function cellText(value: unknown): string {
+    if (value === null || value === undefined) return '—';
+    const formatted = formatReadableNestedCell(value);
+    return formatted.length > 0 ? formatted : '—';
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -90,13 +115,22 @@ function extractSafeTables(parsed: Record<string, unknown>): DataTable[] {
     }
 
     const sanitized: Record<string, unknown> = { ...parsed };
+    if ('columns' in sanitized && !Array.isArray(sanitized.columns)) {
+        delete sanitized.columns;
+    }
     if (Array.isArray(sanitized.tables)) {
         sanitized.tables = sanitized.tables
             .filter(isPlainObject)
-            .map((t) => ({
-                ...t,
-                ...(Array.isArray(t.rows) ? { rows: t.rows.filter(isPlainObject) } : {}),
-            }));
+            .map((t) => {
+                const copy: Record<string, unknown> = { ...t };
+                if ('columns' in copy && !Array.isArray(copy.columns)) {
+                    delete copy.columns;
+                }
+                if (Array.isArray(copy.rows)) {
+                    copy.rows = copy.rows.filter(isPlainObject);
+                }
+                return copy;
+            });
     }
     if (Array.isArray(sanitized.rows)) {
         sanitized.rows = sanitized.rows.filter(isPlainObject);
@@ -108,6 +142,7 @@ function extractSafeTables(parsed: Record<string, unknown>): DataTable[] {
             .filter((t): t is DataTable => isPlainObject(t))
             .map((t) => ({
                 ...t,
+                columns: Array.isArray(t.columns) ? t.columns : [],
                 rows: Array.isArray(t.rows) ? t.rows.filter(isPlainObject) : [],
             }));
     } catch {
@@ -116,7 +151,7 @@ function extractSafeTables(parsed: Record<string, unknown>): DataTable[] {
 }
 
 function resolveTableColumns(table: DataTable): Array<{ Field: string; Label: string }> {
-    const declared = (table.columns ?? []) as unknown[];
+    const declared = Array.isArray(table.columns) ? (table.columns as unknown[]) : [];
     if (declared.length > 0) {
         return declared.map((c, i) => ({
             Field: columnField(c, i),
@@ -127,15 +162,20 @@ function resolveTableColumns(table: DataTable): Array<{ Field: string; Label: st
     return Object.keys(first ?? {}).map((k) => ({ Field: k, Label: k }));
 }
 
+interface DerivedChartResult {
+    readonly Spec: ChartSpec;
+    readonly TruncatedFromCount?: number;
+}
+
 /** Derives a ChartSpec from an explicit `chartSpec` field or from a table's first label + numeric columns. */
 function deriveChartSpecForTable(
     parsed: Record<string, unknown>,
     table: DataTable | undefined,
     columns: ReadonlyArray<{ Field: string; Label: string }>,
-): ChartSpec | null {
+): DerivedChartResult | null {
     if (parsed.chartSpec) {
         const explicit = ParseChartSpec(parsed.chartSpec);
-        if (explicit) return explicit;
+        if (explicit) return { Spec: explicit };
     }
     const rows = (table?.rows ?? []).filter(isPlainObject);
     if (rows.length < 2 || columns.length < 2) return null;
@@ -159,6 +199,10 @@ function deriveChartSpecForTable(
     const points: ChartDatum[] = [];
     for (const row of rows.slice(0, MAX_CHART_POINTS)) {
         const rawVal = row[valueCol.Field];
+        // Never coerce null/undefined/empty values to 0 via Number(null) === 0.
+        if (rawVal === null || rawVal === undefined || (typeof rawVal === 'string' && rawVal.trim() === '')) {
+            continue;
+        }
         const num = typeof rawVal === 'number' ? rawVal : Number(rawVal);
         if (!Number.isFinite(num)) continue;
         const lbl = cellText(row[labelCol.Field]);
@@ -166,9 +210,12 @@ function deriveChartSpecForTable(
     }
     if (points.length < 2) return null;
     return {
-        Kind: 'bar',
-        title: `${valueCol.Label} by ${labelCol.Label}`,
-        Data: points,
+        Spec: {
+            Kind: 'bar',
+            title: `${valueCol.Label} by ${labelCol.Label}`,
+            Data: points,
+        },
+        ...(rows.length > MAX_CHART_POINTS ? { TruncatedFromCount: rows.length } : {}),
     };
 }
 
@@ -231,11 +278,18 @@ function TableGridBody({
     readonly Table: DataTable;
     readonly Columns: ReadonlyArray<{ Field: string; Label: string }>;
 }) {
+    const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const rows = (Table.rows ?? []).slice(0, 100);
-    const visibleCols = Columns.slice(0, MAX_TABLE_COLUMNS);
+    const [rowPage, setRowPage] = useState(0);
+    const [colPage, setColPage] = useState(0);
 
-    if (rows.length === 0) {
+    useEffect(() => {
+        setRowPage(0);
+        setColPage(0);
+    }, [Table]);
+
+    const allRows = Table.rows ?? [];
+    if (allRows.length === 0) {
         return (
             <View style={styles.empty}>
                 <Text style={styles.emptyText}>This query returned no rows.</Text>
@@ -243,38 +297,104 @@ function TableGridBody({
         );
     }
 
+    const totalRowPages = Math.max(1, Math.ceil(allRows.length / TABLE_ROWS_PER_PAGE));
+    const safeRowPage = Math.min(rowPage, totalRowPages - 1);
+    const rowStart = safeRowPage * TABLE_ROWS_PER_PAGE;
+    const rows = allRows.slice(rowStart, rowStart + TABLE_ROWS_PER_PAGE);
+
+    const totalColPages = Math.max(1, Math.ceil(Columns.length / TABLE_COLS_PER_PAGE));
+    const safeColPage = Math.min(colPage, totalColPages - 1);
+    const colStart = safeColPage * TABLE_COLS_PER_PAGE;
+    const visibleCols = Columns.slice(colStart, colStart + TABLE_COLS_PER_PAGE);
+
     return (
-        <ScrollView
-            horizontal
-            directionalLockEnabled
-            nestedScrollEnabled
-            showsHorizontalScrollIndicator
-            style={styles.gridScroll}
-            testID="data-artifact-table"
-        >
-            <View style={styles.gridTable}>
-                <View style={[styles.gridRow, styles.gridHeaderRow]}>
-                    {visibleCols.map((col) => (
-                        <View key={col.Field} style={styles.gridCell}>
-                            <Text style={styles.gridHeaderText} numberOfLines={1}>
-                                {col.Label}
+        <View style={styles.tableBlock} testID="data-artifact-table">
+            {totalRowPages > 1 || totalColPages > 1 ? (
+                <View style={styles.pagerBar} testID="data-table-pager">
+                    {totalRowPages > 1 ? (
+                        <View style={styles.pagerGroup}>
+                            <Pressable
+                                testID="data-table-row-prev"
+                                accessibilityRole="button"
+                                disabled={safeRowPage === 0}
+                                onPress={() => setRowPage((p) => Math.max(0, p - 1))}
+                                style={[styles.pagerBtn, safeRowPage === 0 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronLeft size={14} color={safeRowPage === 0 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                            <Text style={styles.pagerText}>
+                                Rows {rowStart + 1}–{rowStart + rows.length} of {allRows.length}
                             </Text>
+                            <Pressable
+                                testID="data-table-row-next"
+                                accessibilityRole="button"
+                                disabled={safeRowPage >= totalRowPages - 1}
+                                onPress={() => setRowPage((p) => Math.min(totalRowPages - 1, p + 1))}
+                                style={[styles.pagerBtn, safeRowPage >= totalRowPages - 1 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronRight size={14} color={safeRowPage >= totalRowPages - 1 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
                         </View>
-                    ))}
+                    ) : null}
+                    {totalColPages > 1 ? (
+                        <View style={styles.pagerGroup}>
+                            <Pressable
+                                testID="data-table-col-prev"
+                                accessibilityRole="button"
+                                disabled={safeColPage === 0}
+                                onPress={() => setColPage((p) => Math.max(0, p - 1))}
+                                style={[styles.pagerBtn, safeColPage === 0 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronLeft size={14} color={safeColPage === 0 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                            <Text style={styles.pagerText}>
+                                Cols {colStart + 1}–{colStart + visibleCols.length} of {Columns.length}
+                            </Text>
+                            <Pressable
+                                testID="data-table-col-next"
+                                accessibilityRole="button"
+                                disabled={safeColPage >= totalColPages - 1}
+                                onPress={() => setColPage((p) => Math.min(totalColPages - 1, p + 1))}
+                                style={[styles.pagerBtn, safeColPage >= totalColPages - 1 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronRight size={14} color={safeColPage >= totalColPages - 1 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                        </View>
+                    ) : null}
                 </View>
-                {rows.map((row, rIdx) => (
-                    <View key={rIdx} style={[styles.gridRow, rIdx % 2 === 1 && styles.gridAltRow]}>
+            ) : null}
+
+            <ScrollView
+                horizontal
+                directionalLockEnabled
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator
+                style={styles.gridScroll}
+            >
+                <View style={styles.gridTable}>
+                    <View style={[styles.gridRow, styles.gridHeaderRow]}>
                         {visibleCols.map((col) => (
                             <View key={col.Field} style={styles.gridCell}>
-                                <Text style={styles.gridCellText} numberOfLines={2}>
-                                    {cellText((row as Record<string, unknown>)[col.Field])}
+                                <Text style={styles.gridHeaderText} numberOfLines={1}>
+                                    {col.Label}
                                 </Text>
                             </View>
                         ))}
                     </View>
-                ))}
-            </View>
-        </ScrollView>
+                    {rows.map((row, rIdx) => (
+                        <View key={rowStart + rIdx} style={[styles.gridRow, rIdx % 2 === 1 && styles.gridAltRow]}>
+                            {visibleCols.map((col) => (
+                                <View key={col.Field} style={styles.gridCell}>
+                                    <Text style={styles.gridCellText} numberOfLines={2}>
+                                        {cellText((row as Record<string, unknown>)[col.Field])}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
+                    ))}
+                </View>
+            </ScrollView>
+        </View>
     );
 }
 
@@ -397,10 +517,12 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
         () => (activeTable ? resolveTableColumns(activeTable) : []),
         [activeTable],
     );
-    const derivedChart = useMemo(
+    const derivedChartResult = useMemo(
         () => (parsed ? deriveChartSpecForTable(parsed, activeTable, activeColumns) : null),
         [parsed, activeTable, activeColumns],
     );
+    const derivedChart = derivedChartResult?.Spec ?? null;
+    const chartTruncatedFromCount = derivedChartResult?.TruncatedFromCount;
 
     const [displayMode, setDisplayMode] = useState<DataDisplayMode>(
         parsed?.chartSpec ? 'chart' : 'cards',
@@ -464,7 +586,17 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
                         accessibilityRole="button"
                         onPress={() => {
                             OnBeforeNavigate?.();
-                            router.push({ pathname: '/explorer/query/[id]', params: { id: queryId } });
+                            const queryParams =
+                                isPlainObject(parsed.parameters) && Object.keys(parsed.parameters).length > 0
+                                    ? JSON.stringify(parsed.parameters)
+                                    : undefined;
+                            router.push({
+                                pathname: '/explorer/query/[id]',
+                                params: {
+                                    id: queryId,
+                                    ...(queryParams ? { parameters: queryParams } : {}),
+                                },
+                            });
                         }}
                         style={styles.queryCta}
                     >
@@ -529,7 +661,8 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
                                         Series: derivedChart.MultiSeries.Series.map((s) => ({
                                             Name: s.Name,
                                             Data: s.Data.map((v) => (v === null ? Number.NaN : v)),
-                                            SeriesRenderType: s.Kind === 'line' ? 'line' : 'bar',
+                                            SeriesRenderType:
+                                                (s.Kind ?? derivedChart.Kind) === 'line' ? 'line' : 'bar',
                                             AxisIndex: 0,
                                         })),
                                         AllSeriesNames: derivedChart.MultiSeries.Series.map((s) => s.Name),
@@ -558,6 +691,11 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
                             ) : (
                                 <Chart Spec={derivedChart} Width={chartWidth} />
                             )}
+                            {chartTruncatedFromCount ? (
+                                <Text style={styles.chartDisclosure} testID="data-chart-subset-note">
+                                    Showing first {MAX_CHART_POINTS} of {chartTruncatedFromCount} rows — switch to Table or Cards to view all.
+                                </Text>
+                            ) : null}
                         </View>
                     ) : effectiveMode === 'table' ? (
                         <TableGridBody Table={activeTable} Columns={activeColumns} />
@@ -649,8 +787,40 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.line2,
             borderRadius: Radius.lg,
             padding: 14,
+            gap: 8,
             ...Shadow.card,
         },
+        chartDisclosure: {
+            fontSize: 11.5,
+            color: Colors.ink3,
+            textAlign: 'center',
+        },
+        pagerBar: {
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        pagerGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+        pagerBtn: {
+            width: 26,
+            height: 26,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        pagerBtnDisabled: { opacity: 0.45 },
+        pagerText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink2 },
 
         rowCard: {
             backgroundColor: Colors.surface,

@@ -394,6 +394,40 @@ function parseProseMirrorBlocks(nodes: unknown): RichDocBlock[] {
     if (!Array.isArray(nodes)) return [];
     const blocks: RichDocBlock[] = [];
     for (const node of nodes) {
+        // ProseMirror paragraphs may embed inline `image` nodes; extract them as sibling image
+        // blocks while preserving any surrounding inline text as paragraph blocks.
+        if (
+            isRecord(node) &&
+            typeof node.type === 'string' &&
+            node.type.toLowerCase() === 'paragraph' &&
+            Array.isArray(node.content) &&
+            node.content.some((c) => isRecord(c) && typeof c.type === 'string' && c.type.toLowerCase() === 'image')
+        ) {
+            let pendingInline: unknown[] = [];
+            const flushInline = () => {
+                if (pendingInline.length === 0) return;
+                const spans = parseProseMirrorInline(pendingInline);
+                if (spans.length > 0) {
+                    blocks.push({ Kind: 'paragraph', Spans: spans });
+                }
+                pendingInline = [];
+            };
+            for (const child of node.content) {
+                if (isRecord(child) && typeof child.type === 'string' && child.type.toLowerCase() === 'image') {
+                    flushInline();
+                    const imgAttrs = isRecord(child.attrs) ? child.attrs : {};
+                    blocks.push({
+                        Kind: 'image',
+                        Alt: readString(imgAttrs, 'alt', 'title') ?? 'Image',
+                        Url: readString(imgAttrs, 'src', 'url'),
+                    });
+                } else {
+                    pendingInline.push(child);
+                }
+            }
+            flushInline();
+            continue;
+        }
         const parsed = parseProseMirrorBlock(node);
         if (parsed) blocks.push(parsed);
     }
@@ -637,13 +671,28 @@ function parseMlExperiment(obj: Record<string, unknown>): ParsedRichDocument | n
                     IsWinner: explicitWinner,
                 };
             })
-            .sort((a, b) => a.Rank - b.Rank)
-            .slice(0, 12);
+            .sort((a, b) => a.Rank - b.Rank);
 
         if (!winnerStated && normalizedRows.length > 0 && normalizedRows[0].HasMeasuredScore) {
             normalizedRows[0] = { ...normalizedRows[0], IsWinner: true };
         }
-        for (const row of normalizedRows) {
+
+        // Preserve any explicit winner even when its numeric rank sits past the top 12 candidates.
+        const maxLeaderboardDisplay = 12;
+        const visibleRows =
+            normalizedRows.length <= maxLeaderboardDisplay
+                ? normalizedRows
+                : (() => {
+                      const top = normalizedRows.slice(0, maxLeaderboardDisplay);
+                      const overflowWinners = normalizedRows
+                          .slice(maxLeaderboardDisplay)
+                          .filter((r) => r.IsWinner);
+                      if (overflowWinners.length === 0) return top;
+                      const keptHead = top.slice(0, Math.max(0, maxLeaderboardDisplay - overflowWinners.length));
+                      return [...keptHead, ...overflowWinners];
+                  })();
+
+        for (const row of visibleRows) {
             leaderboard.push({
                 Rank: row.Rank,
                 Label: row.Label,

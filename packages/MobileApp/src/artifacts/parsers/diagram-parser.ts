@@ -246,24 +246,28 @@ function parseMjDiagramDocument(obj: Record<string, unknown>): ParsedDiagramMode
             : [{ ID: 'page-1', Name: 'Page 1' }];
     const defaultPageId = pages[0].ID;
 
+    const rawLayers = Array.isArray(obj.Layers) ? obj.Layers.filter(isRecord) : [];
+    const hiddenLayerIds = new Set<string>();
+    for (const layer of rawLayers) {
+        const layerId = readStr(layer, 'ID');
+        if (layerId && layer.Visible === false) {
+            hiddenLayerIds.add(layerId);
+        }
+    }
+    const isHiddenByLayer = (rec: Record<string, unknown>): boolean => {
+        const layerId = readStr(rec, 'LayerID');
+        return Boolean(layerId && hiddenLayerIds.has(layerId));
+    };
+
     const direction: 'horizontal' | 'vertical' = obj.Direction === 'horizontal' ? 'horizontal' : 'vertical';
-    const rawNodes = obj.Nodes.filter(isRecord);
-    const rawEdges = obj.Edges.filter(isRecord);
-    const rawGroups = Array.isArray(obj.Groups) ? obj.Groups.filter(isRecord) : [];
+    const rawNodes = obj.Nodes.filter(isRecord).filter((n) => !isHiddenByLayer(n));
+    const rawEdges = obj.Edges.filter(isRecord).filter((e) => !isHiddenByLayer(e));
+    const rawGroups = Array.isArray(obj.Groups) ? obj.Groups.filter(isRecord).filter((g) => !isHiddenByLayer(g)) : [];
+    const rawAnnotations = Array.isArray(obj.Annotations)
+        ? obj.Annotations.filter(isRecord).filter((a) => !isHiddenByLayer(a))
+        : [];
 
-    const edges: ParsedDiagramEdge[] = rawEdges
-        .filter((e) => e.Hidden !== true)
-        .map((e, idx) => ({
-            ID: readStr(e, 'ID') ?? `edge-${idx + 1}`,
-            PageID: readStr(e, 'PageID') ?? defaultPageId,
-            SourceNodeID: readStr(e, 'SourceNodeID') ?? '',
-            TargetNodeID: readStr(e, 'TargetNodeID') ?? '',
-            Label: readStr(e, 'Label', 'LabelDetail'),
-            Dashed: e.LineStyle === 'dashed' || e.LineStyle === 'dotted',
-            Directed: e.EndMarker !== 'none',
-        }))
-        .filter((e) => e.SourceNodeID.length > 0 && e.TargetNodeID.length > 0);
-
+    const visibleNodeIds = new Set<string>();
     let allHaveCoords = rawNodes.length > 0;
     const partialNodes = rawNodes.map((n, idx) => {
         const pos = isRecord(n.Position) ? n.Position : null;
@@ -271,8 +275,10 @@ function parseMjDiagramDocument(obj: Record<string, unknown>): ParsedDiagramMode
         const x = pos ? readNum(pos, 'X', 'x') : undefined;
         const y = pos ? readNum(pos, 'Y', 'y') : undefined;
         if (x === undefined || y === undefined) allHaveCoords = false;
+        const nodeId = readStr(n, 'ID') ?? `node-${idx + 1}`;
+        visibleNodeIds.add(nodeId);
         return {
-            ID: readStr(n, 'ID') ?? `node-${idx + 1}`,
+            ID: nodeId,
             PageID: readStr(n, 'PageID') ?? defaultPageId,
             Label: readStr(n, 'Label', 'Name') ?? `Node ${idx + 1}`,
             Subtitle: readStr(n, 'Subtitle'),
@@ -288,7 +294,58 @@ function parseMjDiagramDocument(obj: Record<string, unknown>): ParsedDiagramMode
         };
     });
 
-    const nodes = allHaveCoords ? partialNodes : autoLayoutNodes(partialNodes, edges, direction);
+    const edges: ParsedDiagramEdge[] = rawEdges
+        .filter((e) => e.Hidden !== true)
+        .map((e, idx) => ({
+            ID: readStr(e, 'ID') ?? `edge-${idx + 1}`,
+            PageID: readStr(e, 'PageID') ?? defaultPageId,
+            SourceNodeID: readStr(e, 'SourceNodeID') ?? '',
+            TargetNodeID: readStr(e, 'TargetNodeID') ?? '',
+            Label: readStr(e, 'Label', 'LabelDetail'),
+            Dashed: e.LineStyle === 'dashed' || e.LineStyle === 'dotted',
+            Directed: e.EndMarker !== 'none',
+        }))
+        .filter(
+            (e) =>
+                e.SourceNodeID.length > 0 &&
+                e.TargetNodeID.length > 0 &&
+                visibleNodeIds.has(e.SourceNodeID) &&
+                visibleNodeIds.has(e.TargetNodeID),
+        );
+
+    const laidOutNodes = allHaveCoords ? partialNodes : autoLayoutNodes(partialNodes, edges, direction);
+
+    // Parse canonical `Annotations` (sticky, callout, label) so annotation-bearing and annotation-only pages render.
+    const annotationNodes: ParsedDiagramNode[] = rawAnnotations.map((a, idx) => {
+        const pos = isRecord(a.Position) ? a.Position : {};
+        const size = isRecord(a.Size) ? a.Size : {};
+        const annKind = (readStr(a, 'Kind') ?? 'label').toLowerCase();
+        const shape: ParsedDiagramNodeShape = annKind === 'sticky' ? 'sticky' : 'note';
+        const tone = readStr(a, 'Tone')?.toLowerCase();
+        const status: ParsedDiagramNodeStatus =
+            tone === 'success' || tone === 'positive'
+                ? 'success'
+                : tone === 'warning' || tone === 'warn'
+                  ? 'warning'
+                  : tone === 'danger' || tone === 'error'
+                    ? 'error'
+                    : 'default';
+        return {
+            ID: readStr(a, 'ID') ?? `annotation-${idx + 1}`,
+            PageID: readStr(a, 'PageID') ?? defaultPageId,
+            Label: readStr(a, 'Text', 'Label') ?? 'Note',
+            Description: readStr(a, 'Text'),
+            TypeLabel: annKind,
+            Shape: shape,
+            Status: status,
+            X: readNum(pos, 'X', 'x') ?? LAYOUT_MARGIN + idx * 180,
+            Y: readNum(pos, 'Y', 'y') ?? LAYOUT_MARGIN,
+            Width: Math.max(110, readNum(size, 'Width', 'width') ?? 160),
+            Height: Math.max(44, readNum(size, 'Height', 'height') ?? 64),
+        };
+    });
+
+    const nodes = [...laidOutNodes, ...annotationNodes];
 
     const groups: ParsedDiagramGroup[] = rawGroups.map((g, idx) => {
         const pos = isRecord(g.Position) ? g.Position : {};

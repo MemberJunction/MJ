@@ -179,32 +179,43 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
     }, [pageNodes]);
 
     const bounds = useMemo(() => {
-        const boxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [
-            ...pageNodes.map((n) => ({ x1: n.X, y1: n.Y, x2: n.X + n.Width, y2: n.Y + n.Height })),
-            ...pageGroups.map((g) => ({ x1: g.X, y1: g.Y, x2: g.X + g.Width, y2: g.Y + g.Height })),
-        ];
+        // Compute canvas bounds incrementally (never spread huge ink point arrays into Math.min/Math.max).
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        const includePoint = (x: number, y: number) => {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        };
+        const includeBox = (x: number, y: number, w: number, h: number) => {
+            includePoint(x, y);
+            includePoint(x + w, y + h);
+        };
+
+        for (const n of pageNodes) includeBox(n.X, n.Y, n.Width, n.Height);
+        for (const g of pageGroups) includeBox(g.X, g.Y, g.Width, g.Height);
         for (const stroke of pageStrokes) {
-            for (const pt of stroke.Points) {
-                boxes.push({ x1: pt.X, y1: pt.Y, x2: pt.X, y2: pt.Y });
-            }
+            for (const pt of stroke.Points) includePoint(pt.X, pt.Y);
         }
         for (const edge of pageFreeEdges) {
-            for (const pt of edge.Points) {
-                boxes.push({ x1: pt.X, y1: pt.Y, x2: pt.X, y2: pt.Y });
-            }
+            for (const pt of edge.Points) includePoint(pt.X, pt.Y);
         }
-        if (boxes.length === 0) {
+
+        if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
             return { MinX: 0, MinY: 0, Width: 360, Height: MIN_CANVAS_HEIGHT };
         }
-        const minX = Math.min(...boxes.map((b) => b.x1)) - CANVAS_PADDING;
-        const minY = Math.min(...boxes.map((b) => b.y1)) - CANVAS_PADDING;
-        const maxX = Math.max(...boxes.map((b) => b.x2)) + CANVAS_PADDING;
-        const maxY = Math.max(...boxes.map((b) => b.y2)) + CANVAS_PADDING;
+        const padMinX = minX - CANVAS_PADDING;
+        const padMinY = minY - CANVAS_PADDING;
+        const padMaxX = maxX + CANVAS_PADDING;
+        const padMaxY = maxY + CANVAS_PADDING;
         return {
-            MinX: minX,
-            MinY: minY,
-            Width: Math.max(280, maxX - minX),
-            Height: Math.max(160, maxY - minY),
+            MinX: padMinX,
+            MinY: padMinY,
+            Width: Math.max(280, padMaxX - padMinX),
+            Height: Math.max(160, padMaxY - padMinY),
         };
     }, [pageNodes, pageGroups, pageStrokes, pageFreeEdges]);
 

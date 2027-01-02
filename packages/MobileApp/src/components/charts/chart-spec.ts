@@ -110,13 +110,24 @@ function parseObjectRows(rows: unknown[]): ChartDatum[] {
     return out;
 }
 
-/** Zip a parallel numbers array with a labels array into data points. */
-function zipValues(values: unknown[], labels: string[]): ChartDatum[] {
+/**
+ * Parse a series array containing primitives, `{ value, name }` objects, or a mix of both
+ * (e.g. ECharts `[10, { value: 20, itemStyle: ... }, 30]`) while preserving category labels.
+ */
+function parseMixedSeriesPoints(items: unknown[], categories: string[]): ChartDatum[] {
     const out: ChartDatum[] = [];
-    values.forEach((v, idx) => {
-        const value = toNumber(v);
+    items.forEach((item, idx) => {
+        if (isRecord(item)) {
+            const value = toNumber(item.value ?? item.y ?? item.count ?? item.amount);
+            if (value === null) return;
+            const rawLabel = item.label ?? item.name ?? item.x ?? item.category ?? categories[idx];
+            const label = rawLabel != null ? String(rawLabel) : `#${idx + 1}`;
+            out.push({ label, value });
+            return;
+        }
+        const value = toNumber(item);
         if (value === null) return;
-        out.push({ label: labels[idx] ?? `#${idx + 1}`, value });
+        out.push({ label: categories[idx] ?? `#${idx + 1}`, value });
     });
     return out;
 }
@@ -140,8 +151,7 @@ function firstSeriesValues(series: unknown[]): unknown[] | null {
 function extractData(obj: Record<string, unknown>, labels: string[]): ChartDatum[] {
     const data = obj.data ?? obj.values ?? obj.points;
     if (Array.isArray(data)) {
-        if (data.some(isRecord)) return parseObjectRows(data);
-        return zipValues(data, labels);
+        return parseMixedSeriesPoints(data, labels);
     }
     const seriesLike = obj.series ?? obj.datasets;
     if (Array.isArray(seriesLike)) {
@@ -151,7 +161,7 @@ function extractData(obj: Record<string, unknown>, labels: string[]): ChartDatum
             if (rows.length > 0) return rows;
         }
         const values = firstSeriesValues(seriesLike);
-        if (values) return values.some(isRecord) ? parseObjectRows(values) : zipValues(values, labels);
+        if (values) return parseMixedSeriesPoints(values, labels);
     }
     return [];
 }
@@ -211,9 +221,7 @@ function parseEChartsOption(opt: Record<string, unknown>): ChartSpec | null {
         (typeof opt.title === 'string' && opt.title.trim() ? opt.title.trim() : undefined);
 
     const firstData = Array.isArray(firstSeries.data) ? firstSeries.data : [];
-    const primaryPoints: ChartDatum[] = firstData.some(isRecord)
-        ? parseObjectRows(firstData)
-        : zipValues(firstData, categories);
+    const primaryPoints: ChartDatum[] = parseMixedSeriesPoints(firstData, categories);
     if (primaryPoints.length === 0) return null;
 
     let multiSeries: ChartSpec['MultiSeries'];
@@ -230,7 +238,7 @@ function parseEChartsOption(opt: Record<string, unknown>): ChartSpec | null {
                 return {
                     Name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Series ${idx + 1}`,
                     Data: nums,
-                    Kind: normalizeKind(s.type) ?? undefined,
+                    Kind: normalizeKind(s.type) ?? kind,
                 };
             })
             .filter((s): s is NonNullable<typeof s> => s !== null);
@@ -265,9 +273,7 @@ function parseChartJsSpec(obj: Record<string, unknown>): ChartSpec | null {
             : undefined);
 
     const firstData = Array.isArray(rawDatasets[0].data) ? rawDatasets[0].data : [];
-    const primaryPoints: ChartDatum[] = firstData.some(isRecord)
-        ? parseObjectRows(firstData)
-        : zipValues(firstData, categories);
+    const primaryPoints: ChartDatum[] = parseMixedSeriesPoints(firstData, categories);
     if (primaryPoints.length === 0) return null;
 
     let multiSeries: ChartSpec['MultiSeries'];
@@ -284,7 +290,7 @@ function parseChartJsSpec(obj: Record<string, unknown>): ChartSpec | null {
                 return {
                     Name: typeof ds.label === 'string' && ds.label.trim() ? ds.label.trim() : `Series ${idx + 1}`,
                     Data: nums,
-                    Kind: normalizeKind(ds.type) ?? undefined,
+                    Kind: normalizeKind(ds.type) ?? kind,
                 };
             })
             .filter((s): s is NonNullable<typeof s> => s !== null);

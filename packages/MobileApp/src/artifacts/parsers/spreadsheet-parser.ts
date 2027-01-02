@@ -61,6 +61,8 @@ export interface ParsedWorksheet {
     readonly TotalRowCount: number;
     /** Exact maximum column count present in the worksheet (never truncated by UI page limits). */
     readonly TotalColumnCount: number;
+    /** True only when an extreme safety ceiling capped materialized rows/columns. */
+    readonly IsTruncated?: boolean;
     readonly PopulatedCellCount: number;
     readonly FormulaCount: number;
     readonly LiveTables: readonly ParsedSheetLiveTable[];
@@ -74,8 +76,9 @@ export interface ParsedWorkbook {
     readonly IsCsv: boolean;
 }
 
-const MAX_SAFE_PARSED_COLS = 256; // Safety ceiling preventing malformed A1 addresses like ZZZ1 from allocating millions of empty columns
-const MAX_SAFE_PARSED_MATRIX_ROWS = 10_000; // Safety ceiling for giant dense CSV/JSON arrays to protect mobile memory while preserving full realistic workbooks
+const EXCEL_MAX_COLUMNS = 16_384; // Excel specification ceiling (XFD); preserves wide workbooks like IW1 (col 257)
+const SPARSE_COLUMN_THRESHOLD = 512; // Above 512 columns, materialize populated columns sparsely to avoid allocating empty grids
+const MAX_SAFE_MATRIX_ROWS = 50_000; // Memory guard for massive CSV/JSON arrays; sets IsTruncated=true when exceeded so UI discloses it
 
 function isRecord(val: unknown): val is Record<string, unknown> {
     return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -170,11 +173,16 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
 
     const cellMap = new Map<string, ParsedSheetCell>();
     const populatedRowNums = new Set<number>();
+    const populatedColNums = new Set<number>();
+    let isTruncated = false;
 
     for (const [addrKey, rawCell] of Object.entries(rawCells)) {
         const coords = ParseA1Address(addrKey);
         if (!coords) continue;
-        if (coords.Col > MAX_SAFE_PARSED_COLS) continue;
+        if (coords.Col > EXCEL_MAX_COLUMNS) {
+            isTruncated = true;
+            continue;
+        }
 
         let displayValue = '';
         let isNumeric = false;
@@ -235,6 +243,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
         if (displayValue.length > 0 || formula || accessDenied) {
             populatedCount += 1;
             populatedRowNums.add(coords.Row);
+            populatedColNums.add(coords.Col);
             if (coords.Row > maxRow) maxRow = coords.Row;
             if (coords.Col > maxCol) maxCol = coords.Col;
             cellMap.set(`${coords.Row}:${coords.Col}`, {
@@ -262,7 +271,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     for (const c of rawCols) {
         if (!isRecord(c)) continue;
         const idx = typeof c.Index === 'number' ? c.Index : 0;
-        if (idx > 0 && idx <= MAX_SAFE_PARSED_COLS) {
+        if (idx > 0 && idx <= EXCEL_MAX_COLUMNS) {
             if (typeof c.Header === 'string' && c.Header.trim()) {
                 customHeaders.set(idx, c.Header.trim());
             }
@@ -273,15 +282,22 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     }
 
     const effectiveCols = Math.max(maxCol, 1);
-    const columns: ParsedSheetColumn[] = [];
-    for (let c = 1; c <= effectiveCols; c++) {
+    const colIndices: number[] =
+        effectiveCols <= SPARSE_COLUMN_THRESHOLD
+            ? Array.from({ length: effectiveCols }, (_, i) => i + 1)
+            : [...populatedColNums].sort((a, b) => a - b);
+    if (colIndices.length === 0) {
+        colIndices.push(1);
+    }
+
+    const columns: ParsedSheetColumn[] = colIndices.map((c) => {
         const letter = ColumnIndexToLetter(c);
-        columns.push({
+        return {
             Index: c,
             Letter: letter,
             Header: customHeaders.get(c) ?? letter,
-        });
-    }
+        };
+    });
 
     for (let r = 1; r <= Math.min(frozenRows, maxRow); r++) {
         populatedRowNums.add(r);
@@ -291,7 +307,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     const rows: ParsedSheetRow[] = [];
     for (const r of sortedRowNums) {
         const cells: ParsedSheetCell[] = [];
-        for (let c = 1; c <= effectiveCols; c++) {
+        for (const c of colIndices) {
             const existing = cellMap.get(`${r}:${c}`);
             if (existing) {
                 cells.push(existing);
@@ -346,6 +362,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
         FrozenRows: frozenRows,
         TotalRowCount: maxRow,
         TotalColumnCount: maxCol,
+        ...(isTruncated ? { IsTruncated: true } : {}),
         PopulatedCellCount: populatedCount,
         FormulaCount: formulaCount,
         LiveTables: liveTables,
@@ -358,14 +375,17 @@ function parseMatrixSheet(
     matrix: readonly (readonly unknown[])[],
     explicitHeaders?: readonly string[],
 ): ParsedWorksheet {
-    const totalRowCount = matrix.length;
-    const totalColCount = Math.max(
-        explicitHeaders?.length ?? 0,
-        ...matrix.map((r) => r.length),
-        0,
-    );
-    const cappedRows = matrix.slice(0, MAX_SAFE_PARSED_MATRIX_ROWS);
-    const maxCol = Math.min(MAX_SAFE_PARSED_COLS, Math.max(totalColCount, 1));
+    const validMatrix = matrix.filter(Array.isArray);
+    const totalRowCount = validMatrix.length;
+    // Compute maximum column count incrementally (never spread huge row arrays into Math.max).
+    let totalColCount = explicitHeaders?.length ?? 0;
+    for (let i = 0; i < validMatrix.length; i++) {
+        const len = validMatrix[i].length;
+        if (len > totalColCount) totalColCount = len;
+    }
+    const isTruncated = totalRowCount > MAX_SAFE_MATRIX_ROWS || totalColCount > EXCEL_MAX_COLUMNS;
+    const cappedRows = validMatrix.slice(0, MAX_SAFE_MATRIX_ROWS);
+    const maxCol = Math.min(EXCEL_MAX_COLUMNS, Math.max(totalColCount, 1));
     const columns: ParsedSheetColumn[] = Array.from({ length: maxCol }, (_, i) => ({
         Index: i + 1,
         Letter: ColumnIndexToLetter(i + 1),
@@ -408,6 +428,7 @@ function parseMatrixSheet(
         FrozenRows: rows.length > 0 ? 1 : 0,
         TotalRowCount: totalRowCount,
         TotalColumnCount: totalColCount,
+        ...(isTruncated ? { IsTruncated: true } : {}),
         PopulatedCellCount: populatedCount,
         FormulaCount: 0,
         LiveTables: [],
@@ -435,16 +456,17 @@ function parseGenericSheetObject(raw: Record<string, unknown>, idx: number): Par
     const rawRows = Array.isArray(raw.rows) ? raw.rows : Array.isArray(raw.data) ? raw.data : null;
     if (!rawRows) return null;
 
-    if (rawRows.length > 0 && Array.isArray(rawRows[0])) {
+    if (rawRows.some(Array.isArray)) {
+        const arrayRows = rawRows.filter(Array.isArray);
         const headers = Array.isArray(raw.columns)
             ? raw.columns.map((c) => (typeof c === 'string' ? c : isRecord(c) ? String(c.label ?? c.name ?? '') : ''))
             : Array.isArray(raw.headers)
               ? raw.headers.map(String)
               : undefined;
-        return parseMatrixSheet(name, id, rawRows as unknown[][], headers);
+        return parseMatrixSheet(name, id, arrayRows as unknown[][], headers);
     }
 
-    if (rawRows.length > 0 && isRecord(rawRows[0])) {
+    if (rawRows.some(isRecord)) {
         const objRows = rawRows.filter(isRecord);
         const colNames = Array.isArray(raw.columns)
             ? raw.columns.map((c) => (typeof c === 'string' ? c : isRecord(c) ? String(c.field ?? c.name ?? '') : '')).filter(Boolean)

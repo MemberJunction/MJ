@@ -247,6 +247,40 @@ export function ExtractHumanReadablePreview(
     return cleanMd ? truncate(cleanMd) : '';
 }
 
+function formatReadableNestedValue(value: unknown, depth: number = 0): string {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        return String(value);
+    }
+    if (depth > 2) return '…';
+    if (Array.isArray(value)) {
+        const items = value
+            .map((v) => formatReadableNestedValue(v, depth + 1))
+            .filter((s) => s.length > 0);
+        return items.join(', ');
+    }
+    if (typeof value === 'object') {
+        const entries = Object.entries(value as Record<string, unknown>)
+            .map(([k, v]) => {
+                const formatted = formatReadableNestedValue(v, depth + 1);
+                return formatted ? `${k}: ${formatted}` : '';
+            })
+            .filter((s) => s.length > 0);
+        return entries.join(', ');
+    }
+    return '';
+}
+
+function formatMarkdownCopyText(raw: string): string {
+    const parsed = ParseMarkdownDocumentContent(raw);
+    return parsed.Segments.map((s) =>
+        s.Kind === 'markdown' ? s.Content : `[${s.BlockType}: ${s.Title}]`,
+    )
+        .filter((part) => part.trim().length > 0)
+        .join('\n\n')
+        .trim();
+}
+
 function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly string[]): string {
     const objects = rows.filter(
         (r): r is Record<string, unknown> => typeof r === 'object' && r !== null && !Array.isArray(r),
@@ -260,12 +294,7 @@ function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly st
     const header = keys.join('\t');
     const body = objects.map((row) =>
         keys
-            .map((k) => {
-                const v = row[k];
-                if (v === null || v === undefined) return '';
-                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
-                return JSON.stringify(v);
-            })
+            .map((k) => formatReadableNestedValue(row[k]))
             .join('\t'),
     );
     return [header, ...body].join('\n');
@@ -347,15 +376,17 @@ export function ExtractCopyableArtifactText(params: {
     }
 
     if (params.Kind === 'markdown') {
-        const parsed = ParseMarkdownDocumentContent(trimmed);
-        return parsed.Segments.map((s) => (s.Kind === 'markdown' ? s.Content : `[${s.BlockType}: ${s.Title}]`)).join('\n\n');
+        return formatMarkdownCopyText(trimmed);
     }
 
     if (LooksLikeRawJsonText(trimmed)) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             const richDoc = ParseRichDocumentArtifact(parsed, params.TypeName);
-            if (richDoc) return richDoc.PlainText.trim();
+            if (richDoc) {
+                const text = richDoc.PlainText.trim();
+                return text.includes(':::mj-block') ? formatMarkdownCopyText(text) : text;
+            }
 
             const deck = ParseSlideDeckArtifact(parsed);
             if (deck) {
@@ -370,7 +401,9 @@ export function ExtractCopyableArtifactText(params: {
                         if (r.Kind === 'image') {
                             return r.ImageAlt ? `[Image: ${r.ImageAlt}]` : '';
                         }
-                        return r.MarkdownContent;
+                        return r.MarkdownContent.includes(':::mj-block')
+                            ? formatMarkdownCopyText(r.MarkdownContent)
+                            : r.MarkdownContent;
                     })
                         .filter(Boolean)
                         .join('\n');

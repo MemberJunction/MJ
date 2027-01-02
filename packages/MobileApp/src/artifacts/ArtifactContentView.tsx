@@ -196,7 +196,8 @@ export function ArtifactContentView({
                                     Name: s.Name,
                                     // Preserve missing points as NaN so ViewChart omits them rather than plotting false zeroes.
                                     Data: s.Data.map((v) => (v === null ? Number.NaN : v)),
-                                    SeriesRenderType: s.Kind === 'line' ? 'line' : 'bar',
+                                    SeriesRenderType:
+                                        (s.Kind ?? artifact.chart?.Kind) === 'line' ? 'line' : 'bar',
                                     AxisIndex: 0,
                                 })),
                                 AllSeriesNames: artifact.chart.MultiSeries.Series.map((s) => s.Name),

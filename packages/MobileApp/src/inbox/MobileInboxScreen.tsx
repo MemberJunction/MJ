@@ -206,7 +206,12 @@ export function MobileInboxScreen({
             setOpenThreadKey(InitialThreadKey);
         }
         if (!isFixtureMode && InitialThreadKey) {
-            void MobileInboxStore.Instance.EnsureThreadVisible(InitialThreadKey);
+            void MobileInboxStore.Instance.EnsureThreadVisible(
+                InitialThreadKey,
+                undefined,
+                undefined,
+                InitialOpenThreadDetail ? { PreferredSource: 'inbox' } : undefined,
+            );
         }
     }, [isFixtureMode, InitialThreadKey, InitialOpenThreadDetail]);
 

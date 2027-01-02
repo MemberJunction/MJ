@@ -33,6 +33,7 @@ import {
     ParseSlideDeckArtifact,
     type ParsedSlideDeck,
 } from '@/artifacts/parsers/slide-deck-parser';
+import { IsDataArtifact } from '@/artifacts/renderers/data-artifact-match';
 import {
     ParseCsvToWorkbook,
     ParseWorkbookArtifact,
@@ -246,18 +247,42 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** True when a parsed JSON object matches a Query Builder / Data Snapshot / Search Result Set payload. */
-function isStructuredDataPayload(parsed: unknown): boolean {
+function isStructuredDataPayload(
+    parsed: unknown,
+    typeName: string,
+    contentType?: string | null,
+): boolean {
     if (!isPlainObject(parsed)) return false;
     const obj = parsed;
     if (Array.isArray(obj.tables) && obj.tables.some(isPlainObject)) return true;
     if (Array.isArray(obj.rows) && (Array.isArray(obj.columns) || obj.rows.some(isPlainObject))) return true;
     if (Array.isArray(obj.Results) && (typeof obj.Query === 'string' || obj.Results.some(isPlainObject))) return true;
-    if (typeof obj.queryId === 'string' && obj.queryId.trim().length > 0) return true;
-    if (typeof obj.QueryID === 'string' && obj.QueryID.trim().length > 0) return true;
-    if (typeof obj.savedQueryId === 'string' && obj.savedQueryId.trim().length > 0) return true;
-    if (typeof obj.SavedQueryID === 'string' && obj.SavedQueryID.trim().length > 0) return true;
-    if (isPlainObject(obj.metadata)) {
-        if (typeof obj.metadata.sql === 'string' && obj.metadata.sql.trim().length > 0) return true;
+    if (isPlainObject(obj.metadata) && typeof obj.metadata.sql === 'string' && obj.metadata.sql.trim().length > 0) {
+        return true;
+    }
+
+    // Only treat a bare queryId reference as a live Data artifact when the declared artifact type/MIME
+    // indicates a Data/Query/Report artifact OR companion query-snapshot metadata is present.
+    // Prevents arbitrary JSON configs like `{"queryId":"123","enabled":true}` from firing live queries.
+    const hasQueryId =
+        (typeof obj.queryId === 'string' && obj.queryId.trim().length > 0) ||
+        (typeof obj.QueryID === 'string' && obj.QueryID.trim().length > 0) ||
+        (typeof obj.savedQueryId === 'string' && obj.savedQueryId.trim().length > 0) ||
+        (typeof obj.SavedQueryID === 'string' && obj.SavedQueryID.trim().length > 0);
+    if (hasQueryId) {
+        const lowerType = typeName.trim().toLowerCase();
+        const isDeclaredDataType =
+            IsDataArtifact(typeName, contentType ?? null) ||
+            lowerType.includes('query') ||
+            lowerType.includes('report');
+        const hasQuerySnapshotMeta =
+            typeof obj.savedQueryName === 'string' ||
+            typeof obj.interpretation === 'string' ||
+            typeof obj.plan === 'string' ||
+            Array.isArray(obj.columns) ||
+            Array.isArray(obj.rows) ||
+            Array.isArray(obj.tables);
+        return isDeclaredDataType || hasQuerySnapshotMeta;
     }
     return false;
 }
@@ -279,45 +304,54 @@ export function ClassifyArtifactContent(
     const c = (contentType ?? '').trim().toLowerCase();
 
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        let parsed: unknown;
+        let isValidJson = false;
         try {
-            const parsed: unknown = JSON.parse(trimmed);
-            const userViewRef = ExtractUserViewArtifactRef(typeName, parsed);
-            if (userViewRef) return { kind: 'user-view', userViewRef, json: parsed };
+            parsed = JSON.parse(trimmed);
+            isValidJson = true;
+        } catch {
+            // not valid JSON, fall through to non-JSON classification
+        }
+        if (isValidJson) {
+            try {
+                const userViewRef = ExtractUserViewArtifactRef(typeName, parsed);
+                if (userViewRef) return { kind: 'user-view', userViewRef, json: parsed };
 
-            const workbook = ParseWorkbookArtifact(parsed);
-            if (workbook) return { kind: 'spreadsheet', workbook, json: parsed };
+                const workbook = ParseWorkbookArtifact(parsed);
+                if (workbook) return { kind: 'spreadsheet', workbook, json: parsed };
 
-            const slideDeck = ParseSlideDeckArtifact(parsed);
-            if (slideDeck) return { kind: 'slide-deck', slideDeck, json: parsed };
+                const slideDeck = ParseSlideDeckArtifact(parsed);
+                if (slideDeck) return { kind: 'slide-deck', slideDeck, json: parsed };
 
-            const diagram = ParseDiagramArtifact(parsed, typeName);
-            if (diagram) return { kind: 'diagram', diagram, json: parsed };
+                const diagram = ParseDiagramArtifact(parsed, typeName);
+                if (diagram) return { kind: 'diagram', diagram, json: parsed };
 
-            const richDoc = ParseRichDocumentArtifact(parsed, typeName);
-            if (richDoc) return { kind: 'rich-doc', richDoc, json: parsed };
+                const richDoc = ParseRichDocumentArtifact(parsed, typeName);
+                if (richDoc) return { kind: 'rich-doc', richDoc, json: parsed };
 
-            // Structured data payloads (Query Builder / Data Snapshot / Search Result Set) with
-            // inline rows/tables/queryId MUST stay on `data` even when they also carry `chartSpec`
-            // so DataArtifactView renders Chart + Cards + Table + SQL together.
-            if (isStructuredDataPayload(parsed)) {
-                return { kind: 'data', json: parsed };
-            }
+                // Structured data payloads (Query Builder / Data Snapshot / Search Result Set) with
+                // inline rows/tables/queryId MUST stay on `data` even when they also carry `chartSpec`
+                // so DataArtifactView renders Chart + Cards + Table + SQL together.
+                if (isStructuredDataPayload(parsed, typeName, contentType)) {
+                    return { kind: 'data', json: parsed };
+                }
 
-            const chart = ParseChartSpec(parsed);
-            if (chart) return { kind: 'chart', chart, json: parsed };
+                const chart = ParseChartSpec(parsed);
+                if (chart) return { kind: 'chart', chart, json: parsed };
 
-            // Interactive react-runtime component specs carry both a `name` and a
-            // `code` body — charts (chartType/data) and plain data JSON never do,
-            // so this branch can't reclassify them.
-            const spec = ToInteractiveSpec(parsed, typeName);
-            if (spec) return { kind: 'interactive', spec };
+                // Interactive react-runtime component specs carry both a `name` and a
+                // `code` body — charts (chartType/data) and plain data JSON never do,
+                // so this branch can't reclassify them.
+                const spec = ToInteractiveSpec(parsed, typeName);
+                if (spec) return { kind: 'interactive', spec };
 
-            if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isPlainObject)) {
-                return { kind: 'json-table', rows: parsed };
+                if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isPlainObject)) {
+                    return { kind: 'json-table', rows: parsed };
+                }
+            } catch {
+                // Defensive: a domain parser error on valid JSON must NEVER fall through to raw plain text.
             }
             return { kind: 'json', json: parsed };
-        } catch {
-            // not valid JSON, fall through
         }
     }
 

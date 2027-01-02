@@ -423,6 +423,7 @@ export function MobileLibraryBody({
             }
             if (item.Kind === 'subproject') {
                 const sub = item.Project;
+                const cleanSubDesc = ExtractHumanReadablePreview(sub.Description);
                 return (
                     <Pressable
                         testID={`library-subproject-${sub.ID}`}
@@ -445,9 +446,9 @@ export function MobileLibraryBody({
                             <Text style={styles.cardTitle} numberOfLines={1}>
                                 {sub.Name}
                             </Text>
-                            {sub.Description ? (
+                            {cleanSubDesc ? (
                                 <Text style={styles.cardSub} numberOfLines={1}>
-                                    {sub.Description}
+                                    {cleanSubDesc}
                                 </Text>
                             ) : null}
                         </View>

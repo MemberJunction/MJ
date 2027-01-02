@@ -1882,4 +1882,248 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         expect(chained?.Edges[0]).toMatchObject({ SourceNodeID: 'A', TargetNodeID: 'B' });
         expect(chained?.Edges[1]).toMatchObject({ SourceNodeID: 'B', TargetNodeID: 'C', Label: 'OK' });
     });
+
+    it('Round 2 P0-1 & P0-2: resists non-array columns, string column arrays, null sheet rows, and 150k ink points without crashing', async () => {
+        // P0-1a: string-valued columns must not crash `declared.map`
+        const badColsData = makeLoadedArtifact('Data', JSON.stringify({ columns: 'A,B', rows: [{ A: 1, B: 2 }, null] }));
+        let r1!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r1 = TestRenderer.create(createElement(ArtifactContentView, { artifact: badColsData }));
+        });
+        expect(collectText(r1.toJSON())).toContain('1');
+        expect(collectText(r1.toJSON())).toContain('2');
+        await TestRenderer.act(async () => {
+            r1.unmount();
+        });
+
+        // P0-1b: string array columns `["A", "B"]` map cleanly to row fields instead of "0"/"1"
+        const strColsData = makeLoadedArtifact('Data', JSON.stringify({ columns: ['A', 'B'], rows: [{ A: 'Alpha', B: 'Beta' }] }));
+        let r2!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r2 = TestRenderer.create(createElement(ArtifactContentView, { artifact: strColsData }));
+        });
+        expect(collectText(r2.toJSON())).toContain('Alpha');
+        expect(collectText(r2.toJSON())).toContain('Beta');
+        await TestRenderer.act(async () => {
+            r2.unmount();
+        });
+
+        // P0-2: 300 ink strokes x 500 points (150,000 points) must NOT overflow call stack in DiagramArtifactView
+        const hugeWhiteboard = {
+            Title: 'Dense Ink',
+            Items: Array.from({ length: 300 }, (_, i) => ({
+                Kind: 'ink',
+                ID: `ink-${i}`,
+                Points: Array.from({ length: 500 }, (__, j) => ({ X: j, Y: i })),
+            })),
+        };
+        const wbArt = makeLoadedArtifact('Whiteboard', JSON.stringify(hugeWhiteboard));
+        let r3!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r3 = TestRenderer.create(createElement(ArtifactContentView, { artifact: wbArt }));
+        });
+        expect(r3.root.findByProps({ testID: 'diagram-svg-canvas' })).toBeDefined();
+        await TestRenderer.act(async () => {
+            r3.unmount();
+        });
+
+        // P1-2: Null row in spreadsheet matrix must NOT crash classifier into raw JSON text
+        const nullRowSheet = makeLoadedArtifact(
+            'Excel Spreadsheet',
+            JSON.stringify({ sheets: [{ rows: [['Name'], null, ['John']] }] }),
+        );
+        expect(nullRowSheet.kind).toBe('spreadsheet');
+        let r4!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r4 = TestRenderer.create(createElement(ArtifactContentView, { artifact: nullRowSheet }));
+        });
+        expect(collectText(r4.toJSON())).toContain('John');
+        expect(collectText(r4.toJSON())).not.toContain('"sheets"');
+        await TestRenderer.act(async () => {
+            r4.unmount();
+        });
+    });
+
+    it('Round 2 P1-1, P1-3, P1-4, P1-5, P1-6, P1-8, P1-9, P1-10, P1-11, P1-12: closes every remaining payload and drill-down gap', async () => {
+        // P1-1: Wide workbook IW1 (col 257) and >10,000-row matrix survive without silent truncation
+        const wideWb = ParseWorkbookArtifact({
+            WorkbookID: 'WB-WIDE',
+            Title: 'Wide',
+            Worksheets: [{ SheetID: 's1', Name: 'Wide', Cells: { A1: { DisplayValue: 'Start' }, IW1: { DisplayValue: 'FarRight' } } }],
+        });
+        expect(wideWb?.Sheets[0]?.TotalColumnCount).toBe(257);
+        expect(wideWb?.Sheets[0]?.PopulatedCellCount).toBe(2);
+
+        // P1-3: Slide MarkdownContent containing :::mj-block renders interactive block card AND sanitizes clipboard copy
+        const slideWithMdBlock = JSON.stringify({
+            SchemaVersion: '1.0',
+            DeckID: 'D-MD-BLK',
+            Title: 'Block Slide',
+            Slides: [
+                {
+                    SlideID: 's1',
+                    SlideNumber: 1,
+                    Title: 'Overview',
+                    Regions: [
+                        {
+                            RegionID: 'r1',
+                            Kind: 'markdown',
+                            Label: 'Body',
+                            MarkdownContent: 'Intro\n\n:::mj-block\n{"Kind":"EntityView","Title":"Active Deals","EntityName":"Deals","ExtraFilter":"Active=1"}\n:::',
+                        },
+                    ],
+                },
+            ],
+        });
+        const slideCopy = ExtractCopyableArtifactText({
+            Name: 'Block Slide',
+            TypeName: 'Presentation',
+            Kind: 'slide-deck',
+            Content: slideWithMdBlock,
+        });
+        expect(slideCopy).toContain('[EntityView: Active Deals]');
+        expect(slideCopy).not.toContain(':::mj-block');
+        expect(slideCopy).not.toContain('"ExtraFilter"');
+
+        // P1-4: Nested object cells in Data artifacts format human-readably (no raw JSON in cells or TSV copy)
+        const nestedDataJson = JSON.stringify({
+            rows: [{ Item: 'Widget', Details: { Price: 15, Currency: 'USD' } }],
+        });
+        const nestedTsv = ExtractCopyableArtifactText({
+            Name: 'Nested',
+            TypeName: 'Data',
+            Kind: 'data',
+            Content: nestedDataJson,
+        });
+        expect(nestedTsv).toContain('Price: 15, Currency: USD');
+        expect(nestedTsv).not.toContain('{"Price"');
+
+        // P1-5: Chart.js top-level line inherits to multi-series datasets; mixed ECharts points preserve all points & labels
+        const chartJsLine = ParseChartSpec({
+            type: 'line',
+            data: {
+                labels: ['Jan', 'Feb'],
+                datasets: [
+                    { label: 'Actual', data: [10, 20] },
+                    { label: 'Forecast', data: [12, 22] },
+                ],
+            },
+        });
+        expect(chartJsLine?.Kind).toBe('line');
+        expect(chartJsLine?.MultiSeries?.Series.every((s) => s.Kind === 'line')).toBe(true);
+
+        const mixedEcharts = ParseChartSpec({
+            engine: 'echarts',
+            option: {
+                xAxis: { type: 'category', data: ['Q1', 'Q2', 'Q3'] },
+                series: [{ type: 'bar', data: [10, { value: 20 }, 30] }],
+            },
+        });
+        expect(mixedEcharts?.Data).toEqual([
+            { label: 'Q1', value: 10 },
+            { label: 'Q2', value: 20 },
+            { label: 'Q3', value: 30 },
+        ]);
+
+        // P1-5 & P1-6: Derived Data chart skips null values (no fake 0) and discloses row subset > 14; Open Query passes parameters
+        const bigDataRows = Array.from({ length: 20 }, (_, i) => ({
+            Region: `Region ${i + 1}`,
+            Revenue: i === 1 ? null : (i + 1) * 10,
+        }));
+        const bigDataArt = makeLoadedArtifact(
+            'Data',
+            JSON.stringify({
+                queryId: 'Q-PARAM-1',
+                parameters: { Year: 2027 },
+                rows: bigDataRows,
+            }),
+        );
+        let rData!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rData = TestRenderer.create(createElement(ArtifactContentView, { artifact: bigDataArt }));
+        });
+        // Open Query forwards parameters
+        vi.mocked(router.push).mockClear();
+        const openQBtn = rData.root.findByProps({ testID: 'data-open-query-btn' });
+        (openQBtn.props.onPress as () => void)();
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/explorer/query/[id]',
+            params: { id: 'Q-PARAM-1', parameters: JSON.stringify({ Year: 2027 }) },
+        });
+        // Switch to Chart mode -> subset disclosure is shown
+        const chartTab = rData.root.findByProps({ testID: 'data-mode-chart' });
+        await TestRenderer.act(async () => {
+            (chartTab.props.onPress as () => void)();
+        });
+        expect(rData.root.findByProps({ testID: 'data-chart-subset-note' })).toBeDefined();
+        await TestRenderer.act(async () => {
+            rData.unmount();
+        });
+
+        // P1-9: Generic JSON config containing `queryId` MUST NOT trigger live query / Data classification
+        const cfgArt = ClassifyArtifactContent('JSON', JSON.stringify({ queryId: '123', enabled: true }));
+        expect(cfgArt.kind).toBe('json');
+
+        // P1-10: ML leaderboard preserves explicit winner ranked at #13 even when truncating to 12 displayed rows
+        const ml13 = ParseRichDocumentArtifact(
+            {
+                Name: '13-Candidate Run',
+                Leaderboard: Array.from({ length: 13 }, (_, idx) => ({
+                    rank: idx + 1,
+                    algorithm: `Model-${idx + 1}`,
+                    Metric: 0.9 - idx * 0.01,
+                    metricName: 'F1',
+                    isWinner: idx === 12,
+                })),
+            },
+            'ML Experiment Results',
+        );
+        expect(ml13?.Leaderboard).toHaveLength(12);
+        expect(ml13?.Leaderboard?.some((r) => r.Label === 'Model-13' && r.IsWinner === true)).toBe(true);
+
+        // P1-11: Standard Markdown images AND inline ProseMirror images render real <Image> components
+        const pngUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        let rMdImg!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rMdImg = TestRenderer.create(createElement(MarkdownView, { value: `Look:\n\n![KPI Plot](${pngUri})` }));
+        });
+        expect(rMdImg.root.findByProps({ testID: 'markdown-image-block' })).toBeDefined();
+        await TestRenderer.act(async () => {
+            rMdImg.unmount();
+        });
+
+        const inlineImgDoc = ParseRichDocumentArtifact({
+            type: 'doc',
+            content: [
+                {
+                    type: 'paragraph',
+                    content: [
+                        { type: 'text', text: 'Before ' },
+                        { type: 'image', attrs: { src: pngUri, alt: 'Inline Diagram' } },
+                        { type: 'text', text: ' after' },
+                    ],
+                },
+            ],
+        });
+        expect(inlineImgDoc?.Blocks?.some((b) => b.Kind === 'image' && b.Url === pngUri)).toBe(true);
+
+        // P1-12: Canonical MJ Diagram respects Layers[].Visible=false and renders Annotations (even annotation-only pages)
+        const layeredDiagram = ParseDiagramArtifact({
+            Title: 'Layered Flow',
+            Pages: [{ ID: 'p1', Name: 'Main' }],
+            Layers: [
+                { ID: 'L-vis', PageID: 'p1', Name: 'Active', Order: 1, Visible: true, Locked: false },
+                { ID: 'L-hid', PageID: 'p1', Name: 'Obsolete', Order: 2, Visible: false, Locked: false },
+            ],
+            Nodes: [
+                { ID: 'n-hidden', PageID: 'p1', LayerID: 'L-hid', Label: 'Deprecated Step', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 60 } },
+            ],
+            Edges: [],
+            Annotations: [
+                { ID: 'ann-1', PageID: 'p1', LayerID: 'L-vis', Kind: 'sticky', Text: 'Review Q4 SLA', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 80 } },
+            ],
+        });
+        expect(layeredDiagram?.Nodes.map((n) => n.Label)).toEqual(['Review Q4 SLA']);
+    });
 });

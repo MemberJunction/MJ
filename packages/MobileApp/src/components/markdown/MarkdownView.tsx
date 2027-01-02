@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+    Image,
     Platform,
     Pressable,
     ScrollView,
@@ -13,7 +14,7 @@ import { Icons } from '@/components/Icon';
 import { SvgXml } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
 import type { Token, Tokens } from 'marked';
-import { OpenSafeExternalUrl } from '@/artifacts/safe-url';
+import { IsSafeImageUri, OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import {
     MarkdownEngine,
     formatLanguageName,
@@ -96,11 +97,51 @@ function renderBlock(token: Token, key: string, styles: MarkdownStyles): React.R
 
         case 'paragraph': {
             const p = token as Tokens.Paragraph;
-            return (
-                <Text key={key} style={styles.paragraph}>
-                    {renderInline(p.tokens, key, styles)}
-                </Text>
+            const pTokens = p.tokens ?? [];
+            const hasRenderableImage = pTokens.some(
+                (t) => t.type === 'image' && IsSafeImageUri((t as Tokens.Image).href),
             );
+            if (!hasRenderableImage) {
+                return (
+                    <Text key={key} style={styles.paragraph}>
+                        {renderInline(pTokens, key, styles)}
+                    </Text>
+                );
+            }
+            const nodes: React.ReactNode[] = [];
+            let pendingInline: Token[] = [];
+            const flushInline = (suffix: number) => {
+                if (pendingInline.length === 0) return;
+                const rendered = renderInline(pendingInline, `${key}-t${suffix}`, styles);
+                const hasContent = Array.isArray(rendered)
+                    ? rendered.some((r) => r !== null && r !== '')
+                    : rendered !== null && rendered !== undefined && rendered !== '';
+                if (hasContent) {
+                    nodes.push(
+                        <Text key={`${key}-p${suffix}`} style={styles.paragraph}>
+                            {rendered}
+                        </Text>,
+                    );
+                }
+                pendingInline = [];
+            };
+            pTokens.forEach((child, idx) => {
+                if (child.type === 'image' && IsSafeImageUri((child as Tokens.Image).href)) {
+                    flushInline(idx);
+                    const img = child as Tokens.Image;
+                    nodes.push(
+                        <MarkdownImageBlock
+                            key={`${key}-img${idx}`}
+                            Uri={img.href}
+                            Alt={img.text || img.title || 'Image'}
+                        />,
+                    );
+                } else {
+                    pendingInline.push(child);
+                }
+            });
+            flushInline(pTokens.length);
+            return <View key={key}>{nodes}</View>;
         }
 
         case 'text': {
@@ -213,6 +254,36 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string, styles: Ma
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
+
+function MarkdownImageBlock({ Uri, Alt }: { readonly Uri: string; readonly Alt: string }) {
+    const styles = UseThemedStyles(createStyles);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        setFailed(false);
+    }, [Uri]);
+
+    if (failed || !IsSafeImageUri(Uri)) {
+        return <Text style={styles.muted}>{Alt}</Text>;
+    }
+
+    return (
+        <View style={styles.imageFrame} testID="markdown-image-block">
+            <Image
+                source={{ uri: Uri.trim() }}
+                accessibilityLabel={Alt}
+                style={styles.markdownImage}
+                resizeMode="contain"
+                onError={() => setFailed(true)}
+            />
+            {Alt && Alt !== 'Image' ? (
+                <Text style={styles.imageCaption} numberOfLines={2}>
+                    {Alt}
+                </Text>
+            ) : null}
+        </View>
+    );
+}
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     const { Colors } = UseTheme();
@@ -461,5 +532,24 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     svgBlock: {
         marginBottom: Spacing.sm,
         alignItems: 'center',
+    },
+    imageFrame: {
+        borderRadius: Radius.md,
+        backgroundColor: Colors.surface2,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        overflow: 'hidden',
+        marginBottom: Spacing.sm,
+    },
+    markdownImage: {
+        width: '100%',
+        height: 200,
+        backgroundColor: Colors.surface2,
+    },
+    imageCaption: {
+        fontSize: Type.caption,
+        color: Colors.ink3,
+        paddingHorizontal: Spacing.sm,
+        paddingVertical: 6,
     },
 });
