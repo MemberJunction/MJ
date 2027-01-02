@@ -9,9 +9,10 @@
  */
 
 import { createElement, useCallback, useMemo, useState } from 'react';
-import { Linking, Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
+import { IsSafeExternalUrl, OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, type MobileColorPalette } from '@/theme/tokens';
 
@@ -137,7 +138,7 @@ export function EvaluateHtmlWebViewNavigation(
     if (url === 'about:blank' || url.startsWith('about:blank#')) {
         return 'allow';
     }
-    if (/^https?:\/\//i.test(url)) {
+    if (IsSafeExternalUrl(url)) {
         const isTopFrame = request.isTopFrame === true;
         const isUserClick = request.navigationType === 'click';
         if (isTopFrame && isUserClick) {
@@ -193,9 +194,7 @@ export function HtmlWebViewRenderer({ Html, MinHeight = INITIAL_HTML_WEBVIEW_HEI
             return true;
         }
         if (decision === 'open-external') {
-            Linking.openURL(request.url.trim()).catch(() => {
-                // Non-fatal external open failure.
-            });
+            OpenSafeExternalUrl(request.url);
         }
         return false;
     }, []);
@@ -215,8 +214,10 @@ export function HtmlWebViewRenderer({ Html, MinHeight = INITIAL_HTML_WEBVIEW_HEI
 
     return (
         <View style={[styles.container, { height }]} testID="html-webview-renderer">
+            {/* originWhitelist={['*']} ensures react-native-webview routes EVERY scheme/URL through
+                onShouldStartLoadWithRequest instead of auto-calling Linking.openURL on non-matching URLs. */}
             <WebView
-                originWhitelist={['about:blank']}
+                originWhitelist={['*']}
                 source={{ html: documentHtml }}
                 javaScriptEnabled
                 domStorageEnabled={false}

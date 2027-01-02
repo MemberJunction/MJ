@@ -459,7 +459,7 @@ export function useQueries() {
  * @returns `{ result, loading, run }` — the {@link QueryRunResult} (or `null`),
  *   in-flight flag, and a `run(parameters?)` handler.
  */
-export function UseQueryRun(queryId: string | undefined) {
+export function UseQueryRun(queryId: string | undefined, initialParameters?: Record<string, unknown>) {
     const { status } = useMJ();
     const [result, setResult] = useState<QueryRunResult | null>(null);
     const [loading, setLoading] = useState(false);
@@ -468,18 +468,18 @@ export function UseQueryRun(queryId: string | undefined) {
     const run = useCallback(async (parameters?: Record<string, unknown>) => {
         if (status !== 'ready' || !queryId) return;
         setLoading(true);
-        try { setResult(await runQuery(queryId, parameters)); }
+        try { setResult(await runQuery(queryId, parameters ?? initialParameters)); }
         catch (e) { setResult({ Columns: [], Rows: [], RowCount: 0, success: false, errorMessage: e instanceof Error ? e.message : String(e) }); }
         finally { setLoading(false); }
-    }, [status, queryId]);
+    }, [status, queryId, initialParameters]);
 
     useEffect(() => { void run(); }, [run]);
     return { result, loading, run };
 }
 
 /** @deprecated Use {@link UseQueryRun}. */
-export function useQueryRun(queryId: string | undefined) {
-    return UseQueryRun(queryId);
+export function useQueryRun(queryId: string | undefined, initialParameters?: Record<string, unknown>) {
+    return UseQueryRun(queryId, initialParameters);
 }
 
 /**

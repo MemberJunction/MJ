@@ -31,7 +31,23 @@ export type RichDocBlock =
     | { readonly Kind: 'table'; readonly Headers: readonly string[]; readonly Rows: readonly (readonly string[])[] }
     | { readonly Kind: 'divider' }
     | { readonly Kind: 'image'; readonly Alt: string; readonly Url?: string }
-    | { readonly Kind: 'mj-block'; readonly BlockType: string; readonly Title: string; readonly Subtitle?: string; readonly ViewID?: string; readonly QueryID?: string; readonly EntityName?: string; readonly ArtifactID?: string };
+    | {
+          readonly Kind: 'mj-block';
+          readonly BlockType: string;
+          readonly Title: string;
+          readonly Subtitle?: string;
+          readonly ViewID?: string;
+          readonly QueryID?: string;
+          readonly DashboardID?: string;
+          readonly EntityName?: string;
+          readonly ExtraFilter?: string;
+          readonly OrderBy?: string;
+          readonly Parameters?: Record<string, unknown>;
+          readonly ArtifactID?: string;
+          readonly VersionID?: string;
+          readonly PageID?: string;
+          readonly SheetID?: string;
+      };
 
 /** Single item in a bullet, numbered, or task list. */
 export interface RichDocListItem {
@@ -98,8 +114,15 @@ export type MarkdownDocSegment =
           readonly Subtitle?: string;
           readonly ViewID?: string;
           readonly QueryID?: string;
+          readonly DashboardID?: string;
           readonly EntityName?: string;
+          readonly ExtraFilter?: string;
+          readonly OrderBy?: string;
+          readonly Parameters?: Record<string, unknown>;
           readonly ArtifactID?: string;
+          readonly VersionID?: string;
+          readonly PageID?: string;
+          readonly SheetID?: string;
       };
 
 /** Parsed MJ Markdown Document separating YAML frontmatter metadata from body segments. */
@@ -474,9 +497,23 @@ function buildMjBlockFromRecord(spec: Record<string, unknown>): RichDocBlock {
     const blockType = readString(spec, 'BlockType', 'blockType', 'Kind', 'kind', 'Type', 'type') ?? 'MJ Block';
     const entityName = readString(spec, 'EntityName', 'entityName');
     const viewId = readString(spec, 'ViewID', 'viewId', 'UserViewID', 'userViewId');
-    const queryId = readString(spec, 'QueryID', 'queryId');
+    const queryId = readString(spec, 'QueryID', 'queryId', 'SavedQueryID', 'savedQueryId');
+    const dashboardId = readString(spec, 'DashboardID', 'dashboardId');
     const artifactId = readString(spec, 'ArtifactID', 'artifactId');
-    const title = readString(spec, 'Title', 'title', 'Name', 'name') ?? entityName ?? blockType;
+    const versionId = readString(spec, 'VersionID', 'versionId');
+    const extraFilter = readString(spec, 'ExtraFilter', 'extraFilter');
+    const orderBy = readString(spec, 'OrderBy', 'orderBy');
+    const pageId = readString(spec, 'PageID', 'pageId');
+    const sheetId = readString(spec, 'SheetID', 'sheetId');
+    const parameters = isRecord(spec.Parameters)
+        ? spec.Parameters
+        : isRecord(spec.parameters)
+          ? spec.parameters
+          : undefined;
+    const title =
+        readString(spec, 'Title', 'title', 'Name', 'name', 'DashboardName', 'ViewName', 'QueryName') ??
+        entityName ??
+        blockType;
     const mode = readString(spec, 'Mode', 'mode');
     const subtitleParts = [blockType, entityName, mode].filter((p): p is string => Boolean(p));
     return {
@@ -486,8 +523,15 @@ function buildMjBlockFromRecord(spec: Record<string, unknown>): RichDocBlock {
         Subtitle: subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined,
         ViewID: viewId,
         QueryID: queryId,
+        DashboardID: dashboardId,
         EntityName: entityName,
+        ExtraFilter: extraFilter,
+        OrderBy: orderBy,
+        Parameters: parameters,
         ArtifactID: artifactId,
+        VersionID: versionId,
+        PageID: pageId,
+        SheetID: sheetId,
     };
 }
 
@@ -531,27 +575,83 @@ function parseMlExperiment(obj: Record<string, unknown>): ParsedRichDocument | n
 
     const leaderboard: MlLeaderboardEntry[] = [];
     if (rawLeaderboard) {
-        rawLeaderboard.slice(0, 12).forEach((entry, idx) => {
-            if (!isRecord(entry)) return;
-            const label =
-                readString(entry, 'ModelName', 'Name', 'Algorithm', 'algorithm', 'model', 'name', 'IterationName') ??
-                `Run #${idx + 1}`;
-            const metric = readString(entry, 'Metric', 'MetricName', 'metric') ?? targetMetric;
-            const rawScore = entry.Score ?? entry.score ?? entry.Value ?? entry.value ?? entry.ValidationScore;
-            const scoreStr =
-                typeof rawScore === 'number' && Number.isFinite(rawScore)
-                    ? rawScore.toFixed(4).replace(/\.?0+$/, '')
-                    : rawScore != null
-                      ? String(rawScore)
-                      : '—';
+        const validEntries = rawLeaderboard.filter(isRecord);
+        const winnerStated = validEntries.some(
+            (e) => e.isWinner !== undefined || e.IsWinner !== undefined,
+        );
+        const normalizedRows = validEntries
+            .map((entry, idx) => {
+                const rank =
+                    typeof entry.rank === 'number' && Number.isFinite(entry.rank) && entry.rank > 0
+                        ? entry.rank
+                        : typeof entry.Rank === 'number' && Number.isFinite(entry.Rank) && entry.Rank > 0
+                          ? entry.Rank
+                          : idx + 1;
+                const label =
+                    readString(
+                        entry,
+                        'algorithm',
+                        'algorithmName',
+                        'Algorithm',
+                        'ModelName',
+                        'Name',
+                        'model',
+                        'name',
+                        'IterationName',
+                    ) ?? `Run #${rank}`;
+                // Canonical MJ ML leaderboard uses numeric `Metric`, lowercase `metricName`, and `isWinner`.
+                const numericScore =
+                    typeof entry.Metric === 'number' && Number.isFinite(entry.Metric)
+                        ? entry.Metric
+                        : typeof entry.score === 'number' && Number.isFinite(entry.score)
+                          ? entry.score
+                          : typeof entry.Score === 'number' && Number.isFinite(entry.Score)
+                            ? entry.Score
+                            : typeof entry.Value === 'number' && Number.isFinite(entry.Value)
+                              ? entry.Value
+                              : typeof entry.value === 'number' && Number.isFinite(entry.value)
+                                ? entry.value
+                                : typeof entry.ValidationScore === 'number' &&
+                                    Number.isFinite(entry.ValidationScore)
+                                  ? entry.ValidationScore
+                                  : null;
+                const metric =
+                    readString(entry, 'metricName', 'MetricName', 'metric') ??
+                    (typeof entry.Metric === 'string' && entry.Metric.trim() ? entry.Metric.trim() : undefined) ??
+                    targetMetric;
+                const scoreStr =
+                    numericScore !== null
+                        ? numericScore.toFixed(4).replace(/\.?0+$/, '')
+                        : typeof entry.Score === 'string' && entry.Score.trim()
+                          ? entry.Score.trim()
+                          : typeof entry.score === 'string' && entry.score.trim()
+                            ? entry.score.trim()
+                            : '—';
+                const explicitWinner = entry.isWinner === true || entry.IsWinner === true;
+                return {
+                    Rank: rank,
+                    Label: label,
+                    MetricName: metric,
+                    Score: scoreStr,
+                    HasMeasuredScore: numericScore !== null,
+                    IsWinner: explicitWinner,
+                };
+            })
+            .sort((a, b) => a.Rank - b.Rank)
+            .slice(0, 12);
+
+        if (!winnerStated && normalizedRows.length > 0 && normalizedRows[0].HasMeasuredScore) {
+            normalizedRows[0] = { ...normalizedRows[0], IsWinner: true };
+        }
+        for (const row of normalizedRows) {
             leaderboard.push({
-                Rank: idx + 1,
-                Label: label,
-                MetricName: metric,
-                Score: scoreStr,
-                IsWinner: idx === 0 || entry.IsWinner === true || entry.isWinner === true,
+                Rank: row.Rank,
+                Label: row.Label,
+                MetricName: row.MetricName,
+                Score: row.Score,
+                IsWinner: row.IsWinner,
             });
-        });
+        }
     }
 
     const featureImportance: MlFeatureImportanceBar[] = [];
@@ -826,8 +926,15 @@ export function ParseMarkdownDocumentContent(raw: string): ParsedMarkdownDocumen
                 Subtitle: parsedBlock.Subtitle,
                 ViewID: parsedBlock.ViewID,
                 QueryID: parsedBlock.QueryID,
+                DashboardID: parsedBlock.DashboardID,
                 EntityName: parsedBlock.EntityName,
+                ExtraFilter: parsedBlock.ExtraFilter,
+                OrderBy: parsedBlock.OrderBy,
+                Parameters: parsedBlock.Parameters,
                 ArtifactID: parsedBlock.ArtifactID,
+                VersionID: parsedBlock.VersionID,
+                PageID: parsedBlock.PageID,
+                SheetID: parsedBlock.SheetID,
             });
         } else {
             segments.push({

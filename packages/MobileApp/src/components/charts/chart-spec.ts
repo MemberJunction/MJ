@@ -19,12 +19,12 @@ export type ChartSpec = {
     Kind: ChartKind;
     title?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     Data: ChartDatum[];
-    /** Optional multi-series payload (e.g. from Apache ECharts `Chart` artifacts). */
+    /** Optional multi-series payload (e.g. from Apache ECharts or Chart.js `Chart` artifacts). */
     MultiSeries?: {
         readonly Categories: readonly string[];
         readonly Series: ReadonlyArray<{
             readonly Name: string;
-            readonly Data: readonly number[];
+            readonly Data: readonly (number | null)[];
             readonly Kind?: ChartKind;
         }>;
     };
@@ -221,15 +221,70 @@ function parseEChartsOption(opt: Record<string, unknown>): ChartSpec | null {
         const parsedSeries = rawSeries
             .map((s, idx) => {
                 const rawArr = Array.isArray(s.data) ? s.data : [];
-                const nums = rawArr.map((v) => {
-                    if (isRecord(v)) return toNumber(v.value ?? v.y) ?? 0;
-                    return toNumber(v) ?? 0;
+                const nums = rawArr.map((v): number | null => {
+                    if (v === null || v === undefined) return null;
+                    if (isRecord(v)) return toNumber(v.value ?? v.y);
+                    return toNumber(v);
                 });
-                if (nums.length === 0) return null;
+                if (nums.length === 0 || !nums.some((n) => n !== null)) return null;
                 return {
                     Name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Series ${idx + 1}`,
                     Data: nums,
                     Kind: normalizeKind(s.type) ?? undefined,
+                };
+            })
+            .filter((s): s is NonNullable<typeof s> => s !== null);
+        if (parsedSeries.length > 1) {
+            multiSeries = { Categories: categories, Series: parsedSeries };
+        }
+    }
+
+    return {
+        Kind: kind,
+        title,
+        Data: primaryPoints,
+        ...(multiSeries ? { MultiSeries: multiSeries } : {}),
+    };
+}
+
+/** Parse a Chart.js configuration payload: `{ type, data: { labels, datasets }, options? }`. */
+function parseChartJsSpec(obj: Record<string, unknown>): ChartSpec | null {
+    if (!isRecord(obj.data) || !Array.isArray(obj.data.datasets)) return null;
+    const rawDatasets = obj.data.datasets.filter(isRecord);
+    if (rawDatasets.length === 0) return null;
+
+    const kind = readKind(obj) ?? normalizeKind(rawDatasets[0].type) ?? 'bar';
+    const categories = readLabels(obj.data);
+    const options = isRecord(obj.options) ? obj.options : null;
+    const plugins = options && isRecord(options.plugins) ? options.plugins : null;
+    const pluginTitle = plugins && isRecord(plugins.title) ? plugins.title : null;
+    const title =
+        (typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined) ??
+        (pluginTitle && typeof pluginTitle.text === 'string' && pluginTitle.text.trim()
+            ? pluginTitle.text.trim()
+            : undefined);
+
+    const firstData = Array.isArray(rawDatasets[0].data) ? rawDatasets[0].data : [];
+    const primaryPoints: ChartDatum[] = firstData.some(isRecord)
+        ? parseObjectRows(firstData)
+        : zipValues(firstData, categories);
+    if (primaryPoints.length === 0) return null;
+
+    let multiSeries: ChartSpec['MultiSeries'];
+    if (rawDatasets.length > 1 && categories.length > 0 && kind !== 'pie') {
+        const parsedSeries = rawDatasets
+            .map((ds, idx) => {
+                const rawArr = Array.isArray(ds.data) ? ds.data : [];
+                const nums = rawArr.map((v): number | null => {
+                    if (v === null || v === undefined) return null;
+                    if (isRecord(v)) return toNumber(v.value ?? v.y);
+                    return toNumber(v);
+                });
+                if (nums.length === 0 || !nums.some((n) => n !== null)) return null;
+                return {
+                    Name: typeof ds.label === 'string' && ds.label.trim() ? ds.label.trim() : `Series ${idx + 1}`,
+                    Data: nums,
+                    Kind: normalizeKind(ds.type) ?? undefined,
                 };
             })
             .filter((s): s is NonNullable<typeof s> => s !== null);
@@ -267,6 +322,9 @@ export function ParseChartSpec(input: unknown): ChartSpec | null {
         const fromECharts = parseEChartsOption(echartsOpt);
         if (fromECharts) return fromECharts;
     }
+
+    const fromChartJs = parseChartJsSpec(input);
+    if (fromChartJs) return fromChartJs;
 
     const kind = readKind(input);
     const hasSeries = Array.isArray(input.series) || Array.isArray(input.datasets);

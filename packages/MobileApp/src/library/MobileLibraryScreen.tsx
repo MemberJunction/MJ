@@ -643,6 +643,7 @@ export function MobileLibraryBody({
                     );
                 case 'project': {
                     const proj = item.Project;
+                    const cleanProjDesc = ExtractHumanReadablePreview(proj.Description);
                     return (
                         <Pressable
                             testID={`library-project-${proj.ID}`}
@@ -666,9 +667,9 @@ export function MobileLibraryBody({
                                 <Text style={styles.cardTitle} numberOfLines={1}>
                                     {proj.Name}
                                 </Text>
-                                {proj.Description ? (
+                                {cleanProjDesc ? (
                                     <Text style={styles.cardSub} numberOfLines={2}>
-                                        {proj.Description}
+                                        {cleanProjDesc}
                                     </Text>
                                 ) : null}
                                 <View style={styles.pillRow}>
@@ -740,6 +741,7 @@ export function MobileLibraryBody({
                 }
                 case 'collection': {
                     const col = item.Collection;
+                    const cleanColDesc = ExtractHumanReadablePreview(col.Description);
                     return (
                         <Pressable
                             testID={`library-collection-${col.ID}`}
@@ -763,9 +765,9 @@ export function MobileLibraryBody({
                                 <Text style={styles.cardTitle} numberOfLines={1}>
                                     {col.Name}
                                 </Text>
-                                {col.Description ? (
+                                {cleanColDesc ? (
                                     <Text style={styles.cardSub} numberOfLines={1}>
-                                        {col.Description}
+                                        {cleanColDesc}
                                     </Text>
                                 ) : null}
                                 <View style={styles.pillRow}>
@@ -849,9 +851,12 @@ export function MobileLibraryBody({
                         </Text>
                     </View>
                 </View>
-                {SelectedProject.Description ? (
-                    <Text style={styles.detailDescription}>{SelectedProject.Description}</Text>
-                ) : null}
+                {(() => {
+                    const cleanSelectedProjDesc = ExtractHumanReadablePreview(SelectedProject.Description);
+                    return cleanSelectedProjDesc ? (
+                        <Text style={styles.detailDescription}>{cleanSelectedProjDesc}</Text>
+                    ) : null;
+                })()}
             </View>
         );
 
@@ -906,9 +911,12 @@ export function MobileLibraryBody({
                         </Text>
                     </View>
                 </View>
-                {SelectedCollection.Description ? (
-                    <Text style={styles.detailDescription}>{SelectedCollection.Description}</Text>
-                ) : null}
+                {(() => {
+                    const cleanSelectedColDesc = ExtractHumanReadablePreview(SelectedCollection.Description);
+                    return cleanSelectedColDesc ? (
+                        <Text style={styles.detailDescription}>{cleanSelectedColDesc}</Text>
+                    ) : null;
+                })()}
             </View>
         );
 
@@ -1299,7 +1307,11 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
                 return;
             }
             if (link.NavigationKind === 'inbox-thread') {
-                router.push({ pathname: '/inbox', params: { threadKey: link.RecordID } });
+                if (link.EntityName.trim().toLowerCase() === 'mj: user notifications') {
+                    router.push({ pathname: '/inbox', params: { notificationId: link.RecordID } });
+                } else {
+                    router.push({ pathname: '/inbox', params: { threadKey: link.RecordID, openDetail: '1' } });
+                }
                 return;
             }
             if (link.NavigationKind === 'collection') {

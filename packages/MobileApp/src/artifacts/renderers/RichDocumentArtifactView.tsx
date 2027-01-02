@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
@@ -15,6 +15,7 @@ import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { HtmlWebViewRenderer, ShouldUseHtmlWebView } from '@/artifacts/HtmlWebViewRenderer';
+import { IsSafeImageUri, OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import {
     ParseMarkdownDocumentContent,
     type ParsedRichDocument,
@@ -77,9 +78,7 @@ function renderInlineSpans(
                 <Text
                     key={key}
                     style={textStyle}
-                    onPress={() => {
-                        Linking.openURL(href).catch(() => undefined);
-                    }}
+                    onPress={() => OpenSafeExternalUrl(href)}
                 >
                     {span.Text}
                 </Text>
@@ -136,14 +135,53 @@ function RichCodeBlock({ code, language }: { readonly code: string; readonly lan
     );
 }
 
+function EmbeddedImageBlock({ Url, Alt }: { readonly Url?: string; readonly Alt: string }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const [failed, setFailed] = useState(false);
+    const canRenderImage = Boolean(Url && IsSafeImageUri(Url) && !failed);
+
+    if (canRenderImage && Url) {
+        return (
+            <View style={styles.imageFrame} testID="artifact-rich-doc-image">
+                <Image
+                    source={{ uri: Url.trim() }}
+                    accessibilityLabel={Alt}
+                    style={styles.embeddedImage}
+                    resizeMode="contain"
+                    onError={() => setFailed(true)}
+                />
+                {Alt && Alt !== 'Image' ? (
+                    <Text style={styles.imageCaptionBelow} numberOfLines={2}>
+                        {Alt}
+                    </Text>
+                ) : null}
+            </View>
+        );
+    }
+
+    return (
+        <View style={styles.imageCard}>
+            <Icons.Image size={18} color={Colors.ink3} />
+            <Text style={styles.imageCaption} numberOfLines={2}>
+                {Alt}
+            </Text>
+        </View>
+    );
+}
+
 function EmbeddedMjBlockCard({
     Title,
     BlockType,
     Subtitle,
     ViewID,
     QueryID,
+    DashboardID,
     EntityName,
+    ExtraFilter,
+    Parameters,
     ArtifactID,
+    VersionID,
     OnBeforeNavigate,
 }: {
     readonly Title: string;
@@ -151,27 +189,60 @@ function EmbeddedMjBlockCard({
     readonly Subtitle?: string;
     readonly ViewID?: string;
     readonly QueryID?: string;
+    readonly DashboardID?: string;
     readonly EntityName?: string;
+    readonly ExtraFilter?: string;
+    readonly Parameters?: Record<string, unknown>;
     readonly ArtifactID?: string;
+    readonly VersionID?: string;
     readonly OnBeforeNavigate?: () => void;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const canOpen = Boolean(ViewID || QueryID || EntityName || ArtifactID);
+    const canOpen = Boolean(ViewID || QueryID || DashboardID || EntityName || ArtifactID);
 
     const handleOpen = useCallback(() => {
         if (!canOpen) return;
         OnBeforeNavigate?.();
-        if (ViewID) {
-            router.push({ pathname: '/explorer/view/[id]', params: { id: ViewID } });
+        if (ArtifactID) {
+            router.push({
+                pathname: '/artifact/[id]',
+                params: {
+                    id: ArtifactID,
+                    source: 'artifact',
+                    ...(VersionID ? { versionId: VersionID } : {}),
+                },
+            });
+        } else if (DashboardID) {
+            router.push({ pathname: '/explorer/dashboard/[id]', params: { id: DashboardID } });
+        } else if (ViewID) {
+            router.push({
+                pathname: '/explorer/view/[id]',
+                params: {
+                    id: ViewID,
+                    ...(EntityName ? { entity: EntityName } : {}),
+                    ...(ExtraFilter ? { extraFilter: ExtraFilter } : {}),
+                },
+            });
         } else if (QueryID) {
-            router.push({ pathname: '/explorer/query/[id]', params: { id: QueryID } });
-        } else if (ArtifactID) {
-            router.push({ pathname: '/artifact/[id]', params: { id: ArtifactID, source: 'artifact' } });
+            router.push({
+                pathname: '/explorer/query/[id]',
+                params: {
+                    id: QueryID,
+                    ...(Parameters ? { parameters: JSON.stringify(Parameters) } : {}),
+                },
+            });
         } else if (EntityName) {
-            router.push({ pathname: '/explorer/entity/[name]', params: { name: EntityName } });
+            if (ExtraFilter) {
+                router.push({
+                    pathname: '/explorer/view/[id]',
+                    params: { id: 'entity', entity: EntityName, extraFilter: ExtraFilter },
+                });
+            } else {
+                router.push({ pathname: '/explorer/entity/[name]', params: { name: EntityName } });
+            }
         }
-    }, [canOpen, OnBeforeNavigate, ViewID, QueryID, ArtifactID, EntityName]);
+    }, [canOpen, OnBeforeNavigate, ArtifactID, VersionID, DashboardID, ViewID, QueryID, EntityName, ExtraFilter, Parameters]);
 
     return (
         <Pressable
@@ -346,14 +417,7 @@ function RichDocBlockView({
         case 'divider':
             return <View style={styles.hr} />;
         case 'image':
-            return (
-                <View style={styles.imageCard}>
-                    <Icons.Image size={18} color={Colors.ink3} />
-                    <Text style={styles.imageCaption} numberOfLines={2}>
-                        {Block.Alt}
-                    </Text>
-                </View>
-            );
+            return <EmbeddedImageBlock Url={Block.Url} Alt={Block.Alt} />;
         case 'mj-block':
             return (
                 <EmbeddedMjBlockCard
@@ -362,8 +426,12 @@ function RichDocBlockView({
                     Subtitle={Block.Subtitle}
                     ViewID={Block.ViewID}
                     QueryID={Block.QueryID}
+                    DashboardID={Block.DashboardID}
                     EntityName={Block.EntityName}
+                    ExtraFilter={Block.ExtraFilter}
+                    Parameters={Block.Parameters}
                     ArtifactID={Block.ArtifactID}
+                    VersionID={Block.VersionID}
                     OnBeforeNavigate={OnBeforeNavigate}
                 />
             );
@@ -562,8 +630,12 @@ export function MarkdownDocumentView({ Content, OnBeforeNavigate }: MarkdownDocu
                         Subtitle={seg.Subtitle}
                         ViewID={seg.ViewID}
                         QueryID={seg.QueryID}
+                        DashboardID={seg.DashboardID}
                         EntityName={seg.EntityName}
+                        ExtraFilter={seg.ExtraFilter}
+                        Parameters={seg.Parameters}
                         ArtifactID={seg.ArtifactID}
+                        VersionID={seg.VersionID}
                         OnBeforeNavigate={OnBeforeNavigate}
                     />
                 ),
@@ -717,6 +789,25 @@ const createStyles = (Colors: MobileColorPalette) =>
         tableHeaderText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.ink },
         tableCellText: { fontSize: 13, color: Colors.ink, lineHeight: 18 },
         hr: { height: StyleSheet.hairlineWidth, backgroundColor: Colors.line2, marginVertical: 12 },
+        imageFrame: {
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            overflow: 'hidden',
+            marginBottom: 8,
+        },
+        embeddedImage: {
+            width: '100%',
+            height: 220,
+            backgroundColor: Colors.surface2,
+        },
+        imageCaptionBelow: {
+            fontSize: 12,
+            color: Colors.ink3,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+        },
         imageCard: {
             flexDirection: 'row',
             alignItems: 'center',

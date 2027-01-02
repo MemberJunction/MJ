@@ -691,9 +691,14 @@ export async function LoadProjectLinks(
 
         const verifiedLinks = await verifyReadableLinksBatch(rv, md, res.Results ?? [], currentUser);
 
-        // Batch-resolve parent ArtifactID for any linked `MJ: Artifact Versions` rows (zero N+1).
+        // Batch-resolve parent artifact IDs for both modern `MJ: Artifact Versions` and legacy
+        // `MJ: Conversation Artifact Versions` rows (zero N+1).
         const versionLinkIds = verifiedLinks
             .filter((entry) => entry.Entity.Name.trim().toLowerCase() === 'mj: artifact versions')
+            .map((entry) => entry.Link.RecordID!)
+            .filter(Boolean);
+        const legacyVersionLinkIds = verifiedLinks
+            .filter((entry) => entry.Entity.Name.trim().toLowerCase() === 'mj: conversation artifact versions')
             .map((entry) => entry.Link.RecordID!)
             .filter(Boolean);
         const parentArtifactByVersionId = new UUIDMap<string>();
@@ -713,6 +718,30 @@ export async function LoadProjectLinks(
                     for (const row of parentRes.Results ?? []) {
                         if (row.ID && row.ArtifactID) {
                             parentArtifactByVersionId.Set(row.ID, row.ArtifactID);
+                        }
+                    }
+                }
+            }
+        }
+        if (
+            legacyVersionLinkIds.length > 0 &&
+            canReadEntity(md.EntityByName('MJ: Conversation Artifact Versions'), currentUser)
+        ) {
+            for (const chunk of chunkItems(legacyVersionLinkIds)) {
+                const legacyRes = await rv.RunView<{ ID: string; ConversationArtifactID?: string | null }>(
+                    {
+                        EntityName: 'MJ: Conversation Artifact Versions',
+                        ExtraFilter: `ID IN (${quotedIds(chunk)})`,
+                        Fields: ['ID', 'ConversationArtifactID'],
+                        IgnoreMaxRows: true,
+                        ResultType: 'simple',
+                    },
+                    currentUser,
+                );
+                if (legacyRes.Success) {
+                    for (const row of legacyRes.Results ?? []) {
+                        if (row.ID && row.ConversationArtifactID) {
+                            parentArtifactByVersionId.Set(row.ID, row.ConversationArtifactID);
                         }
                     }
                 }

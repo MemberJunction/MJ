@@ -10,7 +10,7 @@
  *   header row styling, alternating row stripes, and safe display of restricted/error cells
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import type { ParsedSheetCell, ParsedWorkbook } from '@/artifacts/parsers/spreadsheet-parser';
@@ -20,20 +20,34 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 /** Props for {@link SpreadsheetArtifactView}. */
 export interface SpreadsheetArtifactViewProps {
     readonly Workbook: ParsedWorkbook;
+    /** Optional callback fired whenever the user selects a worksheet tab (keeps Copy/Share in sync). */
+    readonly OnActiveSheetChange?: (sheetIndex: number) => void;
 }
 
 const CELL_WIDTH = 116; // Balanced grid cell width so 3+ columns fit comfortably on a 390px viewport
 const ROW_NUM_WIDTH = 42; // Sticky-feel left row-number gutter width
+const ROWS_PER_PAGE = 50; // Paginates large sheets cleanly without discarding cells past row 200
+const COLS_PER_PAGE = 20; // Windows wide sheets cleanly without discarding columns past column Z/AE
 
 /**
  * Renders a {@link ParsedWorkbook} as a crisp, scrollable native spreadsheet grid with
- * sheet tabs and an interactive cell/formula inspector bar.
+ * sheet tabs, row/column pagination for large workbooks, and an interactive cell/formula inspector bar.
  */
-export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewProps) {
+export function SpreadsheetArtifactView({ Workbook, OnActiveSheetChange }: SpreadsheetArtifactViewProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [sheetIndex, setSheetIndex] = useState<number>(Workbook.ActiveSheetIndex);
     const [selectedCell, setSelectedCell] = useState<ParsedSheetCell | null>(null);
+    const [rowPage, setRowPage] = useState<number>(0);
+    const [colPage, setColPage] = useState<number>(0);
+
+    useEffect(() => {
+        setSheetIndex(Workbook.ActiveSheetIndex);
+        setSelectedCell(null);
+        setRowPage(0);
+        setColPage(0);
+        OnActiveSheetChange?.(Workbook.ActiveSheetIndex);
+    }, [Workbook, OnActiveSheetChange]);
 
     const activeSheet = useMemo(
         () => Workbook.Sheets[sheetIndex] ?? Workbook.Sheets[0] ?? null,
@@ -43,6 +57,9 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
     const handleSelectSheet = (idx: number) => {
         setSheetIndex(idx);
         setSelectedCell(null);
+        setRowPage(0);
+        setColPage(0);
+        OnActiveSheetChange?.(idx);
     };
 
     if (!activeSheet) {
@@ -54,6 +71,19 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
         );
     }
 
+    const totalRowPages = Math.max(1, Math.ceil(activeSheet.Rows.length / ROWS_PER_PAGE));
+    const safeRowPage = Math.min(rowPage, totalRowPages - 1);
+    const rowStartIdx = safeRowPage * ROWS_PER_PAGE;
+    const visibleRows = activeSheet.Rows.slice(rowStartIdx, rowStartIdx + ROWS_PER_PAGE);
+
+    const totalColPages = Math.max(1, Math.ceil(activeSheet.Columns.length / COLS_PER_PAGE));
+    const safeColPage = Math.min(colPage, totalColPages - 1);
+    const colStartIdx = safeColPage * COLS_PER_PAGE;
+    const visibleColumns = activeSheet.Columns.slice(colStartIdx, colStartIdx + COLS_PER_PAGE);
+
+    const dimRows = activeSheet.TotalRowCount || activeSheet.Rows.length;
+    const dimCols = activeSheet.TotalColumnCount || activeSheet.Columns.length;
+
     return (
         <View style={styles.root} testID="artifact-spreadsheet-view">
             {/* Summary strip */}
@@ -64,9 +94,9 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
                         {Workbook.IsCsv ? 'CSV Table' : `${Workbook.Sheets.length} Sheet${Workbook.Sheets.length === 1 ? '' : 's'}`}
                     </Text>
                 </View>
-                <View style={styles.pill}>
+                <View style={styles.pill} testID="spreadsheet-dimensions-pill">
                     <Text style={styles.pillText}>
-                        {activeSheet.Rows.length} × {activeSheet.Columns.length}
+                        {dimRows} × {dimCols}
                     </Text>
                 </View>
                 {activeSheet.FormulaCount > 0 ? (
@@ -84,6 +114,62 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
                     </View>
                 ) : null}
             </View>
+
+            {/* Pagination disclosure when sheet exceeds single mobile viewport window */}
+            {totalRowPages > 1 || totalColPages > 1 ? (
+                <View style={styles.pagerBar} testID="spreadsheet-pager">
+                    {totalRowPages > 1 ? (
+                        <View style={styles.pagerGroup}>
+                            <Pressable
+                                testID="spreadsheet-row-prev"
+                                accessibilityRole="button"
+                                disabled={safeRowPage === 0}
+                                onPress={() => setRowPage((p) => Math.max(0, p - 1))}
+                                style={[styles.pagerBtn, safeRowPage === 0 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronLeft size={14} color={safeRowPage === 0 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                            <Text style={styles.pagerText}>
+                                Rows {visibleRows[0]?.RowNumber ?? 1}–{visibleRows[visibleRows.length - 1]?.RowNumber ?? dimRows} of {dimRows}
+                            </Text>
+                            <Pressable
+                                testID="spreadsheet-row-next"
+                                accessibilityRole="button"
+                                disabled={safeRowPage >= totalRowPages - 1}
+                                onPress={() => setRowPage((p) => Math.min(totalRowPages - 1, p + 1))}
+                                style={[styles.pagerBtn, safeRowPage >= totalRowPages - 1 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronRight size={14} color={safeRowPage >= totalRowPages - 1 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                        </View>
+                    ) : null}
+                    {totalColPages > 1 ? (
+                        <View style={styles.pagerGroup}>
+                            <Pressable
+                                testID="spreadsheet-col-prev"
+                                accessibilityRole="button"
+                                disabled={safeColPage === 0}
+                                onPress={() => setColPage((p) => Math.max(0, p - 1))}
+                                style={[styles.pagerBtn, safeColPage === 0 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronLeft size={14} color={safeColPage === 0 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                            <Text style={styles.pagerText}>
+                                Cols {visibleColumns[0]?.Letter ?? 'A'}–{visibleColumns[visibleColumns.length - 1]?.Letter ?? 'A'} of {activeSheet.Columns[activeSheet.Columns.length - 1]?.Letter ?? 'A'}
+                            </Text>
+                            <Pressable
+                                testID="spreadsheet-col-next"
+                                accessibilityRole="button"
+                                disabled={safeColPage >= totalColPages - 1}
+                                onPress={() => setColPage((p) => Math.min(totalColPages - 1, p + 1))}
+                                style={[styles.pagerBtn, safeColPage >= totalColPages - 1 && styles.pagerBtnDisabled]}
+                            >
+                                <Icons.ChevronRight size={14} color={safeColPage >= totalColPages - 1 ? Colors.ink3 : Colors.brand} />
+                            </Pressable>
+                        </View>
+                    ) : null}
+                </View>
+            ) : null}
 
             {/* Sheet tabs */}
             {Workbook.Sheets.length > 1 ? (
@@ -146,7 +232,7 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
                                 <View style={[styles.rowNumCell, styles.colHeaderCell]}>
                                     <Text style={styles.colHeaderText}>#</Text>
                                 </View>
-                                {activeSheet.Columns.map((col) => (
+                                {visibleColumns.map((col) => (
                                     <View key={col.Letter} style={[styles.dataCell, styles.colHeaderCell]}>
                                         <Text style={styles.colHeaderText} numberOfLines={1}>
                                             {col.Header}
@@ -156,7 +242,7 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
                             </View>
 
                             {/* Data rows */}
-                            {activeSheet.Rows.map((row, rIdx) => (
+                            {visibleRows.map((row, rIdx) => (
                                 <View
                                     key={`r-${row.RowNumber}`}
                                     style={[
@@ -171,7 +257,7 @@ export function SpreadsheetArtifactView({ Workbook }: SpreadsheetArtifactViewPro
                                     <View style={styles.rowNumCell}>
                                         <Text style={styles.rowNumText}>{row.RowNumber}</Text>
                                     </View>
-                                    {row.Cells.map((cell) => {
+                                    {row.Cells.slice(colStartIdx, colStartIdx + COLS_PER_PAGE).map((cell) => {
                                         const isSelected = selectedCell?.Address === cell.Address;
                                         return (
                                             <Pressable
@@ -258,6 +344,33 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.positiveSoft,
         },
         pillPositiveText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.positive },
+
+        pagerBar: {
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        pagerGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+        pagerBtn: {
+            width: 26,
+            height: 26,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        pagerBtnDisabled: { opacity: 0.45 },
+        pagerText: { fontSize: 11.5, fontWeight: Type.semibold, color: Colors.ink2 },
 
         sheetTabsScroll: { flexGrow: 0 },
         sheetTabs: { gap: 6, paddingVertical: 2 },

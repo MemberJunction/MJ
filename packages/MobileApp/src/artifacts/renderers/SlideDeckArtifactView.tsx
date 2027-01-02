@@ -11,8 +11,9 @@
  */
 
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { IsSafeImageUri } from '@/artifacts/safe-url';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import type { ParsedSlide, ParsedSlideDeck, ParsedSlideRegion } from '@/artifacts/parsers/slide-deck-parser';
@@ -34,6 +35,7 @@ function SlideRegionView({
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const [imageFailed, setImageFailed] = useState(false);
 
     if (Region.Kind === 'big-number') {
         const isNegativeDelta = (Region.BigNumberDelta ?? '').trim().startsWith('-');
@@ -91,6 +93,26 @@ function SlideRegionView({
     }
 
     if (Region.Kind === 'image') {
+        const uri = Region.ImageUrl?.trim();
+        const canRenderImage = Boolean(uri && IsSafeImageUri(uri) && !imageFailed);
+        if (canRenderImage && uri) {
+            return (
+                <View style={styles.imageFrame} testID={`slide-image-${Region.RegionID}`}>
+                    <Image
+                        source={{ uri }}
+                        accessibilityLabel={Region.ImageAlt || Region.Label || 'Slide visual'}
+                        style={styles.slideImage}
+                        resizeMode="contain"
+                        onError={() => setImageFailed(true)}
+                    />
+                    {Region.ImageAlt ? (
+                        <Text style={styles.imageCaptionBelow} numberOfLines={2}>
+                            {Region.ImageAlt}
+                        </Text>
+                    ) : null}
+                </View>
+            );
+        }
         return (
             <View style={styles.imagePlaceholder}>
                 <Icons.Image size={20} color={Colors.ink3} />
@@ -102,19 +124,52 @@ function SlideRegionView({
     }
 
     if (Region.Kind === 'mj-block') {
-        const canOpen = Boolean(Region.ViewID || Region.QueryID || Region.EntityName);
+        const canOpen = Boolean(
+            Region.ArtifactID || Region.DashboardID || Region.ViewID || Region.QueryID || Region.EntityName,
+        );
         return (
             <Pressable
                 disabled={!canOpen}
                 accessibilityRole={canOpen ? 'button' : 'summary'}
                 onPress={() => {
                     OnBeforeNavigate?.();
-                    if (Region.ViewID) {
-                        router.push({ pathname: '/explorer/view/[id]', params: { id: Region.ViewID } });
+                    if (Region.ArtifactID) {
+                        router.push({
+                            pathname: '/artifact/[id]',
+                            params: {
+                                id: Region.ArtifactID,
+                                source: 'artifact',
+                                ...(Region.VersionID ? { versionId: Region.VersionID } : {}),
+                            },
+                        });
+                    } else if (Region.DashboardID) {
+                        router.push({ pathname: '/explorer/dashboard/[id]', params: { id: Region.DashboardID } });
+                    } else if (Region.ViewID) {
+                        router.push({
+                            pathname: '/explorer/view/[id]',
+                            params: {
+                                id: Region.ViewID,
+                                ...(Region.EntityName ? { entity: Region.EntityName } : {}),
+                                ...(Region.ExtraFilter ? { extraFilter: Region.ExtraFilter } : {}),
+                            },
+                        });
                     } else if (Region.QueryID) {
-                        router.push({ pathname: '/explorer/query/[id]', params: { id: Region.QueryID } });
+                        router.push({
+                            pathname: '/explorer/query/[id]',
+                            params: {
+                                id: Region.QueryID,
+                                ...(Region.Parameters ? { parameters: JSON.stringify(Region.Parameters) } : {}),
+                            },
+                        });
                     } else if (Region.EntityName) {
-                        router.push({ pathname: '/explorer/entity/[name]', params: { name: Region.EntityName } });
+                        if (Region.ExtraFilter) {
+                            router.push({
+                                pathname: '/explorer/view/[id]',
+                                params: { id: 'entity', entity: Region.EntityName, extraFilter: Region.ExtraFilter },
+                            });
+                        } else {
+                            router.push({ pathname: '/explorer/entity/[name]', params: { name: Region.EntityName } });
+                        }
                     }
                 }}
                 style={({ pressed }) => [styles.blockBadge, pressed && canOpen && styles.pressed]}
@@ -469,6 +524,24 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         calloutTone: { fontSize: 11, fontWeight: Type.bold, letterSpacing: 0.6 },
 
+        imageFrame: {
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface2,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            overflow: 'hidden',
+        },
+        slideImage: {
+            width: '100%',
+            height: 200,
+            backgroundColor: Colors.surface2,
+        },
+        imageCaptionBelow: {
+            fontSize: 12,
+            color: Colors.ink3,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+        },
         imagePlaceholder: {
             flexDirection: 'row',
             alignItems: 'center',

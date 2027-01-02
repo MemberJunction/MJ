@@ -17,7 +17,7 @@
 
 import { createElement } from 'react';
 import { createRequire } from 'node:module';
-import { Share } from 'react-native';
+import { Linking, Share } from 'react-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
@@ -33,9 +33,11 @@ interface TestRendererElement {
 }
 interface TestRendererInstance {
     readonly toJSON: () => TestRendererNode | TestRendererNode[] | null;
+    readonly update: (element: React.ReactElement) => void;
     readonly root: {
         findByProps: (props: Record<string, unknown>) => TestRendererElement;
         findAllByProps: (props: Record<string, unknown>) => TestRendererElement[];
+        findAllByType: (type: unknown) => TestRendererElement[];
     };
     readonly unmount: () => void;
 }
@@ -98,16 +100,48 @@ vi.mock('@/data/services/explorer', () => ({
     })),
 }));
 
+const viewerMockState = vi.hoisted(() => ({
+    artifact: null as LoadedArtifact | null,
+    loadVersionContent: vi.fn<(versionId: string, source?: string) => Promise<string>>(async () => ''),
+}));
+
+vi.mock('@/hooks/useConversations', () => ({
+    UseArtifact: () => ({
+        artifact: viewerMockState.artifact,
+        loading: false,
+        error: null,
+        refresh: vi.fn(),
+    }),
+}));
+
+vi.mock('@/data/services/artifacts', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/data/services/artifacts')>();
+    return {
+        ...actual,
+        LoadArtifactVersionContent: (versionId: string, source?: string) =>
+            viewerMockState.loadVersionContent(versionId, source),
+    };
+});
+
 import { ClassifyArtifactContent, type LoadedArtifact } from '@/data/services/artifacts';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
-import { MobileArtifactViewerBody } from '@/artifacts/MobileArtifactViewer';
+import { HtmlWebViewRenderer } from '@/artifacts/HtmlWebViewRenderer';
+import { MobileArtifactViewer, MobileArtifactViewerBody } from '@/artifacts/MobileArtifactViewer';
+import { IsSafeExternalUrl, IsSafeImageUri, OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import {
     ExtractCopyableArtifactText,
     ExtractHumanReadablePreview,
     LooksLikeRawJsonText,
     ResolveArtifactVisualMeta,
 } from '@/artifacts/parsers/artifact-preview';
+import { ParseDiagramArtifact, ParseMermaidText } from '@/artifacts/parsers/diagram-parser';
+import { ParseRichDocumentArtifact } from '@/artifacts/parsers/rich-document-parser';
+import { ParseWorkbookArtifact } from '@/artifacts/parsers/spreadsheet-parser';
+import { ParseChartSpec } from '@/components/charts/chart-spec';
+import { HtmlRenderer } from '@/components/artifacts/html-renderer';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ResolveProjectLinkNavigationKind } from '@/data/services/library';
+import { MobileInboxScreen } from '@/inbox/MobileInboxScreen';
 import { MobileLibraryBody } from '@/library/MobileLibraryScreen';
 
 function collectText(node: TestRendererNode | TestRendererNode[] | string | null | undefined): string {
@@ -1064,5 +1098,788 @@ describe('Library Card Preview Sanitization, Icons & Project Link Routing', () =
         await TestRenderer.act(async () => {
             r3.unmount();
         });
+    });
+});
+
+describe('Adversarial Review Regression Tests (P0 & P1)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('P0 #1: enforces originWhitelist=["*"] on HtmlWebViewRenderer and blocks dangerous URL schemes everywhere', async () => {
+        expect(IsSafeExternalUrl('https://memberjunction.com/docs')).toBe(true);
+        expect(IsSafeExternalUrl('http://localhost:4201')).toBe(true);
+        expect(IsSafeExternalUrl('javascript:alert(1)')).toBe(false);
+        expect(IsSafeExternalUrl('tel:+15551234567')).toBe(false);
+        expect(IsSafeExternalUrl('file:///etc/passwd')).toBe(false);
+        expect(IsSafeExternalUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+        expect(IsSafeExternalUrl('myapp://steal-token')).toBe(false);
+
+        expect(IsSafeImageUri('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')).toBe(true);
+        expect(IsSafeImageUri('https://cdn.example.com/chart.png')).toBe(true);
+        expect(IsSafeImageUri('data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4=')).toBe(false);
+        expect(IsSafeImageUri('javascript:alert(1)')).toBe(false);
+
+        OpenSafeExternalUrl('javascript:alert(1)');
+        OpenSafeExternalUrl('tel:911');
+        expect(Linking.openURL).not.toHaveBeenCalled();
+
+        OpenSafeExternalUrl('https://memberjunction.com');
+        expect(Linking.openURL).toHaveBeenCalledWith('https://memberjunction.com');
+
+        // HtmlWebViewRenderer mounts native WebView with originWhitelist={['*']} so react-native-webview
+        // NEVER bypasses onShouldStartLoadWithRequest into Linking.openURL.
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(createElement(HtmlWebViewRenderer, { Html: '<p>Hello</p>' }));
+        });
+        const wv = r.root.findByProps({ javaScriptEnabled: true });
+        expect(wv.props.originWhitelist).toEqual(['*']);
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+
+        // HtmlRenderer and MarkdownView also block dangerous link schemes
+        vi.mocked(Linking.openURL).mockClear();
+        let rHtml!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rHtml = TestRenderer.create(
+                createElement(HtmlRenderer, { html: '<p><a href="javascript:alert(1)">Bad</a></p>' }),
+            );
+        });
+        const badHtmlLinks = rHtml.root.findAllByType('Text').filter((el) => typeof el.props.onPress === 'function');
+        for (const link of badHtmlLinks) {
+            (link.props.onPress as () => void)();
+        }
+        expect(Linking.openURL).not.toHaveBeenCalled();
+        await TestRenderer.act(async () => {
+            rHtml.unmount();
+        });
+
+        let rMd!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rMd = TestRenderer.create(createElement(MarkdownView, { value: '[Bad](tel:+15550000)' }));
+        });
+        const badMdLinks = rMd.root.findAllByType('Text').filter((el) => typeof el.props.onPress === 'function');
+        for (const link of badMdLinks) {
+            (link.props.onPress as () => void)();
+        }
+        expect(Linking.openURL).not.toHaveBeenCalled();
+        await TestRenderer.act(async () => {
+            rMd.unmount();
+        });
+    });
+
+    it('P0 #2: handles valid JSON payloads containing null items/tables/rows without crashing', async () => {
+        const payloads = [
+            { type: 'JSON', raw: '[{"ok":true},null]' },
+            { type: 'Data', raw: '{"tables":[null]}' },
+            { type: 'Data', raw: '{"rows":[{"k":"North","v":2},null]}' },
+        ];
+        for (const p of payloads) {
+            const art = makeLoadedArtifact(p.type, p.raw);
+            let r!: TestRendererInstance;
+            await TestRenderer.act(async () => {
+                r = TestRenderer.create(createElement(ArtifactContentView, { artifact: art }));
+            });
+            expect(r.toJSON()).not.toBeNull();
+            await TestRenderer.act(async () => {
+                r.unmount();
+            });
+        }
+    });
+
+    it('P1 #3: resets Spreadsheet & Diagram renderer state cleanly when switching versions', async () => {
+        const v1Sheet = JSON.stringify({
+            WorkbookID: 'WB-1',
+            Title: 'Budget',
+            Worksheets: [{ SheetID: 's1', Name: 'V1', Cells: { A1: { DisplayValue: 'OLD_V1_CELL' } } }],
+        });
+        const v2Sheet = JSON.stringify({
+            WorkbookID: 'WB-1',
+            Title: 'Budget',
+            Worksheets: [{ SheetID: 's2', Name: 'V2', Cells: { A1: { DisplayValue: 'NEW_V2_CELL' } } }],
+        });
+        const artifact = makeLoadedArtifact('Excel Spreadsheet', v1Sheet);
+        const versioned: LoadedArtifact = {
+            ...artifact,
+            Version: 1,
+            VersionCount: 2,
+            VersionID: 'ver-1',
+            Versions: [
+                {
+                    ID: 'ver-2',
+                    VersionNumber: 2,
+                    Name: 'Budget v2',
+                    Description: null,
+                    Content: v2Sheet,
+                    ContentLoaded: true,
+                    MimeType: 'application/json',
+                    ContentMode: 'Text',
+                    FileName: null,
+                    FileID: null,
+                    ContentSizeBytes: null,
+                    CreatedAt: null,
+                },
+                {
+                    ID: 'ver-1',
+                    VersionNumber: 1,
+                    Name: 'Budget v1',
+                    Description: null,
+                    Content: v1Sheet,
+                    ContentLoaded: true,
+                    MimeType: 'application/json',
+                    ContentMode: 'Text',
+                    FileName: null,
+                    FileID: null,
+                    ContentSizeBytes: null,
+                    CreatedAt: null,
+                },
+            ],
+        };
+
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(
+                createElement(MobileArtifactViewerBody, {
+                    Artifact: versioned,
+                    Loading: false,
+                    ErrorMessage: null,
+                    SelectedVersionNumber: 1,
+                    OnSelectVersion: vi.fn(),
+                    OnClose: vi.fn(),
+                }),
+            );
+        });
+
+        // Select cell A1 on v1 so formula inspector bar shows OLD_V1_CELL
+        const cellA1 = r.root.findByProps({ testID: 'sheet-cell-A1' });
+        await TestRenderer.act(async () => {
+            (cellA1.props.onPress as () => void)();
+        });
+        expect(collectText(r.toJSON())).toContain('OLD_V1_CELL');
+
+        // Switch to v2 -> formula inspector MUST reset and OLD_V1_CELL must disappear!
+        await TestRenderer.act(async () => {
+            r.update(
+                createElement(MobileArtifactViewerBody, {
+                    Artifact: versioned,
+                    Loading: false,
+                    ErrorMessage: null,
+                    SelectedVersionNumber: 2,
+                    OnSelectVersion: vi.fn(),
+                    OnClose: vi.fn(),
+                }),
+            );
+        });
+        const v2Text = collectText(r.toJSON());
+        expect(v2Text).toContain('NEW_V2_CELL');
+        expect(v2Text).not.toContain('OLD_V1_CELL');
+
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #4: rapid version switching (v2 -> unloaded v1 -> v2) never lets late v1 response override v2', async () => {
+        let resolveV1!: (content: string) => void;
+        const v1Promise = new Promise<string>((res) => {
+            resolveV1 = res;
+        });
+        viewerMockState.loadVersionContent.mockReturnValueOnce(v1Promise);
+
+        const baseV2 = makeLoadedArtifact('Markdown Document', '# Version 2 Final');
+        viewerMockState.artifact = {
+            ...baseV2,
+            Version: 2,
+            VersionCount: 2,
+            VersionID: 'ver-2',
+            Source: 'artifact',
+            Versions: [
+                {
+                    ID: 'ver-2',
+                    VersionNumber: 2,
+                    Name: 'Doc v2',
+                    Description: null,
+                    Content: '# Version 2 Final',
+                    ContentLoaded: true,
+                    MimeType: 'text/markdown',
+                    ContentMode: 'Text',
+                    FileName: null,
+                    FileID: null,
+                    ContentSizeBytes: null,
+                    CreatedAt: null,
+                },
+                {
+                    ID: 'ver-1',
+                    VersionNumber: 1,
+                    Name: 'Doc v1',
+                    Description: null,
+                    Content: '',
+                    ContentLoaded: false,
+                    MimeType: 'text/markdown',
+                    ContentMode: 'Text',
+                    FileName: null,
+                    FileID: null,
+                    ContentSizeBytes: null,
+                    CreatedAt: null,
+                },
+            ],
+        };
+
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(
+                createElement(MobileArtifactViewer, {
+                    ArtifactID: baseV2.id,
+                    Source: 'artifact',
+                    OnClose: vi.fn(),
+                }),
+            );
+        });
+        expect(collectText(r.toJSON())).toContain('Version 2 Final');
+
+        // User selects unloaded v1, then immediately switches back to already-loaded v2
+        const pill1 = r.root.findByProps({ testID: 'artifact-version-pill-1' });
+        const pill2 = r.root.findByProps({ testID: 'artifact-version-pill-2' });
+        await TestRenderer.act(async () => {
+            (pill1.props.onPress as () => void)();
+            (pill2.props.onPress as () => void)();
+        });
+
+        // Late v1 network fetch finishes after user already chose v2
+        await TestRenderer.act(async () => {
+            resolveV1('# Stale Version 1 Content');
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        const finalText = collectText(r.toJSON());
+        expect(finalText).toContain('Version 2 Final');
+        expect(finalText).not.toContain('Stale Version 1 Content');
+
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #5: never leaks raw JSON or :::mj-block directives in previews, Project/Collection descriptions, or Copy/Share', async () => {
+        const mdWithBlock =
+            'Intro text\n\n:::mj-block\n{"BlockType":"EntityView","Title":"Pipeline View","EntityName":"Deals"}\n:::';
+        const mdPreview = ExtractHumanReadablePreview(mdWithBlock);
+        expect(mdPreview).toContain('Pipeline View');
+        expect(mdPreview).not.toContain(':::mj-block');
+        expect(mdPreview).not.toContain('"BlockType"');
+
+        // Truncated pretty-printed JSON array
+        const prettyTrunc = '[\n  {\n    "secretKey": 123';
+        expect(LooksLikeRawJsonText(prettyTrunc)).toBe(true);
+        expect(ExtractHumanReadablePreview(prettyTrunc, undefined, 'Data')).not.toContain('"secretKey"');
+
+        // Empty ProseMirror doc copy MUST NOT leak raw JSON
+        expect(
+            ExtractCopyableArtifactText({
+                Name: 'Empty',
+                TypeName: 'Document',
+                Kind: 'rich-doc',
+                Content: JSON.stringify({ type: 'doc', content: [] }),
+            }),
+        ).toBe('');
+
+        // Slide with mj-block copy MUST NOT leak raw block JSON
+        const slideWithBlock = JSON.stringify({
+            SchemaVersion: '1.0',
+            DeckID: 'D-BLK',
+            Title: 'Live Deck',
+            Slides: [
+                {
+                    SlideID: 's1',
+                    SlideNumber: 1,
+                    Title: 'Live Metrics',
+                    Regions: [
+                        {
+                            RegionID: 'r1',
+                            Kind: 'mj-block',
+                            Label: 'Pipeline',
+                            BlockSpec: { Kind: 'EntityView', Title: 'Active Deals', EntityName: 'Deals', ViewID: 'V-1' },
+                        },
+                    ],
+                },
+            ],
+        });
+        const copiedDeck = ExtractCopyableArtifactText({
+            Name: 'Live Deck',
+            TypeName: 'Presentation',
+            Kind: 'slide-deck',
+            Content: slideWithBlock,
+        });
+        expect(copiedDeck).toContain('Active Deals');
+        expect(copiedDeck).not.toContain('"BlockSpec"');
+        expect(copiedDeck).not.toContain('"ViewID"');
+
+        // Data artifact copy produces clean TSV (NO raw SQL or serialized JSON metadata)
+        const copiedData = ExtractCopyableArtifactText({
+            Name: 'Bookings',
+            TypeName: 'Data',
+            Kind: 'data',
+            Content: JSON.stringify({
+                interpretation: 'Top regions',
+                rows: [
+                    { Region: 'NA', ARR: 500 },
+                    { Region: 'EMEA', ARR: 300 },
+                ],
+                metadata: { sql: 'SELECT * FROM SecretInternalTable' },
+            }),
+        });
+        expect(copiedData).toContain('Top regions');
+        expect(copiedData).toContain('Region\tARR');
+        expect(copiedData).not.toContain('SecretInternalTable');
+        expect(copiedData).not.toContain('"metadata"');
+
+        // Project & Collection raw JSON descriptions are sanitized in MobileLibraryBody
+        let rLib!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rLib = TestRenderer.create(
+                createElement(MobileLibraryBody, {
+                    Snapshot: {
+                        Projects: [
+                            {
+                                ID: 'P-1',
+                                ParentID: null,
+                                Name: 'Launch',
+                                Description: '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Clean project summary"}]}]}',
+                                Color: null,
+                                Icon: null,
+                                IsPersonal: false,
+                                SubprojectCount: 0,
+                                LinkedItemCount: 0,
+                                UpdatedAt: null,
+                            },
+                        ],
+                        Artifacts: [],
+                        Collections: [
+                            {
+                                ID: 'C-1',
+                                ParentID: null,
+                                Name: 'Curated',
+                                Description: ':::mj-block\n{"BlockType":"EntityView","Title":"Saved Accounts"}\n:::',
+                                Color: null,
+                                Icon: null,
+                                ArtifactCount: 1,
+                                UpdatedAt: null,
+                            },
+                        ],
+                        Files: [],
+                    },
+                    Loading: false,
+                    ErrorMessage: null,
+                    ActiveTab: 'projects',
+                    SearchQuery: '',
+                    ArtifactTypeFilter: null,
+                    SelectedProject: null,
+                    SelectedProjectLinks: [],
+                    LoadingProjectLinks: false,
+                    SelectedCollection: null,
+                    SelectedCollectionArtifacts: [],
+                    LoadingCollectionArtifacts: false,
+                    OnSelectTab: vi.fn(),
+                    OnSearchChange: vi.fn(),
+                    OnSelectArtifactType: vi.fn(),
+                    OnOpenProject: vi.fn(),
+                    OnCloseProject: vi.fn(),
+                    OnOpenCollection: vi.fn(),
+                    OnCloseCollection: vi.fn(),
+                    OnOpenArtifact: vi.fn(),
+                    OnOpenProjectLink: vi.fn(),
+                    OnOpenFile: vi.fn(),
+                    OnRefresh: vi.fn(),
+                }),
+            );
+        });
+        const libText = collectText(rLib.toJSON());
+        expect(libText).toContain('Clean project summary');
+        expect(libText).not.toContain('"type":"doc"');
+        await TestRenderer.act(async () => {
+            rLib.unmount();
+        });
+    });
+
+    it('P1 #6: renders native Search Result Set { Query, Results: [...] } artifacts cleanly', async () => {
+        const searchPayload = JSON.stringify({
+            Query: 'enterprise renewal risk',
+            Results: [
+                { ID: 'R-1', Title: 'Acme Corp Q4 Risk Brief', EntityName: 'Accounts', Score: 0.94, Snippet: 'Renewal due in 30 days' },
+                { ID: 'R-2', Title: 'Globex Expansion Notes', EntityName: 'Opportunities', Score: 0.88, Snippet: 'Multi-year upsell' },
+            ],
+        });
+        const art = makeLoadedArtifact('Search Result Set', searchPayload);
+        expect(art.kind).toBe('data');
+
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(createElement(ArtifactContentView, { artifact: art }));
+        });
+        const text = collectText(r.toJSON());
+        expect(text).toContain('enterprise renewal risk');
+        expect(text).toContain('Acme Corp Q4 Risk Brief');
+        expect(text).toContain('Globex Expansion Notes');
+        expect(text).not.toContain('No tabular data');
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #7: supports Chart.js payloads, preserves null gaps in ECharts multi-series, and renders multi-series inside DataArtifactView', async () => {
+        const chartJs = ParseChartSpec({
+            type: 'bar',
+            data: {
+                labels: ['Q1', 'Q2'],
+                datasets: [
+                    { label: 'Actual', data: [120, 180] },
+                    { label: 'Target', data: [100, null] },
+                ],
+            },
+            options: { plugins: { title: { text: 'Chart.js Revenue' } } },
+        });
+        expect(chartJs).not.toBeNull();
+        expect(chartJs?.title).toBe('Chart.js Revenue');
+        expect(chartJs?.MultiSeries?.Series).toHaveLength(2);
+        expect(chartJs?.MultiSeries?.Series[1]?.Data).toEqual([100, null]);
+
+        // ECharts missing values remain null, NEVER coerced to 0
+        const echartsWithGap = ParseChartSpec({
+            engine: 'echarts',
+            option: {
+                xAxis: { type: 'category', data: ['Jan', 'Feb'] },
+                series: [
+                    { name: 'Series A', type: 'line', data: [3, null] },
+                    { name: 'Series B', type: 'bar', data: [5, 7] },
+                ],
+            },
+        });
+        expect(echartsWithGap?.MultiSeries?.Series[0]?.Data).toEqual([3, null]);
+
+        // DataArtifactView renders multi-series chartSpec via ViewChart (all series visible in legend)
+        const dataMultiSeries = makeLoadedArtifact(
+            'Data',
+            JSON.stringify({
+                rows: [{ Period: 'Q1', Actual: 120, Target: 100 }],
+                chartSpec: {
+                    type: 'bar',
+                    data: {
+                        labels: ['Q1', 'Q2'],
+                        datasets: [
+                            { label: 'Actual ARR', data: [120, 180] },
+                            { label: 'Target ARR', data: [100, 150] },
+                        ],
+                    },
+                },
+            }),
+        );
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(createElement(ArtifactContentView, { artifact: dataMultiSeries }));
+        });
+        const text = collectText(r.toJSON());
+        expect(text).toContain('Actual ARR');
+        expect(text).toContain('Target ARR');
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #8: preserves cells past row 200 and column 30, reports exact dimensions, and copies the user-selected worksheet', async () => {
+        const bigWorkbookJson = JSON.stringify({
+            WorkbookID: 'WB-BIG',
+            Title: 'Large Model',
+            Worksheets: [
+                {
+                    SheetID: 'S-1',
+                    Name: 'Sheet One',
+                    Cells: {
+                        A1: { DisplayValue: 'TopLeft' },
+                        A201: { DisplayValue: 'Row201Value' },
+                        AE1: { DisplayValue: 'Col31Value' },
+                    },
+                },
+                {
+                    SheetID: 'S-2',
+                    Name: 'Sheet Two',
+                    Cells: {
+                        A1: { DisplayValue: 'SecondSheetCell' },
+                    },
+                },
+            ],
+        });
+
+        const parsed = ParseWorkbookArtifact(JSON.parse(bigWorkbookJson));
+        expect(parsed).not.toBeNull();
+        expect(parsed?.Sheets[0]?.TotalRowCount).toBe(201);
+        expect(parsed?.Sheets[0]?.TotalColumnCount).toBe(31);
+        expect(parsed?.Sheets[0]?.PopulatedCellCount).toBe(3);
+
+        // Copying sheet index 1 copies Sheet Two, NOT Sheet One!
+        const copiedSecond = ExtractCopyableArtifactText({
+            Name: 'Large Model',
+            TypeName: 'Excel Spreadsheet',
+            Kind: 'spreadsheet',
+            Content: bigWorkbookJson,
+            ActiveSheetIndex: 1,
+        });
+        expect(copiedSecond).toContain('SecondSheetCell');
+        expect(copiedSecond).not.toContain('TopLeft');
+
+        // Viewer shows exact 201 × 31 dimensions and column pager reaches AE1
+        const art = makeLoadedArtifact('Excel Spreadsheet', bigWorkbookJson);
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(createElement(ArtifactContentView, { artifact: art }));
+        });
+        expect(collectText(r.toJSON()).replace(/\s+/g, ' ')).toContain('201 × 31');
+        expect(collectText(r.toJSON())).toContain('Row201Value');
+        const nextColBtn = r.root.findByProps({ testID: 'spreadsheet-col-next' });
+        await TestRenderer.act(async () => {
+            (nextColBtn.props.onPress as () => void)();
+        });
+        expect(collectText(r.toJSON())).toContain('Col31Value');
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #9: MobileInboxScreen opens thread detail immediately when InitialOpenThreadDetail is true', async () => {
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(
+                createElement(MobileInboxScreen, {
+                    InitialThreadKey: 'THREAD-99',
+                    InitialOpenThreadDetail: true,
+                    InitialThreads: [
+                        {
+                            ThreadKey: 'THREAD-99',
+                            Subject: 'Board Sign-Off',
+                            SenderName: 'Alex Morgan',
+                            Preview: 'Approved for Q4 launch.',
+                            ReceivedLabel: '2m ago',
+                            IsUnread: true,
+                            IsShared: false,
+                            IsExternal: false,
+                            Channel: 'outlook',
+                            LinkedEntities: [],
+                        },
+                    ],
+                }),
+            );
+        });
+        expect(r.root.findByProps({ testID: 'mobile-inbox-thread-detail' })).toBeDefined();
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+    });
+
+    it('P1 #11: preserves VersionID, ExtraFilter, Parameters, DashboardID, and Slide ArtifactID when navigating MJ blocks', async () => {
+        const mdWithFullBlocks = [
+            ':::mj-block',
+            '{"Kind":"Artifact","Title":"Pinned Deck","ArtifactID":"ART-55","VersionID":"VER-9"}',
+            ':::',
+            ':::mj-block',
+            '{"Kind":"DashboardPart","Title":"Exec Dashboard","DashboardID":"DASH-7"}',
+            ':::',
+            ':::mj-block',
+            '{"Kind":"EntityView","Title":"Active Deals","ViewID":"VIEW-3","EntityName":"Deals","ExtraFilter":"Stage=\'Open\'"}',
+            ':::',
+            ':::mj-block',
+            '{"Kind":"SavedQuery","Title":"Regional ARR","QueryID":"QRY-8","Parameters":{"Region":"EMEA"}}',
+            ':::',
+        ].join('\n');
+
+        const art = makeLoadedArtifact('Markdown Document', mdWithFullBlocks);
+        let r!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            r = TestRenderer.create(createElement(ArtifactContentView, { artifact: art }));
+        });
+        const cards = r.root.findAllByProps({ testID: 'artifact-mj-block-card' });
+        expect(cards).toHaveLength(4);
+        for (const card of cards) {
+            (card.props.onPress as () => void)();
+        }
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/artifact/[id]',
+            params: { id: 'ART-55', source: 'artifact', versionId: 'VER-9' },
+        });
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/explorer/dashboard/[id]',
+            params: { id: 'DASH-7' },
+        });
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/explorer/view/[id]',
+            params: { id: 'VIEW-3', entity: 'Deals', extraFilter: "Stage='Open'" },
+        });
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/explorer/query/[id]',
+            params: { id: 'QRY-8', parameters: JSON.stringify({ Region: 'EMEA' }) },
+        });
+        await TestRenderer.act(async () => {
+            r.unmount();
+        });
+
+        // Slide embedded Artifact block routes with ArtifactID + VersionID
+        vi.mocked(router.push).mockClear();
+        const slideArt = makeLoadedArtifact(
+            'Presentation',
+            JSON.stringify({
+                SchemaVersion: '1.0',
+                DeckID: 'D-EMB',
+                Title: 'Deck',
+                Slides: [
+                    {
+                        SlideID: 's1',
+                        SlideNumber: 1,
+                        Title: 'Embedded Sheet',
+                        Regions: [
+                            {
+                                RegionID: 'r1',
+                                Kind: 'mj-block',
+                                Label: 'Sheet',
+                                BlockSpec: {
+                                    Kind: 'Artifact',
+                                    Title: 'Revenue Sheet',
+                                    ArtifactID: 'ART-SHEET-1',
+                                    VersionID: 'VER-SHEET-2',
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        let rSlide!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rSlide = TestRenderer.create(createElement(ArtifactContentView, { artifact: slideArt }));
+        });
+        const slideButtons = rSlide.root.findAllByProps({ accessibilityRole: 'button' });
+        const embedBtn = slideButtons.find((b) => collectText(b as unknown as TestRendererNode).includes('Revenue Sheet')) ?? slideButtons[slideButtons.length - 1];
+        (embedBtn.props.onPress as () => void)();
+        expect(router.push).toHaveBeenCalledWith({
+            pathname: '/artifact/[id]',
+            params: { id: 'ART-SHEET-1', source: 'artifact', versionId: 'VER-SHEET-2' },
+        });
+        await TestRenderer.act(async () => {
+            rSlide.unmount();
+        });
+    });
+
+    it('P1 #12: parses canonical ML leaderboard numeric Metric, metricName, and explicit isWinner accurately', () => {
+        const parsed = ParseRichDocumentArtifact(
+            {
+                Name: 'Churn Classifier',
+                Leaderboard: [
+                    { rank: 1, algorithm: 'LogisticRegression', Metric: 0.892, metricName: 'ROC-AUC', isWinner: false },
+                    { rank: 2, algorithm: 'XGBoost', Metric: 0.941, metricName: 'ROC-AUC', isWinner: true },
+                ],
+            },
+            'ML Experiment Results',
+        );
+        expect(parsed?.Leaderboard).toHaveLength(2);
+        expect(parsed?.Leaderboard?.[0]).toMatchObject({
+            Label: 'LogisticRegression',
+            MetricName: 'ROC-AUC',
+            Score: '0.892',
+            IsWinner: false,
+        });
+        expect(parsed?.Leaderboard?.[1]).toMatchObject({
+            Label: 'XGBoost',
+            MetricName: 'ROC-AUC',
+            Score: '0.941',
+            IsWinner: true,
+        });
+    });
+
+    it('P1 #13: renders real native <Image> elements for valid Document & Slide images instead of placeholders', async () => {
+        const pngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        const docWithImage = makeLoadedArtifact(
+            'Document',
+            JSON.stringify({
+                type: 'doc',
+                content: [{ type: 'image', attrs: { src: pngDataUri, alt: 'Architecture Chart' } }],
+            }),
+        );
+        let rDoc!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rDoc = TestRenderer.create(createElement(ArtifactContentView, { artifact: docWithImage }));
+        });
+        expect(rDoc.root.findByProps({ testID: 'artifact-rich-doc-image' })).toBeDefined();
+        const docImg = rDoc.root.findAllByType('Image')[0];
+        expect(docImg?.props.source).toEqual({ uri: pngDataUri });
+        await TestRenderer.act(async () => {
+            rDoc.unmount();
+        });
+
+        const slideWithImage = makeLoadedArtifact(
+            'Presentation',
+            JSON.stringify({
+                SchemaVersion: '1.0',
+                DeckID: 'D-IMG',
+                Title: 'Visual Deck',
+                Slides: [
+                    {
+                        SlideID: 's1',
+                        SlideNumber: 1,
+                        Title: 'Product Diagram',
+                        Regions: [{ RegionID: 'img1', Kind: 'image', Label: 'Chart', ImageUrl: pngDataUri, ImageAlt: 'KPI Trend' }],
+                    },
+                ],
+            }),
+        );
+        let rSlide!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rSlide = TestRenderer.create(createElement(ArtifactContentView, { artifact: slideWithImage }));
+        });
+        expect(rSlide.root.findByProps({ testID: 'slide-image-img1' })).toBeDefined();
+        const slideImg = rSlide.root.findAllByType('Image')[0];
+        expect(slideImg?.props.source).toEqual({ uri: pngDataUri });
+        await TestRenderer.act(async () => {
+            rSlide.unmount();
+        });
+    });
+
+    it('P1 #14: preserves Whiteboard ink strokes & free-ended connectors and parses chained Mermaid connections', async () => {
+        const inkWhiteboard = {
+            Title: 'Sketch Board',
+            Pages: [
+                {
+                    ID: 'p1',
+                    Name: 'Sketch',
+                    Items: [
+                        { ID: 'ink-1', Kind: 'ink', Points: [{ X: 10, Y: 20 }, { X: 80, Y: 60 }, { X: 140, Y: 30 }] },
+                        { ID: 'conn-1', Kind: 'connector', FromPoint: { X: 20, Y: 100 }, ToPoint: { X: 180, Y: 100 }, Label: 'Flow' },
+                    ],
+                },
+            ],
+        };
+        const wbParsed = ParseDiagramArtifact(inkWhiteboard, 'Whiteboard');
+        expect(wbParsed).not.toBeNull();
+        expect(wbParsed?.Strokes).toHaveLength(1);
+        expect(wbParsed?.FreeEdges).toHaveLength(1);
+
+        const wbArt = makeLoadedArtifact('Whiteboard', JSON.stringify(inkWhiteboard));
+        let rWb!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rWb = TestRenderer.create(createElement(ArtifactContentView, { artifact: wbArt }));
+        });
+        expect(rWb.root.findByProps({ testID: 'diagram-svg-canvas' })).toBeDefined();
+        expect(collectText(rWb.toJSON())).not.toContain('No diagram elements');
+        await TestRenderer.act(async () => {
+            rWb.unmount();
+        });
+
+        // Chained Mermaid connections `A --> B --> C`
+        const chained = ParseMermaidText('flowchart LR\nA[Intake] --> B{Verify} -->|OK| C[Ship]');
+        expect(chained).not.toBeNull();
+        expect(chained?.Nodes.map((n) => n.ID)).toEqual(['A', 'B', 'C']);
+        expect(chained?.Edges).toHaveLength(2);
+        expect(chained?.Edges[0]).toMatchObject({ SourceNodeID: 'A', TargetNodeID: 'B' });
+        expect(chained?.Edges[1]).toMatchObject({ SourceNodeID: 'B', TargetNodeID: 'C', Label: 'OK' });
     });
 });

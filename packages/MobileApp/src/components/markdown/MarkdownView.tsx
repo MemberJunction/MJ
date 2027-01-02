@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
-    Linking,
     Platform,
     Pressable,
     ScrollView,
@@ -14,6 +13,7 @@ import { Icons } from '@/components/Icon';
 import { SvgXml } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
 import type { Token, Tokens } from 'marked';
+import { OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import {
     MarkdownEngine,
     formatLanguageName,
@@ -340,10 +340,7 @@ function renderPlainTextWithBoldFallback(
 }
 
 function openUrl(href: string | null | undefined): void {
-    if (!href) return;
-    Linking.openURL(href).catch(() => {
-        // Ignore failures (e.g. unsupported scheme) — nothing else to do.
-    });
+    OpenSafeExternalUrl(href);
 }
 
 function headingSize(depth: number, styles: MarkdownStyles) {

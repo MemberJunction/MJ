@@ -54,6 +54,8 @@ export interface ArtifactContentViewProps {
     readonly artifact: LoadedArtifact; // case-violation-ok-legacy-back-compat: existing prop name consumed by dashboard panels and routes
     /** Optional callback invoked before navigating out (e.g. to dismiss a modal sheet). */
     readonly OnBeforeNavigate?: () => void;
+    /** Optional callback invoked when the user switches worksheet tabs inside a spreadsheet artifact. */
+    readonly OnActiveSheetChange?: (sheetIndex: number) => void;
     /** Whether User View artifacts show the 1-tap "Open in Data Explorer" button (default true). */
     readonly ShowOpenInExplorer?: boolean;
 }
@@ -64,6 +66,7 @@ export interface ArtifactContentViewProps {
 export function ArtifactContentView({
     artifact,
     OnBeforeNavigate,
+    OnActiveSheetChange,
     ShowOpenInExplorer = true,
 }: ArtifactContentViewProps) {
     const styles = UseThemedStyles(createStyles);
@@ -119,7 +122,7 @@ export function ArtifactContentView({
     switch (artifact.kind) {
         case 'spreadsheet':
             return artifact.Workbook ? (
-                <SpreadsheetArtifactView Workbook={artifact.Workbook} />
+                <SpreadsheetArtifactView Workbook={artifact.Workbook} OnActiveSheetChange={OnActiveSheetChange} />
             ) : (
                 <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
             );
@@ -151,10 +154,16 @@ export function ArtifactContentView({
                     OnBeforeNavigate={OnBeforeNavigate}
                 />
             );
-        case 'json-table':
+        case 'json-table': {
+            const safeRows = (artifact.Rows ?? []).filter(
+                (r): r is Record<string, unknown> => typeof r === 'object' && r !== null && !Array.isArray(r),
+            );
+            if (safeRows.length === 0) {
+                return <JsonInspectorView Value={artifact.Json ?? artifact.Rows} RawJson={artifact.content} />;
+            }
             return (
                 <View style={styles.cards} testID="artifact-json-table">
-                    {(artifact.Rows ?? []).slice(0, 100).map((row, idx) => {
+                    {safeRows.slice(0, 100).map((row, idx) => {
                         const keys = Object.keys(row).slice(0, 6);
                         return (
                             <View key={idx} style={styles.recordCard}>
@@ -171,6 +180,7 @@ export function ArtifactContentView({
                     })}
                 </View>
             );
+        }
         case 'json':
             return <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />;
         case 'chart':
@@ -184,13 +194,19 @@ export function ArtifactContentView({
                                 OverflowCategoryIndex: -1,
                                 Series: artifact.chart.MultiSeries.Series.map((s) => ({
                                     Name: s.Name,
-                                    Data: [...s.Data],
+                                    // Preserve missing points as NaN so ViewChart omits them rather than plotting false zeroes.
+                                    Data: s.Data.map((v) => (v === null ? Number.NaN : v)),
                                     SeriesRenderType: s.Kind === 'line' ? 'line' : 'bar',
                                     AxisIndex: 0,
                                 })),
                                 AllSeriesNames: artifact.chart.MultiSeries.Series.map((s) => s.Name),
                                 GrandTotal: artifact.chart.MultiSeries.Series.reduce(
-                                    (sum, s) => sum + s.Data.reduce((a, b) => a + b, 0),
+                                    (sum, s) =>
+                                        sum +
+                                        s.Data.reduce<number>(
+                                            (a, b) => (typeof b === 'number' && Number.isFinite(b) ? a + b : a),
+                                            0,
+                                        ),
                                     0,
                                 ),
                                 TotalRecords: artifact.chart.MultiSeries.Categories.length,

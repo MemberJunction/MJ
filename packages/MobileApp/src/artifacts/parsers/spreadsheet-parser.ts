@@ -57,6 +57,10 @@ export interface ParsedWorksheet {
     readonly Columns: readonly ParsedSheetColumn[];
     readonly Rows: readonly ParsedSheetRow[];
     readonly FrozenRows: number;
+    /** Exact maximum row number present in the worksheet (never truncated by UI page limits). */
+    readonly TotalRowCount: number;
+    /** Exact maximum column count present in the worksheet (never truncated by UI page limits). */
+    readonly TotalColumnCount: number;
     readonly PopulatedCellCount: number;
     readonly FormulaCount: number;
     readonly LiveTables: readonly ParsedSheetLiveTable[];
@@ -70,8 +74,8 @@ export interface ParsedWorkbook {
     readonly IsCsv: boolean;
 }
 
-const MAX_RENDERED_ROWS = 200; // Caps rendered mobile grid rows for smooth 60fps scrolling
-const MAX_RENDERED_COLS = 30; // Caps rendered mobile grid columns to avoid excessive horizontal views
+const MAX_SAFE_PARSED_COLS = 256; // Safety ceiling preventing malformed A1 addresses like ZZZ1 from allocating millions of empty columns
+const MAX_SAFE_PARSED_MATRIX_ROWS = 10_000; // Safety ceiling for giant dense CSV/JSON arrays to protect mobile memory while preserving full realistic workbooks
 
 function isRecord(val: unknown): val is Record<string, unknown> {
     return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -165,11 +169,12 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     let formulaCount = 0;
 
     const cellMap = new Map<string, ParsedSheetCell>();
+    const populatedRowNums = new Set<number>();
 
     for (const [addrKey, rawCell] of Object.entries(rawCells)) {
         const coords = ParseA1Address(addrKey);
         if (!coords) continue;
-        if (coords.Row > MAX_RENDERED_ROWS || coords.Col > MAX_RENDERED_COLS) continue;
+        if (coords.Col > MAX_SAFE_PARSED_COLS) continue;
 
         let displayValue = '';
         let isNumeric = false;
@@ -229,6 +234,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
 
         if (displayValue.length > 0 || formula || accessDenied) {
             populatedCount += 1;
+            populatedRowNums.add(coords.Row);
             if (coords.Row > maxRow) maxRow = coords.Row;
             if (coords.Col > maxCol) maxCol = coords.Col;
             cellMap.set(`${coords.Row}:${coords.Col}`, {
@@ -256,7 +262,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     for (const c of rawCols) {
         if (!isRecord(c)) continue;
         const idx = typeof c.Index === 'number' ? c.Index : 0;
-        if (idx > 0 && idx <= MAX_RENDERED_COLS) {
+        if (idx > 0 && idx <= MAX_SAFE_PARSED_COLS) {
             if (typeof c.Header === 'string' && c.Header.trim()) {
                 customHeaders.set(idx, c.Header.trim());
             }
@@ -277,14 +283,17 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
         });
     }
 
+    for (let r = 1; r <= Math.min(frozenRows, maxRow); r++) {
+        populatedRowNums.add(r);
+    }
+    const sortedRowNums = [...populatedRowNums].sort((a, b) => a - b);
+
     const rows: ParsedSheetRow[] = [];
-    for (let r = 1; r <= maxRow; r++) {
+    for (const r of sortedRowNums) {
         const cells: ParsedSheetCell[] = [];
-        let rowHasAny = false;
         for (let c = 1; c <= effectiveCols; c++) {
             const existing = cellMap.get(`${r}:${c}`);
             if (existing) {
-                rowHasAny = true;
                 cells.push(existing);
             } else {
                 cells.push({
@@ -301,17 +310,15 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
                 });
             }
         }
-        if (rowHasAny || r <= frozenRows) {
-            const allTextRow1 =
-                r === 1 &&
-                cells.some((c) => c.DisplayValue.length > 0) &&
-                cells.every((c) => !c.IsNumeric || c.DisplayValue.length === 0);
-            rows.push({
-                RowNumber: r,
-                IsHeaderRow: r <= frozenRows || allTextRow1,
-                Cells: cells,
-            });
-        }
+        const allTextRow1 =
+            r === 1 &&
+            cells.some((c) => c.DisplayValue.length > 0) &&
+            cells.every((c) => !c.IsNumeric || c.DisplayValue.length === 0);
+        rows.push({
+            RowNumber: r,
+            IsHeaderRow: r <= frozenRows || allTextRow1,
+            Cells: cells,
+        });
     }
 
     const liveTables: ParsedSheetLiveTable[] = [];
@@ -337,6 +344,8 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
         Columns: columns,
         Rows: rows,
         FrozenRows: frozenRows,
+        TotalRowCount: maxRow,
+        TotalColumnCount: maxCol,
         PopulatedCellCount: populatedCount,
         FormulaCount: formulaCount,
         LiveTables: liveTables,
@@ -349,15 +358,14 @@ function parseMatrixSheet(
     matrix: readonly (readonly unknown[])[],
     explicitHeaders?: readonly string[],
 ): ParsedWorksheet {
-    const cappedRows = matrix.slice(0, MAX_RENDERED_ROWS);
-    const maxCol = Math.min(
-        MAX_RENDERED_COLS,
-        Math.max(
-            explicitHeaders?.length ?? 0,
-            ...cappedRows.map((r) => r.length),
-            1,
-        ),
+    const totalRowCount = matrix.length;
+    const totalColCount = Math.max(
+        explicitHeaders?.length ?? 0,
+        ...matrix.map((r) => r.length),
+        0,
     );
+    const cappedRows = matrix.slice(0, MAX_SAFE_PARSED_MATRIX_ROWS);
+    const maxCol = Math.min(MAX_SAFE_PARSED_COLS, Math.max(totalColCount, 1));
     const columns: ParsedSheetColumn[] = Array.from({ length: maxCol }, (_, i) => ({
         Index: i + 1,
         Letter: ColumnIndexToLetter(i + 1),
@@ -398,10 +406,17 @@ function parseMatrixSheet(
         Columns: columns,
         Rows: rows,
         FrozenRows: rows.length > 0 ? 1 : 0,
+        TotalRowCount: totalRowCount,
+        TotalColumnCount: totalColCount,
         PopulatedCellCount: populatedCount,
         FormulaCount: 0,
         LiveTables: [],
     };
+}
+
+/** Formats a worksheet into clean tab-separated text for clipboard copy / share. */
+export function FormatWorksheetAsTsv(sheet: ParsedWorksheet): string {
+    return sheet.Rows.map((r) => r.Cells.map((c) => c.DisplayValue).join('\t')).join('\n');
 }
 
 function parseGenericSheetObject(raw: Record<string, unknown>, idx: number): ParsedWorksheet | null {

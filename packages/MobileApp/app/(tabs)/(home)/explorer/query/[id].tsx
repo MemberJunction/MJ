@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -24,8 +25,19 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function QueryRunScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { id } = useLocalSearchParams<{ id: string }>();
-    const { result, loading, run } = useQueryRun(id);
+    const { id, parameters } = useLocalSearchParams<{ id: string; parameters?: string }>();
+    const initialParams = useMemo(() => {
+        if (!parameters) return undefined;
+        try {
+            const parsed: unknown = JSON.parse(parameters);
+            return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+                ? (parsed as Record<string, unknown>)
+                : undefined;
+        } catch {
+            return undefined;
+        }
+    }, [parameters]);
+    const { result, loading, run } = useQueryRun(id, initialParams);
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>

@@ -17,10 +17,11 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function ExplorerViewDetailScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { id, entity, viewType } = useLocalSearchParams<{
+    const { id, entity, viewType, extraFilter } = useLocalSearchParams<{
         id: string;
         entity?: string;
         viewType?: string;
+        extraFilter?: string;
     }>();
     const [headerMeta, setHeaderMeta] = useState<{ Title: string; Subtitle: string }>({
         Title: 'View',
@@ -57,8 +58,9 @@ export default function ExplorerViewDetailScreen() {
             <ScrollView contentContainerStyle={styles.body}>
                 <MobileUserViewViewer
                     Target={{
-                        ViewID: id,
+                        ViewID: id && id !== 'entity' ? id : undefined,
                         EntityName: entity,
+                        ExtraFilter: extraFilter,
                         ViewTypeOverride: viewType,
                     }}
                     OnHeaderMetaChange={handleHeaderMeta}

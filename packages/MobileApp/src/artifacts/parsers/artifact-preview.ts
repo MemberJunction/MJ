@@ -11,7 +11,7 @@ import { ParseChartSpec } from '@/components/charts/chart-spec';
 import { ParseDiagramArtifact, ParseMermaidText } from './diagram-parser';
 import { ParseMarkdownDocumentContent, ParseRichDocumentArtifact } from './rich-document-parser';
 import { ParseSlideDeckArtifact } from './slide-deck-parser';
-import { ParseWorkbookArtifact } from './spreadsheet-parser';
+import { FormatWorksheetAsTsv, ParseWorkbookArtifact } from './spreadsheet-parser';
 
 /** Icon key subset drawn from `@/components/Icon` (`Icons`). */
 export type ArtifactIconKey =
@@ -51,8 +51,13 @@ function truncate(text: string, maxLen: number = MAX_PREVIEW_LENGTH): string {
 }
 
 function stripMarkdownFormatting(raw: string): string {
-    return raw
+    const parsedDoc = ParseMarkdownDocumentContent(raw);
+    const expanded = parsedDoc.Segments.map((seg) =>
+        seg.Kind === 'markdown' ? seg.Content : seg.Title || seg.BlockType,
+    ).join(' · ');
+    return expanded
         .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+        .replace(/:::mj-block[\s\S]*?:::/g, ' ')
         .replace(/```[\s\S]*?```/g, ' ')
         .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -80,20 +85,21 @@ function stripHtmlTags(raw: string): string {
         .trim();
 }
 
-/** True when a string looks like serialized JSON rather than human-written prose. */
+/** True when a string looks like serialized JSON (including pretty-printed or truncated JSON) rather than prose. */
 export function LooksLikeRawJsonText(raw: string | null | undefined): boolean {
     const trimmed = (raw ?? '').trim();
     if (!trimmed) return false;
-    if (
-        (trimmed.startsWith('{') && (trimmed.includes('":') || trimmed.includes('" :') || trimmed.endsWith('}'))) ||
-        (trimmed.startsWith('[') && (trimmed.startsWith('[{') || trimmed.startsWith('["') || trimmed.endsWith(']')))
-    ) {
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             return typeof parsed === 'object' && parsed !== null;
         } catch {
-            // Even truncated raw JSON snippets (e.g. `{"type":"doc","content":[...`) should never display verbatim
-            return /^\{\s*"[A-Za-z0-9_$-]+"\s*:/.test(trimmed) || /^\[\s*\{\s*"[A-Za-z0-9_$-]+"\s*:/.test(trimmed);
+            // Catch truncated AND pretty-printed raw JSON fragments so they never leak into subtitles/previews.
+            return (
+                /^\{\s*"[^"\r\n]+"\s*:/.test(trimmed) ||
+                /^\[\s*\{\s*"[^"\r\n]+"\s*:/.test(trimmed) ||
+                /^\[\s*(?:"[^"\r\n]*"|\d|true|false|null|\{|\[)\s*(?:,|$)/m.test(trimmed)
+            );
         }
     }
     return false;
@@ -162,6 +168,10 @@ function summarizeParsedJson(parsed: unknown, typeName: string): string {
                   : null;
         if (obj.userViewId || obj.viewId || obj.ViewID || obj.UserViewID) {
             return entityName ? `Live view · ${entityName}` : 'Interactive saved view';
+        }
+        if (Array.isArray(obj.Results)) {
+            const q = typeof obj.Query === 'string' && obj.Query.trim() ? ` · "${obj.Query.trim()}"` : '';
+            return `${obj.Results.length} search result${obj.Results.length === 1 ? '' : 's'}${q}`;
         }
         if (Array.isArray(obj.rows)) {
             return `${obj.rows.length} row${obj.rows.length === 1 ? '' : 's'} of structured data`;
@@ -237,9 +247,88 @@ export function ExtractHumanReadablePreview(
     return cleanMd ? truncate(cleanMd) : '';
 }
 
+function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly string[]): string {
+    const objects = rows.filter(
+        (r): r is Record<string, unknown> => typeof r === 'object' && r !== null && !Array.isArray(r),
+    );
+    if (objects.length === 0) return '';
+    const keys =
+        explicitColumns && explicitColumns.length > 0
+            ? [...explicitColumns]
+            : Object.keys(objects[0]);
+    if (keys.length === 0) return '';
+    const header = keys.join('\t');
+    const body = objects.map((row) =>
+        keys
+            .map((k) => {
+                const v = row[k];
+                if (v === null || v === undefined) return '';
+                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+                return JSON.stringify(v);
+            })
+            .join('\t'),
+    );
+    return [header, ...body].join('\n');
+}
+
+function formatStructuredDataCopyText(parsed: unknown): string {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+    const obj = parsed as Record<string, unknown>;
+    const parts: string[] = [];
+
+    if (typeof obj.interpretation === 'string' && obj.interpretation.trim()) {
+        parts.push(obj.interpretation.trim());
+    }
+    if (typeof obj.Query === 'string' && obj.Query.trim()) {
+        parts.push(`Search: ${obj.Query.trim()}`);
+    }
+
+    if (Array.isArray(obj.Results)) {
+        const tsv = formatRowsAsTsv(obj.Results, ['Title', 'EntityName', 'Score', 'Snippet']);
+        if (tsv) parts.push(tsv);
+    } else if (Array.isArray(obj.tables)) {
+        for (const rawTable of obj.tables) {
+            if (!rawTable || typeof rawTable !== 'object' || Array.isArray(rawTable)) continue;
+            const table = rawTable as Record<string, unknown>;
+            const cols = Array.isArray(table.columns)
+                ? table.columns
+                      .map((c) =>
+                          typeof c === 'string'
+                              ? c
+                              : c && typeof c === 'object'
+                                ? String((c as Record<string, unknown>).name ?? (c as Record<string, unknown>).field ?? '')
+                                : '',
+                      )
+                      .filter(Boolean)
+                : undefined;
+            const tsv = Array.isArray(table.rows) ? formatRowsAsTsv(table.rows, cols) : '';
+            if (tsv) {
+                const name = typeof table.name === 'string' && table.name.trim() ? `${table.name.trim()}\n` : '';
+                parts.push(`${name}${tsv}`);
+            }
+        }
+    } else if (Array.isArray(obj.rows)) {
+        const cols = Array.isArray(obj.columns)
+            ? obj.columns
+                  .map((c) =>
+                      typeof c === 'string'
+                          ? c
+                          : c && typeof c === 'object'
+                            ? String((c as Record<string, unknown>).name ?? (c as Record<string, unknown>).field ?? '')
+                            : '',
+                  )
+                  .filter(Boolean)
+            : undefined;
+        const tsv = formatRowsAsTsv(obj.rows, cols);
+        if (tsv) parts.push(tsv);
+    }
+
+    return parts.join('\n\n').trim();
+}
+
 /**
  * Produces clean human-readable text suitable for Copy / Share actions in the Artifact Viewer,
- * avoiding raw JSON dumps for Docs, Slides, Sheets, and Diagrams while keeping exact source
+ * avoiding raw JSON dumps for Docs, Slides, Sheets, Data, and Diagrams while keeping exact source
  * for Code, SQL, HTML, and genuine JSON artifacts.
  */
 export function ExtractCopyableArtifactText(params: {
@@ -247,6 +336,8 @@ export function ExtractCopyableArtifactText(params: {
     readonly TypeName: string;
     readonly Kind: string;
     readonly Content: string;
+    /** Currently active worksheet index when copying a spreadsheet artifact. */
+    readonly ActiveSheetIndex?: number;
 }): string {
     const trimmed = (params.Content ?? '').trim();
     if (!trimmed) return '';
@@ -264,16 +355,23 @@ export function ExtractCopyableArtifactText(params: {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             const richDoc = ParseRichDocumentArtifact(parsed, params.TypeName);
-            if (richDoc && richDoc.PlainText) return richDoc.PlainText;
+            if (richDoc) return richDoc.PlainText.trim();
 
             const deck = ParseSlideDeckArtifact(parsed);
             if (deck) {
                 return deck.Slides.map((s) => {
-                    const body = s.Regions.map((r) =>
-                        r.Kind === 'big-number'
-                            ? `${r.BigNumberLabel ?? r.Label}: ${r.BigNumberValue ?? ''}`
-                            : r.MarkdownContent,
-                    )
+                    const body = s.Regions.map((r) => {
+                        if (r.Kind === 'big-number') {
+                            return `${r.BigNumberLabel ?? r.Label}: ${r.BigNumberValue ?? ''}`;
+                        }
+                        if (r.Kind === 'mj-block') {
+                            return `[${r.BlockType ?? 'MJ Block'}: ${r.BlockTitle ?? r.Label}]`;
+                        }
+                        if (r.Kind === 'image') {
+                            return r.ImageAlt ? `[Image: ${r.ImageAlt}]` : '';
+                        }
+                        return r.MarkdownContent;
+                    })
                         .filter(Boolean)
                         .join('\n');
                     return `Slide ${s.SlideNumber}: ${s.Title}${s.Subtitle ? ` — ${s.Subtitle}` : ''}${body ? `\n${body}` : ''}`;
@@ -282,21 +380,59 @@ export function ExtractCopyableArtifactText(params: {
 
             const wb = ParseWorkbookArtifact(parsed);
             if (wb) {
-                const sheet = wb.Sheets[wb.ActiveSheetIndex] ?? wb.Sheets[0];
-                if (sheet) {
-                    return sheet.Rows.map((r) => r.Cells.map((c) => c.DisplayValue).join('\t')).join('\n');
-                }
+                const idx = params.ActiveSheetIndex ?? wb.ActiveSheetIndex;
+                const sheet = wb.Sheets[idx] ?? wb.Sheets[wb.ActiveSheetIndex] ?? wb.Sheets[0];
+                return sheet ? FormatWorksheetAsTsv(sheet) : '';
             }
 
             const diagram = ParseDiagramArtifact(parsed, params.TypeName);
             if (diagram) {
                 if (diagram.MermaidSource) return diagram.MermaidSource;
                 const nodeLines = diagram.Nodes.map((n) => `- ${n.Label}${n.Subtitle ? ` (${n.Subtitle})` : ''}`);
-                return `${diagram.Title}\n${nodeLines.join('\n')}`;
+                return nodeLines.length > 0 ? `${diagram.Title}\n${nodeLines.join('\n')}` : diagram.Title;
+            }
+
+            if (params.Kind === 'data') {
+                return formatStructuredDataCopyText(parsed);
+            }
+
+            const chart = ParseChartSpec(parsed);
+            if (chart) {
+                const titleLine = chart.title ? `${chart.title}\n` : '';
+                if (chart.MultiSeries) {
+                    const header = ['Category', ...chart.MultiSeries.Series.map((s) => s.Name)].join('\t');
+                    const lines = chart.MultiSeries.Categories.map((cat, idx) =>
+                        [cat, ...chart.MultiSeries!.Series.map((s) => (s.Data[idx] ?? ''))].join('\t'),
+                    );
+                    return `${titleLine}${[header, ...lines].join('\n')}`;
+                }
+                return `${titleLine}${chart.Data.map((d) => `${d.label}\t${d.value}`).join('\n')}`;
+            }
+
+            if (params.Kind === 'json-table' && Array.isArray(parsed)) {
+                return formatRowsAsTsv(parsed);
             }
         } catch {
-            // Fall through to raw trimmed content
+            if (
+                params.Kind === 'rich-doc' ||
+                params.Kind === 'spreadsheet' ||
+                params.Kind === 'slide-deck' ||
+                params.Kind === 'diagram' ||
+                params.Kind === 'data'
+            ) {
+                return '';
+            }
         }
+    }
+
+    if (
+        params.Kind === 'rich-doc' ||
+        params.Kind === 'spreadsheet' ||
+        params.Kind === 'slide-deck' ||
+        params.Kind === 'diagram' ||
+        params.Kind === 'data'
+    ) {
+        return '';
     }
 
     return trimmed;

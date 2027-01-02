@@ -69,6 +69,32 @@ export interface ParsedDiagramPage {
     readonly Name: string;
 }
 
+/** 2D coordinate on a diagram or whiteboard canvas. */
+export interface ParsedDiagramPoint {
+    readonly X: number;
+    readonly Y: number;
+}
+
+/** One freehand ink stroke on a whiteboard page. */
+export interface ParsedDiagramStroke {
+    readonly ID: string;
+    readonly PageID: string;
+    readonly Points: readonly ParsedDiagramPoint[];
+    readonly Color?: string;
+    readonly StrokeWidth?: number;
+}
+
+/** One free-ended or partially anchored connector on a whiteboard page. */
+export interface ParsedDiagramFreeEdge {
+    readonly ID: string;
+    readonly PageID: string;
+    readonly Points: readonly ParsedDiagramPoint[];
+    readonly Label?: string;
+    readonly Dashed: boolean;
+    readonly Directed: boolean;
+    readonly Color?: string;
+}
+
 /** Complete normalized visual diagram model ready for {@link DiagramArtifactView}. */
 export interface ParsedDiagramModel {
     readonly SourceKind: 'mj-diagram' | 'mj-workflow' | 'mj-whiteboard' | 'generic-graph' | 'excalidraw' | 'mermaid';
@@ -79,6 +105,8 @@ export interface ParsedDiagramModel {
     readonly Nodes: readonly ParsedDiagramNode[];
     readonly Edges: readonly ParsedDiagramEdge[];
     readonly Groups: readonly ParsedDiagramGroup[];
+    readonly Strokes?: readonly ParsedDiagramStroke[];
+    readonly FreeEdges?: readonly ParsedDiagramFreeEdge[];
     readonly MermaidSource?: string;
 }
 
@@ -343,39 +371,76 @@ function parseMjWorkflowDraft(obj: Record<string, unknown>): ParsedDiagramModel 
     };
 }
 
+function parsePoint(raw: unknown): ParsedDiagramPoint | null {
+    if (Array.isArray(raw) && raw.length >= 2) {
+        const x = Number(raw[0]);
+        const y = Number(raw[1]);
+        if (Number.isFinite(x) && Number.isFinite(y)) return { X: x, Y: y };
+        return null;
+    }
+    if (!isRecord(raw)) return null;
+    const x = readNum(raw, 'X', 'x');
+    const y = readNum(raw, 'Y', 'y');
+    if (x !== undefined && y !== undefined) return { X: x, Y: y };
+    return null;
+}
+
+function parsePointArray(raw: unknown): ParsedDiagramPoint[] {
+    if (!Array.isArray(raw)) return [];
+    const pts: ParsedDiagramPoint[] = [];
+    for (const entry of raw) {
+        const pt = parsePoint(entry);
+        if (pt) pts.push(pt);
+    }
+    return pts;
+}
+
 function parseWhiteboardItems(
     items: readonly unknown[],
     pageId: string,
     nodesOut: ParsedDiagramNode[],
     edgesOut: ParsedDiagramEdge[],
+    strokesOut: ParsedDiagramStroke[],
+    freeEdgesOut: ParsedDiagramFreeEdge[],
 ): void {
+    const pendingConnectors: Array<{ ID: string; Raw: Record<string, unknown> }> = [];
+    const pageNodesById = new Map<string, ParsedDiagramNode>();
+
     items.forEach((raw, idx) => {
         if (!isRecord(raw) || typeof raw.Kind !== 'string') return;
-        const id = readStr(raw, 'ID') ?? `wb-${pageId}-${idx + 1}`;
+        const id = readStr(raw, 'ID', 'id') ?? `wb-${pageId}-${idx + 1}`;
         const kind = raw.Kind.toLowerCase();
         if (kind === 'connector') {
-            const fromId = readStr(raw, 'FromItemID');
-            const toId = readStr(raw, 'ToItemID');
-            if (fromId && toId) {
-                edgesOut.push({
+            pendingConnectors.push({ ID: id, Raw: raw });
+            return;
+        }
+        if (kind === 'ink') {
+            const rawPts = parsePointArray(raw.Points ?? raw.points);
+            if (rawPts.length >= 2) {
+                const offsetX = readNum(raw, 'X', 'x') ?? 0;
+                const offsetY = readNum(raw, 'Y', 'y') ?? 0;
+                // Canonical MJ whiteboard ink stores absolute points (X/Y typically 0), while relative strokes shift by X/Y.
+                const pts =
+                    offsetX !== 0 || offsetY !== 0
+                        ? rawPts.map((p) => ({ X: p.X + offsetX, Y: p.Y + offsetY }))
+                        : rawPts;
+                strokesOut.push({
                     ID: id,
                     PageID: pageId,
-                    SourceNodeID: fromId,
-                    TargetNodeID: toId,
-                    Dashed: false,
-                    Directed: true,
+                    Points: pts,
+                    Color: readStr(raw, 'Color', 'color'),
+                    StrokeWidth: readNum(raw, 'StrokeWidth', 'strokeWidth', 'Width') ?? 2.4,
                 });
             }
             return;
         }
-        if (kind === 'ink') return;
-        const x = readNum(raw, 'X') ?? 0;
-        const y = readNum(raw, 'Y') ?? 0;
-        const w = Math.max(110, readNum(raw, 'W') ?? DEFAULT_NODE_WIDTH);
-        const h = Math.max(52, readNum(raw, 'H') ?? DEFAULT_NODE_HEIGHT);
+        const x = readNum(raw, 'X', 'x') ?? 0;
+        const y = readNum(raw, 'Y', 'y') ?? 0;
+        const w = Math.max(110, readNum(raw, 'W', 'w', 'Width', 'width') ?? DEFAULT_NODE_WIDTH);
+        const h = Math.max(52, readNum(raw, 'H', 'h', 'Height', 'height') ?? DEFAULT_NODE_HEIGHT);
         const label =
-            readStr(raw, 'Label', 'Title', 'Name', 'Text') ??
-            (kind === 'markdown' ? readStr(raw, 'Markdown')?.slice(0, 80) : undefined) ??
+            readStr(raw, 'Label', 'Title', 'Name', 'Text', 'label', 'title', 'text') ??
+            (kind === 'markdown' ? readStr(raw, 'Markdown', 'markdown')?.slice(0, 80) : undefined) ??
             kind;
         const shape: ParsedDiagramNodeShape =
             kind === 'sticky'
@@ -385,21 +450,74 @@ function parseWhiteboardItems(
                   : kind === 'text' || kind === 'markdown'
                     ? 'note'
                     : 'card';
-        nodesOut.push({
+        const node: ParsedDiagramNode = {
             ID: id,
             PageID: pageId,
             Label: label,
-            Subtitle: readStr(raw, 'Sub', 'Author'),
-            Description: readStr(raw, 'Markdown', 'Text'),
+            Subtitle: readStr(raw, 'Sub', 'Author', 'author'),
+            Description: readStr(raw, 'Markdown', 'markdown', 'Text', 'text'),
             TypeLabel: kind,
             Shape: shape,
-            Status: raw.Author === 'agent' ? 'active' : 'default',
+            Status: raw.Author === 'agent' || raw.author === 'agent' ? 'active' : 'default',
             X: x,
             Y: y,
             Width: w,
             Height: h,
-        });
+        };
+        nodesOut.push(node);
+        pageNodesById.set(node.ID, node);
     });
+
+    for (const { ID: id, Raw: raw } of pendingConnectors) {
+        const fromId = readStr(raw, 'FromItemID', 'fromItemId', 'from');
+        const toId = readStr(raw, 'ToItemID', 'toItemId', 'to');
+        const label = readStr(raw, 'Label', 'label', 'Text', 'text');
+        const dashed = raw.Dashed === true || raw.dashed === true;
+        if (fromId && toId && pageNodesById.has(fromId) && pageNodesById.has(toId)) {
+            edgesOut.push({
+                ID: id,
+                PageID: pageId,
+                SourceNodeID: fromId,
+                TargetNodeID: toId,
+                ...(label ? { Label: label } : {}),
+                Dashed: dashed,
+                Directed: true,
+            });
+            continue;
+        }
+        // Free-ended or half-anchored connector: resolve coordinates from endpoints / anchored nodes / waypoints.
+        const fromNode = fromId ? pageNodesById.get(fromId) : undefined;
+        const toNode = toId ? pageNodesById.get(toId) : undefined;
+        const fromPt =
+            parsePoint(raw.FromPoint ?? raw.fromPoint) ??
+            (fromNode
+                ? { X: fromNode.X + fromNode.Width / 2, Y: fromNode.Y + fromNode.Height / 2 }
+                : null);
+        const toPt =
+            parsePoint(raw.ToPoint ?? raw.toPoint) ??
+            (toNode
+                ? { X: toNode.X + toNode.Width / 2, Y: toNode.Y + toNode.Height / 2 }
+                : null);
+        const waypoints = parsePointArray(raw.Waypoints ?? raw.waypoints);
+        const explicitPts = parsePointArray(raw.Points ?? raw.points);
+        const pts: ParsedDiagramPoint[] =
+            fromPt && toPt
+                ? [fromPt, ...waypoints, toPt]
+                : explicitPts.length >= 2
+                  ? explicitPts
+                  : [];
+        if (pts.length >= 2) {
+            freeEdgesOut.push({
+                ID: id,
+                PageID: pageId,
+                Points: pts,
+                ...(label ? { Label: label } : {}),
+                Dashed: dashed,
+                Directed: true,
+                Color: readStr(raw, 'Color', 'color'),
+            });
+        }
+    }
 }
 
 function parseMjWhiteboard(obj: Record<string, unknown>, typeName: string): ParsedDiagramModel | null {
@@ -416,21 +534,23 @@ function parseMjWhiteboard(obj: Record<string, unknown>, typeName: string): Pars
     const pages: ParsedDiagramPage[] = [];
     const nodes: ParsedDiagramNode[] = [];
     const edges: ParsedDiagramEdge[] = [];
+    const strokes: ParsedDiagramStroke[] = [];
+    const freeEdges: ParsedDiagramFreeEdge[] = [];
 
     if (rawPages && pagesHaveItems) {
         rawPages.forEach((p, idx) => {
             const pid = readStr(p, 'ID') ?? `page-${idx + 1}`;
             pages.push({ ID: pid, Name: readStr(p, 'Name') ?? `Page ${idx + 1}` });
             if (Array.isArray(p.Items)) {
-                parseWhiteboardItems(p.Items, pid, nodes, edges);
+                parseWhiteboardItems(p.Items, pid, nodes, edges, strokes, freeEdges);
             }
         });
     } else if (flatItems) {
         pages.push({ ID: 'page-1', Name: 'Page 1' });
-        parseWhiteboardItems(flatItems, 'page-1', nodes, edges);
+        parseWhiteboardItems(flatItems, 'page-1', nodes, edges, strokes, freeEdges);
     }
 
-    if (nodes.length === 0 && !isWhiteboardType) return null;
+    if (nodes.length === 0 && strokes.length === 0 && freeEdges.length === 0 && !isWhiteboardType) return null;
     return {
         SourceKind: 'mj-whiteboard',
         Title: readStr(obj, 'Title', 'Name') ?? 'Whiteboard',
@@ -439,6 +559,8 @@ function parseMjWhiteboard(obj: Record<string, unknown>, typeName: string): Pars
         Nodes: nodes,
         Edges: edges,
         Groups: [],
+        ...(strokes.length > 0 ? { Strokes: strokes } : {}),
+        ...(freeEdges.length > 0 ? { FreeEdges: freeEdges } : {}),
     };
 }
 
@@ -656,21 +778,37 @@ export function ParseMermaidText(source: string, title?: string): ParsedDiagramM
             continue;
         }
 
-        // Flowchart / State arrow: `A[Start] -->|Yes| B{Check}` or `A -- Yes --> B`
-        const flowMatch = /^(.+?)\s*(-->|-\.->|==>|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/.exec(line);
-        if (flowMatch) {
-            const src = ensureNode(flowMatch[1]);
-            const dst = ensureNode(flowMatch[4]);
-            edges.push({
-                ID: `m-edge-${edges.length + 1}`,
-                PageID: pageId,
-                SourceNodeID: src,
-                TargetNodeID: dst,
-                Label: flowMatch[3]?.trim(),
-                Dashed: flowMatch[2] === '-.->',
-                Directed: flowMatch[2] !== '---',
-            });
-            continue;
+        // Flowchart / State arrow(s), including chained links: `A --> B --> C` or `A -->|Yes| B -.-> C` or `A -- Yes --> B`
+        const chainOpRe = /\s*(?:--\s+([^-\n]+?)\s+(-->|-\.->|==>|---)|(-->|-\.->|==>|---)\s*(?:\|([^|]+)\|)?)\s*/g;
+        const segments: string[] = [];
+        const ops: Array<{ Arrow: string; Label?: string }> = [];
+        let lastIdx = 0;
+        let opMatch: RegExpExecArray | null;
+        while ((opMatch = chainOpRe.exec(line)) !== null) {
+            segments.push(line.slice(lastIdx, opMatch.index).trim());
+            const arrow = opMatch[2] || opMatch[3] || '-->';
+            const label = (opMatch[1] || opMatch[4] || '').trim() || undefined;
+            ops.push({ Arrow: arrow, Label: label });
+            lastIdx = chainOpRe.lastIndex;
+        }
+        if (ops.length > 0) {
+            segments.push(line.slice(lastIdx).trim());
+            if (segments.every((seg) => seg.length > 0)) {
+                for (let sIdx = 0; sIdx < ops.length; sIdx++) {
+                    const src = ensureNode(segments[sIdx]);
+                    const dst = ensureNode(segments[sIdx + 1]);
+                    edges.push({
+                        ID: `m-edge-${edges.length + 1}`,
+                        PageID: pageId,
+                        SourceNodeID: src,
+                        TargetNodeID: dst,
+                        ...(ops[sIdx].Label ? { Label: ops[sIdx].Label } : {}),
+                        Dashed: ops[sIdx].Arrow === '-.->',
+                        Directed: ops[sIdx].Arrow !== '---',
+                    });
+                }
+                continue;
+            }
         }
 
         // Standalone labeled node declaration

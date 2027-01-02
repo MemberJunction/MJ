@@ -8,8 +8,9 @@
  */
 
 import { useCallback, useMemo, useState } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { IsSafeExternalUrl, OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -66,16 +67,14 @@ function PrimitiveValue({ Value }: { readonly Value: unknown }) {
         );
     }
     const str = String(Value);
-    if (/^https?:\/\/\S+$/i.test(str.trim())) {
+    if (IsSafeExternalUrl(str)) {
         const url = str.trim();
         return (
             <Text
                 style={styles.linkVal}
                 numberOfLines={1}
                 ellipsizeMode="middle"
-                onPress={() => {
-                    Linking.openURL(url).catch(() => undefined);
-                }}
+                onPress={() => OpenSafeExternalUrl(url)}
             >
                 {url}
             </Text>

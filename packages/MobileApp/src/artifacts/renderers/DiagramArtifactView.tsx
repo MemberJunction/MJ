@@ -10,9 +10,9 @@
  * - Optional Mermaid source toggle when Mermaid syntax is attached
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import Svg, { G, Line, Polygon, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { G, Line, Polygon, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import { Icons } from '@/components/Icon';
 import type {
     ParsedDiagramEdge,
@@ -139,18 +139,38 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [showSource, setShowSource] = useState(false);
 
+    useEffect(() => {
+        setActivePageId(Diagram.Pages[0]?.ID ?? 'page-1');
+        setSelectedNodeId(null);
+        setShowSource(false);
+    }, [Diagram]);
+
+    const resolvedPageId = Diagram.Pages.some((p) => p.ID === activePageId)
+        ? activePageId
+        : (Diagram.Pages[0]?.ID ?? 'page-1');
+
     const pageNodes = useMemo(
-        () => Diagram.Nodes.filter((n) => n.PageID === activePageId),
-        [Diagram.Nodes, activePageId],
+        () => Diagram.Nodes.filter((n) => n.PageID === resolvedPageId),
+        [Diagram.Nodes, resolvedPageId],
     );
     const pageEdges = useMemo(
-        () => Diagram.Edges.filter((e) => e.PageID === activePageId),
-        [Diagram.Edges, activePageId],
+        () => Diagram.Edges.filter((e) => e.PageID === resolvedPageId),
+        [Diagram.Edges, resolvedPageId],
     );
     const pageGroups = useMemo(
-        () => Diagram.Groups.filter((g) => g.PageID === activePageId),
-        [Diagram.Groups, activePageId],
+        () => Diagram.Groups.filter((g) => g.PageID === resolvedPageId),
+        [Diagram.Groups, resolvedPageId],
     );
+    const pageStrokes = useMemo(
+        () => (Diagram.Strokes ?? []).filter((s) => s.PageID === resolvedPageId),
+        [Diagram.Strokes, resolvedPageId],
+    );
+    const pageFreeEdges = useMemo(
+        () => (Diagram.FreeEdges ?? []).filter((e) => e.PageID === resolvedPageId),
+        [Diagram.FreeEdges, resolvedPageId],
+    );
+
+    const hasCanvasVisuals = pageNodes.length > 0 || pageStrokes.length > 0 || pageFreeEdges.length > 0;
 
     const nodeById = useMemo(() => {
         const map = new Map<string, ParsedDiagramNode>();
@@ -159,10 +179,20 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
     }, [pageNodes]);
 
     const bounds = useMemo(() => {
-        const boxes = [
+        const boxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [
             ...pageNodes.map((n) => ({ x1: n.X, y1: n.Y, x2: n.X + n.Width, y2: n.Y + n.Height })),
             ...pageGroups.map((g) => ({ x1: g.X, y1: g.Y, x2: g.X + g.Width, y2: g.Y + g.Height })),
         ];
+        for (const stroke of pageStrokes) {
+            for (const pt of stroke.Points) {
+                boxes.push({ x1: pt.X, y1: pt.Y, x2: pt.X, y2: pt.Y });
+            }
+        }
+        for (const edge of pageFreeEdges) {
+            for (const pt of edge.Points) {
+                boxes.push({ x1: pt.X, y1: pt.Y, x2: pt.X, y2: pt.Y });
+            }
+        }
         if (boxes.length === 0) {
             return { MinX: 0, MinY: 0, Width: 360, Height: MIN_CANVAS_HEIGHT };
         }
@@ -174,9 +204,9 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
             MinX: minX,
             MinY: minY,
             Width: Math.max(280, maxX - minX),
-            Height: Math.max(180, maxY - minY),
+            Height: Math.max(160, maxY - minY),
         };
-    }, [pageNodes, pageGroups]);
+    }, [pageNodes, pageGroups, pageStrokes, pageFreeEdges]);
 
     const baseWidth = Math.max(280, width - 36);
     const aspect = bounds.Height / bounds.Width;
@@ -197,8 +227,9 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
                     </View>
                     <View style={styles.pill}>
                         <Text style={styles.pillText}>
-                            {pageNodes.length} node{pageNodes.length === 1 ? '' : 's'} · {pageEdges.length} link
-                            {pageEdges.length === 1 ? '' : 's'}
+                            {pageNodes.length} node{pageNodes.length === 1 ? '' : 's'} · {pageEdges.length + pageFreeEdges.length} link
+                            {pageEdges.length + pageFreeEdges.length === 1 ? '' : 's'}
+                            {pageStrokes.length > 0 ? ` · ${pageStrokes.length} sketch${pageStrokes.length === 1 ? '' : 'es'}` : ''}
                         </Text>
                     </View>
                 </View>
@@ -236,7 +267,7 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
             {Diagram.Pages.length > 1 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pageTabs}>
                     {Diagram.Pages.map((p) => {
-                        const active = p.ID === activePageId;
+                        const active = p.ID === resolvedPageId;
                         return (
                             <Pressable
                                 key={p.ID}
@@ -265,7 +296,7 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
                         </Text>
                     </ScrollView>
                 </View>
-            ) : pageNodes.length === 0 ? (
+            ) : !hasCanvasVisuals ? (
                 <View style={styles.emptyCard}>
                     <Text style={styles.emptyText}>No diagram elements on this page.</Text>
                 </View>
@@ -303,7 +334,58 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
                                 </G>
                             ))}
 
-                            {/* Edges */}
+                            {/* Freehand Whiteboard Ink Strokes */}
+                            {pageStrokes.map((stroke) => (
+                                <Polyline
+                                    key={stroke.ID}
+                                    points={stroke.Points.map((pt) => `${pt.X},${pt.Y}`).join(' ')}
+                                    fill="none"
+                                    stroke={stroke.Color || Colors.ink}
+                                    strokeWidth={stroke.StrokeWidth ?? 2.4}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                />
+                            ))}
+
+                            {/* Free-ended / Waypoint Whiteboard Connectors */}
+                            {pageFreeEdges.map((edge) => {
+                                const pts = edge.Points;
+                                const last = pts[pts.length - 1];
+                                const prev = pts[pts.length - 2];
+                                const mid = pts[Math.floor(pts.length / 2)];
+                                const strokeColor = edge.Color || Colors.ink3;
+                                return (
+                                    <G key={edge.ID}>
+                                        <Polyline
+                                            points={pts.map((pt) => `${pt.X},${pt.Y}`).join(' ')}
+                                            fill="none"
+                                            stroke={strokeColor}
+                                            strokeWidth={1.8}
+                                            strokeDasharray={edge.Dashed ? '5,4' : undefined}
+                                        />
+                                        {edge.Directed && prev && last ? (
+                                            <Polygon
+                                                points={computeArrowHead(prev.X, prev.Y, last.X, last.Y)}
+                                                fill={strokeColor}
+                                            />
+                                        ) : null}
+                                        {edge.Label && mid ? (
+                                            <SvgText
+                                                x={mid.X}
+                                                y={mid.Y - 10}
+                                                textAnchor="middle"
+                                                fill={Colors.ink2}
+                                                fontSize={10.5}
+                                                fontWeight="600"
+                                            >
+                                                {truncateSvgLabel(edge.Label, 14)}
+                                            </SvgText>
+                                        ) : null}
+                                    </G>
+                                );
+                            })}
+
+                            {/* Directed / Undirected Node Edges (label positioned cleanly above shaft so arrowheads are never obscured) */}
                             {pageEdges.map((edge: ParsedDiagramEdge) => {
                                 const src = nodeById.get(edge.SourceNodeID);
                                 const dst = nodeById.get(edge.TargetNodeID);
@@ -311,6 +393,9 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
                                 const pts = computeEdgeEndpoints(src, dst);
                                 const midX = (pts.X1 + pts.X2) / 2;
                                 const midY = (pts.Y1 + pts.Y2) / 2;
+                                const isMostlyHorizontal = Math.abs(pts.X2 - pts.X1) >= Math.abs(pts.Y2 - pts.Y1);
+                                const labelCenterX = isMostlyHorizontal ? midX : midX + 34;
+                                const labelCenterY = isMostlyHorizontal ? midY - 16 : midY;
                                 return (
                                     <G key={edge.ID}>
                                         <Line
@@ -318,37 +403,37 @@ export function DiagramArtifactView({ Diagram }: DiagramArtifactViewProps) {
                                             y1={pts.Y1}
                                             x2={pts.X2}
                                             y2={pts.Y2}
-                                            stroke={Colors.ink3}
-                                            strokeWidth={1.8}
+                                            stroke={Colors.ink2}
+                                            strokeWidth={1.9}
                                             strokeDasharray={edge.Dashed ? '5,4' : undefined}
                                         />
                                         {edge.Directed ? (
                                             <Polygon
                                                 points={computeArrowHead(pts.X1, pts.Y1, pts.X2, pts.Y2)}
-                                                fill={Colors.ink3}
+                                                fill={Colors.ink2}
                                             />
                                         ) : null}
                                         {edge.Label ? (() => {
                                             const labelText = truncateSvgLabel(edge.Label, 14);
-                                            const pillW = Math.max(46, Math.min(82, Math.round(labelText.length * 6.4 + 14)));
+                                            const pillW = Math.max(44, Math.min(82, Math.round(labelText.length * 6.2 + 12)));
                                             return (
                                                 <G>
                                                     <Rect
-                                                        x={midX - pillW / 2}
-                                                        y={midY - 10}
+                                                        x={labelCenterX - pillW / 2}
+                                                        y={labelCenterY - 9}
                                                         width={pillW}
-                                                        height={20}
+                                                        height={18}
                                                         rx={6}
                                                         fill={Colors.surface}
                                                         stroke={Colors.line2}
                                                         strokeWidth={1}
                                                     />
                                                     <SvgText
-                                                        x={midX}
-                                                        y={midY + 3.5}
+                                                        x={labelCenterX}
+                                                        y={labelCenterY + 3.5}
                                                         textAnchor="middle"
                                                         fill={Colors.ink2}
-                                                        fontSize={10.5}
+                                                        fontSize={10}
                                                         fontWeight="600"
                                                     >
                                                         {labelText}

@@ -29,7 +29,12 @@ export interface ParsedSlideRegion {
     readonly BlockType?: string;
     readonly ViewID?: string;
     readonly QueryID?: string;
+    readonly DashboardID?: string;
     readonly EntityName?: string;
+    readonly ExtraFilter?: string;
+    readonly Parameters?: Record<string, unknown>;
+    readonly ArtifactID?: string;
+    readonly VersionID?: string;
 }
 
 /** One parsed slide inside a deck. */
@@ -112,11 +117,21 @@ function parseSlideRegion(raw: Record<string, unknown>, idx: number): ParsedSlid
         CalloutTone: kind === 'callout' ? normalizeCalloutTone(raw.CalloutTone ?? raw.tone) : undefined,
         ImageUrl: readStr(raw, 'ImageUrl', 'imageUrl', 'src', 'url'),
         ImageAlt: readStr(raw, 'ImageAlt', 'imageAlt', 'alt', 'caption'),
-        BlockTitle: blockSpec ? readStr(blockSpec, 'Title', 'Name', 'EntityName') : undefined,
-        BlockType: blockSpec ? readStr(blockSpec, 'BlockType', 'Kind', 'Type') : undefined,
-        ViewID: blockSpec ? readStr(blockSpec, 'ViewID', 'UserViewID') : undefined,
-        QueryID: blockSpec ? readStr(blockSpec, 'QueryID') : undefined,
-        EntityName: blockSpec ? readStr(blockSpec, 'EntityName') : undefined,
+        BlockTitle: blockSpec ? readStr(blockSpec, 'Title', 'title', 'Name', 'name', 'EntityName', 'entityName') : undefined,
+        BlockType: blockSpec ? readStr(blockSpec, 'BlockType', 'blockType', 'Kind', 'kind', 'Type', 'type') : undefined,
+        ViewID: blockSpec ? readStr(blockSpec, 'ViewID', 'viewId', 'UserViewID', 'userViewId') : undefined,
+        QueryID: blockSpec ? readStr(blockSpec, 'QueryID', 'queryId', 'SavedQueryID', 'savedQueryId') : undefined,
+        DashboardID: blockSpec ? readStr(blockSpec, 'DashboardID', 'dashboardId') : undefined,
+        EntityName: blockSpec ? readStr(blockSpec, 'EntityName', 'entityName') : undefined,
+        ExtraFilter: blockSpec ? readStr(blockSpec, 'ExtraFilter', 'extraFilter') : undefined,
+        Parameters:
+            blockSpec && isRecord(blockSpec.Parameters)
+                ? blockSpec.Parameters
+                : blockSpec && isRecord(blockSpec.parameters)
+                  ? blockSpec.parameters
+                  : undefined,
+        ArtifactID: blockSpec ? readStr(blockSpec, 'ArtifactID', 'artifactId') : undefined,
+        VersionID: blockSpec ? readStr(blockSpec, 'VersionID', 'versionId') : undefined,
     };
 }
 

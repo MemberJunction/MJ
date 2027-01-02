@@ -34,6 +34,7 @@ import { Icons } from '@/components/Icon';
 import {
     ExtractCopyableArtifactText,
     ExtractHumanReadablePreview,
+    LooksLikeRawJsonText,
 } from '@/artifacts/parsers/artifact-preview';
 import {
     LoadArtifactVersionContent,
@@ -88,6 +89,7 @@ export function MobileArtifactViewerBody({
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [copied, setCopied] = useState(false);
+    const [activeSheetIndex, setActiveSheetIndex] = useState<number | undefined>(undefined);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -107,6 +109,14 @@ export function MobileArtifactViewerBody({
         return Artifact;
     }, [Artifact, SelectedVersionNumber]);
 
+    const contentInstanceKey = activeArtifact
+        ? `${activeArtifact.id}:${activeArtifact.VersionID ?? activeArtifact.Version}`
+        : 'none';
+
+    useEffect(() => {
+        setActiveSheetIndex(activeArtifact?.Workbook?.ActiveSheetIndex);
+    }, [contentInstanceKey, activeArtifact?.Workbook?.ActiveSheetIndex]);
+
     const versions = activeArtifact?.Versions ?? [];
     const hasMultipleVersions = versions.length > 1;
     const copyableText = useMemo(() => {
@@ -122,17 +132,20 @@ export function MobileArtifactViewerBody({
             TypeName: activeArtifact.TypeName,
             Kind: activeArtifact.kind,
             Content: activeArtifact.content,
+            ActiveSheetIndex: activeSheetIndex,
         });
-    }, [activeArtifact]);
+    }, [activeArtifact, activeSheetIndex]);
 
     const canCopyOrShare = copyableText.trim().length > 0;
-    const cleanDescription = useMemo(
-        () =>
-            activeArtifact?.description
-                ? ExtractHumanReadablePreview(activeArtifact.description, undefined, activeArtifact.TypeName)
-                : '',
-        [activeArtifact],
-    );
+    const cleanDescription = useMemo(() => {
+        if (!activeArtifact?.description) return '';
+        // When a rich document's description stores raw JSON (often mirroring the document body),
+        // avoid repeating the opening paragraph directly above the rendered document.
+        if (activeArtifact.kind === 'rich-doc' && LooksLikeRawJsonText(activeArtifact.description)) {
+            return '';
+        }
+        return ExtractHumanReadablePreview(activeArtifact.description, undefined, activeArtifact.TypeName);
+    }, [activeArtifact]);
 
     const handleCopy = useCallback(async () => {
         if (!copyableText) return;
@@ -319,7 +332,9 @@ export function MobileArtifactViewerBody({
                         <Text style={styles.description}>{cleanDescription}</Text>
                     ) : null}
                     <ArtifactContentView
+                        key={contentInstanceKey}
                         artifact={activeArtifact}
+                        OnActiveSheetChange={setActiveSheetIndex}
                         OnBeforeNavigate={OnBeforeNavigate ?? (CloseStyle === 'close' ? OnClose : undefined)}
                     />
                 </ScrollView>
@@ -387,19 +402,23 @@ export function MobileArtifactViewer({
     const handleSelectVersion = useCallback(
         async (versionNumber: number) => {
             const current = hydratedArtifact ?? artifact;
+            // Always bump the request epoch so selecting an already-loaded version immediately
+            // invalidates any older in-flight lazy version fetch.
+            const epoch = ++versionEpochRef.current;
             setVersionError(null);
             if (!current?.Versions) {
+                setLoadingVersion(false);
                 setSelectedVersion(versionNumber);
                 return;
             }
 
             const target = current.Versions.find((v) => v.VersionNumber === versionNumber);
             if (!target || target.ContentLoaded !== false || target.ContentMode === 'File') {
+                setLoadingVersion(false);
                 setSelectedVersion(versionNumber);
                 return;
             }
 
-            const epoch = ++versionEpochRef.current;
             setLoadingVersion(true);
             try {
                 const content = await LoadArtifactVersionContent(target.ID, current.Source ?? 'artifact');

@@ -241,19 +241,23 @@ function languageFromTypeName(typeName: string): string | undefined {
     return undefined;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** True when a parsed JSON object matches a Query Builder / Data Snapshot / Search Result Set payload. */
 function isStructuredDataPayload(parsed: unknown): boolean {
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-    const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.tables) && obj.tables.length > 0) return true;
-    if (Array.isArray(obj.rows) && (Array.isArray(obj.columns) || obj.rows.length > 0)) return true;
+    if (!isPlainObject(parsed)) return false;
+    const obj = parsed;
+    if (Array.isArray(obj.tables) && obj.tables.some(isPlainObject)) return true;
+    if (Array.isArray(obj.rows) && (Array.isArray(obj.columns) || obj.rows.some(isPlainObject))) return true;
+    if (Array.isArray(obj.Results) && (typeof obj.Query === 'string' || obj.Results.some(isPlainObject))) return true;
     if (typeof obj.queryId === 'string' && obj.queryId.trim().length > 0) return true;
     if (typeof obj.QueryID === 'string' && obj.QueryID.trim().length > 0) return true;
     if (typeof obj.savedQueryId === 'string' && obj.savedQueryId.trim().length > 0) return true;
     if (typeof obj.SavedQueryID === 'string' && obj.SavedQueryID.trim().length > 0) return true;
-    if (obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)) {
-        const meta = obj.metadata as Record<string, unknown>;
-        if (typeof meta.sql === 'string' && meta.sql.trim().length > 0) return true;
+    if (isPlainObject(obj.metadata)) {
+        if (typeof obj.metadata.sql === 'string' && obj.metadata.sql.trim().length > 0) return true;
     }
     return false;
 }
@@ -308,8 +312,8 @@ export function ClassifyArtifactContent(
             const spec = ToInteractiveSpec(parsed, typeName);
             if (spec) return { kind: 'interactive', spec };
 
-            if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null) {
-                return { kind: 'json-table', rows: parsed as Record<string, unknown>[] };
+            if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isPlainObject)) {
+                return { kind: 'json-table', rows: parsed };
             }
             return { kind: 'json', json: parsed };
         } catch {
@@ -475,7 +479,26 @@ export async function LoadArtifact(
     }
 
     const artifact = await md.GetEntityObject<MJConversationArtifactEntity>('MJ: Conversation Artifacts', currentUser);
-    const loaded = await artifact.Load(artifactId);
+    let loaded = artifactId.trim() ? await artifact.Load(artifactId) : false;
+    if (!loaded && versionId?.trim()) {
+        // Support Project Record Links targeting legacy `MJ: Conversation Artifact Versions` directly.
+        const legacyParentRes = await new RunView().RunView<{ ConversationArtifactID?: string | null }>(
+            {
+                EntityName: 'MJ: Conversation Artifact Versions',
+                ExtraFilter: `ID='${EscapeSQLString(versionId.trim())}'`,
+                Fields: ['ConversationArtifactID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        const legacyParentId = legacyParentRes.Success
+            ? legacyParentRes.Results?.[0]?.ConversationArtifactID?.trim()
+            : undefined;
+        if (legacyParentId) {
+            loaded = await artifact.Load(legacyParentId);
+        }
+    }
     if (loaded) {
         const versions = await loadVisibleVersions(artifact, currentUser);
         const versionItems: ArtifactVersionItem[] = versions.map((v, idx) => ({

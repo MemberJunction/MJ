@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { router } from 'expo-router';
 import { NormalizeToTables, type DataTable } from '@memberjunction/core';
 import { Chart } from '@/components/charts/Chart';
 import { ParseChartSpec, type ChartDatum, type ChartSpec } from '@/components/charts/chart-spec';
+import { ViewChart } from '@/components/charts/ViewChart';
 import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
 import { runQuery, type QueryRunResult } from '@/data/services/explorer';
@@ -52,6 +53,68 @@ function cellText(value: unknown): string {
     return JSON.stringify(value);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Sanitizes a raw JSON payload before handing it to `NormalizeToTables`, preventing
+ * null entries in `tables[]` or `rows[]` from crashing table normalization or renderers,
+ * and projecting native Search Result Set `{ Query, Results: [...] }` payloads into a DataTable.
+ */
+function extractSafeTables(parsed: Record<string, unknown>): DataTable[] {
+    if (Array.isArray(parsed.Results)) {
+        const resultRows = parsed.Results.filter(isPlainObject);
+        if (resultRows.length > 0) {
+            const candidateCols: Array<{ Field: string; Label: string }> = [
+                { Field: 'Title', Label: 'Title' },
+                { Field: 'EntityName', Label: 'Entity' },
+                { Field: 'Score', Label: 'Score' },
+                { Field: 'Snippet', Label: 'Snippet' },
+                { Field: 'SourceType', Label: 'Source' },
+                { Field: 'SourceProvider', Label: 'Provider' },
+            ];
+            const activeCols = candidateCols.filter((c) =>
+                resultRows.some((r) => r[c.Field] !== undefined && r[c.Field] !== null && String(r[c.Field]).trim() !== ''),
+            );
+            const fallbackKeys = activeCols.length > 0 ? activeCols : Object.keys(resultRows[0]).map((k) => ({ Field: k, Label: k }));
+            const queryLabel = typeof parsed.Query === 'string' && parsed.Query.trim() ? `Search: ${parsed.Query.trim()}` : 'Search Results';
+            return [
+                {
+                    name: queryLabel,
+                    columns: fallbackKeys.map((c) => ({ name: c.Field, displayName: c.Label, field: c.Field })),
+                    rows: resultRows,
+                } as DataTable,
+            ];
+        }
+    }
+
+    const sanitized: Record<string, unknown> = { ...parsed };
+    if (Array.isArray(sanitized.tables)) {
+        sanitized.tables = sanitized.tables
+            .filter(isPlainObject)
+            .map((t) => ({
+                ...t,
+                ...(Array.isArray(t.rows) ? { rows: t.rows.filter(isPlainObject) } : {}),
+            }));
+    }
+    if (Array.isArray(sanitized.rows)) {
+        sanitized.rows = sanitized.rows.filter(isPlainObject);
+    }
+
+    try {
+        const rawTables = NormalizeToTables(sanitized);
+        return rawTables
+            .filter((t): t is DataTable => isPlainObject(t))
+            .map((t) => ({
+                ...t,
+                rows: Array.isArray(t.rows) ? t.rows.filter(isPlainObject) : [],
+            }));
+    } catch {
+        return [];
+    }
+}
+
 function resolveTableColumns(table: DataTable): Array<{ Field: string; Label: string }> {
     const declared = (table.columns ?? []) as unknown[];
     if (declared.length > 0) {
@@ -60,7 +123,7 @@ function resolveTableColumns(table: DataTable): Array<{ Field: string; Label: st
             Label: columnLabel(c, columnField(c, i)),
         }));
     }
-    const first = (table.rows ?? [])[0] as Record<string, unknown> | undefined;
+    const first = (table.rows ?? []).find(isPlainObject);
     return Object.keys(first ?? {}).map((k) => ({ Field: k, Label: k }));
 }
 
@@ -74,7 +137,7 @@ function deriveChartSpecForTable(
         const explicit = ParseChartSpec(parsed.chartSpec);
         if (explicit) return explicit;
     }
-    const rows = (table?.rows ?? []) as Array<Record<string, unknown>>;
+    const rows = (table?.rows ?? []).filter(isPlainObject);
     if (rows.length < 2 || columns.length < 2) return null;
 
     let labelCol: { Field: string; Label: string } | null = null;
@@ -260,7 +323,7 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
         }
     }, [Content]);
 
-    const inlineTables = useMemo(() => (parsed ? NormalizeToTables(parsed) : []), [parsed]);
+    const inlineTables = useMemo(() => (parsed ? extractSafeTables(parsed) : []), [parsed]);
     const queryId = useMemo(() => {
         if (!parsed) return null;
         for (const key of ['queryId', 'QueryID', 'savedQueryId', 'SavedQueryID']) {
@@ -272,10 +335,12 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
 
     const [liveResult, setLiveResult] = useState<QueryRunResult | null>(null);
     const [loadingLive, setLoadingLive] = useState(false);
+    const queryEpochRef = useRef(0);
 
     const hasInlineRows = inlineTables.some((t) => (t.rows ?? []).length > 0);
     const executeLiveQuery = useCallback(async () => {
         if (!queryId) return;
+        const epoch = ++queryEpochRef.current;
         setLoadingLive(true);
         try {
             const params =
@@ -283,8 +348,10 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
                     ? (parsed.parameters as Record<string, unknown>)
                     : undefined;
             const res = await runQuery(queryId, params);
+            if (queryEpochRef.current !== epoch) return;
             setLiveResult(res);
         } catch (err) {
+            if (queryEpochRef.current !== epoch) return;
             setLiveResult({
                 Columns: [],
                 Rows: [],
@@ -293,15 +360,23 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
                 errorMessage: err instanceof Error ? err.message : String(err),
             });
         } finally {
-            setLoadingLive(false);
+            if (queryEpochRef.current === epoch) {
+                setLoadingLive(false);
+            }
         }
     }, [queryId, parsed]);
 
     useEffect(() => {
+        // Reset per-content state cleanly whenever the artifact version or payload changes.
+        queryEpochRef.current += 1;
+        setLiveResult(null);
+        setLoadingLive(false);
+        setActiveTableIdx(0);
+        setDisplayMode(parsed?.chartSpec ? 'chart' : 'cards');
         if (queryId && !hasInlineRows) {
             void executeLiveQuery();
         }
-    }, [queryId, hasInlineRows, executeLiveQuery]);
+    }, [Content, queryId, hasInlineRows, executeLiveQuery, parsed?.chartSpec]);
 
     const tables: DataTable[] = useMemo(() => {
         if (liveResult?.success && liveResult.Rows.length > 0) {
@@ -341,7 +416,12 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
         );
     }
 
-    const interpretation = typeof parsed.interpretation === 'string' ? parsed.interpretation : null;
+    const interpretation =
+        typeof parsed.interpretation === 'string' && parsed.interpretation.trim()
+            ? parsed.interpretation.trim()
+            : typeof parsed.Query === 'string' && parsed.Query.trim()
+              ? `Search query: “${parsed.Query.trim()}”`
+              : null;
     const plan = typeof parsed.plan === 'string' ? parsed.plan : null;
     const meta = (parsed.metadata ?? {}) as { sql?: unknown; rowCount?: unknown; executionTimeMs?: unknown };
     const sql = typeof meta.sql === 'string' ? meta.sql : null;
@@ -440,7 +520,44 @@ export function DataArtifactView({ Content, OnBeforeNavigate }: MobileArtifactRe
 
                     {effectiveMode === 'chart' && derivedChart ? (
                         <View style={styles.chartCard} testID="data-artifact-chart">
-                            <Chart Spec={derivedChart} Width={chartWidth} />
+                            {derivedChart.MultiSeries ? (
+                                <ViewChart
+                                    Projection={{
+                                        Categories: [...derivedChart.MultiSeries.Categories],
+                                        CategoryIsOverflow: derivedChart.MultiSeries.Categories.map(() => false),
+                                        OverflowCategoryIndex: -1,
+                                        Series: derivedChart.MultiSeries.Series.map((s) => ({
+                                            Name: s.Name,
+                                            Data: s.Data.map((v) => (v === null ? Number.NaN : v)),
+                                            SeriesRenderType: s.Kind === 'line' ? 'line' : 'bar',
+                                            AxisIndex: 0,
+                                        })),
+                                        AllSeriesNames: derivedChart.MultiSeries.Series.map((s) => s.Name),
+                                        GrandTotal: derivedChart.MultiSeries.Series.reduce(
+                                            (sum, s) =>
+                                                sum +
+                                                s.Data.reduce<number>(
+                                                    (a, b) => (typeof b === 'number' && Number.isFinite(b) ? a + b : a),
+                                                    0,
+                                                ),
+                                            0,
+                                        ),
+                                        TotalRecords: derivedChart.MultiSeries.Categories.length,
+                                        RestrictedByFls: false,
+                                        TruncatedCategoryCount: 0,
+                                    }}
+                                    Config={{
+                                        ChartType: derivedChart.Kind === 'line' ? 'line' : 'bar',
+                                        CategoryField: 'Category',
+                                        ValueField: derivedChart.MultiSeries.Series[0]?.Name,
+                                        Op: 'sum',
+                                    }}
+                                    Width={chartWidth}
+                                    Title={derivedChart.title}
+                                />
+                            ) : (
+                                <Chart Spec={derivedChart} Width={chartWidth} />
+                            )}
                         </View>
                     ) : effectiveMode === 'table' ? (
                         <TableGridBody Table={activeTable} Columns={activeColumns} />

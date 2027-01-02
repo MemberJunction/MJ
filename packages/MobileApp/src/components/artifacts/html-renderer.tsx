@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { OpenSafeExternalUrl } from '@/artifacts/safe-url';
 import { UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -320,12 +321,9 @@ function textContent(node: HtmlNode): string {
     return node.children.map(textContent).join('');
 }
 
-/** Open a link URL, swallowing unsupported-scheme failures. */
+/** Open a link URL only when it passes the safe external URL policy. */
 function openUrl(href: string | undefined): void {
-    if (!href) return;
-    Linking.openURL(href).catch(() => {
-        // Non-fatal: nothing else to do for an unopenable link.
-    });
+    OpenSafeExternalUrl(href);
 }
 
 /** Map a heading tag to its size style. */
