@@ -119,7 +119,10 @@ function createHarness(
     component.DraftPolicy = BuildPolicyDraftFromEntity(policyEntity, AGENT_JUAN.Name, schema);
     component.PolicySettingValidationErrors = {};
     component.PolicyChannelRows = [];
+    component.PolicyProjectRows = [];
+    component.AccessibleProjects = [];
     component.DraftUntrustedSenders = { Email: 'Ignore', SMS: 'Ignore', Phone: 'Ignore' };
+    component.DraftAllowInboxOrganization = false;
     component.Routines = [];
     component.Requests = [];
     component.Metrics = CalculateChiefOfStaffMetrics([], []);

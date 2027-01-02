@@ -34,9 +34,19 @@ function makeMockProvider(): IMetadataProvider {
 }
 
 describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column + right pane parity)', () => {
+  let activeProvider: IMetadataProvider | null = null;
+
+  function createTrackedProvider(): IMetadataProvider {
+    activeProvider = makeMockProvider();
+    return activeProvider;
+  }
+
   afterEach(() => {
     vi.restoreAllMocks();
-    InboxEngine.Invalidate();
+    if (activeProvider) {
+      InboxEngine.Invalidate(activeProvider, { IncludeAvatars: true });
+      activeProvider = null;
+    }
     document.body.innerHTML = '';
   });
 
@@ -88,6 +98,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             AccountID: ACCT_TEAMS_CH_ID,
             Subject: 'Opus and Sonnet 5.6',
             Snippet: 'Comparing reasoning speed across models.',
+            LastMessageAt: '2027-01-01T12:00:00.000Z',
             Status: 'Open',
             IsRead: false,
             MessageCount: 2,
@@ -97,6 +108,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             AccountID: ACCT_TEAMS_CH_ID,
             Subject: 'Q1 Launch Checklist',
             Snippet: 'All checks are green on staging.',
+            LastMessageAt: '2027-01-01T11:00:00.000Z',
             Status: 'Open',
             IsRead: true,
             MessageCount: 1,
@@ -164,6 +176,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
           AccountID: ACCT_TEAMS_CH_ID,
           Subject: 'Opus and Sonnet 5.6',
           Snippet: 'Comparing reasoning speed across models.',
+          LastMessageAt: '2027-01-01T12:00:00.000Z',
           Status: 'Open',
           IsRead: false,
           MessageCount: 1,
@@ -211,7 +224,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     );
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
 
     // Verify unhydrated thread summaries preserve SenderExternalUserID
@@ -234,6 +247,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
     const ws = new MJInboxWorkspaceController({
       Data: {
         ...data,
+        InitialThreadID: THR_DEVON_ID,
         Threads: [hydratedDevon, data.Threads[1]!],
       },
       CurrentUserAddress: 'alex.morgan@northstar.example',
@@ -322,6 +336,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             AccountID: ACCT_DM_ID,
             Subject: 'Devon Park',
             Snippet: 'Sounds good!',
+            LastMessageAt: '2027-01-01T12:05:00.000Z',
             Status: 'Open',
             IsRead: true,
             MessageCount: 2,
@@ -371,6 +386,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
           AccountID: ACCT_DM_ID,
           Subject: 'Devon Park',
           Snippet: 'Sounds good!',
+          LastMessageAt: '2027-01-01T12:05:00.000Z',
           Status: 'Open',
           IsRead: true,
           MessageCount: 2,
@@ -418,7 +434,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     } as Awaited<ReturnType<InboxGetThreadOperation['Execute']>>);
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
     const hydrated = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['northstar.example']);
 
