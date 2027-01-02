@@ -406,9 +406,11 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
       return notUsable('credential belongs to another user');
     }
 
-    const token = resolved.values?.accessToken;
-    if (typeof token !== 'string' || token.length === 0) {
-      return notUsable('its Values carry no accessToken');
+    const rawAccessToken = typeof resolved.values?.accessToken === 'string' ? resolved.values.accessToken.trim() : '';
+    const rawApiKey = typeof resolved.values?.apiKey === 'string' ? resolved.values.apiKey.trim() : '';
+    const token = rawAccessToken || rawApiKey;
+    if (token.length === 0) {
+      return notUsable('its Values carry no accessToken or apiKey');
     }
     return token;
   }

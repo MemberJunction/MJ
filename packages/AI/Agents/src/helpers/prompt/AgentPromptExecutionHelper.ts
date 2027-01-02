@@ -26,11 +26,7 @@ import { ApplyAgentPIIPolicy } from '../../hooks/PIIAfterActionHook.js';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { LoopAgentType } from '../../agent-types/loop-agent-type';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
-import {
-    SCRATCHPAD_NOTES_PLACEHOLDER,
-    SCRATCHPAD_TASK_SUMMARY_PLACEHOLDER,
-    SCRATCHPAD_TASKS_PLACEHOLDER,
-} from '../../constants';
+import { SCRATCHPAD_NOTES_PLACEHOLDER, SCRATCHPAD_TASK_SUMMARY_PLACEHOLDER, SCRATCHPAD_TASKS_PLACEHOLDER } from '../../constants';
 import type { ConversationToolCall } from '../../ConversationToolManager';
 import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
@@ -43,6 +39,7 @@ import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type Pipeline
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
+import { GetElevatedFromPrincipal } from '../ElevatedGuestPrincipal';
 import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
@@ -70,7 +67,7 @@ export class AgentPromptExecutionHelper {
         const promptTemplateData = await promptHelper.GatherPromptTemplateData(
             ctx,
             params.agent,
-            params.contextUser,
+            GetElevatedFromPrincipal(params) ?? params.contextUser,
             params.data,
             params.actionChanges,
             params.subAgentChanges,

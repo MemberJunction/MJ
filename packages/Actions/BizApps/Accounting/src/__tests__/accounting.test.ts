@@ -623,18 +623,11 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
         expect(runViewFn).not.toHaveBeenCalled();
     });
 
-    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations Read when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
-        const uiRunViewFn = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
-            if (params.EntityName === 'MJ: Companies') {
-                const allowed = params.ExtraFilter?.includes(COMPANY_ID) && user.ID === TEST_USER.ID;
-                return { Success: true, Results: allowed ? [{ ID: COMPANY_ID }] : [] };
-            }
-            if (params.EntityName === 'MJ: Company Integrations') {
-                expect(user.ID).toBe(accountingAuthState.systemUser?.ID);
-                return { Success: true, Results: [bcRow(CI_PROD, 'BC Production', 'business-central')] };
-            }
-            return { Success: true, Results: [] };
-        });
+    it('P0-A (F-33): denies a plain UI user who has MJ: Companies Read = true but lacks MJ: Company Integrations Read (never elevates to systemUser)', async () => {
+        const uiRunViewFn = vi.fn(async () => ({
+            Success: true,
+            Results: [bcRow(CI_PROD, 'BC Production', 'business-central')],
+        }));
         const provider = {
             EntityByName: (name: string) => {
                 if (name === 'MJ: Company Integrations') {
@@ -650,14 +643,26 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
         Object.assign(RunView, { FromMetadataProvider: vi.fn(() => ({ RunView: uiRunViewFn })) });
 
         await action.Run({ Params: [], ContextUser: TEST_USER, Provider: provider } as unknown as RunActionParams);
-        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER);
-        expect(record.ID).toBe(CI_PROD);
-
-        // Another company the UI user cannot read on MJ: Companies MUST fail closed
-        const deniedAction = new TestBCLookupAction();
-        await deniedAction.Run({ Params: [], ContextUser: TEST_USER, Provider: provider } as unknown as RunActionParams);
-        await expect(deniedAction['getCompanyIntegration'](OTHER_COMPANY_ID, TEST_USER))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER))
             .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_ACCESS_DENIED' });
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_PROD))
+            .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_ACCESS_DENIED' });
+        expect(uiRunViewFn).not.toHaveBeenCalled();
+        expect(provider.GetEntityObject).not.toHaveBeenCalled();
+
+        // Owner caller succeeds directly under their own contextUser (never systemUser)
+        const ownerUser = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Org Owner',
+            Email: 'owner@contoso.com',
+            Type: 'Owner',
+            IsOwner: true,
+        } as unknown as UserInfo;
+        const ownerAction = new TestBCLookupAction();
+        await ownerAction.Run({ Params: [], ContextUser: ownerUser, Provider: provider } as unknown as RunActionParams);
+        const ownerRecord = await ownerAction['getCompanyIntegration'](COMPANY_ID, ownerUser);
+        expect(ownerRecord.ID).toBe(CI_PROD);
+        expect(uiRunViewFn).toHaveBeenCalledWith(expect.any(Object), ownerUser);
     });
 });
 

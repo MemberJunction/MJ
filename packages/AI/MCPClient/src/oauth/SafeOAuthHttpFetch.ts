@@ -543,9 +543,10 @@ function executePinnedNodeRequest(
         });
 
         if (bodyPayload !== undefined) {
-            req.write(bodyPayload);
+            req.end(bodyPayload);
+        } else {
+            req.end();
         }
-        req.end();
     });
 }
 

@@ -110,6 +110,7 @@ vi.mock('../../auth/impersonationGuard.js', async (importOriginal) => {
 });
 
 import { WellKnownUserSource, type DatabaseProviderBase, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { MCPClientManager } from '@memberjunction/ai-mcp-client';
 import {
     ResourcePermissionEngine,
     UserViewEngine,
@@ -342,6 +343,45 @@ describe('MCPResolver — F-11 OAuth Hardening & F-12 Subscription Principal Sco
             const queryArgs = runViewMock.mock.calls[0]?.[0] as { Fields?: string[] };
             expect(queryArgs?.Fields).toBeDefined();
             expect(queryArgs?.Fields).not.toContain('CodeVerifier');
+        });
+
+        it('P1-9: RevokeMCPOAuth checks connection read/execute permission and disconnects the user cached OAuth2 transport immediately', async () => {
+            const resolver = new MCPResolver();
+            vi.spyOn(resolver as unknown as { CheckAPIKeyScopeAuthorization: () => Promise<void> }, 'CheckAPIKeyScopeAuthorization').mockResolvedValue(undefined);
+            const permSpy = vi.spyOn(MCPClientManager.Instance, 'CheckConnectionPermission');
+            const disconnectSpy = vi.spyOn(MCPClientManager.Instance, 'disconnect').mockResolvedValue(undefined);
+
+            // 1. Caller cannot read the connection -> denied before revoking or disconnecting
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });
+            const noReadRes = await resolver.RevokeMCPOAuth({ ConnectionID: CONN_ID }, makeCtx(BOB));
+            expect(noReadRes.Success).toBe(false);
+            expect(noReadRes.ErrorMessage).toMatch(/not found|access denied/i);
+            expect(revokeCredentialsMock).not.toHaveBeenCalled();
+            expect(disconnectSpy).not.toHaveBeenCalled();
+
+            // 2. Caller can read connection metadata, but lacks execute permission -> denied before revoking or disconnecting
+            runViewMock
+                .mockResolvedValueOnce({ Success: true, Results: [{ MCPServerID: SERVER_ID }] })
+                .mockResolvedValueOnce({ Success: true, Results: [{ OAuthIssuerURL: 'https://idp.example.com' }] });
+            permSpy.mockResolvedValueOnce(false);
+            const noExecRes = await resolver.RevokeMCPOAuth({ ConnectionID: CONN_ID }, makeCtx(BOB));
+            expect(noExecRes.Success).toBe(false);
+            expect(noExecRes.ErrorMessage).toMatch(/Permission denied/i);
+            expect(revokeCredentialsMock).not.toHaveBeenCalled();
+            expect(disconnectSpy).not.toHaveBeenCalled();
+
+            // 3. Authorized caller -> revokes credentials AND evicts cached OAuth2 transport via disconnect
+            runViewMock
+                .mockResolvedValueOnce({ Success: true, Results: [{ MCPServerID: SERVER_ID }] })
+                .mockResolvedValueOnce({ Success: true, Results: [{ OAuthIssuerURL: 'https://idp.example.com' }] });
+            permSpy.mockResolvedValueOnce(true);
+            revokeCredentialsMock.mockResolvedValueOnce(undefined);
+
+            const okRes = await resolver.RevokeMCPOAuth({ ConnectionID: CONN_ID, Reason: 'User disconnected' }, makeCtx(ALICE));
+            expect(okRes.Success).toBe(true);
+            expect(permSpy).toHaveBeenCalledWith(CONN_ID, ALICE, 'execute');
+            expect(revokeCredentialsMock).toHaveBeenCalledWith(CONN_ID, ALICE);
+            expect(disconnectSpy).toHaveBeenCalledWith(CONN_ID, { contextUser: ALICE, force: true });
         });
     });
 });

@@ -96,6 +96,7 @@ vi.mock('@memberjunction/actions-base', () => ({
 
 import { MJGlobal } from '@memberjunction/global';
 import { LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import type { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { CreateQuickBooksJournalEntryAction } from '../providers/quickbooks/actions/create-journal-entry.action';
 import { GetQuickBooksAccountBalancesAction } from '../providers/quickbooks/actions/get-account-balances.action';
@@ -2453,20 +2454,71 @@ describe('BusinessCentralBaseAction connection resolution', () => {
     expect(provider.GetEntityObject).not.toHaveBeenCalled();
   });
 
-  it('F-35: rejects Business Central credential loading when caller lacks MJ: Company Integrations read permission', async () => {
+  it('F-35 / P0-A: denies plain UI user with MJ: Companies Read = true when lacking MJ: Company Integrations or MJ: Credentials Read, while authorized callers succeed with requireCallerAuthorization: true', async () => {
     mockEntityLoads({ 'MJ: Credentials': credentialRow({ ClientId: 'client', ClientSecret: 'secret' }) });
-    const deniedProvider = {
-      EntityByName: (name: string) =>
-        name === 'MJ: Company Integrations'
-          ? { ID: 'ci-entity', Name: 'MJ: Company Integrations', CheckPermissions: () => false }
-          : undefined,
+    const companiesOnlyProvider = {
+      EntityByName: (name: string) => {
+        if (name === 'MJ: Company Integrations') {
+          return { ID: 'ci-entity', Name: name, CheckPermissions: () => false };
+        }
+        if (name === 'MJ: Companies') {
+          return { ID: 'co-entity', Name: name, CheckPermissions: () => true };
+        }
+        if (name === 'MJ: Credentials') {
+          return { ID: 'cred-entity', Name: name, CheckPermissions: () => false };
+        }
+        return undefined;
+      },
       GetEntityObject: vi.fn(),
     };
 
-    await action.Run({ Params: [], ContextUser: contextUser, Provider: deniedProvider } as never);
-    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, contextUser))
+    const row = connectorRow() as unknown as MJCompanyIntegrationEntity;
+    await action.Run({ Params: [], ContextUser: contextUser, Provider: companiesOnlyProvider } as unknown as RunActionParams);
+    await expect(action['resolveBCConnection'](row, COMPANY_ID, contextUser))
       .rejects.toThrow(/MJ: Company Integrations/);
     expect(getCredentialMock).not.toHaveBeenCalled();
+
+    // Even if MJ: Company Integrations Read is true, lacking MJ: Credentials Read must still fail closed
+    const ciOnlyProvider = {
+      EntityByName: (name: string) => {
+        if (name === 'MJ: Company Integrations') {
+          return { ID: 'ci-entity', Name: name, CheckPermissions: () => true };
+        }
+        if (name === 'MJ: Credentials') {
+          return { ID: 'cred-entity', Name: name, CheckPermissions: () => false };
+        }
+        return undefined;
+      },
+      GetEntityObject: vi.fn(),
+    };
+    const ciOnlyAction = new TestBusinessCentralAction();
+    await ciOnlyAction.Run({ Params: [], ContextUser: contextUser, Provider: ciOnlyProvider } as unknown as RunActionParams);
+    await expect(ciOnlyAction['resolveBCConnection'](row, COMPANY_ID, contextUser))
+      .rejects.toThrow(/MJ: Credentials/);
+    expect(getCredentialMock).not.toHaveBeenCalled();
+
+    // Caller with both MJ: Company Integrations + MJ: Credentials Read succeeds under contextUser with requireCallerAuthorization: true
+    const authorizedProvider = {
+      EntityByName: (name: string) => {
+        if (name === 'MJ: Company Integrations' || name === 'MJ: Credentials') {
+          return { ID: `entity-${name}`, Name: name, CheckPermissions: () => true };
+        }
+        return undefined;
+      },
+      GetEntityObject: vi.fn(),
+    };
+    const authorizedAction = new TestBusinessCentralAction();
+    await authorizedAction.Run({ Params: [], ContextUser: contextUser, Provider: authorizedProvider } as unknown as RunActionParams);
+    const conn = await authorizedAction['resolveBCConnection'](row, COMPANY_ID, contextUser);
+    expect(conn.AccessToken).toBe('minted-token');
+    expect(credentialConfigMock).toHaveBeenCalledWith(false, contextUser, authorizedProvider);
+    expect(getCredentialMock).toHaveBeenCalledWith('', {
+      credentialId: CREDENTIAL_ID,
+      contextUser,
+      subsystem: 'Accounting: Business Central',
+      expectedCredentialTypes: BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
+      requireCallerAuthorization: true,
+    });
   });
 
   it('F-35: rejects impersonated and anonymous callers attempting to load Business Central credentials', async () => {

@@ -332,9 +332,21 @@ function collectConnectedAccountOriginPolicy(publicUrl: string): ConnectedAccoun
     };
 }
 
+function isCredentialedOAuthPath(rawPath: string): boolean {
+    const normalizedPath = rawPath.toLowerCase().replace(/\/+$/, '');
+    return (
+        normalizedPath === '/connected-accounts' ||
+        normalizedPath.startsWith('/connected-accounts/') ||
+        normalizedPath === '/initiate' ||
+        normalizedPath === '/exchange' ||
+        normalizedPath === '/complete'
+    );
+}
+
 /**
- * Selects strict allowlisted credentialed CORS for `/connected-accounts/*` requests and preserves
- * standard CORS behavior for existing sibling `/oauth/*` endpoints under `ApiRoute('/oauth')`.
+ * Selects strict allowlisted credentialed CORS for `/connected-accounts/*`, `/initiate`, `/exchange`,
+ * and `/complete` requests (so browsers accept/send `HttpOnly` OAuth binding cookies cross-origin),
+ * and preserves standard CORS behavior for remaining sibling `/oauth/*` endpoints under `ApiRoute('/oauth')`.
  */
 export function CreateOAuthCorsMiddleware(
     allowedConnectedAccountOrigins: readonly string[],
@@ -343,8 +355,7 @@ export function CreateOAuthCorsMiddleware(
     const connectedAccountCors = CreateConnectedAccountCorsMiddleware(allowedConnectedAccountOrigins, originOptions);
     const standardCors = cors<cors.CorsRequest>() as RequestHandler;
     return (req, res, next) => {
-        const normalizedPath = req.path.toLowerCase();
-        if (normalizedPath === '/connected-accounts' || normalizedPath.startsWith('/connected-accounts/')) {
+        if (isCredentialedOAuthPath(req.path)) {
             return connectedAccountCors(req, res, next);
         }
         return standardCors(req, res, next);

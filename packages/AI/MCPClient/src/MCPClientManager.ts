@@ -263,15 +263,48 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         return `${NormalizeUUID(connectionId)}::user:${NormalizeUUID(userId)}`;
     }
 
-    /** Returns true when a connection requires per-user transport isolation (OAuth2 or UserOAuth3LO credential). */
+    /**
+     * Returns true when a connection requires per-user transport isolation (OAuth2/OAuth auth type,
+     * OAuth issuer configuration, or a `UserOAuth3LO:*` delegated credential).
+     *
+     * Note: `CredentialEngine.getCredentialById` intentionally hides `UserOAuth3LO:*` credentials
+     * (returning `undefined`), so this checks server/connection auth type, `OAuthIssuerURL`,
+     * joined `Credential` name on `vwMCPServerConnections`, and fails closed when a loaded
+     * `CredentialEngine` hides a configured `CredentialID`.
+     */
     private isUserScopedConnection(serverConfig: MCPServerConfig, connectionConfig: MCPConnectionConfig): boolean {
-        if (serverConfig.DefaultAuthType === 'OAuth2') {
+        const extendedConn = connectionConfig as MCPConnectionConfig & {
+            AuthType?: string | null;
+            Credential?: string | null;
+        };
+        const serverAuthType = serverConfig.DefaultAuthType?.trim().toLowerCase();
+        const connectionAuthType = extendedConn.AuthType?.trim().toLowerCase();
+        if (
+            serverAuthType === 'oauth2' ||
+            serverAuthType === 'oauth' ||
+            connectionAuthType === 'oauth2' ||
+            connectionAuthType === 'oauth' ||
+            Boolean(serverConfig.OAuthIssuerURL?.trim())
+        ) {
             return true;
         }
+
+        const joinedCredentialName = extendedConn.Credential?.trim().toLowerCase();
+        if (joinedCredentialName?.startsWith('useroauth3lo:')) {
+            return true;
+        }
+
         if (connectionConfig.CredentialID) {
             try {
-                const cred = CredentialEngine.Instance.getCredentialById(connectionConfig.CredentialID);
+                const engine = CredentialEngine.Instance;
+                const cred = engine.getCredentialById(connectionConfig.CredentialID);
                 if (cred?.Name?.trim().toLowerCase().startsWith('useroauth3lo:')) {
+                    return true;
+                }
+                // `CredentialEngine.getCredentialById` returns `undefined` for `UserOAuth3LO:*`
+                // credentials. When the engine is loaded and the credential is absent from the
+                // shared-credentials lookup, fail closed and isolate per user.
+                if (!cred && engine.Loaded === true) {
                     return true;
                 }
             } catch {
@@ -279,6 +312,19 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             }
         }
         return false;
+    }
+
+    /**
+     * Checks whether `contextUser` holds the specified permission (`execute`, `modify`, or
+     * `viewCredentials`) on `connectionId` using the manager's default-deny permission rules.
+     */
+    public async CheckConnectionPermission(
+        connectionId: string,
+        contextUser: UserInfo,
+        permission: 'execute' | 'modify' | 'viewCredentials',
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        return this.checkPermission(connectionId, contextUser, permission, provider);
     }
 
     /**
@@ -379,6 +425,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         const substrateTargetChanged =
             existingConnection !== undefined &&
             existingConnection.connectionConfig.SubstrateActorTarget !== desiredTargetForExisting;
+
+        // Always enforce execute permission BEFORE reusing or replacing an existing cached transport (P1-9).
+        if (existingConnection && !options.skipPermissionCheck) {
+            const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
+            if (!hasPermission) {
+                throw new Error(`Permission denied for connection: ${connectionId}`);
+            }
+        }
 
         // Reuse existing connection only when neither forced nor changing the effective Substrate target
         if (existingConnection && !forceReconnect && !substrateTargetChanged) {
@@ -1584,7 +1638,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             };
 
             if (!options.skipPermissionCheck) {
-                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
+                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
                 if (!hasPermission) {
                     throw new Error(`Permission denied for connection: ${connectionId}`);
                 }
@@ -1663,6 +1717,12 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             return await this.enqueueConnectionOperation(queueKey, async () => {
                 const existingConnection = this.resolveActiveConnection(connectionId, options.contextUser)?.connection;
                 if (existingConnection) {
+                    if (!options.skipPermissionCheck) {
+                        const hasPermission = await this.checkPermission(connectionId, options.contextUser, 'execute', options.provider);
+                        if (!hasPermission) {
+                            throw new Error(`Permission denied for connection: ${connectionId}`);
+                        }
+                    }
                     const client = existingConnection.client as Client;
                     const serverInfo = client.getServerVersion();
                     return {

@@ -960,8 +960,21 @@ GO
 -- =============================================================================
 -- Removes Feedback Reviewer from exempt roles in fn_rls_ConversationDetailRating_read
 -- and enforces Feedback Reviewer: Rated Conversation Detail Ratings directly in SQL Server RLS.
+-- Guarded for `--mode off` deployments where `mj rls reconcile --mode off` legitimately dropped
+-- sp_rls_ConversationDetailRating and sibling TVFs prior to upgrade.
 
-DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_ConversationDetailRating];
+-- mj-standards-allow: existence-guard
+IF EXISTS (
+    SELECT 1 FROM sys.security_policies sp
+    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id
+    WHERE sch.name = N'${flyway:defaultSchema}' AND sp.name = N'sp_rls_ConversationDetailRating'
+)
+AND OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_create]', N'IF') IS NOT NULL
+AND OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_update]', N'IF') IS NOT NULL
+AND OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_delete]', N'IF') IS NOT NULL
+BEGIN
+    DROP SECURITY POLICY [${flyway:defaultSchema}].[sp_rls_ConversationDetailRating];
+END
 GO
 CREATE OR ALTER FUNCTION [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_read](@ConversationDetailID uniqueidentifier, @UserID uniqueidentifier)
 RETURNS TABLE
@@ -1001,35 +1014,54 @@ RETURN (
     )
 );
 GO
+-- Only re-attach sp_rls_ConversationDetailRating and refresh MJ_RLS_IntegrityDigest when sibling
+-- TVFs exist (skips cleanly on `--mode off` databases that dropped the policy & TVFs).
+-- mj-standards-allow: existence-guard
+IF OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_create]', N'IF') IS NOT NULL
+AND OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_update]', N'IF') IS NOT NULL
+AND OBJECT_ID(N'[${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_delete]', N'IF') IS NOT NULL
+BEGIN
+    EXEC sp_executesql N'
 CREATE SECURITY POLICY [${flyway:defaultSchema}].[sp_rls_ConversationDetailRating]
     ADD FILTER PREDICATE [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_read]([ConversationDetailID], [UserID]) ON [${flyway:defaultSchema}].[ConversationDetailRating],
     ADD BLOCK PREDICATE [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_create]([ConversationDetailID], [UserID]) ON [${flyway:defaultSchema}].[ConversationDetailRating] AFTER INSERT,
     ADD BLOCK PREDICATE [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_update]([ConversationDetailID], [UserID]) ON [${flyway:defaultSchema}].[ConversationDetailRating] BEFORE UPDATE,
     ADD BLOCK PREDICATE [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_update]([ConversationDetailID], [UserID]) ON [${flyway:defaultSchema}].[ConversationDetailRating] AFTER UPDATE,
     ADD BLOCK PREDICATE [${flyway:defaultSchema}].[fn_rls_ConversationDetailRating_delete]([ConversationDetailID], [UserID]) ON [${flyway:defaultSchema}].[ConversationDetailRating] BEFORE DELETE
-WITH (STATE = ON, SCHEMABINDING = ON);
-GO
-DECLARE @mj_rls_payload NVARCHAR(MAX) = (
-    SELECT
-        CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +
-        ISNULL((
-            SELECT STRING_AGG(CAST(pred.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(pred.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + pred.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
-                   WITHIN GROUP (ORDER BY pred.predicate_type_desc COLLATE DATABASE_DEFAULT, pred.operation_desc COLLATE DATABASE_DEFAULT, pred.predicate_definition COLLATE DATABASE_DEFAULT)
-            FROM sys.security_predicates pred
-            WHERE pred.object_id = sp.object_id
-        ), N'') + N'|' +
-        ISNULL((
-            SELECT STRING_AGG(CAST(o.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
-                   WITHIN GROUP (ORDER BY o.name COLLATE DATABASE_DEFAULT)
-            FROM sys.objects o
-            INNER JOIN sys.sql_modules m ON m.object_id = o.object_id
-            WHERE o.schema_id = sp.schema_id
-              AND o.name IN (N'fn_rls_ConversationDetailRating_read', N'fn_rls_ConversationDetailRating_create', N'fn_rls_ConversationDetailRating_update', N'fn_rls_ConversationDetailRating_delete')
-        ), N'')
-    FROM sys.security_policies sp
-    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id
-    WHERE sch.name = N'${flyway:defaultSchema}' AND sp.name = N'sp_rls_ConversationDetailRating'
-);
-DECLARE @mj_rls_digest NVARCHAR(64) = LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(@mj_rls_payload, N'')), 2));
-EXEC sys.sp_updateextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailRating';
+WITH (STATE = ON, SCHEMABINDING = ON);';
+
+    DECLARE @mj_rls_payload NVARCHAR(MAX) = (
+        SELECT
+            CAST(sp.is_enabled AS NVARCHAR(10)) + N'|' + CAST(sp.is_schema_bound AS NVARCHAR(10)) + N'|' +
+            ISNULL((
+                SELECT STRING_AGG(CAST(pred.predicate_type_desc COLLATE DATABASE_DEFAULT + N':' + ISNULL(pred.operation_desc COLLATE DATABASE_DEFAULT, N'') + N':' + pred.predicate_definition COLLATE DATABASE_DEFAULT AS NVARCHAR(MAX)), N'|')
+                       WITHIN GROUP (ORDER BY pred.predicate_type_desc COLLATE DATABASE_DEFAULT, pred.operation_desc COLLATE DATABASE_DEFAULT, pred.predicate_definition COLLATE DATABASE_DEFAULT)
+                FROM sys.security_predicates pred
+                WHERE pred.object_id = sp.object_id
+            ), N'') + N'|' +
+            ISNULL((
+                SELECT STRING_AGG(CAST(o.name COLLATE DATABASE_DEFAULT + N'=' + ISNULL(m.definition COLLATE DATABASE_DEFAULT, N'') AS NVARCHAR(MAX)), N'|')
+                       WITHIN GROUP (ORDER BY o.name COLLATE DATABASE_DEFAULT)
+                FROM sys.objects o
+                INNER JOIN sys.sql_modules m ON m.object_id = o.object_id
+                WHERE o.schema_id = sp.schema_id
+                  AND o.name IN (N'fn_rls_ConversationDetailRating_read', N'fn_rls_ConversationDetailRating_create', N'fn_rls_ConversationDetailRating_update', N'fn_rls_ConversationDetailRating_delete')
+            ), N'')
+        FROM sys.security_policies sp
+        INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id
+        WHERE sch.name = N'${flyway:defaultSchema}' AND sp.name = N'sp_rls_ConversationDetailRating'
+    );
+    DECLARE @mj_rls_digest NVARCHAR(64) = LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', ISNULL(@mj_rls_payload, N'')), 2));
+    -- mj-standards-allow: existence-guard
+    IF EXISTS (
+        SELECT 1 FROM sys.extended_properties ep
+        INNER JOIN sys.tables tbl ON tbl.object_id = ep.major_id
+        INNER JOIN sys.schemas sch ON sch.schema_id = tbl.schema_id
+        WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.name = N'MJ_RLS_IntegrityDigest'
+          AND sch.name = N'${flyway:defaultSchema}' AND tbl.name = N'ConversationDetailRating'
+    )
+        EXEC sys.sp_updateextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailRating';
+    ELSE
+        EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailRating';
+END
 GO

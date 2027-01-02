@@ -7,7 +7,7 @@
  * @module @memberjunction/ai-mcp-client/oauth/ClientRegistration
  */
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsOwnerOrSystemUser, ImpersonationEntityPolicy } from '@memberjunction/core';
 import { DescribeTokenEndpointFailure, EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 import type {
     AuthServerMetadata,
@@ -486,6 +486,16 @@ export class ClientRegistration {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<void> {
+        assertValidUuid(registrationId, 'registrationId');
+        if (
+            !contextUser ||
+            !IsOwnerOrSystemUser(contextUser) ||
+            Boolean(contextUser.ImpersonationContext) ||
+            ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser)
+        ) {
+            throw new Error('Permission denied: Owner or System user context is required to update OAuth client registration status.');
+        }
+
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
             const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
@@ -494,7 +504,10 @@ export class ClientRegistration {
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
                 entity.Set('Status', status);
-                await entity.Save();
+                const saved = await entity.Save();
+                if (!saved) {
+                    LogError(`[OAuth] Failed to save registration status for ${registrationId}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
             }
         } catch (error) {
             LogError(`[OAuth] Failed to update registration status: ${error}`);

@@ -454,7 +454,7 @@ describe('CredentialEngine P1-2 — Malformed UserOAuth3LO:, ALS Impersonation, 
             })
         ).rejects.toBeInstanceOf(CredentialOwnerMismatchError);
 
-        // Non-3LO credential carrying ownerUserId in Values
+        // Non-3LO credential carrying ownerUserId in Values is also blocked before parsing Values
         const internals = engine as unknown as EngineInternals;
         internals._credentials.push({
             ID: '66666666-6666-4666-8666-666666666666',
@@ -471,7 +471,7 @@ describe('CredentialEngine P1-2 — Malformed UserOAuth3LO:, ALS Impersonation, 
                 credentialId: '66666666-6666-4666-8666-666666666666',
                 contextUser: uiUser,
             })
-        ).rejects.toBeInstanceOf(CredentialOwnerMismatchError);
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
     });
 
     it('rejects impersonated (direct + ALS) and anonymous principals in StoreUserDelegatedCredential, GetUserDelegatedCredential, and RevokeUserDelegatedCredential', async () => {
@@ -570,10 +570,24 @@ describe('CredentialEngine P1-2 — Malformed UserOAuth3LO:, ALS Impersonation, 
             CredentialExpiredError
         );
 
-        // Another user's 3LO credential rejected
+        // Another user's 3LO credential: unprivileged UI caller fails with CredentialAccessDeniedError
+        // (same as non-existent ID — no existence/type oracle), while an Owner hits CredentialOwnerMismatchError
         await expect(engine.ValidateCredential(DELEGATED_CRED_ID, otherUiUser)).rejects.toBeInstanceOf(
+            CredentialAccessDeniedError
+        );
+        await expect(engine.ValidateCredential(DELEGATED_CRED_ID, ownerUser)).rejects.toBeInstanceOf(
             CredentialOwnerMismatchError
         );
+
+        // Non-existent credential ID: unprivileged UI caller gets CredentialAccessDeniedError (no oracle),
+        // while authorized Owner gets "Credential not found"
+        const nonExistentId = '99999999-9999-4999-8999-999999999999';
+        await expect(engine.ValidateCredential(nonExistentId, otherUiUser)).rejects.toBeInstanceOf(
+            CredentialAccessDeniedError
+        );
+        const missingResult = await engine.ValidateCredential(nonExistentId, ownerUser);
+        expect(missingResult.isValid).toBe(false);
+        expect(missingResult.errors).toEqual(['Credential not found']);
 
         // ALS impersonation rejected
         ImpersonationEntityPolicy.Instance.Register({
@@ -592,5 +606,125 @@ describe('CredentialEngine P1-2 — Malformed UserOAuth3LO:, ALS Impersonation, 
         // Owner of 3LO credential succeeds
         const okOwn = await engine.ValidateCredential(DELEGATED_CRED_ID, uiUser);
         expect(okOwn.isValid).toBe(true);
+    });
+});
+
+describe('CredentialEngine P2-1 — Unconditional impersonation rejection, Write guards & Missing ownerUserId fail-closed', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        ImpersonationEntityPolicy.Instance.Clear();
+    });
+
+    afterEach(() => {
+        ImpersonationEntityPolicy.Instance.Clear();
+    });
+
+    it('rejects direct and ALS impersonation unconditionally in GetCredential even when requireCallerAuthorization is false (before parsing Values)', async () => {
+        const engine = seedEngine({ canReadUsers: new Set([OWNER_ID, ALICE_ID]) });
+        const parseSpy = vi.spyOn(
+            engine as unknown as { parseCredentialValues: (c: MJCredentialEntity) => Record<string, string> },
+            'parseCredentialValues'
+        );
+
+        await expect(
+            engine.GetCredential('Org GitHub App', {
+                credentialId: ACTIVE_GITHUB_CRED_ID,
+                contextUser: impersonatedOwner,
+                requireCallerAuthorization: false,
+            })
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        await expect(
+            engine.GetCredential('Org GitHub App', {
+                credentialId: ACTIVE_GITHUB_CRED_ID,
+                contextUser: impersonatedOwner,
+            })
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        ImpersonationEntityPolicy.Instance.Register({
+            IsImpersonated: (u) => u.ID === OWNER_ID,
+            IsForbiddenEntity: () => true,
+        });
+
+        await expect(
+            engine.GetCredential('Org GitHub App', {
+                credentialId: ACTIVE_GITHUB_CRED_ID,
+                contextUser: ownerUser,
+                requireCallerAuthorization: false,
+            })
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        expect(parseSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects direct and ALS impersonation in StoreCredential and UpdateCredential', async () => {
+        const engine = seedEngine({ canReadUsers: new Set([OWNER_ID]) });
+
+        // Direct impersonation
+        await expect(
+            engine.StoreCredential('API Key', 'New Key', { apiKey: 'k' }, {}, impersonatedOwner)
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        await expect(
+            engine.UpdateCredential(ACTIVE_GITHUB_CRED_ID, { apiKey: 'k2' }, impersonatedOwner)
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        // ALS impersonation
+        ImpersonationEntityPolicy.Instance.Register({
+            IsImpersonated: (u) => u.ID === OWNER_ID,
+            IsForbiddenEntity: () => true,
+        });
+
+        await expect(
+            engine.StoreCredential('API Key', 'New Key', { apiKey: 'k' }, {}, ownerUser)
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+
+        await expect(
+            engine.UpdateCredential(ACTIVE_GITHUB_CRED_ID, { apiKey: 'k2' }, ownerUser)
+        ).rejects.toBeInstanceOf(CredentialAccessDeniedError);
+    });
+
+    it('fails closed in StoreUserDelegatedCredential (assertDelegatedOwner) and RevokeUserDelegatedCredential when stored ownerUserId is missing or blank', async () => {
+        const engine = seedEngine();
+        const internals = engine as unknown as EngineInternals;
+
+        // Tamper Alice's 3LO row to drop ownerUserId from Values
+        const delegated = internals._credentials.find((c) => c.ID === DELEGATED_CRED_ID)!;
+        delegated.Values = JSON.stringify({ accessToken: 'orphaned-token' });
+
+        await expect(
+            engine.StoreUserDelegatedCredential(
+                {
+                    providerName: 'GitHub',
+                    ownerUserId: ALICE_ID,
+                    principalEmail: 'alice@contoso.com',
+                    accessToken: 'new-token',
+                },
+                uiUser
+            )
+        ).rejects.toBeInstanceOf(CredentialOwnerMismatchError);
+
+        await expect(engine.RevokeUserDelegatedCredential('GitHub', uiUser)).rejects.toBeInstanceOf(
+            CredentialOwnerMismatchError
+        );
+
+        // Whitespace-only ownerUserId must also fail closed
+        delegated.Values = JSON.stringify({ ownerUserId: '   ', accessToken: 'orphaned-token' });
+
+        await expect(
+            engine.StoreUserDelegatedCredential(
+                {
+                    providerName: 'GitHub',
+                    ownerUserId: ALICE_ID,
+                    principalEmail: 'alice@contoso.com',
+                    accessToken: 'new-token',
+                },
+                uiUser
+            )
+        ).rejects.toBeInstanceOf(CredentialOwnerMismatchError);
+
+        await expect(engine.RevokeUserDelegatedCredential('GitHub', uiUser)).rejects.toBeInstanceOf(
+            CredentialOwnerMismatchError
+        );
     });
 });

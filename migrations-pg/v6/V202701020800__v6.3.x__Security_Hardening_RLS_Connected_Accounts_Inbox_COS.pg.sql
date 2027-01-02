@@ -1184,6 +1184,47 @@ BEGIN
     END LOOP;
 END $mj_rls_owner$;
 
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+    v_search_path TEXT := pg_catalog.current_setting('search_path');
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_policy p
+        JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__mj' AND c.relname = 'AgentChannelParticipant' AND p.polname = 'pol_rls_agentchannelparticipant_insert'
+    ) THEN
+        PERFORM pg_catalog.set_config('search_path', 'public', true);
+        SELECT md5(
+            COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+            COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+            p.polcmd::text || E'\x1f' ||
+            p.polpermissive::text || E'\x1f' ||
+            COALESCE(
+                (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+                 FROM pg_catalog.pg_proc fn
+                 WHERE fn.pronamespace = c.relnamespace
+                   AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                       CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+                ''
+            )
+        )
+        INTO v_expr_md5
+        FROM pg_catalog.pg_policy p
+        JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__mj' AND c.relname = 'AgentChannelParticipant' AND p.polname = 'pol_rls_agentchannelparticipant_insert';
+        PERFORM pg_catalog.set_config('search_path', v_search_path, true);
+        EXECUTE format(
+            'COMMENT ON POLICY %I ON %I.%I IS %L',
+            'pol_rls_agentchannelparticipant_insert', '__mj', 'AgentChannelParticipant',
+            '@mj-rls-rule-hash: 4f9744bc4d2c8152064338f1f1ecbb58240abff8613156223b106f85e592ebd4 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create]'
+        );
+    END IF;
+END $mj_rls_comment$;
+
 -- 9b. F-43: Remove Feedback Reviewer from exempt roles in fn_rls_conversationdetailrating_select_check.
 
 CREATE OR REPLACE FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(p_conversationdetailid uuid, p_userid uuid)
@@ -1256,4 +1297,45 @@ BEGIN
         EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) TO %I', v_grantee.rolname);
     END LOOP;
 END $mj_rls_owner$;
+
+DO $mj_rls_comment$
+DECLARE
+    v_expr_md5 TEXT;
+    v_search_path TEXT := pg_catalog.current_setting('search_path');
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_policy p
+        JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__mj' AND c.relname = 'ConversationDetailRating' AND p.polname = 'pol_rls_conversationdetailrating_select'
+    ) THEN
+        PERFORM pg_catalog.set_config('search_path', 'public', true);
+        SELECT md5(
+            COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || E'\x1f' ||
+            COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') || E'\x1f' ||
+            p.polcmd::text || E'\x1f' ||
+            p.polpermissive::text || E'\x1f' ||
+            COALESCE(
+                (SELECT string_agg(pg_catalog.pg_get_functiondef(fn.oid), E'\x1e' ORDER BY fn.oid)
+                 FROM pg_catalog.pg_proc fn
+                 WHERE fn.pronamespace = c.relnamespace
+                   AND fn.proname = 'fn_rls_' || regexp_replace(lower(c.relname), '[^a-z0-9_]', '_', 'g') || '_' ||
+                       CASE p.polcmd WHEN 'r' THEN 'select' WHEN 'a' THEN 'insert' WHEN 'w' THEN 'update' WHEN 'd' THEN 'delete' ELSE p.polcmd::text END || '_check'),
+                ''
+            )
+        )
+        INTO v_expr_md5
+        FROM pg_catalog.pg_policy p
+        JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__mj' AND c.relname = 'ConversationDetailRating' AND p.polname = 'pol_rls_conversationdetailrating_select';
+        PERFORM pg_catalog.set_config('search_path', v_search_path, true);
+        EXECUTE format(
+            'COMMENT ON POLICY %I ON %I.%I IS %L',
+            'pol_rls_conversationdetailrating_select', '__mj', 'ConversationDetailRating',
+            '@mj-rls-rule-hash: 39f033913df9e3afe2fce745302360209a86e418f858ee389602652af45a6741 | @mj-rls-expr-md5: ' || COALESCE(v_expr_md5, '') || ' | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[7f1c4e92-5a8b-4d31-9c24-e6a8f1d203b1: Feedback Reviewer: Rated Conversation Detail Ratings; 9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02: Support Compliance: Scoped Conversation Detail Ratings; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Accessible Conversation Detail Ratings]'
+        );
+    END IF;
+END $mj_rls_comment$;
 

@@ -536,7 +536,7 @@
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": false,
+      "CanDelete": true,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Resource Permissions",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Resource Permissions",
       "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Resource Permissions"

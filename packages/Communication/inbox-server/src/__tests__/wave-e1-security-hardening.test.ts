@@ -1668,6 +1668,97 @@ describe('Wave E1 Security Hardening', () => {
       expect(superSaveSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('P1-7: MJInboxEntityLinkEntityServer rejects forged PreflightWarningsJSON and RedactionsJSON on client create', async () => {
+      const superSaveSpy = vi
+        .spyOn(Object.getPrototypeOf(MJInboxEntityLinkEntityServer.prototype), 'Save')
+        .mockResolvedValue(true);
+      vi.spyOn(Object.getPrototypeOf(MJInboxEntityLinkEntityServer.prototype), 'Validate').mockImplementation(() => ({
+        Success: true,
+        Errors: [],
+      }));
+
+      const contactsEntity = {
+        ID: TARGET_ENTITY_ID,
+        Name: 'Contacts',
+        PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', NeedsQuotes: true }],
+        FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier', NeedsQuotes: true },
+        GetUserPermisions: () => ({ CanRead: true }),
+      } as unknown as EntityInfo;
+
+      const provider = {
+        ProviderType: 'Database',
+        Entities: [contactsEntity],
+        EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? contactsEntity : undefined),
+        EntityByName: (name: string) => (name === 'Contacts' ? contactsEntity : undefined),
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Inbox Threads') {
+            return { Success: true, Results: [{ ID: THREAD_ALICE_ID, OwnerUserID: ALICE_USER.ID }] };
+          }
+          if (params.EntityName === 'Contacts') {
+            return { Success: true, Results: [{ ID: TARGET_RECORD_ID }] };
+          }
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+
+      const makeClientLink = (overrides: Record<string, unknown>) => {
+        const link = Object.create(MJInboxEntityLinkEntityServer.prototype) as MJInboxEntityLinkEntityServer;
+        const errors: string[] = [];
+        defineStubProps(link, {
+          IsSaved: false,
+          LinkKind: 'Private Link',
+          ThreadID: THREAD_ALICE_ID,
+          MessageID: null,
+          ResolvedForUserID: ALICE_USER.ID,
+          ResolverID: null,
+          TextQuoteAnchorJSON: null,
+          RedactedSnapshotText: null,
+          RedactionsJSON: null,
+          PreflightWarningsJSON: null,
+          PromotionSinkID: null,
+          SinkRecordID: null,
+          PromotedAt: null,
+          TargetEntityID: TARGET_ENTITY_ID,
+          TargetRecordID: `ID|${TARGET_RECORD_ID}`,
+          ContextCurrentUser: ALICE_USER,
+          ProviderToUse: provider,
+          GetFieldByName: () => undefined,
+          RegisterResultHistoryEntry: (r: { Message?: string }) => {
+            if (r.Message) errors.push(r.Message);
+          },
+          ...overrides,
+        });
+        return { link, errors };
+      };
+
+      // Forged PreflightWarningsJSON (e.g. senderConfirmation provenance marker) -> REJECTED in Validate() and Save()
+      const forgedPreflight = makeClientLink({
+        PreflightWarningsJSON: '{"senderConfirmation":true}',
+      });
+      const preflightValidation = forgedPreflight.link.Validate();
+      expect(preflightValidation.Success).toBe(false);
+      expect(preflightValidation.Errors.some((e) => e.Source === 'PreflightWarningsJSON')).toBe(true);
+      expect(await forgedPreflight.link.Save()).toBe(false);
+      expect(forgedPreflight.errors[0]).toMatch(/server-authorized Inbox operations/i);
+
+      // Forged RedactionsJSON -> REJECTED in Validate() and Save()
+      const forgedRedactions = makeClientLink({
+        RedactionsJSON: '[{"StartOffset":0,"EndOffset":10}]',
+      });
+      const redactionsValidation = forgedRedactions.link.Validate();
+      expect(redactionsValidation.Success).toBe(false);
+      expect(redactionsValidation.Errors.some((e) => e.Source === 'RedactionsJSON')).toBe(true);
+      expect(await forgedRedactions.link.Save()).toBe(false);
+      expect(forgedRedactions.errors[0]).toMatch(/server-authorized Inbox operations/i);
+      expect(superSaveSpy).not.toHaveBeenCalled();
+
+      // Clean Private Link create without forged server fields -> ALLOWED
+      const cleanLink = makeClientLink({});
+      expect(cleanLink.link.Validate().Success).toBe(true);
+      expect(await cleanLink.link.Save()).toBe(true);
+      expect(superSaveSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('P2-9: AgentInbox.GetUntrustedMessageSummary applies lastIndexOf(@), strict hostname regex, length cap, and FLS projection', async () => {
       vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(SYSTEM_USER);
 

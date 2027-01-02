@@ -10,6 +10,7 @@ import {
     InboundCommsProcessor,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    ResolveDefaultTrustedAuthservIdsForProvider,
     VerifyAgentOriginHeaderValue,
     VerifyInboundLogIngressAttestation,
 } from '../index';
@@ -1281,6 +1282,84 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
                 '<p19-8@ex>',
                 ['relay.custom.example']
             )
+        ).toBe(true);
+    });
+
+    it('P1-8: rejects RFC 8601 quoted semicolon forgery and resolves Microsoft Graph / MS Graph / Google Mail authserv-id aliases', () => {
+        // 1. Provider aliases resolve to expected default trusted authserv-id allowlists
+        expect(ResolveDefaultTrustedAuthservIdsForProvider('Microsoft Graph')).toEqual([
+            '.protection.outlook.com',
+            '.outlook.com',
+        ]);
+        expect(ResolveDefaultTrustedAuthservIdsForProvider('microsoft graph')).toEqual([
+            '.protection.outlook.com',
+            '.outlook.com',
+        ]);
+        expect(ResolveDefaultTrustedAuthservIdsForProvider('MS Graph')).toEqual([
+            '.protection.outlook.com',
+            '.outlook.com',
+        ]);
+        expect(ResolveDefaultTrustedAuthservIdsForProvider('Google Mail')).toEqual([
+            'mx.google.com',
+            '.google.com',
+        ]);
+        expect(ResolveDefaultTrustedAuthservIdsForProvider('google mail')).toEqual([
+            'mx.google.com',
+            '.google.com',
+        ]);
+
+        // 2. Quoted semicolon inside smtp.mailfrom cannot forge a synthetic dkim=pass or dmarc=pass clause
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; spf=pass smtp.mailfrom="x; dkim=pass header.d=victim.com x"@evil.com',
+            }, { ProviderKey: 'Google Mail', RequireTrustedAuthservId: true }).Verified
+        ).toBe(false);
+
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'nam11-dm6-obe.outbound.protection.outlook.com; spf=pass smtp.mailfrom="x; dmarc=pass header.from=victim.com x"@evil.com',
+            }, { ProviderKey: 'Microsoft Graph', RequireTrustedAuthservId: true }).Verified
+        ).toBe(false);
+
+        // 3. Backslash-escaped quote inside quoted string cannot close the quote early to inject a clause
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; spf=pass smtp.mailfrom="x\\"; dkim=pass header.d=victim.com x"@evil.com',
+            }, { ProviderKey: 'Gmail', RequireTrustedAuthservId: true }).Verified
+        ).toBe(false);
+
+        // 4. Quoted token containing a spoofed property assignment cannot spoof header.d
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dkim=pass header.i="x header.d=victim.com x"@evil.com',
+            }, { ProviderKey: 'Gmail', RequireTrustedAuthservId: true }).Verified
+        ).toBe(false);
+
+        // 5. Unclosed double quote cannot swallow a subsequent dmarc=fail clause
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dkim=pass header.d=victim.com; spf=pass smtp.mailfrom="unclosed; dmarc=fail header.from=victim.com',
+            }, { ProviderKey: 'Gmail', RequireTrustedAuthservId: true }).Verified
+        ).toBe(false);
+
+        // 6. Positive controls: legitimate headers with escaped backslash before closing quote and provider aliases succeed
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; spf=pass smtp.mailfrom="x\\\\"; dkim=pass header.d=victim.com',
+            }, { ProviderKey: 'Google Mail', RequireTrustedAuthservId: true }).Verified
+        ).toBe(true);
+
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'nam11-dm6-obe.outbound.protection.outlook.com; dmarc=pass header.from=victim.com',
+            }, { ProviderKey: 'Microsoft Graph', RequireTrustedAuthservId: true }).Verified
         ).toBe(true);
     });
 });

@@ -1231,9 +1231,38 @@ export class MCPResolver extends ResolverBase {
             // Check API key scope authorization
             await this.CheckAPIKeyScopeAuthorization('mcp:oauth', input.ConnectionID, ctx.userPayload);
 
-            // Revoke the credentials
+            // Verify caller has read access and execute permission on the connection (P1-9)
+            const config = await this.loadConnectionOAuthConfig(input.ConnectionID, user);
+            if (!config) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Connection not found or access denied',
+                    ConnectionID: input.ConnectionID
+                };
+            }
+            const hasExecutePermission = await MCPClientManager.Instance.CheckConnectionPermission(
+                input.ConnectionID,
+                user,
+                'execute'
+            );
+            if (!hasExecutePermission) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Permission denied for connection',
+                    ConnectionID: input.ConnectionID
+                };
+            }
+
+            // Revoke the caller's stored credentials
             const tokenManager = new TokenManager();
             await tokenManager.revokeCredentials(input.ConnectionID, user);
+
+            // Immediately evict this user's cached OAuth2 transport from MCPClientManager (P1-9)
+            try {
+                await MCPClientManager.Instance.disconnect(input.ConnectionID, { contextUser: user, force: true });
+            } catch (disconnectError) {
+                LogError(`MCPResolver: Failed to close cached transport during OAuth revocation for ${input.ConnectionID}: ${disconnectError}`);
+            }
 
             LogStatus(`MCPResolver: Revoked OAuth credentials for connection ${input.ConnectionID}${input.Reason ? ` (reason: ${input.Reason})` : ''}`);
 

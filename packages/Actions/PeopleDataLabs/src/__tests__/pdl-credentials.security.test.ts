@@ -278,36 +278,41 @@ describe('F-35: PeopleDataLabs multi-company credential isolation', () => {
         await expect(ResolvePDLAPIKey(COMPANY_A_ID, alice, providerWithCanRead(true))).rejects.toThrow(/no CredentialID/i);
     });
 
-    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations/Credentials Read when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
-        const uiProvider = providerWithCanRead(false, { canReadCompanies: true, canReadCredentials: false });
-        runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
-            if (params.EntityName === 'MJ: Companies') {
-                const readable = params.ExtraFilter?.includes(COMPANY_A_ID) && user.ID === alice.ID;
-                return { Success: true, Results: readable ? [{ ID: COMPANY_A_ID }] : [] };
-            }
-            if (params.EntityName === 'MJ: Company Integrations') {
-                expect(user.ID).toBe(authState.systemUser?.ID);
-                return { Success: true, Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }] };
-            }
-            return { Success: true, Results: [] };
-        });
-        getCredentialMock.mockResolvedValueOnce({ values: { apiKey: 'pdl-ui-company-a-key' } });
+    it('P0-A (F-33 & F-05): denies plain UI user with MJ: Companies Read = true when lacking MJ: Company Integrations or MJ: Credentials Read (never elevates to systemUser or sets requireCallerAuthorization: false)', async () => {
+        const companiesOnlyProvider = providerWithCanRead(false, { canReadCompanies: true, canReadCredentials: false });
+        await expect(ResolvePDLAPIKey(COMPANY_A_ID, alice, companiesOnlyProvider)).rejects.toThrow(/MJ: Company Integrations/i);
+        expect(runViewMock).not.toHaveBeenCalled();
+        expect(getCredentialMock).not.toHaveBeenCalled();
 
-        const resolved = await ResolvePDLAPIKey(COMPANY_A_ID, alice, uiProvider);
+        // Even with MJ: Company Integrations Read = true, lacking MJ: Credentials Read MUST fail closed
+        const ciOnlyProvider = providerWithCanRead(true, { canReadCompanies: true, canReadCredentials: false });
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }],
+        });
+        await expect(ResolvePDLAPIKey(COMPANY_A_ID, alice, ciOnlyProvider)).rejects.toThrow(/MJ: Credentials/i);
+        expect(getCredentialMock).not.toHaveBeenCalled();
+
+        // Authorized caller with both MJ: Company Integrations + MJ: Credentials Read (or Owner role) succeeds under own contextUser with requireCallerAuthorization: true
+        const authorizedProvider = providerWithCanRead(true, { canReadCompanies: true, canReadCredentials: true });
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }],
+        });
+        getCredentialMock.mockResolvedValueOnce({ values: { apiKey: 'pdl-authorized-company-a-key' } });
+        const resolved = await ResolvePDLAPIKey(COMPANY_A_ID, alice, authorizedProvider);
         expect(resolved).toEqual({
-            apiKey: 'pdl-ui-company-a-key',
+            apiKey: 'pdl-authorized-company-a-key',
             source: 'credential',
             companyIntegrationID: CI_ID,
         });
+        expect(credConfigMock).toHaveBeenCalledWith(false, alice, authorizedProvider);
         expect(getCredentialMock).toHaveBeenCalledWith('Company A PDL Key', {
             credentialId: CRED_ID,
             contextUser: alice,
             subsystem: 'PeopleDataLabs',
             expectedCredentialTypes: PDL_ALLOWED_CREDENTIAL_TYPES,
-            requireCallerAuthorization: false,
+            requireCallerAuthorization: true,
         });
-
-        // Company B not readable by alice on MJ: Companies MUST fail closed (never fall back to PDL_API_KEY)
-        await expect(ResolvePDLAPIKey(COMPANY_B_ID, alice, uiProvider)).rejects.toThrow(/MJ: Company Integrations/i);
     });
 });

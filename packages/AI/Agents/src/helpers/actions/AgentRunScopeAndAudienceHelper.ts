@@ -37,6 +37,7 @@ import { HostAllowedAgentIDs } from '../../decision-discovery';
 import type { PromptComponentScope } from '../../prompt-component-resolver';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import type { PromptWithholding, RunContextScope } from '../base-agent-types';
 import type { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
 import { IsUntrustedExternalSenderRun } from './AgentActionPolicyHelper';
@@ -231,6 +232,9 @@ export class AgentRunScopeAndAudienceHelper {
         policy: BaseAgentActionPolicyHelper,
         params: ExecuteAgentParams
     ): string | null {
+        if (IsElevatedOrAnonymousGuestRun(params)) {
+            return 'an elevated or anonymous guest run';
+        }
         if (IsUntrustedExternalSenderRun(params)) {
             return 'a run originating from an unverified external sender';
         }
@@ -281,9 +285,7 @@ export class AgentRunScopeAndAudienceHelper {
     public RunWithholdsHandoff(params: ExecuteAgentParams): boolean {
         const hasTrustedHostAllowList =
             params.TrustReservedRunData === true && HostAllowedAgentIDs(params.data) !== undefined;
-        const isUnscopedGuest =
-            Boolean(params.contextUser?.IsMagicLinkAnonymous || params.contextUser?.WidgetGuestContext) &&
-            !hasTrustedHostAllowList;
+        const isUnscopedGuest = IsElevatedOrAnonymousGuestRun(params) && !hasTrustedHostAllowList;
         return (
             Boolean(params.parentRun) ||
             !params.conversationDetailId ||

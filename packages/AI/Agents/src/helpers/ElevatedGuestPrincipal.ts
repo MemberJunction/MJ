@@ -20,13 +20,15 @@ import type { ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import {
     IsAnonymousPrincipal,
     IsAnonymousUserIdentity,
+    IsOwnerOrSystemUser,
     IsSystemUserIdentity,
+    RunView,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
 /** Action context keys stamped when an agent run executes on behalf of an elevated widget/anonymous guest. */
 export const ELEVATED_GUEST_ACTION_CONTEXT_KEYS = {
@@ -288,10 +290,20 @@ export function IsSenderAllowedByInterAgentPolicy(
     return true;
 }
 
+interface PriorConversationOwnershipRow {
+    ID?: string | null;
+    UserID?: string | null;
+    ExternalID?: string | null;
+    VisitorKey?: string | null;
+}
+
 /**
- * P0-6: Verifies that `currentConversation.LastConversationID` legitimately belongs to the same
+ * P0-6 / P1-3: Verifies that `currentConversation.LastConversationID` legitimately belongs to the same
  * user or returning-visitor identity before binding `PrimaryScopeRecordID = LastConversationID`
- * for recap memory injection. Fails closed on missing/unreadable prior conversations or mismatches.
+ * for recap memory injection. Reads only narrow ownership metadata under the System principal so
+ * cross-visit returning-visitor recaps (whose prior visit had a different `mj_sid` / `ExternalID`)
+ * are not blocked by per-session RLS, while strictly enforcing VisitorKey / UserID parity and
+ * rejecting self-cycles or missing/mismatched ownership.
  */
 export async function VerifyPriorConversationOwnershipForRecap(
     currentConversation: Pick<MJConversationEntity, 'ID' | 'UserID' | 'VisitorKey' | 'LastConversationID'>,
@@ -302,9 +314,31 @@ export async function VerifyPriorConversationOwnershipForRecap(
     if (!lastConversationId) {
         return false;
     }
+    if (currentConversation.ID && UUIDsEqual(lastConversationId, currentConversation.ID)) {
+        return false;
+    }
     try {
-        const priorConvo = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
-        if (!priorConvo || !(await priorConvo.Load(lastConversationId))) {
+        let readUser: UserInfo | undefined;
+        try {
+            readUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+        } catch {
+            // UserCache may be uninitialized in isolated unit tests; fall back to caller context.
+            readUser = contextUser;
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const queryResult = await rv.RunView<PriorConversationOwnershipRow>(
+            {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `ID='${EscapeSQLString(lastConversationId)}'`,
+                Fields: ['ID', 'UserID', 'ExternalID', 'VisitorKey'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            readUser
+        );
+        const priorConvo = queryResult.Success ? queryResult.Results?.[0] : undefined;
+        if (!priorConvo?.ID || !UUIDsEqual(priorConvo.ID, lastConversationId)) {
             return false;
         }
         const currentUserId = currentConversation.UserID?.trim();
@@ -313,17 +347,27 @@ export async function VerifyPriorConversationOwnershipForRecap(
             return false;
         }
         if (IsAnonymousUserIdentity(currentUserId)) {
-            const currentVisitorKey = currentConversation.VisitorKey?.trim();
-            const priorVisitorKey = priorConvo.VisitorKey?.trim();
-            if (!currentVisitorKey || !priorVisitorKey) {
+            const jwtVisitorKey = contextUser?.ReturningVisitorContext?.VisitorKey?.trim() || '';
+            const currentConvVisitorKey = currentConversation.VisitorKey?.trim() || '';
+            if (jwtVisitorKey && currentConvVisitorKey && jwtVisitorKey !== currentConvVisitorKey) {
                 return false;
             }
-            return IsAnonymousUserIdentity(priorUserId) && priorVisitorKey === currentVisitorKey;
+            const expectedVisitorKey = jwtVisitorKey || currentConvVisitorKey;
+            const priorVisitorKey = priorConvo.VisitorKey?.trim() || '';
+            if (!expectedVisitorKey || !priorVisitorKey) {
+                return false;
+            }
+            return IsAnonymousUserIdentity(priorUserId) && priorVisitorKey === expectedVisitorKey;
         }
         if (!UUIDsEqual(priorUserId, currentUserId)) {
             return false;
         }
-        if (contextUser?.ID && !isSystemPrincipal(contextUser) && !UUIDsEqual(priorUserId, contextUser.ID)) {
+        if (
+            contextUser?.ID &&
+            !isSystemPrincipal(contextUser) &&
+            !IsOwnerOrSystemUser(contextUser) &&
+            !UUIDsEqual(priorUserId, contextUser.ID)
+        ) {
             return false;
         }
         return true;

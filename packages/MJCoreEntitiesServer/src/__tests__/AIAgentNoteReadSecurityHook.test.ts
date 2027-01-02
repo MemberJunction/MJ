@@ -9,6 +9,7 @@ import {
     DatabaseProviderBase,
     EntityFieldInfo,
     EntityInfo,
+    EntityPermissionType,
     GetServerSecurityPredicates,
     RunView,
     UserInfo,
@@ -382,5 +383,94 @@ describe('AIAgentNoteReadSecurityHook', () => {
             'Keep',
             'Keep',
         ]);
+    });
+
+    it('P1-4: does not exempt session-restricted or anonymous Owners in PreRunView, PostRunView, or EnforceDirectLoad', async () => {
+        const provider = makeProvider('sqlserver');
+
+        const apiKeyRestrictedOwner = makeUser(OWNER_ID, [{ id: 'role-ui', name: 'UI' }], 'Owner');
+        apiKeyRestrictedOwner.APIKeyRowFilters = [
+            {
+                EntityID: ENT_NOTES,
+                PermissionType: EntityPermissionType.Read,
+                FilterID: '44444444-4444-4444-8444-444444444499',
+            },
+        ];
+
+        const impersonatedOwner = makeUser(OWNER_ID, [{ id: 'role-ui', name: 'UI' }], 'Owner');
+        impersonatedOwner.ImpersonationContext = {
+            ActorUserID: USER_A,
+            TargetUserID: OWNER_ID,
+            APIKeyID: '44444444-4444-4444-8444-444444444498',
+            ScopeMode: 'targetWithinActor',
+        };
+
+        const anonymousOwner = makeUser(OWNER_ID, [{ id: 'role-ui', name: 'UI' }], 'Owner');
+        anonymousOwner.IsMagicLinkAnonymous = true;
+
+        for (const restrictedPrincipal of [apiKeyRestrictedOwner, impersonatedOwner, anonymousOwner]) {
+            expect(IsAIAgentNoteSecurityExemptUser(restrictedPrincipal)).toBe(false);
+
+            // 1. PreRunView must NOT short-circuit via ExemptOwners: must push SQL predicate and widen narrow Fields
+            const preParams: RunViewParams = {
+                EntityName: 'MJ: AI Agent Notes',
+                Fields: ['ID', 'Note'],
+                ResultType: 'simple',
+            };
+            const pre = await AIAgentNotePreRunViewHook(preParams, restrictedPrincipal, provider);
+            expect(GetServerSecurityPredicates(pre)).toEqual([`([UserID] = '${OWNER_ID}' OR [UserID] IS NULL)`]);
+            expect(pre.Fields).toEqual([
+                'ID',
+                'Note',
+                'UserID',
+                'AgentID',
+                'PrimaryScopeEntityID',
+                'PrimaryScopeRecordID',
+                'SourceConversationID',
+            ]);
+
+            // 2. PostRunView must NOT short-circuit: must drop USER_A's personal note and strip synthetic fields
+            const post = await AIAgentNotePostRunViewHook(
+                pre,
+                {
+                    Success: true,
+                    Results: [
+                        { ID: 'n-other', Note: 'User A secret', UserID: USER_A, AgentID: null },
+                        { ID: 'n-own', Note: 'Owner own note', UserID: OWNER_ID, AgentID: null },
+                    ],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                restrictedPrincipal,
+                provider,
+            );
+            expect(post.Results).toEqual([{ ID: 'n-own', Note: 'Owner own note' }]);
+            expect(post.RowCount).toBe(1);
+            expect(post.TotalRowCount).toBe(1);
+
+            // 3. Direct InnerLoad must NOT short-circuit: must reject USER_A's note and call NewRecord()
+            const fields = [
+                { Name: 'ID', Value: 'n-other' },
+                { Name: 'UserID', Value: USER_A },
+                { Name: 'AgentID', Value: null },
+            ];
+            const mockNote = Object.create(BaseEntity.prototype) as BaseEntity & { ResetCalled: boolean };
+            mockNote.ResetCalled = false;
+            Object.defineProperty(mockNote, 'GetFieldByName', {
+                value: (name: string) => fields.find((f) => f.Name.toLowerCase() === name.toLowerCase()),
+                configurable: true,
+            });
+            Object.defineProperty(mockNote, 'NewRecord', {
+                value: () => {
+                    mockNote.ResetCalled = true;
+                },
+                configurable: true,
+            });
+            expect(await EnforceAIAgentNoteDirectLoadVisibility(mockNote, restrictedPrincipal, provider)).toBe(false);
+            expect(mockNote.ResetCalled).toBe(true);
+        }
     });
 });

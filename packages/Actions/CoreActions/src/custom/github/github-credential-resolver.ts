@@ -25,7 +25,6 @@ import {
     Metadata,
     RunView,
     type UserInfo,
-    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntityType } from '@memberjunction/core-entities';
 import {
@@ -275,8 +274,8 @@ export async function ResolveGitHubAuth(
     const defaultCred = await resolveDefaultGitHubCredential(authenticatedUser, options.Provider, hydrateOpts);
     if (defaultCred) return defaultCred;
 
-    // 5. Process Environment fallback (only for authenticated, non-anonymous, non-impersonated callers)
-    return resolveFromEnvironment(options.Env ?? process.env, hydrateOpts);
+    // 5. Process Environment fallback (only for authenticated, non-impersonated callers authorized to read credentials)
+    return resolveFromEnvironment(authenticatedUser, options.Provider, options.Env ?? process.env, hydrateOpts);
 }
 
 function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
@@ -507,64 +506,43 @@ async function resolveUserDelegated3LO(
     );
 }
 
-async function resolveCompanyIntegrationQueryContext(
-    companyId: string,
+function assertCallerCanReadCompanyIntegrations(
     authenticatedUser: UserInfo,
     provider: IMetadataProvider | undefined,
-): Promise<{ queryUser: UserInfo; elevatedViaCompanyRead: boolean }> {
-    const canReadCompanyIntegrations = canCallerReadEntity(authenticatedUser, 'MJ: Company Integrations', provider);
-    if (canReadCompanyIntegrations !== false) {
-        return { queryUser: authenticatedUser, elevatedViaCompanyRead: false };
+): void {
+    if (IsOwnerOrSystemUser(authenticatedUser)) {
+        return;
     }
-
-    // F-33 removed direct `MJ: Company Integrations` read from the `UI` role.
-    // Permit company-scoped GitHub lookup ONLY when the caller holds `Read` permission on
-    // `MJ: Companies` AND can actually read the requested `companyId` row under their own context.
-    const canReadCompanies = canCallerReadEntity(authenticatedUser, 'MJ: Companies', provider);
-    if (canReadCompanies !== true) {
+    const canRead = canCallerReadEntity(authenticatedUser, 'MJ: Company Integrations', provider);
+    if (canRead !== true) {
         throw new GitHubAuthError(
             "Caller does not have read permission on 'MJ: Company Integrations'.",
             403,
             'credential-resolver',
         );
     }
+}
 
-    const rvCaller = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const companyLookup = await rvCaller.RunView<{ ID?: string }>(
-        {
-            EntityName: 'MJ: Companies',
-            ExtraFilter: `ID = '${EscapeSQLString(companyId)}'`,
-            Fields: ['ID'],
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        authenticatedUser,
-    );
-    if (!companyLookup.Success || !companyLookup.Results?.some((r) => UUIDsEqual(r.ID, companyId))) {
+function assertCallerCanReadCredentials(
+    authenticatedUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+): void {
+    if (IsOwnerOrSystemUser(authenticatedUser)) {
+        return;
+    }
+    const canRead = canCallerReadEntity(authenticatedUser, 'MJ: Credentials', provider);
+    if (canRead !== true) {
         throw new GitHubAuthError(
-            `Caller does not have read permission on 'MJ: Company Integrations' or company '${companyId}'.`,
+            "Caller does not have read permission on 'MJ: Credentials'.",
             403,
             'credential-resolver',
         );
     }
-
-    const md = provider ?? Metadata.Provider;
-    const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
-    if (!systemUser) {
-        throw new GitHubAuthError(
-            "Unable to resolve System user context for 'MJ: Company Integrations' lookup.",
-            403,
-            'credential-resolver',
-        );
-    }
-    return { queryUser: systemUser, elevatedViaCompanyRead: true };
 }
 
 async function resolveCompanyDerivedGitHubCredential(
     credentialId: string,
     authenticatedUser: UserInfo,
-    configUser: UserInfo,
-    requireCallerAuthorization: boolean,
     provider: IMetadataProvider | undefined,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
@@ -577,7 +555,7 @@ async function resolveCompanyDerivedGitHubCredential(
         throw new GitHubAuthError(`CredentialID '${trimmedId}' is not a valid UUID.`, 400, 'credential-resolver');
     }
 
-    await CredentialEngine.Instance.Config(false, configUser, provider);
+    await CredentialEngine.Instance.Config(false, authenticatedUser, provider);
     const match = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, trimmedId));
     if (!match) {
         throw new GitHubAuthError(`GitHub credential '${trimmedId}' was not found.`, 404, 'credential-resolver');
@@ -599,7 +577,7 @@ async function resolveCompanyDerivedGitHubCredential(
         contextUser: authenticatedUser,
         subsystem: 'GitHub',
         expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
-        requireCallerAuthorization,
+        requireCallerAuthorization: true,
     });
 
     const ownerUserId = resolved.values?.ownerUserId;
@@ -641,11 +619,7 @@ async function resolveFromCompanyIntegration(
         throw new GitHubAuthError(`CompanyID '${companyId}' is not a valid UUID.`, 400, 'credential-resolver');
     }
 
-    const { queryUser, elevatedViaCompanyRead } = await resolveCompanyIntegrationQueryContext(
-        trimmedCompanyId,
-        authenticatedUser,
-        provider,
-    );
+    assertCallerCanReadCompanyIntegrations(authenticatedUser, provider);
 
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const result = await rv.RunView<MJCompanyIntegrationEntityType>(
@@ -654,7 +628,7 @@ async function resolveFromCompanyIntegration(
             ExtraFilter: `CompanyID = '${EscapeSQLString(trimmedCompanyId)}' AND Integration = '${EscapeSQLString(GITHUB_INTEGRATION_NAME)}' AND (IsActive IS NULL OR IsActive = 1)`,
             ResultType: 'simple',
         },
-        queryUser,
+        authenticatedUser,
     );
 
     if (!result.Success) {
@@ -691,14 +665,11 @@ async function resolveFromCompanyIntegration(
         );
     }
 
-    const canReadCreds = canCallerReadEntity(authenticatedUser, 'MJ: Credentials', provider);
-    const callerExplicitlyDeniedCredentials = !IsOwnerOrSystemUser(authenticatedUser) && canReadCreds === false;
-    const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
+    assertCallerCanReadCredentials(authenticatedUser, provider);
+
     return resolveCompanyDerivedGitHubCredential(
         row.CredentialID,
         authenticatedUser,
-        elevatedViaCompanyRead ? queryUser : authenticatedUser,
-        requireCallerAuthorization,
         provider,
         hydrateOpts,
     );
@@ -725,6 +696,14 @@ async function resolveDefaultGitHubCredential(
         fetchImpl?: typeof fetch;
     },
 ): Promise<GitHubResolvedAuth | null> {
+    if (!IsOwnerOrSystemUser(contextUser) && canCallerReadEntity(contextUser, 'MJ: Credentials', provider) === false) {
+        throw new GitHubAuthError(
+            'Caller is not authorized to use the default GitHub credential. Set UseUserDelegatedAuth for personal GitHub access.',
+            403,
+            'credential-resolver',
+        );
+    }
+
     try {
         await CredentialEngine.Instance.Config(false, contextUser, provider);
     } catch (error) {
@@ -749,13 +728,22 @@ async function resolveDefaultGitHubCredential(
         if (!defaultCred) continue;
 
         // NEVER swallow GitHubRepoNotAllowedError or credential auth/inactive/expired errors here:
-        // falling through to GITHUB_TOKEN would bypass allowedRepositories and expiry/active policies.
+        // falling through to GITHUB_TOKEN would bypass allowedRepositories, RBAC, and expiry/active policies.
         const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(defaultCred.Name, {
             credentialId: defaultCred.ID,
             contextUser,
             subsystem: 'GitHub',
             expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+            requireCallerAuthorization: true,
         });
+        const ownerUserId = resolved.values?.ownerUserId;
+        if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, contextUser.ID)) {
+            throw new GitHubAuthError(
+                `Credential '${defaultCred.Name}' belongs to another user and cannot be used by this caller.`,
+                403,
+                'credential-resolver',
+            );
+        }
         const hydrated = await HydrateGitHubAuthFromValues(resolved.values, 'default-credential', {
             ...hydrateOpts,
             credentialId: defaultCred.ID,
@@ -766,6 +754,8 @@ async function resolveDefaultGitHubCredential(
 }
 
 async function resolveFromEnvironment(
+    contextUser: UserInfo,
+    provider: IMetadataProvider | undefined,
     env: NodeJS.ProcessEnv,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
@@ -773,6 +763,13 @@ async function resolveFromEnvironment(
         fetchImpl?: typeof fetch;
     },
 ): Promise<GitHubResolvedAuth | null> {
+    if (!IsOwnerOrSystemUser(contextUser) && canCallerReadEntity(contextUser, 'MJ: Credentials', provider) === false) {
+        throw new GitHubAuthError(
+            'Caller is not authorized to use server-level GitHub environment credentials. Set UseUserDelegatedAuth for personal GitHub access.',
+            403,
+            'credential-resolver',
+        );
+    }
     const allowedRepos = ParseAllowedRepositories(env.GITHUB_ALLOWED_REPOS);
     const defaultOwner = env.GITHUB_DEFAULT_OWNER?.trim() || undefined;
     const allowMerge = parseBoolFlag(env.GITHUB_ALLOW_MERGE, false);

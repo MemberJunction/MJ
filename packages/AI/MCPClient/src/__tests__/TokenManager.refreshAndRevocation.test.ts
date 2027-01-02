@@ -1034,4 +1034,55 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
             isSysSpy.mockRestore();
         }
     });
+
+    it('P1-9: User B StoreTokens preserves User A OAuthToken row and does not inherit User A expiry or scope on cold read', async () => {
+        const aliceFuture = Math.floor(Date.now() / 1000) + 7200;
+        const bobSoon = Math.floor(Date.now() / 1000) + 120;
+        const manager = new TokenManager();
+
+        await manager.StoreTokens(
+            CONNECTION_ID,
+            {
+                accessToken: 'alice-tok',
+                refreshToken: 'alice-ref',
+                tokenType: 'Bearer',
+                expiresAt: aliceFuture,
+                scope: 'alice-scope',
+                issuer: 'https://auth.example.com',
+                refreshCount: 2,
+            },
+            USER_A
+        );
+        const aliceRowBefore = { ...harness.tokenRows.get(CONNECTION_ID)! };
+        expect(aliceRowBefore.CredentialID).toBeTruthy();
+
+        // User B stores tokens on the same connection
+        await manager.StoreTokens(
+            CONNECTION_ID,
+            {
+                accessToken: 'bob-tok',
+                refreshToken: 'bob-ref',
+                tokenType: 'Bearer',
+                expiresAt: bobSoon,
+                scope: 'bob-scope',
+                issuer: 'https://auth.example.com',
+                refreshCount: 0,
+            },
+            USER_B
+        );
+
+        // User A's MJ: O Auth Tokens row MUST remain completely intact
+        const aliceRowAfter = harness.tokenRows.get(CONNECTION_ID)!;
+        expect(aliceRowAfter.CredentialID).toBe(aliceRowBefore.CredentialID);
+        expect(aliceRowAfter.Scope).toBe('alice-scope');
+        expect(aliceRowAfter.RefreshCount).toBe(2);
+
+        // Cold read for User B gets User B's token and NEVER inherits User A's future expiry or scope
+        const coldProvider = newDatabase();
+        const bobLoaded = await new TokenManager().LoadTokens(CONNECTION_ID, USER_B, coldProvider);
+        expect(bobLoaded?.accessToken).toBe('bob-tok');
+        expect(bobLoaded?.refreshToken).toBe('bob-ref');
+        expect(bobLoaded?.scope).toBeUndefined();
+        expect(bobLoaded?.expiresAt).toBe(0);
+    });
 });

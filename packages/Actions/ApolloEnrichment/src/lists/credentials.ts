@@ -33,7 +33,6 @@ import {
     Metadata,
     RunView,
     type UserInfo,
-    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntityType } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
@@ -165,45 +164,30 @@ function canCallerReadEntity(
     return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
 }
 
-async function resolveCompanyIntegrationQueryContext(
-    companyID: string,
+function assertCallerCanReadCompanyIntegrations(
     authorizedUser: UserInfo,
     provider?: IMetadataProvider,
-): Promise<{ queryUser: UserInfo; elevatedViaCompanyRead: boolean }> {
-    const canReadCompanyIntegrations = canCallerReadEntity(authorizedUser, 'MJ: Company Integrations', provider);
-    if (canReadCompanyIntegrations !== false) {
-        return { queryUser: authorizedUser, elevatedViaCompanyRead: false };
+): void {
+    if (IsOwnerOrSystemUser(authorizedUser)) {
+        return;
     }
-
-    // F-33 removed direct `MJ: Company Integrations` read from the `UI` role.
-    // Allow company-scoped Apollo lookup ONLY when caller holds `Read` permission on `MJ: Companies`
-    // and can read the requested `companyID` row under their own context.
-    const canReadCompanies = canCallerReadEntity(authorizedUser, 'MJ: Companies', provider);
-    if (canReadCompanies !== true) {
+    const canReadCompanyIntegrations = canCallerReadEntity(authorizedUser, 'MJ: Company Integrations', provider);
+    if (canReadCompanyIntegrations === false) {
         throw new Error("Caller does not have read permission on 'MJ: Company Integrations'.");
     }
+}
 
-    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const companyLookup = await rv.RunView<{ ID?: string }>(
-        {
-            EntityName: 'MJ: Companies',
-            ExtraFilter: `ID = '${EscapeSQLString(companyID)}'`,
-            Fields: ['ID'],
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        authorizedUser,
-    );
-    if (!companyLookup.Success || !companyLookup.Results?.some((r) => UUIDsEqual(r.ID, companyID))) {
-        throw new Error(`Caller does not have read permission on 'MJ: Company Integrations' or company '${companyID}'.`);
+function assertCallerCanReadCredentials(
+    authorizedUser: UserInfo,
+    provider?: IMetadataProvider,
+): void {
+    if (IsOwnerOrSystemUser(authorizedUser)) {
+        return;
     }
-
-    const md = provider ?? Metadata.Provider;
-    const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
-    if (!systemUser) {
-        throw new Error("Unable to resolve System user context for 'MJ: Company Integrations' lookup.");
+    const canReadCreds = canCallerReadEntity(authorizedUser, 'MJ: Credentials', provider);
+    if (canReadCreds === false) {
+        throw new Error("Caller does not have read permission on 'MJ: Credentials'.");
     }
-    return { queryUser: systemUser, elevatedViaCompanyRead: true };
 }
 
 function resolveApolloCredentialTypeName(credential: { CredentialTypeID?: string | null; CredentialType?: string | null }): string | null {
@@ -234,11 +218,7 @@ async function resolveFromCompany(
         throw new Error(`CompanyID '${companyID}' is not a valid UUID.`);
     }
 
-    const { queryUser, elevatedViaCompanyRead } = await resolveCompanyIntegrationQueryContext(
-        trimmedCompanyID,
-        authorizedUser,
-        provider,
-    );
+    assertCallerCanReadCompanyIntegrations(authorizedUser, provider);
 
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const result = await rv.RunView<MJCompanyIntegrationEntityType>(
@@ -248,7 +228,7 @@ async function resolveFromCompany(
             ExtraFilter: `CompanyID = '${EscapeSQLString(trimmedCompanyID)}' AND Integration = '${EscapeSQLString(APOLLO_INTEGRATION_NAME)}' AND (IsActive IS NULL OR IsActive = 1)`,
             ResultType: 'simple',
         },
-        queryUser,
+        authorizedUser,
     );
     if (!result.Success) {
         const msg = result.ErrorMessage ?? 'unknown error';
@@ -270,28 +250,18 @@ async function resolveFromCompany(
         throw new Error(msg);
     }
 
-    const canReadCreds = canCallerReadEntity(authorizedUser, 'MJ: Credentials', provider);
-    const callerExplicitlyDeniedCredentials = !IsOwnerOrSystemUser(authorizedUser) && canReadCreds === false;
-    const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
+    assertCallerCanReadCredentials(authorizedUser, provider);
 
-    const apiKey = await resolveApolloCredentialKey(
-        row.CredentialID,
-        authorizedUser,
-        elevatedViaCompanyRead ? queryUser : authorizedUser,
-        requireCallerAuthorization,
-        provider,
-    );
+    const apiKey = await resolveApolloCredentialKey(row.CredentialID, authorizedUser, provider);
     return { apiKey, source: 'credential', companyIntegrationID: row.ID };
 }
 
 async function resolveApolloCredentialKey(
     credentialID: string,
     contextUser: UserInfo,
-    configUser: UserInfo,
-    requireCallerAuthorization: boolean,
     provider?: IMetadataProvider,
 ): Promise<string> {
-    await CredentialEngine.Instance.Config(false, configUser, provider);
+    await CredentialEngine.Instance.Config(false, contextUser, provider);
 
     const credential = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, credentialID));
     if (!credential) {
@@ -316,7 +286,7 @@ async function resolveApolloCredentialKey(
         contextUser,
         subsystem: 'Apollo',
         expectedCredentialTypes: APOLLO_ALLOWED_CREDENTIAL_TYPES,
-        requireCallerAuthorization,
+        requireCallerAuthorization: true,
     });
     const values = resolved.values;
     const ownerUserId = values?.ownerUserId;

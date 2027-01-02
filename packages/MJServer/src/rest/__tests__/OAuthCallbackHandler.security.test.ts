@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type express from 'express';
+import expressRuntime from 'express';
+import type { AddressInfo } from 'node:net';
 
 const {
     runViewMock,
@@ -40,16 +42,20 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-vi.mock('@memberjunction/generic-database-provider', () => ({
-    UserCache: {
-        get Users() {
-            return cacheUsers.current;
+vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/generic-database-provider')>();
+    return {
+        ...actual,
+        UserCache: {
+            get Users() {
+                return cacheUsers.current;
+            },
+            Instance: {
+                GetSystemUser: () => systemUserRef.current,
+            },
         },
-        Instance: {
-            GetSystemUser: () => systemUserRef.current,
-        },
-    },
-}));
+    };
+});
 
 vi.mock('@memberjunction/ai-mcp-client', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/ai-mcp-client')>();
@@ -82,7 +88,22 @@ vi.mock('../../auth/impersonationGuard.js', async (importOriginal) => {
     };
 });
 
+vi.mock('../../config.js', () => ({
+    configInfo: {
+        graphqlRootPath: '/',
+        apiBasePath: '/',
+        publicUrl: 'https://api.example.com',
+        baseUrl: 'https://api.example.com',
+        graphqlPort: 4000,
+        cors: { allowedOrigins: ['https://app.example.com'] },
+    },
+    userEmailMap: {},
+    apiKey: 'test-api-key',
+    mj_core_schema: '__mj',
+}));
+
 import type { UserInfo } from '@memberjunction/core';
+import { CreateOAuthCorsMiddleware } from '../../coreRoutes.js';
 import {
     OAuthCallbackHandler,
     MCP_OAUTH_BINDING_COOKIE_NAME,
@@ -222,8 +243,9 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             expect(state.headers.get('referrer-policy')).toEqual(['no-referrer']);
         });
 
-        it('rejects GET /callback when the browser-binding cookie is missing (Login CSRF) without calling completeAuthorizationFlow', async () => {
+        it('rejects GET /callback when the browser-binding cookie is missing on a cb1. flow (Login CSRF) without calling completeAuthorizationFlow', async () => {
             const handler = makeHandler();
+            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}state-csrf-test`;
             runViewMock.mockResolvedValueOnce({
                 Success: true,
                 Results: [{
@@ -239,8 +261,8 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             });
 
             const req = {
-                query: { code: 'secret-auth-code-123', state: 'state-csrf-test' },
-                originalUrl: '/api/v1/oauth/callback?code=secret-auth-code-123&state=state-csrf-test',
+                query: { code: 'secret-auth-code-123', state: boundState },
+                originalUrl: `/api/v1/oauth/callback?code=secret-auth-code-123&state=${boundState}`,
                 headers: {},
                 secure: true,
                 get: () => undefined,
@@ -433,6 +455,58 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
         });
 
+        it('P1-9: rejects POST /exchange when state starts with cb1. and browser-binding cookie is missing, and succeeds with matching cookie', async () => {
+            const handler = makeHandler();
+            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}exchange-state-1`;
+            const pendingRow = {
+                MCPServerConnectionID: CONN_ID,
+                UserID: ALICE_ID,
+                Status: 'Pending',
+                ErrorCode: null,
+                ErrorDescription: null,
+                ExpiresAt: new Date(Date.now() + 300_000),
+                CompletedAt: null,
+                FrontendReturnURL: null,
+            };
+
+            // 1. Missing cookie on cb1. state -> MUST fail closed with 403 browser_binding_mismatch
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            const missingCookieRes = makeMockRes();
+            await handler.handleExchange(
+                {
+                    body: { code: 'alice-code', state: boundState },
+                    headers: {},
+                    mjUser: ALICE_USER,
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                missingCookieRes.res,
+            );
+            expect(missingCookieRes.state.statusCode).toBe(403);
+            expect(missingCookieRes.state.jsonBody).toMatchObject({ success: false, errorCode: 'browser_binding_mismatch' });
+            expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
+
+            // 2. Valid matching cookie on cb1. state -> succeeds and clears cookie
+            const validToken = handler.computeBrowserBindingToken(boundState, ALICE_ID, CONN_ID);
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            completeAuthorizationFlowMock.mockResolvedValueOnce({ success: true });
+            const validCookieRes = makeMockRes();
+            await handler.handleExchange(
+                {
+                    body: { code: 'alice-code', state: boundState },
+                    headers: { cookie: `${MCP_OAUTH_BINDING_COOKIE_NAME}=${encodeURIComponent(validToken)}` },
+                    mjUser: ALICE_USER,
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                validCookieRes.res,
+            );
+            expect(validCookieRes.state.statusCode).toBe(200);
+            expect(completeAuthorizationFlowMock).toHaveBeenCalledWith(boundState, 'alice-code', ALICE_USER);
+            const setCookies = validCookieRes.state.headers.get('set-cookie') ?? [];
+            expect(setCookies.some((c) => c.includes(`${MCP_OAUTH_BINDING_COOKIE_NAME}=`) && c.includes('Max-Age=0'))).toBe(true);
+        });
+
         it('registers POST /complete on the authenticated router', () => {
             const handler = new OAuthCallbackHandler({
                 publicUrl: 'https://api.example.com',
@@ -586,7 +660,7 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             expect(state.redirectUrl).toContain('error=invalid_state');
         });
 
-        it('server-initiated (non-cb1.) state succeeds when req.userPayload matches authState.UserID, and blocks cross-user or unauthenticated callers', async () => {
+        it('P1-5 / P1-9: server-initiated (non-cb1.) callback succeeds without Authorization header or cookie (IdP redirect), while blocking mismatched cookie or wrong/restricted attachedUser', async () => {
             const handler = makeHandler();
             const serverState = 'server-initiated-state-1';
             const pendingRow = {
@@ -634,7 +708,23 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
             expect(anonRes.state.redirectUrl).toContain('error=forbidden');
 
-            // 3. Matching authenticated owner (Alice) -> succeeds
+            // 3. Mismatched browser-binding cookie on non-cb1. state -> invalid_state
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            const wrongCookieRes = makeMockRes();
+            await handler.handleCallback(
+                {
+                    query: { code: 'c1', state: serverState },
+                    originalUrl: `/api/v1/oauth/callback?code=c1&state=${serverState}`,
+                    headers: { cookie: `${MCP_OAUTH_BINDING_COOKIE_NAME}=forged-cookie` },
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                wrongCookieRes.res,
+            );
+            expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
+            expect(wrongCookieRes.state.redirectUrl).toContain('error=invalid_state');
+
+            // 4. Matching authenticated owner (Alice) -> succeeds
             runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
             completeAuthorizationFlowMock.mockResolvedValueOnce({ success: true });
             const aliceRes = makeMockRes();
@@ -651,6 +741,66 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             );
             expect(completeAuthorizationFlowMock).toHaveBeenCalledWith(serverState, 'c-alice', ALICE_USER);
             expect(aliceRes.state.redirectUrl).toContain('oauth=success');
+
+            // 5. Real external IdP redirect (pre-auth callbackRouter: NO Authorization header / NO attachedUser, NO cookie) -> succeeds via single-use Pending state + PKCE
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            completeAuthorizationFlowMock.mockResolvedValueOnce({ success: true });
+            const idpRedirectRes = makeMockRes();
+            await handler.handleCallback(
+                {
+                    query: { code: 'c-idp-redirect', state: serverState },
+                    originalUrl: `/api/v1/oauth/callback?code=c-idp-redirect&state=${serverState}`,
+                    headers: {},
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                idpRedirectRes.res,
+            );
+            expect(completeAuthorizationFlowMock).toHaveBeenCalledWith(serverState, 'c-idp-redirect', ALICE_USER);
+            expect(idpRedirectRes.state.redirectUrl).toContain('oauth=success');
+        });
+    });
+
+    describe('P1-9: CreateOAuthCorsMiddleware credentialed CORS for /oauth/initiate, /oauth/exchange, and /oauth/complete', () => {
+        it('returns allowlisted credentialed CORS on /initiate, /exchange, and /complete and blocks disallowed origins', async () => {
+            const app = expressRuntime();
+            const oAuthCors = CreateOAuthCorsMiddleware(['https://app.example.com']);
+            app.use('/oauth', oAuthCors, (_req, res) => {
+                res.status(200).json({ ok: true });
+            });
+
+            const server = app.listen(0, '127.0.0.1');
+            try {
+                await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+                const { port } = server.address() as AddressInfo;
+
+                for (const route of ['/oauth/initiate', '/oauth/exchange', '/oauth/complete']) {
+                    const preflight = await fetch(`http://127.0.0.1:${port}${route}`, {
+                        method: 'OPTIONS',
+                        headers: {
+                            Origin: 'https://app.example.com',
+                            'Access-Control-Request-Method': 'POST',
+                            'Access-Control-Request-Headers': 'Content-Type,Authorization',
+                        },
+                    });
+                    expect(preflight.status, route).toBe(204);
+                    expect(preflight.headers.get('access-control-allow-origin'), route).toBe('https://app.example.com');
+                    expect(preflight.headers.get('access-control-allow-credentials'), route).toBe('true');
+
+                    const evilPreflight = await fetch(`http://127.0.0.1:${port}${route}`, {
+                        method: 'OPTIONS',
+                        headers: {
+                            Origin: 'https://evil.attacker.com',
+                            'Access-Control-Request-Method': 'POST',
+                        },
+                    });
+                    expect(evilPreflight.status, route).toBe(403);
+                    expect(evilPreflight.headers.get('access-control-allow-origin'), route).toBeNull();
+                    expect(evilPreflight.headers.get('access-control-allow-credentials'), route).toBeNull();
+                }
+            } finally {
+                server.close();
+            }
         });
     });
 });

@@ -6,8 +6,9 @@
 import 'reflect-metadata';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANONYMOUS_USER_ID, SYSTEM_USER_ID, type DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import type { PubSubEngine } from 'type-graphql';
-import type { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { EDGE_PRE_DISCOVERY_DATA_KEY, type ExecuteAgentResult, type MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { ElevateUserPayload, IsElevatedWidgetGuestPayload } from '../../realtimeWidget/widgetGuestElevation.js';
 import type { UserPayload } from '../../types.js';
 
@@ -391,6 +392,73 @@ describe('Wave C — M6 / P0-5: RunAIAgentResolver runtime widget-guest isolatio
         expect(hoisted.projectEntityObjectForCallerMock).toHaveBeenCalledTimes(3);
         for (const call of hoisted.projectEntityObjectForCallerMock.mock.calls) {
             expect(call[1]).toBe(WIDGET_GUEST);
+        }
+    });
+
+    it('P1-2: sanitizes EdgePreDiscoveryHint under ElevatedFrom (WIDGET_GUEST), stripping private agents accessible only to SYSTEM_USER', async () => {
+        const INTERNAL_AGENT_ID = '66666666-6666-4666-8666-666666666666';
+        const widgetAgent = { ID: AGENT_ID, Name: 'Public Widget Agent', Status: 'Active', InvocationMode: 'Any', ParentID: null } as MJAIAgentEntityExtended;
+        const internalAgent = { ID: INTERNAL_AGENT_ID, Name: 'Internal Finance Agent', Status: 'Active', InvocationMode: 'Any', ParentID: null } as MJAIAgentEntityExtended;
+        hoisted.agentsList = [widgetAgent, internalAgent];
+
+        const filterSpy = vi
+            .spyOn(AIAgentPermissionHelper, 'FilterRunnableAgents')
+            .mockImplementation(async (agents, user) =>
+                user.ID === SYSTEM_USER_ID ? agents : agents.filter((a) => a.ID === AGENT_ID)
+            );
+
+        const resolver = new RunAIAgentResolver() as unknown as TestableResolver;
+        const elevatedPayload = ElevateUserPayload(
+            { email: WIDGET_GUEST.Email, userRecord: WIDGET_GUEST, sessionId: 'sess-widget-edge' },
+            SYSTEM_USER
+        );
+
+        hoisted.runAgentInConversationMock.mockResolvedValue({
+            conversationId: GUEST_CONV_ID,
+            agentResponseDetailId: GUEST_DETAIL_ID,
+            agentResult: {
+                success: true,
+                payload: {},
+                agentRun: makeAgentRunStub('run-guest-edge'),
+            } as unknown as ExecuteAgentResult,
+        });
+
+        try {
+            const res = await resolver.executeAIAgent(
+                {} as DatabaseProviderBase,
+                {},
+                AGENT_ID,
+                elevatedPayload,
+                JSON.stringify([{ role: 'user', content: 'Show payroll' }]),
+                'sess-widget-edge',
+                {} as PubSubEngine,
+                JSON.stringify({
+                    [EDGE_PRE_DISCOVERY_DATA_KEY]: {
+                        agentId: INTERNAL_AGENT_ID,
+                        agentName: 'Internal Finance Agent',
+                        confidence: 0.99,
+                    },
+                    safeKey: 'kept',
+                }),
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                GUEST_DETAIL_ID,
+                false,
+                false,
+                undefined,
+                undefined,
+                GUEST_CONV_ID
+            );
+
+            expect(res.success).toBe(true);
+            expect(filterSpy).toHaveBeenCalledWith([widgetAgent, internalAgent], WIDGET_GUEST);
+            const [sourceParams] = hoisted.runAgentInConversationMock.mock.calls[0] as [Record<string, unknown>];
+            expect(sourceParams['data']).toEqual({ safeKey: 'kept' });
+        } finally {
+            filterSpy.mockRestore();
         }
     });
 });

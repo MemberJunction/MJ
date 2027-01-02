@@ -211,7 +211,7 @@ describe('Chief of Staff Actions Suite', () => {
     beforeEach(() => {
         agentsList.length = 0;
         agentsList.push({ ID: 'cos-agent-id', Name: 'Chief of Staff' });
-        canUserRunAgentMock.mockReset().mockReturnValue(true);
+        canUserRunAgentMock.mockReset().mockResolvedValue(true);
         runViewMock.mockReset().mockImplementation(async (rvParams?: { EntityName?: string; ExtraFilter?: string }) => {
             if (rvParams?.EntityName === 'MJ: Users') {
                 return { Success: true, Results: [{ ID: 'target-user', IsActive: true }] };
@@ -319,7 +319,7 @@ describe('Chief of Staff Actions Suite', () => {
         });
 
         it('rejects when CanUserRunAgent is false', async () => {
-            canUserRunAgentMock.mockReturnValue(false);
+            canUserRunAgentMock.mockResolvedValue(false);
             const params: RunActionParams = {
                 Action: {} as RunActionParams['Action'],
                 ContextUser: makeUser(),

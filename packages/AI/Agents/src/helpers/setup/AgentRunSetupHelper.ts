@@ -338,17 +338,18 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.QueuedActionableCommands = [];
             ctx.QueuedAutomaticCommands = [];
 
+            const effectiveReadUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
             ctx.ConversationBranches =
                 wrappedParams.conversationId && wrappedParams.ConversationBranchID
                     ? await ConversationEngine.LoadBranchesFresh(
                           wrappedParams.conversationId,
-                          params.contextUser,
+                          effectiveReadUser,
                           ctx.ProviderToUse
                       )
                     : [];
             ctx.ConversationToolManager.Initialize(
                 wrappedParams.conversationId || null,
-                params.contextUser,
+                effectiveReadUser,
                 wrappedParams.ConversationHistoryFrom ?? null,
                 wrappedParams.ConversationBranchID ?? null,
                 ctx.ConversationBranches,
@@ -459,7 +460,6 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.Hooks.LogStatus(`📋 Loading configuration for agent '${params.agent.Name}'`, true, params);
 
             // M7: Force SharedOnly (no userId) for elevated/anonymous guest runs so System/other-guest notes cannot leak.
-            const effectiveReadUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
             const isGuestOrElevatedRun = IsElevatedOrAnonymousGuestRun(params);
             const userId = isGuestOrElevatedRun ? undefined : (params.userId || params.contextUser?.ID);
             const forceSharedOnlyMemory = ctx.Hooks.RunAudienceAddsReader(params) || isGuestOrElevatedRun;
@@ -509,7 +509,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                           params.agent,
                           userId,
                           companyId,
-                          params.contextUser,
+                          effectiveReadUser,
                           memoryStagedMessages,
                           runScope.EntityID,
                           runScope.RecordID,
@@ -534,7 +534,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ctx.Hooks.LoadStoppedRunContinuation(wrappedParams),
                 ctx.Hooks.InjectDecisionDiscovery(
                     params.agent,
-                    params.contextUser,
+                    effectiveReadUser,
                     discoveryStagedMessages,
                     params.data
                 ),
@@ -567,14 +567,14 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ctx.Hooks.InjectAgentPersonaAndInstructions(
                     params.agent,
                     wrappedParams.conversationMessages,
-                    params.contextUser,
+                    effectiveReadUser,
                     ctx.ResolvedUserPolicy
                 );
             }
             await ctx.Hooks.ReplaceScopedPartPlaceholders(
                 wrappedParams.conversationMessages,
                 messagesBeforeParts,
-                params.contextUser
+                effectiveReadUser
             );
 
             ctx.MessagingHelper.ApplyOpenConsults(ctx, wrappedParams, openConsults, continuationMessage);

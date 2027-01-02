@@ -560,7 +560,9 @@ export async function EvaluateAIAgentNoteRows(
 const agentNoteHooks = CreateProtectedEntityReadHooks({
     EntityName: AI_AGENT_NOTES_ENTITY_NAME,
     LogTag: 'AIAgentNoteReadSecurityHook',
-    ExemptOwners: true,
+    // Delegate Owner exemption exclusively to IsAIAgentNoteSecurityExemptUser so session-restricted
+    // (APIKeyRowFilters / targetWithinActor) or anonymous Owners are never short-circuited (P1-4).
+    ExemptOwners: false,
     IsExemptUser: IsAIAgentNoteSecurityExemptUser,
     RequiredFields: () => [
         'ID',

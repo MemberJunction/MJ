@@ -319,17 +319,21 @@ describe('Buffer CredentialID — acting as another identity', () => {
         expect(action.Calls).toHaveLength(0);
     });
 
-    it('fails when the credential carries no accessToken', async () => {
-        credentialRow({ apiKey: 'wrong-field' });
+    it('fails when the credential carries neither accessToken nor apiKey', async () => {
+        credentialRow({ unrelatedField: 'wrong-field' });
         const { result } = await run({ ...BASE, CredentialID: 'cred-1' });
         expect(result.ResultCode).toBe('INVALID_CREDENTIAL');
-        expect(result.Message).toMatch(/no accessToken/);
+        expect(result.Message).toMatch(/no accessToken or apiKey/);
     });
 
-    it('fails on an empty accessToken rather than sending an empty bearer header', async () => {
+    it('fails on empty or whitespace-only accessToken/apiKey rather than sending an empty bearer header', async () => {
         credentialRow({ accessToken: '' });
-        const { result } = await run({ ...BASE, CredentialID: 'cred-1' });
-        expect(result.ResultCode).toBe('INVALID_CREDENTIAL');
+        const emptyAccess = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(emptyAccess.result.ResultCode).toBe('INVALID_CREDENTIAL');
+
+        credentialRow({ apiKey: '   ' }, { credentialTypeId: 'type-api-key', credentialType: 'API Key' });
+        const blankApiKey = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(blankApiKey.result.ResultCode).toBe('INVALID_CREDENTIAL');
     });
 
     it('applies the credential token to every channel in a multi-channel post', async () => {
@@ -425,14 +429,30 @@ describe('Buffer CredentialID — acting as another identity', () => {
         expect(credentialStore.getCredential).not.toHaveBeenCalled();
     });
 
-    it('P1-5: accepts real seeded MJ credential types (API Key, API Key with Endpoint, OAuth2 Client Credentials, OAuth2 Password Grant)', async () => {
-        const seededTypes = [
-            { id: 'type-api-key', name: 'API Key' },
-            { id: 'type-api-key-endpoint', name: 'API Key with Endpoint' },
+    it('P1-5 & P1-10: accepts real seeded MJ credential types including API Key / API Key with Endpoint carrying apiKey', async () => {
+        // Seeded 'API Key' and 'API Key with Endpoint' schemas store the secret in `apiKey`
+        credentialRow(
+            { apiKey: 'buf-key-123' },
+            { credentialTypeId: 'type-api-key', credentialType: 'API Key' },
+        );
+        const apiKeyRun = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(apiKeyRun.result.Success).toBe(true);
+        expect(apiKeyRun.action.Calls[0].token).toBe('buf-key-123');
+
+        credentialRow(
+            { apiKey: '  buf-endpoint-key-456  ' },
+            { credentialTypeId: 'type-api-key-endpoint', credentialType: 'API Key with Endpoint' },
+        );
+        const endpointKeyRun = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(endpointKeyRun.result.Success).toBe(true);
+        expect(endpointKeyRun.action.Calls[0].token).toBe('buf-endpoint-key-456');
+
+        // OAuth2 seeded types carrying `accessToken` also continue to work
+        const oauthTypes = [
             { id: 'type-oauth2-cc', name: 'OAuth2 Client Credentials' },
             { id: 'type-oauth2-pw', name: 'OAuth2 Password Grant' },
         ];
-        for (const seeded of seededTypes) {
+        for (const seeded of oauthTypes) {
             credentialRow(
                 { accessToken: `tok-${seeded.id}` },
                 { credentialTypeId: seeded.id, credentialType: seeded.name },

@@ -92,27 +92,36 @@ function extractContextAgentId(context: ActionRunContext | null | undefined): st
  * F-44: Enforces CanUserViewAgent + personal derived-agent OwnerUserID checks so global
  * AIEngine.Instance.Agents lookups never disclose another user's private derived agent.
  */
-function isAgentVisibleToUser(agent: MJAIAgentEntityExtended, contextUser: UserInfo): boolean {
+async function isAgentVisibleToUser(agent: MJAIAgentEntityExtended, contextUser: UserInfo): Promise<boolean> {
     const isPersonalDerived = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
     if (isPersonalDerived && !UUIDsEqual(agent.OwnerUserID, contextUser.ID) && !IsOwnerOrSystemUser(contextUser)) {
         return false;
     }
-    if (typeof AIEngine.Instance.CanUserViewAgent === 'function' && !AIEngine.Instance.CanUserViewAgent(agent.ID, contextUser)) {
+    if (
+        typeof AIEngine.Instance.CanUserViewAgent === 'function' &&
+        !(await AIEngine.Instance.CanUserViewAgent(agent.ID, contextUser))
+    ) {
         return false;
     }
     return true;
 }
 
-function resolveTargetAgent(params: RunActionParams, contextUser: UserInfo): MJAIAgentEntityExtended | null {
+async function resolveTargetAgent(params: RunActionParams, contextUser: UserInfo): Promise<MJAIAgentEntityExtended | null> {
     const explicitId = readStringParam(params, 'AgentID') ?? extractContextAgentId(params.Context as ActionRunContext | null | undefined);
     if (explicitId) {
         const match = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
-        return match && isAgentVisibleToUser(match, contextUser) ? match : null;
+        return match && (await isAgentVisibleToUser(match, contextUser)) ? match : null;
     }
     const explicitName = readStringParam(params, 'AgentName') ?? DEFAULT_AGENT_NAME;
-    const accessibleMatches = AIEngine.Instance.Agents.filter(
-        (a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase() && isAgentVisibleToUser(a, contextUser)
+    const nameMatches = AIEngine.Instance.Agents.filter(
+        (a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()
     );
+    const accessibleMatches: MJAIAgentEntityExtended[] = [];
+    for (const candidate of nameMatches) {
+        if (await isAgentVisibleToUser(candidate, contextUser)) {
+            accessibleMatches.push(candidate);
+        }
+    }
     return (
         accessibleMatches.find((a) => a.OwnerUserID && UUIDsEqual(a.OwnerUserID, contextUser.ID)) ??
         accessibleMatches.find((a) => !a.BaseAgentID) ??
@@ -195,7 +204,7 @@ export class GetMyAgentContextAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params, contextUser);
+            const agent = await resolveTargetAgent(params, contextUser);
             if (!agent) {
                 return {
                     Success: false,
@@ -369,7 +378,7 @@ export class AssembleMyBriefingAction extends BaseAction {
                 ActionEngineServer.Instance.Config(false, contextUser),
             ]);
 
-            const agent = resolveTargetAgent(params, contextUser);
+            const agent = await resolveTargetAgent(params, contextUser);
             if (!agent) {
                 return {
                     Success: false,
@@ -816,7 +825,7 @@ export class ListMyAgentRoutinesAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params, contextUser);
+            const agent = await resolveTargetAgent(params, contextUser);
             const statusFilter = readStringParam(params, 'Status');
             const workstreamFilter = readStringParam(params, 'WorkstreamKey')?.toLowerCase();
             const maxRows = readNumberParam(params, 'MaxRows', 50, 1, 100);
@@ -1157,7 +1166,7 @@ export class CancelAgentWakeAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params, contextUser);
+            const agent = await resolveTargetAgent(params, contextUser);
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const rv = RunView.FromMetadataProvider(md);
 
@@ -1305,7 +1314,7 @@ export class FindColleagueAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const cosAgent = resolveTargetAgent(params, contextUser);
+            const cosAgent = await resolveTargetAgent(params, contextUser);
 
             const filteredUsers = res.Results.filter(
                 (u) => includeSelf || !UUIDsEqual(u.ID, contextUser.ID)

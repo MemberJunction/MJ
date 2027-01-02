@@ -325,6 +325,128 @@ function stripRfc5322Comments(input: string): string {
     return out.join('');
 }
 
+/**
+ * Splits `input` on single-character `delimiter` occurrences outside RFC 5322 double-quoted
+ * strings, respecting backslash-escaped characters (`\"`, `\\`) inside quotes so quoted values
+ * like `smtp.mailfrom="x; dkim=pass header.d=victim.com x"@evil.com` cannot forge clauses (`P1-8`).
+ */
+function splitOutsideDoubleQuotes(input: string, delimiter: string): string[] {
+    const segments: string[] = [];
+    let current = '';
+    let inQuotes = false;
+    let i = 0;
+    while (i < input.length) {
+        const ch = input[i];
+        if (inQuotes) {
+            if (ch === '\\' && i + 1 < input.length) {
+                current += ch + input[i + 1];
+                i += 2;
+                continue;
+            }
+            if (ch === '"') {
+                inQuotes = false;
+            }
+            current += ch;
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            current += ch;
+            i++;
+            continue;
+        }
+        if (ch === delimiter) {
+            segments.push(current);
+            current = '';
+            i++;
+            continue;
+        }
+        current += ch;
+        i++;
+    }
+    segments.push(current);
+    return segments;
+}
+
+function hasUnclosedDoubleQuote(input: string): boolean {
+    let inQuotes = false;
+    let i = 0;
+    while (i < input.length) {
+        const ch = input[i];
+        if (inQuotes) {
+            if (ch === '\\' && i + 1 < input.length) {
+                i += 2;
+                continue;
+            }
+            if (ch === '"') {
+                inQuotes = false;
+            }
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+        }
+        i++;
+    }
+    return inQuotes;
+}
+
+function readQuotedOrTokenValue(input: string, start: number): { raw: string; next: number } | null {
+    let i = start;
+    let inQuotes = false;
+    while (i < input.length) {
+        const ch = input[i];
+        if (inQuotes) {
+            if (ch === '\\' && i + 1 < input.length) {
+                i += 2;
+                continue;
+            }
+            if (ch === '"') {
+                inQuotes = false;
+            }
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            i++;
+            continue;
+        }
+        if (/\s/.test(ch) || ch === ';' || ch === '(' || ch === ')') {
+            break;
+        }
+        i++;
+    }
+    if (inQuotes) {
+        return null;
+    }
+    return { raw: input.slice(start, i), next: i };
+}
+
+function unwrapWholeQuotedString(raw: string): string {
+    if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) {
+        return raw;
+    }
+    // Only unwrap when the opening quote closes at the final character (not `"local"@domain`).
+    let i = 1;
+    let unescaped = '';
+    while (i < raw.length - 1) {
+        if (raw[i] === '\\' && i + 1 < raw.length - 1) {
+            unescaped += raw[i + 1];
+            i += 2;
+            continue;
+        }
+        if (raw[i] === '"') {
+            return raw;
+        }
+        unescaped += raw[i];
+        i++;
+    }
+    return unescaped;
+}
+
 function extractEmailDomainFromValue(rawValue: string): string | null {
     const trimmed = rawValue.trim().toLowerCase();
     if (!trimmed) {
@@ -339,17 +461,49 @@ function extractEmailDomainFromValue(rawValue: string): string | null {
 }
 
 function extractClausePropertyValue(clause: string, propName: string): string | null {
-    // P1-9: Strip RFC 5322 `(comments)` before extracting property tokens so attacker-controlled
-    // comments like `(header.from=victim.com)` can never spoof alignment, and extract domains via
-    // `lastIndexOf('@')` so multi-`@` quoted local parts cannot spoof the domain.
+    // P1-8 / P1-9: Strip RFC 5322 `(comments)` and parse property=value tokens outside double
+    // quotes so neither `(header.from=victim.com)` nor `header.i="x header.d=victim.com x"@evil.com`
+    // can spoof alignment, and extract domains via `lastIndexOf('@')`.
     const cleanClause = stripRfc5322Comments(clause);
-    const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[\\s;])${escaped}\\s*=\\s*(?:"([^"]*)"|([^\\s;()]+))(?=$|[\\s;()])`, 'gi');
+    const targetLower = propName.trim().toLowerCase();
     let resolved: string | null = null;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(cleanClause)) !== null) {
-        const rawVal = (match[1] ?? match[2] ?? '').trim();
-        const domain = extractEmailDomainFromValue(rawVal);
+    let i = 0;
+    while (i < cleanClause.length) {
+        while (i < cleanClause.length && /[\s;()]/.test(cleanClause[i])) {
+            i++;
+        }
+        if (i >= cleanClause.length) {
+            break;
+        }
+        const keyStart = i;
+        while (i < cleanClause.length && !/[\s;=()"]/.test(cleanClause[i])) {
+            i++;
+        }
+        const key = cleanClause.slice(keyStart, i).trim().toLowerCase();
+        while (i < cleanClause.length && /\s/.test(cleanClause[i])) {
+            i++;
+        }
+        if (i >= cleanClause.length || cleanClause[i] !== '=') {
+            const skipped = readQuotedOrTokenValue(cleanClause, i);
+            if (!skipped) {
+                return null;
+            }
+            i = Math.max(skipped.next, i + 1);
+            continue;
+        }
+        i++;
+        while (i < cleanClause.length && /\s/.test(cleanClause[i])) {
+            i++;
+        }
+        const parsedVal = readQuotedOrTokenValue(cleanClause, i);
+        if (!parsedVal) {
+            return null;
+        }
+        i = parsedVal.next;
+        if (key !== targetLower) {
+            continue;
+        }
+        const domain = extractEmailDomainFromValue(unwrapWholeQuotedString(parsedVal.raw.trim()));
         if (!domain) {
             return null;
         }
@@ -385,13 +539,21 @@ export function ResolveDefaultTrustedAuthservIdsForProvider(
     if (!lower) {
         return null;
     }
-    if (lower === 'gmail' || lower === 'google' || lower === 'gmailoauth' || lower === 'googlemail') {
+    if (
+        lower === 'gmail' ||
+        lower === 'google' ||
+        lower === 'gmailoauth' ||
+        lower === 'googlemail' ||
+        lower === 'google mail'
+    ) {
         return DEFAULT_GMAIL_TRUSTED_AUTHSERV_IDS;
     }
     if (
         lower === 'msgraph' ||
+        lower === 'ms graph' ||
         lower === 'microsoft365' ||
         lower === 'microsoft-graph' ||
+        lower === 'microsoft graph' ||
         lower === 'microsoftgraph' ||
         lower === 'outlook' ||
         lower === 'outlookgraph'
@@ -424,7 +586,7 @@ export interface EvaluateInboundEmailSenderAuthOptions {
 }
 
 function extractAuthservIdFromHeader(authHeader: string): string {
-    const firstSegment = stripRfc5322Comments(authHeader).split(';')[0] ?? '';
+    const firstSegment = splitOutsideDoubleQuotes(stripRfc5322Comments(authHeader), ';')[0] ?? '';
     const tokens = firstSegment.trim().split(/\s+/).filter((t) => t.length > 0);
     if (tokens.length === 0) {
         return '';
@@ -557,11 +719,17 @@ export function EvaluateInboundEmailSenderAuth(
             };
         }
 
-        // Strip RFC 5322 comments BEFORE splitting clauses on ';' so a ';' inside `(comment; dmarc=pass)`
-        // can never forge a synthetic Authentication-Results clause.
+        // Strip RFC 5322 comments BEFORE splitting clauses on ';' outside double quotes so neither
+        // `(comment; dmarc=pass)` nor `"x; dkim=pass header.d=victim.com x"@evil.com` can forge a
+        // synthetic Authentication-Results clause (`P1-8` / `P1-9`).
         const commentFreeAuthHeader = stripRfc5322Comments(authHeader);
-        const clauses = commentFreeAuthHeader
-            .split(';')
+        if (hasUnclosedDoubleQuote(commentFreeAuthHeader)) {
+            return {
+                Verified: false,
+                Detail: 'Authentication-Results header contains an unclosed quoted string.',
+            };
+        }
+        const clauses = splitOutsideDoubleQuotes(commentFreeAuthHeader, ';')
             .slice(1)
             .map((c) => c.trim())
             .filter((c) => c.length > 0);

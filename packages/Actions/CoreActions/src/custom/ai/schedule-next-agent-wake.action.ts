@@ -352,7 +352,7 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
         }
         const agent = resolution.Agent;
 
-        if (!AIEngine.Instance.CanUserRunAgent(agent.ID, params.ContextUser)) {
+        if (!(await AIEngine.Instance.CanUserRunAgent(agent.ID, params.ContextUser))) {
             return {
                 errorResult: {
                     Success: false,

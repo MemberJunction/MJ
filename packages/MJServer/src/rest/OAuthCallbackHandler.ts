@@ -312,15 +312,16 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // SECURITY (F-11 / P1-5): Distinguish cookie-bound flows (started via POST /oauth/initiate,
+            // SECURITY (F-11 / P1-5 / P1-9): Distinguish cookie-bound flows (started via POST /oauth/initiate,
             // stamped with `cb1.` prefix and `mj_mcp_oauth_cb` cookie) from server-initiated flows
-            // (MCPResolver.InitiateMCPOAuth / OAuthManager.GetAccessToken) that cannot set a browser cookie.
+            // (MCPResolver.InitiateMCPOAuth / OAuthManager.GetAccessToken) where external IdP redirects
+            // hit the pre-auth callbackRouter without an Authorization header or browser-binding cookie.
             const isCookieBoundFlow = state.startsWith(MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX);
             const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
             const attachedUser = this.resolveAttachedRequestUser(req);
 
             if (isCookieBoundFlow) {
-                // Cookie-bound flow: ALWAYS require exact constant-time matching cookie (fail closed if missing/mismatched).
+                // Cookie-bound flow (`cb1.`): ALWAYS require exact constant-time matching cookie (fail closed if missing/mismatched).
                 if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
                     LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
                     this.redirectToError(
@@ -332,7 +333,7 @@ export class OAuthCallbackHandler {
                     return;
                 }
             } else if (cookieValue !== null) {
-                // Non-prefixed flow that nevertheless presented a browser-binding cookie: require exact match.
+                // Non-prefixed server-initiated flow that nevertheless presented a browser-binding cookie: require exact match.
                 if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
                     LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
                     this.redirectToError(
@@ -343,18 +344,11 @@ export class OAuthCallbackHandler {
                     );
                     return;
                 }
-            } else if (!attachedUser) {
-                // Server-initiated flow without a browser-binding cookie requires an authenticated session
-                // matching authState.userId (blocks unauthenticated Login CSRF / account mix-up).
-                LogError(`[OAuth Callback] Missing browser-binding cookie and authenticated session for connection ${authState.connectionId}`);
-                this.redirectToError(
-                    res,
-                    'invalid_state',
-                    'Authorization browser session verification failed. Please retry from MemberJunction.',
-                    authState.frontendReturnUrl
-                );
-                return;
             }
+            // Note: For non-`cb1.` server-initiated flows without a cookie or Authorization header,
+            // we proceed using the cryptographically random single-use `Pending` state + PKCE
+            // `code_verifier` + non-expired TTL + allowlisted redirect validation. Whenever an
+            // authenticated user IS attached, principal parity and session restrictions are enforced below.
 
             // Whenever an authenticated user is attached on the request, enforce principal parity and
             // reject scope-limited or impersonated sessions.
@@ -718,12 +712,14 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // If a browser-binding cookie is present on this browser, verify it in constant time and clear it.
+            // Cookie-bound flows (`cb1.`) MUST always present an exact matching browser-binding cookie
+            // (fail closed if missing or mismatched); non-`cb1.` flows verify the cookie whenever present (P1-9).
+            const isCookieBoundFlow = state.startsWith(MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX);
             const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
-            if (cookieValue !== null) {
+            if (isCookieBoundFlow || cookieValue !== null) {
                 this.clearBrowserBindingCookie(req, res);
                 if (!this.verifyBrowserBindingToken(cookieValue, state, contextUser.ID, authState.connectionId)) {
-                    LogError(`[OAuth Exchange] Browser-binding cookie mismatch for connection ${authState.connectionId}`);
+                    LogError(`[OAuth Exchange] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
                     res.status(403).json({
                         success: false,
                         errorCode: 'browser_binding_mismatch',

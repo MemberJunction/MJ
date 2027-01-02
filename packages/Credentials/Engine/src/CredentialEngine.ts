@@ -545,6 +545,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     ): Promise<MJCredentialEntity> {
         this.TryThrowIfNotLoaded();
 
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                name,
+                contextUser?.ID ?? null,
+                'Impersonation sessions cannot store credentials.'
+            );
+        }
+
         const credType = this.GetCredentialTypeByName(credentialTypeName);
         if (!credType) {
             throw new Error(`Credential type not found: ${credentialTypeName}`);
@@ -620,6 +628,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         options?: UpdateCredentialOptions
     ): Promise<void> {
         this.TryThrowIfNotLoaded();
+
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialId,
+                contextUser?.ID ?? null,
+                'Impersonation sessions cannot update credentials.'
+            );
+        }
 
         // Serialized against the background timestamp touches (see
         // enqueueCredentialWrite): a fire-and-forget LastUsedAt save that loaded
@@ -704,6 +720,16 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 credentialId,
                 contextUser.ID,
                 'Impersonation sessions cannot access credentials.'
+            );
+        }
+
+        // Enforce RBAC BEFORE looking up the credential so unauthorized callers cannot
+        // distinguish non-existent credential IDs from existing ones (no existence oracle).
+        if (!IsOwnerOrSystemUser(contextUser) && !this.callerHasCredentialsReadPermission(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialId,
+                contextUser.ID,
+                "Caller lacks 'Read' permission on 'MJ: Credentials'."
             );
         }
 
@@ -850,13 +876,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * The stored `ownerUserId` must match the caller before a delegated row is mutated. The name is
-     * keyed by owner, so a mismatch means the row was edited out of band; refuse rather than overwrite.
+     * The stored `ownerUserId` must be present and match the caller before a delegated row is
+     * mutated or revoked. Missing or mismatched ownership fails closed rather than allowing overwrite.
      */
     private assertDelegatedOwner(existing: MJCredentialEntity, credentialName: string, contextUser: UserInfo): void {
         const parsed = this.parseCredentialValues(existing);
-        if (parsed.ownerUserId && !UUIDsEqual(parsed.ownerUserId, contextUser.ID)) {
-            throw new CredentialOwnerMismatchError(credentialName, parsed.ownerUserId, contextUser.ID);
+        const storedOwnerId = typeof parsed.ownerUserId === 'string' ? parsed.ownerUserId.trim() : '';
+        if (!storedOwnerId || !UUIDsEqual(storedOwnerId, contextUser.ID)) {
+            throw new CredentialOwnerMismatchError(credentialName, storedOwnerId || 'missing', contextUser.ID);
         }
     }
 
@@ -990,11 +1017,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             return false;
         }
 
-        // Verify ownership before revoking
-        const parsed = this.parseCredentialValues(match);
-        if (parsed.ownerUserId && !UUIDsEqual(parsed.ownerUserId, contextUser.ID)) {
-            throw new CredentialOwnerMismatchError(credentialName, parsed.ownerUserId, contextUser.ID);
-        }
+        // Verify ownership before revoking (fails closed if ownerUserId is missing or mismatched)
+        this.assertDelegatedOwner(match, credentialName, contextUser);
 
         // Same chain key as StoreUserDelegatedCredential so a store and a revoke for one user never interleave.
         await this.enqueueCredentialWrite(credentialName, async () => {
@@ -1121,6 +1145,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * Enforces caller authorization before parsing `Values`:
      * - Always validates user-delegated (`UserOAuth3LO:*`) ownership and blocks malformed names,
      *   impersonation (including ALS sessions), and anonymous principals.
+     * - Unconditionally rejects impersonated callers (direct or ALS) even when
+     *   `options.requireCallerAuthorization` is false.
      * - When `options.requireCallerAuthorization` is true, requires a non-anonymous, non-impersonated
      *   caller who is a System/Owner principal, owns the 3LO credential, or holds `Read` permission
      *   on `MJ: Credentials`.
@@ -1153,6 +1179,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             }
         }
 
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credential.Name,
+                contextUser?.ID ?? null,
+                'Impersonation sessions cannot access credentials.'
+            );
+        }
+
         if (options.requireCallerAuthorization !== true) {
             return;
         }
@@ -1162,13 +1196,6 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 credential.Name,
                 contextUser?.ID ?? null,
                 'Authenticated user context is required.'
-            );
-        }
-        if (this.isImpersonated(contextUser)) {
-            throw new CredentialAccessDeniedError(
-                credential.Name,
-                contextUser.ID,
-                'Impersonation sessions cannot access credentials.'
             );
         }
         if (isDelegated || IsOwnerOrSystemUser(contextUser) || this.callerHasCredentialsReadPermission(contextUser)) {
@@ -1205,7 +1232,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         contextUser: UserInfo | undefined
     ): void {
         const isDelegated = this.isUserDelegatedCredential(credential);
-        if (!parsedValues.ownerUserId) {
+        const storedOwnerId = typeof parsedValues.ownerUserId === 'string' ? parsedValues.ownerUserId.trim() : '';
+        if (!storedOwnerId) {
             if (isDelegated) {
                 throw new CredentialOwnerMismatchError(
                     credential.Name,
@@ -1220,11 +1248,11 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             !requestingUserId ||
             IsAnonymousPrincipal(contextUser) ||
             this.isImpersonated(contextUser) ||
-            !UUIDsEqual(parsedValues.ownerUserId, requestingUserId)
+            !UUIDsEqual(storedOwnerId, requestingUserId)
         ) {
             throw new CredentialOwnerMismatchError(
                 credential.Name,
-                parsedValues.ownerUserId,
+                storedOwnerId,
                 requestingUserId
             );
         }

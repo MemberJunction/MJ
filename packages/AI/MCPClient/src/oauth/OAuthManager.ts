@@ -8,7 +8,7 @@
  * @module @memberjunction/ai-mcp-client/oauth/OAuthManager
  */
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsOwnerOrSystemUser, ImpersonationEntityPolicy } from '@memberjunction/core';
 import { DescribeTokenEndpointFailure, EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AuthServerDiscovery } from './AuthServerDiscovery.js';
 import { ClientRegistration } from './ClientRegistration.js';
@@ -901,6 +901,15 @@ export class OAuthManager {
      * @returns Number of states cleared
      */
     public async ClearExpiredAuthorizationStates(contextUser: UserInfo, provider?: IMetadataProvider): Promise<number> {
+        if (
+            !contextUser ||
+            !IsOwnerOrSystemUser(contextUser) ||
+            Boolean(contextUser.ImpersonationContext) ||
+            ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser)
+        ) {
+            throw new Error('Permission denied: Owner or System user context is required to clear expired OAuth authorization states.');
+        }
+
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
             const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
@@ -927,8 +936,9 @@ export class OAuthManager {
                     const loaded = await entity.InnerLoad(compositeKey);
                     if (loaded) {
                         entity.Set('Status', 'Expired');
-                        await entity.Save();
-                        cleared++;
+                        if (await entity.Save()) {
+                            cleared++;
+                        }
                     }
                 } catch (e) {
                     LogError(`[OAuth] Failed to expire authorization state ${record.ID}: ${e}`);
@@ -1216,8 +1226,9 @@ export class OAuthManager {
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
                 const currentOwner = entity.Get('UserID');
-                if (currentOwner && !UUIDsEqual(String(currentOwner), contextUser.ID)) {
-                    LogError(`[OAuth] Refused cross-user authorization state update for state ${stateId}`);
+                const ownerId = typeof currentOwner === 'string' ? currentOwner.trim() : '';
+                if (!ownerId || !contextUser?.ID || !UUIDsEqual(ownerId, contextUser.ID)) {
+                    LogError(`[OAuth] Refused cross-user or unowned authorization state update for state ${stateId}`);
                     return;
                 }
                 entity.Set('Status', status);

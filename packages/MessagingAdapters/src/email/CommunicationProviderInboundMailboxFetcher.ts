@@ -179,7 +179,7 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
                     ContextData: { Email: mailboxAddress },
                 });
                 if (res.Success && res.Message) {
-                    const mapped = this.mapProviderMessage(res.Message, mailboxAddress, undefined);
+                    const mapped = this.mapProviderMessage(res.Message, mailboxAddress, undefined, resolved.providerName);
                     if (mapped) {
                         return mapped;
                     }
@@ -248,7 +248,7 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
 
         const mapped: RawInboundMailboxMessage[] = [];
         for (const msg of result.Messages) {
-            const normalized = this.mapProviderMessage(msg, mailboxAddress, bridgeProviderID);
+            const normalized = this.mapProviderMessage(msg, mailboxAddress, bridgeProviderID, resolved.providerName);
             if (normalized) {
                 mapped.push(normalized);
             }
@@ -259,7 +259,8 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
     private mapProviderMessage(
         msg: GetMessageMessage,
         mailboxAddress: string,
-        bridgeProviderID: string | undefined
+        bridgeProviderID: string | undefined,
+        providerName: SupportedInboundMailProviderName
     ): RawInboundMailboxMessage | null {
         const normalizedMailbox = mailboxAddress.trim().toLowerCase();
         if (msg.Direction === 'Outbound') {
@@ -272,7 +273,10 @@ export class CommunicationProviderInboundMailboxFetcher implements InboundMailbo
 
         const bodyText = typeof msg.Body === 'string' ? msg.Body.trim() : '';
         const receivedAt = msg.ReceivedAt ?? msg.CreatedAt ?? undefined;
-        const senderAuthentication = EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers ?? undefined);
+        const senderAuthentication = EvaluateInboundEmailSenderAuth(fromAddress, undefined, msg.Headers ?? undefined, {
+            ProviderKey: providerName,
+            RequireTrustedAuthservId: true,
+        });
         return {
             messageID: (msg.ExternalSystemRecordID ?? '').trim(),
             toAddress: mailboxAddress.trim(),

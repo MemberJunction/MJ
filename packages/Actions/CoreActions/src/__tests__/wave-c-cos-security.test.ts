@@ -31,6 +31,8 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { INTER_AGENT_REQUEST_CREATE_OPERATION } from '@memberjunction/ai-agents';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { SendInterAgentRequestAction } from '../custom/ai/send-inter-agent-request.action';
+import { ConfigureAgentUserPolicyAction } from '../custom/ai/configure-agent-user-policy.action';
+import { ScheduleNextAgentWakeAction } from '../custom/ai/schedule-next-agent-wake.action';
 import { GetAgentChannelAction, OpenAgentChannelAction, ReplyInAgentChannelAction } from '../custom/ai/agent-channel.action';
 import { FindColleagueAction, GetMyAgentContextAction } from '../custom/ai/chief-of-staff-core-reads.action';
 import { ExecuteAgentAction } from '../custom/ai/execute-agent.action';
@@ -95,7 +97,7 @@ describe('Wave C — F-23: SendInterAgentRequestAction hardening', () => {
 
     beforeEach(() => {
         vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([rootCos, bobDerivedCos] as never);
-        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockReturnValue(true);
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(true);
         vi.spyOn(AIEngine.Instance, 'ResolvePrimaryUserAgentInstance').mockImplementation((_rootId, userId) =>
             userId === BOB_ID ? (bobDerivedCos as never) : undefined
         );
@@ -432,7 +434,7 @@ describe('Wave C — F-44: GetMyAgentContextAction & FindColleagueAction', () =>
             OwnerUserID: null,
         };
         vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([bobDerived, hiddenRoot] as never);
-        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockImplementation((agentId) => agentId !== ROOT_COS_ID);
+        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockImplementation(async (agentId) => agentId !== ROOT_COS_ID);
 
         const derivedRes = await invoke(new GetMyAgentContextAction(), {
             Action: {} as RunActionParams['Action'],
@@ -459,7 +461,7 @@ describe('Wave C — F-44: GetMyAgentContextAction & FindColleagueAction', () =>
         vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
             { ID: ROOT_COS_ID, Name: 'Chief of Staff', BaseAgentID: null, ParentID: null, OwnerUserID: null },
         ] as never);
-        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockReturnValue(true);
+        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockResolvedValue(true);
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockResolvedValue({
                 Success: true,
@@ -819,5 +821,89 @@ describe('Wave C — M6: ExecuteAgentAction & AgentChannelAction reject widget/e
         });
         expect(guestChannelRes.Success).toBe(false);
         expect(guestChannelRes.ResultCode).toBe('PERMISSION_DENIED');
+    });
+});
+
+describe('Wave C — P1-1: Awaits async CanUserViewAgent / CanUserRunAgent across all Chief of Staff actions', () => {
+    const cosAgent = {
+        ID: ROOT_COS_ID,
+        Name: 'Chief of Staff',
+        Status: 'Active',
+        BaseAgentID: null,
+        ParentID: null,
+        OwnerUserID: null,
+    };
+
+    beforeEach(() => {
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([cosAgent] as unknown as typeof AIEngine.Instance.Agents);
+    });
+
+    it('denies GetMyAgentContextAction by both AgentID and AgentName when async CanUserViewAgent resolves to false', async () => {
+        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockResolvedValue(false);
+
+        const byIdRes = await invoke(new GetMyAgentContextAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [{ Name: 'AgentID', Type: 'Input', Value: ROOT_COS_ID }],
+        });
+        expect(byIdRes.Success).toBe(false);
+        expect(byIdRes.ResultCode).toBe('AGENT_NOT_FOUND');
+
+        const byNameRes = await invoke(new GetMyAgentContextAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' }],
+        });
+        expect(byNameRes.Success).toBe(false);
+        expect(byNameRes.ResultCode).toBe('AGENT_NOT_FOUND');
+    });
+
+    it('denies SendInterAgentRequestAction when async CanUserRunAgent resolves to false', async () => {
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(false);
+
+        const res = await invoke(new SendInterAgentRequestAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [
+                { Name: 'TargetUserID', Type: 'Input', Value: BOB_ID },
+                { Name: 'Subject', Type: 'Input', Value: 'Async denial check' },
+                { Name: 'Message', Type: 'Input', Value: 'Should fail closed' },
+            ],
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+    });
+
+    it('denies ConfigureAgentUserPolicyAction when async CanUserRunAgent resolves to false', async () => {
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(false);
+
+        const res = await invoke(new ConfigureAgentUserPolicyAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [{ Name: 'AgentID', Type: 'Input', Value: ROOT_COS_ID }],
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+    });
+
+    it('denies ScheduleNextAgentWakeAction when async CanUserRunAgent resolves to false', async () => {
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(false);
+
+        const res = await invoke(new ScheduleNextAgentWakeAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'ScheduleMode', Type: 'Input', Value: 'OneShot' },
+                { Name: 'WakeInMinutes', Type: 'Input', Value: 15 },
+            ],
+        });
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
     });
 });

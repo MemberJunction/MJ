@@ -5,10 +5,10 @@
  * - Explicit `companyID` fails closed on non-UUID input, RLS empty result, `RunView` failure, mismatched
  *   `row.CompanyID`, missing `CredentialID`, inactive/unloaded/wrong-type credential, or cross-user `ownerUserId`
  *   (never silently falling back to `APOLLO_API_KEY`).
- * - Enforces `APOLLO_ALLOWED_CREDENTIAL_TYPES` and `IsActive` via `CredentialEngine.GetCredential`.
- * - F-33 `UI` usability: allows a `UI` caller lacking direct `MJ: Company Integrations`/`MJ: Credentials`
- *   read permission to resolve a company's Apollo credential when they hold `Read` permission on `MJ: Companies`
- *   and can load that exact company record under their own context, failing closed otherwise.
+ * - Enforces `APOLLO_ALLOWED_CREDENTIAL_TYPES`, `IsActive`, and `requireCallerAuthorization: true`
+ *   via `CredentialEngine.GetCredential`.
+ * - P0-A: plain `UI` callers with `MJ: Companies` Read = true but lacking `MJ: Company Integrations` /
+ *   `MJ: Credentials` Read are denied (fail-closed) rather than elevated to `systemUser`.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -274,36 +274,41 @@ describe('F-35 / P1-4 / P1-5: ApolloEnrichment multi-company credential isolatio
         });
     });
 
-    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations/Credentials Read when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
-        const uiProvider = providerWithCanRead(false, { canReadCompanies: true, canReadCredentials: false });
-        runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
-            if (params.EntityName === 'MJ: Companies') {
-                const readable = params.ExtraFilter?.includes(COMPANY_A_ID) && user.ID === alice.ID;
-                return { Success: true, Results: readable ? [{ ID: COMPANY_A_ID }] : [] };
-            }
-            if (params.EntityName === 'MJ: Company Integrations') {
-                expect(user.ID).toBe(authState.systemUser?.ID);
-                return { Success: true, Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }] };
-            }
-            return { Success: true, Results: [] };
-        });
-        getCredentialMock.mockResolvedValueOnce({ values: { apiKey: 'apollo-ui-company-a-key' } });
+    it('P0-A (F-33 & F-05): denies plain UI user with MJ: Companies Read = true when lacking MJ: Company Integrations or MJ: Credentials Read (never elevates to systemUser or sets requireCallerAuthorization: false)', async () => {
+        const companiesOnlyProvider = providerWithCanRead(false, { canReadCompanies: true, canReadCredentials: false });
+        await expect(ResolveApolloAPIKey(COMPANY_A_ID, alice, companiesOnlyProvider)).rejects.toThrow(/MJ: Company Integrations/i);
+        expect(runViewMock).not.toHaveBeenCalled();
+        expect(getCredentialMock).not.toHaveBeenCalled();
 
-        const resolved = await ResolveApolloAPIKey(COMPANY_A_ID, alice, uiProvider);
+        // Even with MJ: Company Integrations Read = true, lacking MJ: Credentials Read MUST fail closed
+        const ciOnlyProvider = providerWithCanRead(true, { canReadCompanies: true, canReadCredentials: false });
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }],
+        });
+        await expect(ResolveApolloAPIKey(COMPANY_A_ID, alice, ciOnlyProvider)).rejects.toThrow(/MJ: Credentials/i);
+        expect(getCredentialMock).not.toHaveBeenCalled();
+
+        // Authorized caller with both MJ: Company Integrations + MJ: Credentials Read succeeds under own contextUser with requireCallerAuthorization: true
+        const authorizedProvider = providerWithCanRead(true, { canReadCompanies: true, canReadCredentials: true });
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }],
+        });
+        getCredentialMock.mockResolvedValueOnce({ values: { apiKey: 'apollo-authorized-company-a-key' } });
+        const resolved = await ResolveApolloAPIKey(COMPANY_A_ID, alice, authorizedProvider);
         expect(resolved).toEqual({
-            apiKey: 'apollo-ui-company-a-key',
+            apiKey: 'apollo-authorized-company-a-key',
             source: 'credential',
             companyIntegrationID: CI_ID,
         });
+        expect(credConfigMock).toHaveBeenCalledWith(false, alice, authorizedProvider);
         expect(getCredentialMock).toHaveBeenCalledWith('Company A Apollo Key', {
             credentialId: CRED_ID,
             contextUser: alice,
             subsystem: 'Apollo',
             expectedCredentialTypes: APOLLO_ALLOWED_CREDENTIAL_TYPES,
-            requireCallerAuthorization: false,
+            requireCallerAuthorization: true,
         });
-
-        // Company B not readable by alice on MJ: Companies MUST fail closed
-        await expect(ResolveApolloAPIKey(COMPANY_B_ID, alice, uiProvider)).rejects.toThrow(/MJ: Company Integrations/i);
     });
 });

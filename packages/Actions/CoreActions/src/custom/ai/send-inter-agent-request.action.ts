@@ -99,7 +99,7 @@ export class SendInterAgentRequestAction extends BaseAction {
             }
             const senderAgent = senderResolution.agent;
 
-            if (!AIEngine.Instance.CanUserRunAgent(senderAgent.ID, contextUser)) {
+            if (!(await AIEngine.Instance.CanUserRunAgent(senderAgent.ID, contextUser))) {
                 return {
                     Success: false,
                     ResultCode: 'PERMISSION_DENIED',

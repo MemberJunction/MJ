@@ -50,6 +50,7 @@ import {
     type SubAgentConsultRecord,
 } from '../../sub-agent-consult';
 import type { AgentRunContext } from '../AgentRunContext';
+import { GetElevatedFromPrincipal, IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 
@@ -717,6 +718,15 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             };
         }
         const spec = subAgentHelper.CanonicalizeTaskGraphSpec(ctx, rawSpec);
+        if (IsElevatedOrAnonymousGuestRun(params)) {
+            const errorMessage =
+                'Task graphs are not available in an elevated or anonymous guest run: a graph dispatches its actions and agents outside the run.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
+            return {
+                step: 'Failed', terminate: true, errorMessage,
+                previousPayload: previousDecision.previousPayload, newPayload: previousDecision.newPayload || previousDecision.previousPayload,
+            };
+        }
         const withheld = ctx.Hooks.TaskGraphRefusal(params, previousDecision);
         if (withheld) {
             AnswerNativeStepToolCall(ctx, params, previousDecision, withheld.errorMessage ?? 'Task graphs are not available on this run.', true);
@@ -791,7 +801,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             ReinvokeDepth: ctx.AgentRun?.ContinuationDepth ?? 0,
             Invocation: { Data: params.data, Context: params.context },
             Debug: BuildTaskGraphStartDebug(params.taskGraphDebug),
-            ContextUser: params.contextUser,
+            ContextUser: GetElevatedFromPrincipal(params) ?? params.contextUser,
             Provider: ctx.ProviderToUse,
             ...(enforcedIsolation ? { Isolation: enforcedIsolation } : {}),
             ...(securityEnvelope ? { SecurityEnvelope: securityEnvelope } : {}),

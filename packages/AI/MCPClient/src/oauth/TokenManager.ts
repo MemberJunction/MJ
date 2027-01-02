@@ -7,7 +7,7 @@
  * @module @memberjunction/ai-mcp-client/oauth/TokenManager
  */
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsSystemUserIdentity } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsSystemUserIdentity, IsOwnerOrSystemUser, IsAnonymousPrincipal, ImpersonationEntityPolicy } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { DescribeTokenEndpointFailure, EscapeSQLString, IsValidUUID, NormalizeUUID, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import type {
@@ -180,22 +180,29 @@ export class TokenManager {
             );
 
             if (existingRecord) {
-                // Update OAuthToken metadata
-                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, storageUser);
-                const compositeKey = CompositeKey.FromID(existingRecord.ID); // first-pk-ok: ENTITY_OAUTH_TOKENS is the ID-keyed MJ core entity MJ: O Auth Tokens
-                if (!(await entity.InnerLoad(compositeKey))) {
-                    throw new Error(`Failed to load OAuth token record ${existingRecord.ID}`);
+                // Only update the shared MJ: O Auth Tokens row when it is unlinked or already points
+                // to this caller's own credential. Never overwrite another user's CredentialID or
+                // expiry metadata on a shared connection — LoadTokens resolves each caller's own
+                // UserOAuth3LO:MCP:<conn>:<user> credential first (P1-9).
+                const canUpdateSharedRow =
+                    !existingRecord.CredentialID || UUIDsEqual(existingRecord.CredentialID, credentialId);
+                if (canUpdateSharedRow) {
+                    const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, storageUser);
+                    const compositeKey = CompositeKey.FromID(existingRecord.ID); // first-pk-ok: ENTITY_OAUTH_TOKENS is the ID-keyed MJ core entity MJ: O Auth Tokens
+                    if (!(await entity.InnerLoad(compositeKey))) {
+                        throw new Error(`Failed to load OAuth token record ${existingRecord.ID}`);
+                    }
+
+                    entity.Set('CredentialID', credentialId);
+                    entity.Set('TokenType', tokens.tokenType);
+                    entity.Set('ExpiresAt', new Date(tokens.expiresAt * 1000));
+                    entity.Set('Scope', tokens.scope ?? null);
+                    entity.Set('IssuerURL', tokens.issuer);
+                    entity.Set('LastRefreshAt', tokens.lastRefreshAt ? new Date(tokens.lastRefreshAt * 1000) : null);
+                    entity.Set('RefreshCount', tokens.refreshCount);
+
+                    await this.saveTokenRecord(entity);
                 }
-
-                entity.Set('CredentialID', credentialId);
-                entity.Set('TokenType', tokens.tokenType);
-                entity.Set('ExpiresAt', new Date(tokens.expiresAt * 1000));
-                entity.Set('Scope', tokens.scope ?? null);
-                entity.Set('IssuerURL', tokens.issuer);
-                entity.Set('LastRefreshAt', tokens.lastRefreshAt ? new Date(tokens.lastRefreshAt * 1000) : null);
-                entity.Set('RefreshCount', tokens.refreshCount);
-
-                await this.saveTokenRecord(entity);
             } else {
                 // Create new OAuthToken record
                 const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, storageUser);
@@ -253,9 +260,17 @@ export class TokenManager {
         md: IMetadataProvider,
         provider?: IMetadataProvider
     ): Promise<string> {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonated(contextUser)) {
+            throw new Error('Authenticated, non-anonymous, non-impersonated user context is required to store MCP OAuth credentials.');
+        }
+
         const engine = CredentialEngine.Instance;
         if (!provider && typeof engine.StoreUserDelegatedCredential === 'function') {
             try {
+                // P0-B: Do NOT stamp short-lived access-token `expiresAt` as `MJ: Credentials.ExpiresAt`
+                // (which causes CredentialEngine to hard-block reads after first access-token expiry and
+                // brick refresh_token loading). Token expiry is tracked in OAuthToken.ExpiresAt and
+                // enforced by TokenManager.IsTokenSetValid.
                 const stored = await engine.StoreUserDelegatedCredential(
                     {
                         ownerUserId: contextUser.ID,
@@ -265,18 +280,16 @@ export class TokenManager {
                         refreshToken: tokens.refreshToken,
                         tokenType: tokens.tokenType,
                         scope: tokens.scope,
-                        expiresAt: new Date(tokens.expiresAt * 1000),
                         credentialTypeName: CREDENTIAL_TYPE_MCP_OAUTH,
                     },
                     contextUser
                 );
                 return stored.ID;
             } catch (error) {
-                const isOwnerMismatch = error instanceof Error && error.name === 'CredentialOwnerMismatchError';
-                if (isOwnerMismatch || storageUser === contextUser) {
+                if (this.isSecurityRefusalError(error) || storageUser === contextUser) {
                     throw error;
                 }
-                // Non-owner/UI user may lack direct write permission on MJ: Credentials; fall back
+                // Non-owner/UI user may lack direct DB write permission on MJ: Credentials; fall back
                 // to persisting the exact same owner-bound UserOAuth3LO credential under System user.
             }
         }
@@ -289,14 +302,25 @@ export class TokenManager {
             md
         );
         if (ownExistingId) {
-            await engine.updateCredential(
-                ownExistingId,
-                credentialValues,
-                storageUser
-            );
+            if (typeof engine.UpdateCredential === 'function') {
+                await engine.UpdateCredential(
+                    ownExistingId,
+                    credentialValues,
+                    storageUser,
+                    provider ? { provider } : undefined
+                );
+            } else {
+                await engine.updateCredential(
+                    ownExistingId,
+                    credentialValues,
+                    storageUser
+                );
+            }
+            await this.clearCredentialExpiresAt(md, ownExistingId, storageUser, provider);
             return ownExistingId;
         }
 
+        // P0-B: Leave ExpiresAt null/omitted on the credential entity so refresh tokens stay decryptable.
         const credential = await engine.storeCredential(
             CREDENTIAL_TYPE_MCP_OAUTH,
             ownerBoundCredentialName,
@@ -304,12 +328,66 @@ export class TokenManager {
             {
                 description: `Per-user OAuth tokens for MCP server connection ${connectionId}`,
                 isDefault: false,
-                expiresAt: new Date(tokens.expiresAt * 1000),
                 ...(provider ? { provider } : {}),
             },
             storageUser
         );
         return credential.ID;
+    }
+
+    /** Returns true when `contextUser` is operating under an impersonation session. */
+    private isImpersonated(contextUser: UserInfo | null | undefined): boolean {
+        if (!contextUser) {
+            return false;
+        }
+        return Boolean(contextUser.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser);
+    }
+
+    /**
+     * Identifies security refusal errors from CredentialEngine (owner mismatch, access denied,
+     * anonymous or impersonated caller) that MUST NEVER be swallowed into a System-user fallback.
+     */
+    private isSecurityRefusalError(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        if (
+            error.name === 'CredentialOwnerMismatchError' ||
+            error.name === 'CredentialAccessDeniedError'
+        ) {
+            return true;
+        }
+        return /impersonat|anonymous/i.test(error.message);
+    }
+
+    /**
+     * Clears any legacy short-lived `ExpiresAt` previously stamped on an existing owner-bound
+     * `MJ: Credentials` row so CredentialEngine never hard-blocks refresh-token reads (P0-B).
+     */
+    private async clearCredentialExpiresAt(
+        md: IMetadataProvider,
+        credentialId: string,
+        storageUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const entity = await md.GetEntityObject<BaseEntity>('MJ: Credentials', storageUser);
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(credentialId)); // first-pk-ok: MJ: Credentials is an ID-keyed MJ core entity
+            if (!loaded) {
+                return;
+            }
+            const currentExpiresAt = typeof entity.Get === 'function' ? entity.Get('ExpiresAt') : undefined;
+            if (currentExpiresAt === null || currentExpiresAt === undefined) {
+                return;
+            }
+            entity.Set('ExpiresAt', null);
+            const saved = await entity.Save();
+            if (saved && !provider && typeof CredentialEngine.Instance.Config === 'function') {
+                await CredentialEngine.Instance.Config(true, storageUser);
+            }
+        } catch {
+            // Best-effort legacy ExpiresAt cleanup; resolveCallerCredential also passes expirationPolicy: 'warn'.
+        }
     }
 
     /**
@@ -345,6 +423,7 @@ export class TokenManager {
                     contextUser,
                     credentialId: existingRecordCredentialId,
                     subsystem: 'MCPClient',
+                    expirationPolicy: 'warn',
                 }
             );
             const storedOwner = resolved.values.ownerUserId?.trim();
@@ -479,6 +558,11 @@ export class TokenManager {
                 return { Tokens: null, ReadFailed: false };
             }
 
+            if (IsAnonymousPrincipal(contextUser) || this.isImpersonated(contextUser)) {
+                LogError(`[OAuth] Refused token access for anonymous or impersonated principal on connection ${connectionId}`);
+                return { Tokens: null, ReadFailed: false };
+            }
+
             if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
                 return { Tokens: null, ReadFailed: false };
             }
@@ -487,20 +571,18 @@ export class TokenManager {
             const matchesTokenRow = Boolean(
                 record && (!resolvedCredId || !record.CredentialID || UUIDsEqual(resolvedCredId, record.CredentialID))
             );
+            const valuesExpiresAt = this.parseOptionalExpiry(resolvedCredential.values.expiresAt);
             const resolvedExpiresAt = matchesTokenRow && record?.ExpiresAt
                 ? new Date(record.ExpiresAt)
-                : resolvedCredential.expiresAt
-                    ? new Date(resolvedCredential.expiresAt)
-                    : record?.ExpiresAt
-                        ? new Date(record.ExpiresAt)
-                        : new Date(0);
+                : valuesExpiresAt
+                    ?? (resolvedCredential.expiresAt ? new Date(resolvedCredential.expiresAt) : new Date(0));
 
             const tokens: OAuthTokenSet = {
                 accessToken: resolvedCredential.values.accessToken,
-                tokenType: (matchesTokenRow ? record?.TokenType : resolvedCredential.values.tokenType) ?? record?.TokenType ?? 'Bearer',
+                tokenType: (matchesTokenRow ? record?.TokenType : resolvedCredential.values.tokenType) ?? 'Bearer',
                 expiresAt: Math.floor(resolvedExpiresAt.getTime() / 1000),
                 refreshToken: resolvedCredential.values.refreshToken || undefined,
-                scope: (matchesTokenRow ? record?.Scope : resolvedCredential.values.scope) || record?.Scope || undefined,
+                scope: (matchesTokenRow ? record?.Scope : resolvedCredential.values.scope) || undefined,
                 issuer: record?.IssuerURL ?? '',
                 lastRefreshAt: matchesTokenRow && record?.LastRefreshAt
                     ? Math.floor(new Date(record.LastRefreshAt).getTime() / 1000)
@@ -520,11 +602,27 @@ export class TokenManager {
         }
     }
 
+    /** Parses an optional expiresAt string stored inside credential Values (Unix seconds, ms, or ISO). */
+    private parseOptionalExpiry(raw: string | undefined): Date | null {
+        if (!raw) {
+            return null;
+        }
+        const numeric = Number(raw);
+        if (Number.isFinite(numeric) && numeric > 0) {
+            const msThreshold = 1_000_000_000_000; // Epoch ms threshold (~year 2001) distinguishing seconds vs ms
+            return new Date(numeric < msThreshold ? numeric * 1000 : numeric);
+        }
+        const parsed = new Date(raw);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
     /**
      * Resolves the caller's own owner-bound credential from CredentialEngine. Prefers lookup by
      * owner-scoped name (`UserOAuth3LO:MCP:<conn>:<userId>`) so multi-user connections never break
      * when another user updates the single `OAuthToken` row; falls back to `recordCredentialId`
-     * when name lookup misses (e.g., mocked tests keyed by credentialId). Returns `null` on missing
+     * when name lookup misses (e.g., mocked tests keyed by credentialId). Passes
+     * `expirationPolicy: 'warn'` so an expired access token still decrypts `refreshToken` for
+     * refresh (while TokenManager enforces `tokens.expiresAt` itself). Returns `null` on missing
      * credentials or cross-user ownership mismatches (never surfacing them as transient DB errors).
      */
     private async resolveCallerCredential(
@@ -540,6 +638,7 @@ export class TokenManager {
             ownerUserId?: string;
             tokenType?: string;
             scope?: string;
+            expiresAt?: string;
         };
     } | null> {
         const isNotFoundOrOwnershipError = (err: unknown): boolean => {
@@ -561,9 +660,11 @@ export class TokenManager {
                 ownerUserId?: string;
                 tokenType?: string;
                 scope?: string;
+                expiresAt?: string;
             }>(ownerBoundName, {
                 contextUser,
                 subsystem: 'MCPClient',
+                expirationPolicy: 'warn',
             });
         } catch (err) {
             if (!isNotFoundOrOwnershipError(err)) {
@@ -582,10 +683,12 @@ export class TokenManager {
                 ownerUserId?: string;
                 tokenType?: string;
                 scope?: string;
+                expiresAt?: string;
             }>(ownerBoundName, {
                 contextUser,
                 credentialId: recordCredentialId,
                 subsystem: 'MCPClient',
+                expirationPolicy: 'warn',
             });
         } catch (err) {
             if (isNotFoundOrOwnershipError(err)) {
@@ -1065,14 +1168,21 @@ export class TokenManager {
                 md
             );
 
-            if (record && (!record.CredentialID || (ownExistingId && UUIDsEqual(record.CredentialID, ownExistingId)))) {
-                // The OAuthToken row points to this user's own credential (or no credential): delete token row first, then credential.
+            const ownsSharedTokenRow = Boolean(
+                record?.CredentialID && ownExistingId && UUIDsEqual(record.CredentialID, ownExistingId)
+            );
+            const canDeleteUnlinkedSharedRow = Boolean(
+                record && !record.CredentialID && IsOwnerOrSystemUser(contextUser) && !this.isImpersonated(contextUser)
+            );
+
+            if (record && (ownsSharedTokenRow || canDeleteUnlinkedSharedRow)) {
+                // The shared OAuthToken row points to this caller's own credential (or is unlinked and caller
+                // is Owner/System): delete the token row first to satisfy the FK to MJ: Credentials.
                 await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, storageUser);
-                if (record.CredentialID) {
-                    await this.deleteRecord(md, 'MJ: Credentials', record.CredentialID, storageUser);
-                }
-            } else if (ownExistingId) {
-                // Another user currently owns the connection's OAuthToken row; delete ONLY contextUser's own per-user credential.
+            }
+            if (ownExistingId) {
+                // ALWAYS delete the caller's own per-user credential, even when the shared token row
+                // belongs to another user or is unlinked (P1-9).
                 await this.deleteRecord(md, 'MJ: Credentials', ownExistingId, storageUser);
             }
 

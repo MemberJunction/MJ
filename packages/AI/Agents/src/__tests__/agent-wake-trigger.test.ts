@@ -1270,5 +1270,67 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
             expect(resume['interAgentCoordination']).toBe(true);
             expect(resume['senderTrustLevel']).toBe('untrusted_external');
         });
+
+        it('P1-5: refuses non-privileged participant spoofing another participant as senderUserID while allowing privileged system callers', async () => {
+            const alice = createUser(USER_ALICE_ID, 'Alice', 'alice@company.com');
+            const participants = [
+                { ID: 'p-1', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_ALICE_ID, AgentID: COS_AGENT_ID, Role: 'Initiator' },
+                { ID: 'p-2', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_BOB_ID, AgentID: COS_AGENT_ID, Role: 'Participant' },
+            ];
+            const { channel, provider, savedRoutines } = buildChannelProvider(participants, 'Cross-User Spoof Check');
+
+            AgentUserPolicyEngine.Instance.ClearCache();
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                createPolicy({ AgentID: COS_AGENT_ID, UserID: USER_ALICE_ID, Status: 'Active', AllowInterAgentCoordination: true })
+            );
+            AgentUserPolicyEngine.Instance.SetCachedPolicy({
+                ...createPolicy({ AgentID: COS_AGENT_ID, UserID: USER_BOB_ID, Status: 'Active', AllowInterAgentCoordination: true }),
+                Settings: JSON.stringify({ allowedInterAgentSenderUserIDs: ['99999999-9999-4999-8999-999999999999'] }),
+            } as unknown as MJAIAgentUserPolicyEntity);
+
+            runViewMock.mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: Agent Channel Participants') {
+                    return { Success: true, Results: participants };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            // 1. Non-privileged participant Alice spoofs senderUserID = USER_BOB_ID to bypass allowlist/CleanContext -> REFUSED
+            const spoofedOutcome = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentChannelMessage({
+                channelID: '00000000-0000-4000-8000-00000000C4A1',
+                conversationDetailID: 'det-spoof-1',
+                senderUserID: USER_BOB_ID,
+                senderAgentID: COS_AGENT_ID,
+                messagePreview: 'Spoofed self-sender wake',
+                contextUser: alice,
+                metadataProvider: provider,
+                now: FIXED_NOW,
+            });
+            expect(spoofedOutcome.results).toHaveLength(1);
+            expect(spoofedOutcome.results[0].triggered).toBe(false);
+            expect(spoofedOutcome.results[0].resultCode).toBe('POLICY_DENIED');
+            expect(savedRoutines).toHaveLength(0);
+            expect(channel.Save).not.toHaveBeenCalled();
+
+            // 2. Privileged systemUser dispatching on behalf of an authorized sender still succeeds
+            AgentUserPolicyEngine.Instance.SetCachedPolicy({
+                ...createPolicy({ AgentID: COS_AGENT_ID, UserID: USER_BOB_ID, Status: 'Active', AllowInterAgentCoordination: true }),
+                Settings: JSON.stringify({ allowedInterAgentSenderUserIDs: [USER_ALICE_ID] }),
+            } as unknown as MJAIAgentUserPolicyEntity);
+
+            const systemOutcome = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentChannelMessage({
+                channelID: '00000000-0000-4000-8000-00000000C4A1',
+                conversationDetailID: 'det-sys-1',
+                senderUserID: USER_ALICE_ID,
+                senderAgentID: COS_AGENT_ID,
+                messagePreview: 'Server-dispatched message',
+                contextUser: systemUser,
+                metadataProvider: provider,
+                now: FIXED_NOW,
+            });
+            expect(systemOutcome.results).toHaveLength(1);
+            expect(systemOutcome.results[0].triggered).toBe(true);
+            expect(savedRoutines).toHaveLength(1);
+        });
     });
 });

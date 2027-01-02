@@ -15,6 +15,7 @@
 "@memberjunction/inbox-server": minor
 "@memberjunction/installer": minor
 "@memberjunction/integration-progress-artifacts": minor
+"@memberjunction/messaging-adapters": minor
 "@memberjunction/scheduling-engine": minor
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor

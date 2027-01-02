@@ -406,6 +406,7 @@ const PROJECT_LINK_TARGET_VERIFY_CHUNK_SIZE = 200;
 
 const PROJECT_LINK_HOOK_REGISTERED_KEY = '__MJ_PROJECT_RECORD_LINK_READ_HOOK_REGISTERED__';
 const PROJECT_LINK_ORIG_FIELDS_KEY = '__MJ_PROJECT_RECORD_LINK_ORIG_FIELDS__';
+const PROJECT_LINK_INTERNAL_LOOKUP_PARAMS_KEY = '__MJ_PROJECT_RECORD_LINK_INTERNAL_LOOKUP_PARAMS__';
 
 /** Row decision returned by {@link EvaluateProjectRecordLinkRows}. */
 export type ProjectRecordLinkRowDecision =
@@ -502,15 +503,168 @@ function getOriginalFieldsWeakMap(): WeakMap<RunViewParams, string[]> {
     return new WeakMap<RunViewParams, string[]>();
 }
 
-function resolveProjectLinkRunViewEntityName(params: RunViewParams): string {
-    if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
-        return params.EntityName.trim();
+function getInternalViewLookupParamsSet(): WeakSet<object> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        if (!(store[PROJECT_LINK_INTERNAL_LOOKUP_PARAMS_KEY] instanceof WeakSet)) {
+            store[PROJECT_LINK_INTERNAL_LOOKUP_PARAMS_KEY] = new WeakSet<object>();
+        }
+        return store[PROJECT_LINK_INTERNAL_LOOKUP_PARAMS_KEY] as WeakSet<object>;
     }
-    const viewEntity = params.ViewEntity as { Entity?: string } | undefined;
-    if (typeof viewEntity?.Entity === 'string' && viewEntity.Entity.trim().length > 0) {
-        return viewEntity.Entity.trim();
+    return new WeakSet<object>();
+}
+
+function canonicalizeProjectLinkEntityName(name: string, provider: IMetadataProvider | null): string {
+    const trimmed = name.trim();
+    if (!trimmed) {
+        return '';
     }
-    return '';
+    const byName = typeof provider?.EntityByName === 'function' ? provider.EntityByName(trimmed) : undefined;
+    if (byName?.Name) {
+        return byName.Name;
+    }
+    if (Array.isArray(provider?.Entities)) {
+        const match = provider.Entities.find((e) => e.Name.trim().toLowerCase() === trimmed.toLowerCase());
+        if (match?.Name) {
+            return match.Name;
+        }
+    }
+    return trimmed;
+}
+
+function projectLinkEntityNamesMatch(
+    actualName: string | null | undefined,
+    expectedName: string,
+    provider: IMetadataProvider | null
+): boolean {
+    if (!actualName) {
+        return false;
+    }
+    return (
+        canonicalizeProjectLinkEntityName(actualName, provider).trim().toLowerCase() ===
+        canonicalizeProjectLinkEntityName(expectedName, provider).trim().toLowerCase()
+    );
+}
+
+function resolveViewEntityTargetName(
+    viewEntity: { Entity?: string; EntityID?: string } | undefined,
+    provider: IMetadataProvider | null
+): string | null {
+    const fromName =
+        typeof viewEntity?.Entity === 'string' && viewEntity.Entity.trim().length > 0
+            ? viewEntity.Entity.trim()
+            : null;
+    const fromId =
+        provider && typeof viewEntity?.EntityID === 'string' && viewEntity.EntityID.trim().length > 0
+            ? resolveLinkTargetEntity(provider, viewEntity.EntityID.trim())?.Name ?? null
+            : null;
+    if (fromName && fromId && !projectLinkEntityNamesMatch(fromName, fromId, provider)) {
+        throw new Error(`RunView ViewEntity Entity ('${fromName}') does not match EntityID ('${fromId}').`);
+    }
+    return fromName ?? fromId;
+}
+
+async function lookupSavedViewEntityName(
+    params: RunViewParams,
+    provider: IMetadataProvider,
+    contextUser: UserInfo | undefined
+): Promise<string | null> {
+    const trimmedViewId = typeof params.ViewID === 'string' ? params.ViewID.trim() : '';
+    const trimmedViewName = typeof params.ViewName === 'string' ? params.ViewName.trim() : '';
+    const filter =
+        trimmedViewId && IsValidUUID(trimmedViewId)
+            ? `ID='${EscapeSQLString(trimmedViewId)}'`
+            : trimmedViewName
+              ? `Name='${EscapeSQLString(trimmedViewName)}'`
+              : '';
+    if (!filter) {
+        throw new Error('Permission denied: RunView view reference could not be resolved.');
+    }
+    const queryActor = contextUser ?? (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? undefined;
+    const lookupParams: RunViewParams = {
+        EntityName: 'MJ: User Views',
+        ExtraFilter: filter,
+        Fields: ['ID', 'Entity', 'EntityID'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+    };
+    getInternalViewLookupParamsSet().add(lookupParams);
+    const res = await RunView.FromMetadataProvider(provider).RunView<{
+        ID?: string;
+        Entity?: string;
+        EntityID?: string;
+    }>(lookupParams, queryActor);
+    if (!res?.Success) {
+        throw new Error(
+            `Permission denied: unable to resolve target entity for RunView view reference (${res?.ErrorMessage || 'view lookup failed'}).`
+        );
+    }
+    const row = res.Results?.[0];
+    if (typeof row?.Entity === 'string' && row.Entity.trim().length > 0) {
+        return row.Entity.trim();
+    }
+    if (typeof row?.EntityID === 'string' && row.EntityID.trim().length > 0) {
+        return resolveLinkTargetEntity(provider, row.EntityID.trim())?.Name ?? null;
+    }
+    return null;
+}
+
+/**
+ * Resolves the target entity name of a `RunView` invocation across `EntityName`,
+ * `ViewEntity.Entity`, `ViewEntity.EntityID`, `ViewID`, and `ViewName` (`P1-6`),
+ * failing closed on unresolved saved-view references or entity/view mismatches.
+ */
+async function resolveProjectLinkRunViewEntityNameAsync(
+    params: RunViewParams,
+    provider: IMetadataProvider | null,
+    contextUser: UserInfo | undefined
+): Promise<string> {
+    const rawEntityName =
+        typeof params.EntityName === 'string' && params.EntityName.trim().length > 0
+            ? params.EntityName.trim()
+            : null;
+    const viewEntity = params.ViewEntity as { Entity?: string; EntityID?: string } | undefined;
+    let viewEntityName = resolveViewEntityTargetName(viewEntity, provider);
+
+    if (rawEntityName && viewEntityName && !projectLinkEntityNamesMatch(rawEntityName, viewEntityName, provider)) {
+        throw new Error(
+            `RunView EntityName ('${rawEntityName}') does not match view entity ('${viewEntityName}').`
+        );
+    }
+
+    const syncResolved = rawEntityName
+        ? canonicalizeProjectLinkEntityName(rawEntityName, provider)
+        : viewEntityName
+          ? canonicalizeProjectLinkEntityName(viewEntityName, provider)
+          : null;
+
+    const hasViewRef = Boolean(params.ViewID || params.ViewName);
+    if (!hasViewRef || !provider || provider.ProviderType !== 'Database') {
+        if (!syncResolved && typeof params.ViewName === 'string' && params.ViewName.trim().length > 0 && provider) {
+            const byEntityName =
+                typeof provider.EntityByName === 'function' ? provider.EntityByName(params.ViewName.trim()) : undefined;
+            if (byEntityName?.Name) {
+                return byEntityName.Name;
+            }
+        }
+        return syncResolved ?? '';
+    }
+
+    if (!viewEntityName) {
+        viewEntityName = await lookupSavedViewEntityName(params, provider, contextUser);
+    }
+    if (syncResolved && viewEntityName && !projectLinkEntityNamesMatch(syncResolved, viewEntityName, provider)) {
+        throw new Error(
+            `RunView EntityName ('${syncResolved}') does not match view entity ('${viewEntityName}').`
+        );
+    }
+
+    const resolved = syncResolved ?? (viewEntityName ? canonicalizeProjectLinkEntityName(viewEntityName, provider) : null);
+    if (!resolved && (params.EntityName || params.ViewID || params.ViewName || params.ViewEntity)) {
+        throw new Error('Permission denied: target entity for RunView could not be resolved.');
+    }
+    return resolved ?? '';
 }
 
 function resolveProjectLinkHookProvider(
@@ -839,11 +993,17 @@ async function verifyReadableProjectLinkTargets(
     }
 }
 
-export const ProjectRecordLinkPreRunViewHook: PreRunViewHook = (params, contextUser) => {
-    if (resolveProjectLinkRunViewEntityName(params).toLowerCase() !== PROJECT_RECORD_LINKS_ENTITY_NAME.toLowerCase()) {
+export const ProjectRecordLinkPreRunViewHook: PreRunViewHook = async (
+    params,
+    contextUser,
+    hookProvider
+): Promise<RunViewParams> => {
+    if (!params || getInternalViewLookupParamsSet().has(params) || isProjectLinkReadExemptUser(contextUser)) {
         return params;
     }
-    if (isProjectLinkReadExemptUser(contextUser)) {
+    const provider = resolveProjectLinkHookProvider(hookProvider, contextUser);
+    const entityName = await resolveProjectLinkRunViewEntityNameAsync(params, provider, contextUser);
+    if (!projectLinkEntityNamesMatch(entityName, PROJECT_RECORD_LINKS_ENTITY_NAME, provider)) {
         return params;
     }
     if (!contextUser) {
@@ -878,17 +1038,19 @@ export const ProjectRecordLinkPostRunViewHook: PostRunViewHook = async (
     contextUser,
     hookProvider
 ): Promise<RunViewResult> => {
-    if (resolveProjectLinkRunViewEntityName(params).toLowerCase() !== PROJECT_RECORD_LINKS_ENTITY_NAME.toLowerCase()) {
-        return result;
-    }
-    const originalFields = getOriginalFieldsWeakMap().get(params);
-    if (originalFields) {
+    const originalFields = params ? getOriginalFieldsWeakMap().get(params) : undefined;
+    if (originalFields && params) {
         getOriginalFieldsWeakMap().delete(params);
     }
-    if (!result.Success) {
+    if (!params || !result?.Success || getInternalViewLookupParamsSet().has(params)) {
         return result;
     }
     if (isProjectLinkReadExemptUser(contextUser)) {
+        return result;
+    }
+    const provider = resolveProjectLinkHookProvider(hookProvider, contextUser);
+    const entityName = await resolveProjectLinkRunViewEntityNameAsync(params, provider, contextUser);
+    if (!projectLinkEntityNamesMatch(entityName, PROJECT_RECORD_LINKS_ENTITY_NAME, provider)) {
         return result;
     }
     if (!contextUser || DoesProjectRecordLinkQueryProbeMaskedColumns(params)) {
@@ -897,7 +1059,6 @@ export const ProjectRecordLinkPostRunViewHook: PostRunViewHook = async (
     if (!Array.isArray(result.Results) || result.Results.length === 0) {
         return result;
     }
-    const provider = resolveProjectLinkHookProvider(hookProvider, contextUser);
     const decisions =
         provider && contextUser
             ? await EvaluateProjectRecordLinkRows(result.Results, params, contextUser, provider)

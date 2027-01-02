@@ -38,11 +38,20 @@ const { mockDb } = vi.hoisted(() => ({
     mockDb: {
         authStates: new Map<string, AuthStateRow>(),
         storedCredentials: [] as Array<{ type: string; name: string; values: Record<string, string> }>,
-        delegatedStores: [] as Array<{ ownerUserId: string; providerName: string; accessToken: string }>,
+        delegatedStores: [] as Array<{ ownerUserId: string; providerName: string; accessToken: string; expiresAt?: Date }>,
+        storeCredentialOptions: [] as Array<{ expiresAt?: Date; provider?: unknown }>,
+        updateCredentialCalls: [] as Array<{ id: string; values: Record<string, string>; options?: { provider?: unknown } }>,
+        getCredentialCalls: [] as Array<{ name: string; credentialId?: string; expirationPolicy?: string }>,
+        delegatedStoreError: null as Error | null,
+        credentialEngineLoaded: false,
         runViewQueries: [] as Array<{ EntityName: string; ExtraFilter?: string }>,
-        oauthTokens: new Map<string, { ID: string; MCPServerConnectionID: string; CredentialID: string; TokenType: string; ExpiresAt: Date; Scope: string | null; IssuerURL: string; LastRefreshAt: Date | null; RefreshCount: number }>(),
+        oauthTokens: new Map<string, { ID: string; MCPServerConnectionID: string; CredentialID: string | null; TokenType: string; ExpiresAt: Date; Scope: string | null; IssuerURL: string; LastRefreshAt: Date | null; RefreshCount: number }>(),
         credentialById: new Map<string, Record<string, string>>(),
+        credentialExpiresAt: new Map<string, Date | null>(),
         credentialIdByName: new Map<string, string>(),
+        deletedCredentialIds: [] as string[],
+        deletedTokenRowIds: [] as string[],
+        clientRegistrations: new Map<string, { ID: string; Status: string }>(),
         systemOnlyUserId: null as string | null,
         nextId: 1,
     },
@@ -82,6 +91,12 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                 return { Success: false, Results: [], ErrorMessage: `Permission denied on ${params.EntityName}` };
             }
             if (params.EntityName === 'MJ: O Auth Authorization States') {
+                if (params.ExtraFilter?.includes("Status='Pending'")) {
+                    const pendingExpired = Array.from(mockDb.authStates.values()).filter(
+                        (r) => r.Status === 'Pending' && r.ExpiresAt.getTime() < Date.now()
+                    );
+                    return { Success: true, Results: pendingExpired.map((r) => ({ ...r })) };
+                }
                 const match = params.ExtraFilter?.match(/StateParameter='([^']*)'/);
                 const stateParam = match ? match[1].replace(/''/g, "'") : '';
                 const found = Array.from(mockDb.authStates.values()).find((r) => r.StateParameter === stateParam);
@@ -149,6 +164,19 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                 this.data = { ...row };
                 return true;
             }
+            if (this.entityName === 'MJ: Credentials') {
+                if (!id || !mockDb.credentialById.has(id)) return false;
+                this.loadedId = id;
+                this.data = { ID: id, ExpiresAt: mockDb.credentialExpiresAt.get(id) ?? null };
+                return true;
+            }
+            if (this.entityName === 'MJ: O Auth Client Registrations') {
+                const row = id ? mockDb.clientRegistrations.get(id) : undefined;
+                if (!row) return false;
+                this.loadedId = id;
+                this.data = { ...row };
+                return true;
+            }
             return false;
         }
         Get(field: string) {
@@ -156,6 +184,32 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
         Set(field: string, value: unknown) {
             this.data[field] = value;
+        }
+        async Delete() {
+            if (!isAllowed(this.entityName, this.contextUser) || !this.loadedId) {
+                return false;
+            }
+            if (this.entityName === 'MJ: O Auth Tokens') {
+                mockDb.deletedTokenRowIds.push(this.loadedId);
+                for (const [cid, row] of mockDb.oauthTokens.entries()) {
+                    if (row.ID === this.loadedId) {
+                        mockDb.oauthTokens.delete(cid);
+                    }
+                }
+                return true;
+            }
+            if (this.entityName === 'MJ: Credentials') {
+                mockDb.deletedCredentialIds.push(this.loadedId);
+                mockDb.credentialById.delete(this.loadedId);
+                mockDb.credentialExpiresAt.delete(this.loadedId);
+                for (const [k, v] of mockDb.credentialIdByName.entries()) {
+                    if (v === this.loadedId) {
+                        mockDb.credentialIdByName.delete(k);
+                    }
+                }
+                return true;
+            }
+            return true;
         }
         async Save() {
             if (!isAllowed(this.entityName, this.contextUser)) {
@@ -173,13 +227,24 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                 mockDb.oauthTokens.set(cid, {
                     ID: id,
                     MCPServerConnectionID: cid,
-                    CredentialID: String(this.data['CredentialID']),
+                    CredentialID: (this.data['CredentialID'] as string | null) ?? null,
                     TokenType: String(this.data['TokenType'] ?? 'Bearer'),
                     ExpiresAt: this.data['ExpiresAt'] as Date,
                     Scope: (this.data['Scope'] as string | null) ?? null,
                     IssuerURL: String(this.data['IssuerURL'] ?? 'https://auth.example.com'),
                     LastRefreshAt: (this.data['LastRefreshAt'] as Date | null) ?? null,
                     RefreshCount: Number(this.data['RefreshCount'] ?? 0),
+                });
+                return true;
+            }
+            if (this.entityName === 'MJ: Credentials' && this.loadedId) {
+                mockDb.credentialExpiresAt.set(this.loadedId, (this.data['ExpiresAt'] as Date | null) ?? null);
+                return true;
+            }
+            if (this.entityName === 'MJ: O Auth Client Registrations' && this.loadedId) {
+                mockDb.clientRegistrations.set(this.loadedId, {
+                    ID: this.loadedId,
+                    Status: String(this.data['Status'] ?? 'Active'),
                 });
                 return true;
             }
@@ -208,42 +273,84 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 vi.mock('@memberjunction/credentials', () => ({
     CredentialEngine: {
         Instance: {
+            get Loaded() {
+                return mockDb.credentialEngineLoaded;
+            },
             Config: vi.fn(async () => undefined),
             getCredentialById: vi.fn(() => undefined),
             StoreUserDelegatedCredential: vi.fn(
-                async (opts: { ownerUserId: string; providerName: string; accessToken: string; refreshToken?: string }) => {
-                    const id = `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
+                async (opts: { ownerUserId: string; providerName: string; accessToken: string; refreshToken?: string; expiresAt?: Date }) => {
+                    if (mockDb.delegatedStoreError) {
+                        throw mockDb.delegatedStoreError;
+                    }
                     const name = `UserOAuth3LO:${opts.providerName}:${opts.ownerUserId}`;
+                    const existingId = mockDb.credentialIdByName.get(name.toLowerCase());
+                    const id = existingId ?? `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
                     mockDb.delegatedStores.push({
                         ownerUserId: opts.ownerUserId,
                         providerName: opts.providerName,
                         accessToken: opts.accessToken,
+                        expiresAt: opts.expiresAt,
                     });
                     mockDb.credentialById.set(id, {
                         accessToken: opts.accessToken,
                         ...(opts.refreshToken ? { refreshToken: opts.refreshToken } : {}),
                         ownerUserId: opts.ownerUserId,
                     });
+                    mockDb.credentialExpiresAt.set(id, opts.expiresAt ?? null);
                     mockDb.credentialIdByName.set(name.toLowerCase(), id);
                     return { ID: id };
                 }
             ),
-            storeCredential: vi.fn(async (type: string, name: string, values: Record<string, string>) => {
-                const id = `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
-                mockDb.storedCredentials.push({ type, name, values: { ...values } });
-                mockDb.credentialById.set(id, { ...values });
-                mockDb.credentialIdByName.set(name.toLowerCase(), id);
-                return { ID: id };
-            }),
+            storeCredential: vi.fn(
+                async (
+                    type: string,
+                    name: string,
+                    values: Record<string, string>,
+                    options?: { expiresAt?: Date; provider?: unknown }
+                ) => {
+                    const id = `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
+                    mockDb.storedCredentials.push({ type, name, values: { ...values } });
+                    mockDb.storeCredentialOptions.push({ expiresAt: options?.expiresAt, provider: options?.provider });
+                    mockDb.credentialById.set(id, { ...values });
+                    mockDb.credentialExpiresAt.set(id, options?.expiresAt ?? null);
+                    mockDb.credentialIdByName.set(name.toLowerCase(), id);
+                    return { ID: id };
+                }
+            ),
+            UpdateCredential: vi.fn(
+                async (id: string, values: Record<string, string>, _user: unknown, options?: { provider?: unknown }) => {
+                    mockDb.updateCredentialCalls.push({ id, values: { ...values }, options });
+                    mockDb.credentialById.set(id, { ...values });
+                }
+            ),
             updateCredential: vi.fn(async (id: string, values: Record<string, string>) => {
+                mockDb.updateCredentialCalls.push({ id, values: { ...values } });
                 mockDb.credentialById.set(id, { ...values });
             }),
-            getCredential: vi.fn(async (name: string, opts: { credentialId?: string }) => {
-                const resolvedId = opts.credentialId ?? mockDb.credentialIdByName.get(name.toLowerCase());
-                const values = resolvedId ? mockDb.credentialById.get(resolvedId) : undefined;
-                if (!values) throw new Error('Credential not found');
-                return { credential: { ID: resolvedId }, values: { ...values } };
-            }),
+            getCredential: vi.fn(
+                async (name: string, opts: { credentialId?: string; expirationPolicy?: string }) => {
+                    mockDb.getCredentialCalls.push({
+                        name,
+                        credentialId: opts.credentialId,
+                        expirationPolicy: opts.expirationPolicy,
+                    });
+                    const resolvedId = opts.credentialId ?? mockDb.credentialIdByName.get(name.toLowerCase());
+                    const values = resolvedId ? mockDb.credentialById.get(resolvedId) : undefined;
+                    if (!values || !resolvedId) {
+                        const notFound = new Error('Credential not found');
+                        notFound.name = 'CredentialNotFoundError';
+                        throw notFound;
+                    }
+                    const expiresAt = mockDb.credentialExpiresAt.get(resolvedId) ?? null;
+                    if (expiresAt && expiresAt.getTime() <= Date.now() && opts.expirationPolicy !== 'warn') {
+                        const expiredErr = new Error(`Credential '${name}' expired`);
+                        expiredErr.name = 'CredentialExpiredError';
+                        throw expiredErr;
+                    }
+                    return { credential: { ID: resolvedId }, expiresAt, values: { ...values } };
+                }
+            ),
         },
     },
 }));
@@ -261,6 +368,7 @@ vi.mock('../oauth/OAuthAuditLogger.js', () => ({
 
 import { MCPClientManager } from '../MCPClientManager.js';
 import { AuthServerDiscovery } from '../oauth/AuthServerDiscovery.js';
+import { ClientRegistration } from '../oauth/ClientRegistration.js';
 import { OAuthManager } from '../oauth/OAuthManager.js';
 import { TokenManager } from '../oauth/TokenManager.js';
 import { PKCEGenerator } from '../oauth/PKCEGenerator.js';
@@ -281,10 +389,19 @@ describe('F-11: MCP OAuth Hardening', () => {
         mockDb.authStates.clear();
         mockDb.storedCredentials = [];
         mockDb.delegatedStores = [];
+        mockDb.storeCredentialOptions = [];
+        mockDb.updateCredentialCalls = [];
+        mockDb.getCredentialCalls = [];
+        mockDb.delegatedStoreError = null;
+        mockDb.credentialEngineLoaded = false;
         mockDb.runViewQueries = [];
         mockDb.oauthTokens.clear();
         mockDb.credentialById.clear();
+        mockDb.credentialExpiresAt.clear();
         mockDb.credentialIdByName.clear();
+        mockDb.deletedCredentialIds = [];
+        mockDb.deletedTokenRowIds = [];
+        mockDb.clientRegistrations.clear();
         mockDb.systemOnlyUserId = null;
         mockDb.nextId = 1;
         delete GetGlobalObjectStore()['___MCP_OAUTH_CONSUMED_STATES'];
@@ -627,7 +744,7 @@ describe('F-11: MCP OAuth Hardening', () => {
             });
 
             // 1. Alice connects -> only Alice is connected
-            const aliceConn = await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true });
+            const aliceConn = await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true, skipPermissionCheck: true });
             expect(manager.IsConnected(CONN_ID, ALICE)).toBe(true);
             expect(manager.IsConnected(CONN_ID.toUpperCase(), ALICE)).toBe(true);
             expect(manager.IsConnected(CONN_ID, BOB)).toBe(false);
@@ -636,15 +753,15 @@ describe('F-11: MCP OAuth Hardening', () => {
             expect(manager.GetActiveConnections(BOB)).toEqual([]);
 
             // 2. Bob connects -> gets his own isolated transport, NOT Alice's
-            const bobConn = await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true });
+            const bobConn = await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true, skipPermissionCheck: true });
             expect(bobConn).not.toBe(aliceConn);
             expect(bobConn.transport).not.toBe(aliceConn.transport);
             expect(manager.IsConnected(CONN_ID, BOB)).toBe(true);
             expect(manager.GetConnectionInfo(CONN_ID, ALICE)?.serverName).toBe('OAuth MCP Server');
             expect(manager.GetConnectionInfo(CONN_ID, BOB)?.serverName).toBe('OAuth MCP Server');
             // Re-calling connect() for Alice or Bob reuses ONLY that user's own transport
-            expect(await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true })).toBe(aliceConn);
-            expect(await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true })).toBe(bobConn);
+            expect(await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true, skipPermissionCheck: true })).toBe(aliceConn);
+            expect(await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true, skipPermissionCheck: true })).toBe(bobConn);
 
             // 3. Disconnecting Alice closes ONLY Alice's transport; Bob remains connected
             await manager.disconnect(CONN_ID, { contextUser: ALICE });
@@ -790,6 +907,321 @@ describe('F-11: MCP OAuth Hardening', () => {
 
             const discovery = new AuthServerDiscovery();
             await expect(discovery.GetMetadata('https://auth.example.com', ALICE)).rejects.toThrow(/issuer mismatch|Failed to discover/i);
+        });
+    });
+
+    describe('Round-2 Blockers: P0-B, P1-9, and P2-5 regression guards', () => {
+        it('P0-B: loads expired access token with expirationPolicy="warn", leaves MJ: Credentials.ExpiresAt null, and refreshes cleanly', async () => {
+            const tm = new TokenManager();
+            const expiredUnix = Math.floor(Date.now() / 1000) - 120;
+
+            // Simulate a legacy credential whose MJ: Credentials.ExpiresAt was stamped with the expired access token time
+            const legacyCredId = '66666666-6666-4666-8666-000000000001';
+            const aliceCredName = `UserOAuth3LO:MCP:${CONN_ID}:${ALICE.ID}`;
+            mockDb.credentialById.set(legacyCredId, {
+                accessToken: 'expired-access-tok',
+                refreshToken: 'valid-refresh-tok',
+                ownerUserId: ALICE.ID,
+            });
+            mockDb.credentialExpiresAt.set(legacyCredId, new Date(expiredUnix * 1000));
+            mockDb.credentialIdByName.set(aliceCredName.toLowerCase(), legacyCredId);
+            mockDb.oauthTokens.set(CONN_ID, {
+                ID: '77777777-7777-4777-8777-000000000001',
+                MCPServerConnectionID: CONN_ID,
+                CredentialID: legacyCredId,
+                TokenType: 'Bearer',
+                ExpiresAt: new Date(expiredUnix * 1000),
+                Scope: 'read',
+                IssuerURL: 'https://auth.example.com',
+                LastRefreshAt: null,
+                RefreshCount: 0,
+            });
+
+            // 1. LoadTokens MUST pass expirationPolicy: 'warn' so CredentialEngine does not throw CredentialExpiredError
+            const loaded = await tm.LoadTokens(CONN_ID, ALICE);
+            expect(loaded).not.toBeNull();
+            expect(loaded?.accessToken).toBe('expired-access-tok');
+            expect(loaded?.refreshToken).toBe('valid-refresh-tok');
+            expect(tm.IsTokenSetValid(loaded!)).toBe(false);
+            expect(mockDb.getCredentialCalls.some((c) => c.expirationPolicy === 'warn')).toBe(true);
+
+            // 2. Refresh via GetValidTokens succeeds using the decrypted refreshToken and persists without stamping ExpiresAt
+            globalThis.fetch = vi.fn(async () =>
+                new Response(
+                    JSON.stringify({
+                        access_token: 'fresh-access-tok',
+                        refresh_token: 'fresh-refresh-tok',
+                        token_type: 'Bearer',
+                        expires_in: 3600,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+            ) as typeof fetch;
+
+            const refreshed = await tm.GetValidTokens(
+                CONN_ID,
+                {
+                    connectionId: CONN_ID,
+                    serverId: SERVER_ID,
+                    issuer: 'https://auth.example.com',
+                    clientId: 'client-123',
+                    redirectUris: ['https://api.example.com/oauth/callback'],
+                    grantTypes: ['authorization_code', 'refresh_token'],
+                    responseTypes: ['code'],
+                    status: 'Active',
+                    registrationResponse: '{}',
+                },
+                'https://auth.example.com/oauth/token',
+                ALICE
+            );
+            expect(refreshed.accessToken).toBe('fresh-access-tok');
+            expect(refreshed.refreshToken).toBe('fresh-refresh-tok');
+            expect(mockDb.delegatedStores[mockDb.delegatedStores.length - 1]?.expiresAt).toBeUndefined();
+            expect(mockDb.credentialExpiresAt.get(legacyCredId)).toBeNull();
+        });
+
+        it('P0-B: fallback storeCredential/UpdateCredential omits ExpiresAt, threads provider, and clears stale ExpiresAt', async () => {
+            const tm = new TokenManager();
+            const customProvider = {
+                InstanceConnectionString: 'mssql://tenant-p0b:1433/mj',
+                GetEntityObject: async (entityName: string) => {
+                    const { Metadata } = await import('@memberjunction/core');
+                    return new Metadata().GetEntityObject(entityName);
+                },
+            } as unknown as import('@memberjunction/core').IMetadataProvider;
+
+            const initialTokens = {
+                accessToken: 'prov-access-1',
+                refreshToken: 'prov-refresh-1',
+                tokenType: 'Bearer',
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+                scope: 'read',
+                issuer: 'https://auth.example.com',
+                refreshCount: 0,
+            };
+
+            // First store with custom provider uses storeCredential (no ExpiresAt stamped!)
+            await tm.StoreTokens(CONN_ID, initialTokens, ALICE, customProvider);
+            expect(mockDb.storeCredentialOptions).toHaveLength(1);
+            expect(mockDb.storeCredentialOptions[0].expiresAt).toBeUndefined();
+            expect(mockDb.storeCredentialOptions[0].provider).toBe(customProvider);
+
+            // Stamp a stale ExpiresAt on the stored credential and re-store -> UpdateCredential receives provider & ExpiresAt is cleared to null
+            const storedId = mockDb.oauthTokens.get(CONN_ID)?.CredentialID;
+            expect(storedId).toBeTruthy();
+            mockDb.credentialExpiresAt.set(storedId!, new Date(Date.now() - 60_000));
+
+            await tm.StoreTokens(CONN_ID, { ...initialTokens, accessToken: 'prov-access-2' }, ALICE, customProvider);
+            expect(mockDb.updateCredentialCalls).toHaveLength(1);
+            expect(mockDb.updateCredentialCalls[0].id).toBe(storedId);
+            expect(mockDb.updateCredentialCalls[0].options?.provider).toBe(customProvider);
+            expect(mockDb.credentialExpiresAt.get(storedId!)).toBeNull();
+        });
+
+        it('P1-9: persistOwnerBoundCredential rethrows CredentialAccessDeniedError and CredentialOwnerMismatchError without falling back to storageUser', async () => {
+            const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+            const tm = new TokenManager();
+            const sampleTokens = {
+                accessToken: 'tok-1',
+                refreshToken: 'ref-1',
+                tokenType: 'Bearer',
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+                issuer: 'https://auth.example.com',
+                refreshCount: 0,
+            };
+
+            try {
+                // 1. CredentialAccessDeniedError MUST NOT be swallowed into storageUser fallback
+                const accessDenied = new Error('Impersonation sessions cannot store user-delegated credentials.');
+                accessDenied.name = 'CredentialAccessDeniedError';
+                mockDb.delegatedStoreError = accessDenied;
+                await expect(tm.StoreTokens(CONN_ID, sampleTokens, ALICE)).rejects.toThrow(/Impersonation sessions/);
+                expect(mockDb.storedCredentials).toHaveLength(0);
+
+                // 2. CredentialOwnerMismatchError MUST NOT be swallowed into storageUser fallback
+                const ownerMismatch = new Error('Credential owner mismatch');
+                ownerMismatch.name = 'CredentialOwnerMismatchError';
+                mockDb.delegatedStoreError = ownerMismatch;
+                await expect(tm.StoreTokens(CONN_ID, sampleTokens, ALICE)).rejects.toThrow(/owner mismatch/i);
+                expect(mockDb.storedCredentials).toHaveLength(0);
+
+                // 3. Anonymous or impersonated caller is rejected before hitting CredentialEngine
+                mockDb.delegatedStoreError = null;
+                const anonAlice = { ...ALICE, IsMagicLinkAnonymous: true } as UserInfo;
+                await expect(tm.StoreTokens(CONN_ID, sampleTokens, anonAlice)).rejects.toThrow(/non-anonymous/i);
+                expect(mockDb.delegatedStores).toHaveLength(0);
+            } finally {
+                getSysSpy.mockRestore();
+            }
+        });
+
+        it('P1-9: User B StoreTokens does not overwrite User A OAuthToken row, and User B RevokeCredentials never deletes shared or unlinked OAuthToken rows', async () => {
+            const tm = new TokenManager();
+            const baseTokens = {
+                tokenType: 'Bearer',
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+                scope: 'read',
+                issuer: 'https://auth.example.com',
+                refreshCount: 0,
+            };
+
+            // Alice stores first -> owns the MJ: O Auth Tokens row
+            await tm.StoreTokens(CONN_ID, { ...baseTokens, accessToken: 'alice-tok', refreshToken: 'alice-ref' }, ALICE);
+            const aliceCredId = mockDb.oauthTokens.get(CONN_ID)?.CredentialID;
+            expect(aliceCredId).toBeTruthy();
+
+            // Bob stores on same connection -> MUST NOT overwrite Alice's CredentialID on MJ: O Auth Tokens
+            await tm.StoreTokens(CONN_ID, { ...baseTokens, accessToken: 'bob-tok', refreshToken: 'bob-ref', scope: 'write' }, BOB);
+            expect(mockDb.oauthTokens.get(CONN_ID)?.CredentialID).toBe(aliceCredId);
+            expect(mockDb.oauthTokens.get(CONN_ID)?.Scope).toBe('read');
+
+            // Bob revokes -> deletes ONLY Bob's credential, leaves Alice's OAuthToken row & credential intact
+            await tm.RevokeCredentials(CONN_ID, BOB);
+            expect(mockDb.oauthTokens.has(CONN_ID)).toBe(true);
+            expect(mockDb.oauthTokens.get(CONN_ID)?.CredentialID).toBe(aliceCredId);
+            expect(mockDb.deletedTokenRowIds).toHaveLength(0);
+            expect(mockDb.deletedCredentialIds).toHaveLength(1);
+            expect(mockDb.deletedCredentialIds[0]).not.toBe(aliceCredId);
+
+            // Simulate an unlinked shared row (CredentialID === null) while Bob stores & revokes again
+            await tm.StoreTokens(CONN_ID, { ...baseTokens, accessToken: 'bob-tok-2' }, BOB);
+            const row = mockDb.oauthTokens.get(CONN_ID)!;
+            row.CredentialID = null;
+
+            mockDb.deletedCredentialIds = [];
+            mockDb.deletedTokenRowIds = [];
+            await tm.RevokeCredentials(CONN_ID, BOB);
+            // Non-owner Bob deletes his own UserOAuth3LO credential, NOT the unlinked shared OAuthToken row
+            expect(mockDb.deletedCredentialIds).toHaveLength(1);
+            expect(mockDb.deletedTokenRowIds).toHaveLength(0);
+            expect(mockDb.oauthTokens.has(CONN_ID)).toBe(true);
+
+            // Owner/System caller CAN clean up the unlinked shared OAuthToken row
+            await tm.RevokeCredentials(CONN_ID, SYSTEM_USER);
+            expect(mockDb.deletedTokenRowIds).toHaveLength(1);
+            expect(mockDb.oauthTokens.has(CONN_ID)).toBe(false);
+        });
+
+        it('P1-9: MCPClientManager checks execute permission before reusing cached transport in connect() and TestConnection(), and detects user-scoped OAuth/3LO connections', async () => {
+            const manager = new MCPClientManager();
+            interface ManagerTestAccess {
+                isUserScopedConnection(
+                    serverConfig: { DefaultAuthType: string; OAuthIssuerURL?: string },
+                    connectionConfig: { CredentialID?: string; AuthType?: string; Credential?: string }
+                ): boolean;
+                openClientConnection(
+                    connectionId: string,
+                    options: { contextUser: UserInfo }
+                ): Promise<{
+                    client: { close: () => Promise<void>; getServerVersion: () => { name: string; version: string } };
+                    transport: { close: () => Promise<void> };
+                    serverConfig: { ID: string; Name: string; DefaultAuthType: string; TransportType: string };
+                    connectionConfig: { ID: string; AutoSyncTools: boolean };
+                    baseDefaultTarget: undefined;
+                    capabilities: Record<string, unknown>;
+                }>;
+                checkPermission(connectionId: string, user: UserInfo, perm: 'execute' | 'modify' | 'viewCredentials'): Promise<boolean>;
+                updateConnectionStatus(connectionId: string, status: string, contextUser: UserInfo): Promise<void>;
+            }
+
+            const internals = manager as unknown as ManagerTestAccess;
+
+            // 1. isUserScopedConnection handles OAuth2, OAuth, OAuthIssuerURL, joined UserOAuth3LO name, AND hidden 3LO credential when engine is loaded
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'OAuth2' }, {})).toBe(true);
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'OAuth' }, {})).toBe(true);
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'None' }, { AuthType: 'OAuth2' })).toBe(true);
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'None', OAuthIssuerURL: 'https://idp.example.com' }, {})).toBe(true);
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'Bearer' }, { Credential: 'UserOAuth3LO:MCP:abc:def' })).toBe(true);
+            mockDb.credentialEngineLoaded = true;
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'Bearer' }, { CredentialID: 'hidden-3lo-cred-id' })).toBe(true);
+            mockDb.credentialEngineLoaded = false;
+            expect(internals.isUserScopedConnection({ DefaultAuthType: 'APIKey' }, { CredentialID: 'shared-api-key' })).toBe(false);
+
+            // 2. connectSerialized & TestConnection enforce checkPermission BEFORE reusing an existing cached shared connection
+            vi.spyOn(internals, 'updateConnectionStatus').mockResolvedValue(undefined);
+            vi.spyOn(internals, 'openClientConnection').mockResolvedValue({
+                client: {
+                    close: vi.fn(async () => undefined),
+                    getServerVersion: () => ({ name: 'Shared Server', version: '1.0.0' }),
+                },
+                transport: { close: vi.fn(async () => undefined) },
+                serverConfig: {
+                    ID: SERVER_ID,
+                    Name: 'Shared APIKey Server',
+                    DefaultAuthType: 'APIKey',
+                    TransportType: 'StreamableHTTP',
+                },
+                connectionConfig: { ID: CONN_ID, AutoSyncTools: false },
+                baseDefaultTarget: undefined,
+                capabilities: {},
+            });
+
+            const checkPermSpy = vi
+                .spyOn(internals, 'checkPermission')
+                .mockImplementation(async (_cid, u) => u.ID === ALICE.ID);
+
+            // Alice connects (shared connection gets cached)
+            const aliceConn = await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true, skipPermissionCheck: true });
+            expect(manager.IsConnected(CONN_ID, ALICE)).toBe(true);
+
+            // Unauthorized Bob MUST be rejected on BOTH connect() reuse, forceReconnect, and TestConnection()!
+            await expect(manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true })).rejects.toThrow(/Permission denied/i);
+            await expect(manager.connect(CONN_ID, { contextUser: BOB, forceReconnect: true, skipAutoSync: true })).rejects.toThrow(/Permission denied/i);
+            const bobTest = await manager.TestConnection(CONN_ID, { contextUser: BOB });
+            expect(bobTest.success).toBe(false);
+            expect(bobTest.error).toMatch(/Permission denied/i);
+            // Alice's connection MUST still be alive and usable by Alice
+            expect(await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true })).toBe(aliceConn);
+            const aliceTest = await manager.TestConnection(CONN_ID, { contextUser: ALICE });
+            expect(aliceTest.success).toBe(true);
+            expect(checkPermSpy).toHaveBeenCalled();
+
+            await manager.disconnect(CONN_ID, { contextUser: ALICE, force: true });
+        });
+
+        it('P2-5: OAuthManager.updateAuthorizationState fails closed on missing UserID, and ClearExpiredAuthorizationStates/UpdateRegistrationStatus require Owner or System user', async () => {
+            const oauthManager = new OAuthManager();
+            const clientReg = new ClientRegistration();
+            const regId = '88888888-8888-4888-8888-000000000001';
+            const stateId = '99999999-9999-4999-8999-000000000001';
+
+            // 1. updateAuthorizationState fails closed when loaded row has empty UserID
+            mockDb.authStates.set(stateId, {
+                ID: stateId,
+                MCPServerConnectionID: CONN_ID,
+                UserID: '',
+                StateParameter: 'unowned-state',
+                CodeVerifier: 'v',
+                CodeChallenge: 'c',
+                RedirectURI: 'https://api.example.com/oauth/callback',
+                RequestedScopes: null,
+                Status: 'Pending',
+                AuthorizationURL: 'https://auth.example.com/authorize',
+                ErrorCode: null,
+                ErrorDescription: null,
+                InitiatedAt: new Date(Date.now() - 600_000),
+                ExpiresAt: new Date(Date.now() - 300_000),
+                CompletedAt: null,
+                FrontendReturnURL: null,
+            });
+            const oauthInternals = oauthManager as unknown as {
+                updateAuthorizationState(id: string, status: 'Expired' | 'Failed' | 'Completed', user: UserInfo): Promise<void>;
+            };
+            await oauthInternals.updateAuthorizationState(stateId, 'Completed', ALICE);
+            expect(mockDb.authStates.get(stateId)?.Status).toBe('Pending');
+
+            // 2. ClearExpiredAuthorizationStates refuses non-owner ALICE and allows SYSTEM_USER
+            await expect(oauthManager.ClearExpiredAuthorizationStates(ALICE)).rejects.toThrow(/Permission denied/i);
+            const cleared = await oauthManager.ClearExpiredAuthorizationStates(SYSTEM_USER);
+            expect(cleared).toBe(1);
+            expect(mockDb.authStates.get(stateId)?.Status).toBe('Expired');
+
+            // 3. UpdateRegistrationStatus refuses non-owner ALICE & non-UUID, and allows SYSTEM_USER
+            mockDb.clientRegistrations.set(regId, { ID: regId, Status: 'Active' });
+            await expect(clientReg.UpdateRegistrationStatus(regId, 'Revoked', ALICE)).rejects.toThrow(/Permission denied/i);
+            await expect(clientReg.UpdateRegistrationStatus('not-a-uuid', 'Revoked', SYSTEM_USER)).rejects.toThrow(/valid UUID/i);
+            await clientReg.UpdateRegistrationStatus(regId, 'Revoked', SYSTEM_USER);
+            expect(mockDb.clientRegistrations.get(regId)?.Status).toBe('Revoked');
         });
     });
 });

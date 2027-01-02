@@ -458,7 +458,11 @@ export class RunAIAgentResolver extends ResolverBase {
 
             // Server remains guard of truth: strip/sanitize any untrusted client EdgePreDiscoveryHint
             // at the GraphQL ingress boundary before passing data into AgentRunner / BaseAgent.
-            const sanitizedEdgeData = await this.sanitizeEdgePreDiscoveryInData(rawParsedData, agentEntity.ID, currentUser);
+            const sanitizedEdgeData = await this.sanitizeEdgePreDiscoveryInData(
+                rawParsedData,
+                agentEntity.ID,
+                userPayload.ElevatedFrom ?? currentUser
+            );
             // M6: For elevated widget-guest runs, strip any client-supplied cross-scope conversation,
             // channel, or run-chain identifiers from `data` so they cannot reach tools or templates.
             const parsedData = userPayload.ElevatedFrom

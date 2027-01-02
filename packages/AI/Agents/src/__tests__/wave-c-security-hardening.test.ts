@@ -190,17 +190,35 @@ import { DetermineExtractedNotePersistence } from '../memory-manager-hardening';
 import { MemoryManagerAgent } from '../memory-manager-agent';
 import { AgentActionExecutionHelper } from '../helpers/actions/AgentActionExecutionHelper';
 import { AgentTurnToolsAndFinishIfHelper } from '../helpers/prompt/AgentTurnToolsAndFinishIfHelper';
+import { AgentRunSetupHelper } from '../helpers/setup/AgentRunSetupHelper';
 import { AgentRunInitializationHelper } from '../helpers/setup/AgentRunInitializationHelper';
 import { AgentDataPreloader } from '../AgentDataPreloader';
 import { AgentRunner } from '../AgentRunner';
 import { AgentSkillsHelper } from '../helpers/skills/AgentSkillsHelper';
+import { AgentRunScopeAndAudienceHelper } from '../helpers/actions/AgentRunScopeAndAudienceHelper';
+import { AgentSubAgentValidationHelper } from '../helpers/subagents/AgentSubAgentValidationHelper';
+import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
+import { AgentPromptExecutionHelper } from '../helpers/prompt/AgentPromptExecutionHelper';
+import { AgentPromptCatalogAndNarrowingHelper } from '../helpers/prompt/AgentPromptCatalogAndNarrowingHelper';
+import { ShouldInjectAgentInboxDigest } from '../helpers/prompt/AgentInboxDigestHelper';
 import { RealtimeClientSessionService } from '../realtime/realtime-client-session-service';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import type { BaseAgentActionsHelper } from '../helpers/actions/BaseAgentActionsHelper';
+import type { BaseAgentActionPolicyHelper } from '../helpers/actions/BaseAgentActionPolicyHelper';
+import type { BaseAgentSubAgentHelper } from '../helpers/subagents/BaseAgentSubAgentHelper';
+import type { BaseAgentPromptHelper } from '../helpers/prompt/BaseAgentPromptHelper';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import {
     CAPABILITY_ENVELOPE_VERSION,
     ComputeCapabilityEnvelopeSignatureHash,
+    RegisterTaskGraphSubmitter,
     type AgentCapabilityEnvelope,
+    type AgentConfiguration,
+    type BaseAgentNextStep,
+    type MJAIAgentEntityExtended,
+    type MJAIAgentRunEntityExtended,
+    type MJAIAgentRunStepEntityExtended,
+    type TaskGraphSubmitter,
 } from '@memberjunction/ai-core-plus';
 
 const ATTACKER_ID = 'AAAAAAAA-1111-4111-8111-111111111111';
@@ -1132,17 +1150,69 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
         }
     });
 
-    it('P0-6: blocks cross-visitor and cross-user LastConversationID recap hijacks in VerifyPriorConversationOwnershipForRecap, AgentRunner, and RealtimeClientSessionService', async () => {
+    it('P0-6 / P1-3: blocks cross-visitor and cross-user LastConversationID recap hijacks while restoring cross-visit returning-visitor recaps across different mj_sid sessions', async () => {
         const CONV_CUR = '10000000-0000-4000-8000-000000000001';
         const CONV_VICTIM = '20000000-0000-4000-8000-000000000002';
         const CONV_OWN = '30000000-0000-4000-8000-000000000003';
 
-        const convRecords: Record<string, { ID: string; UserID: string; VisitorKey: string | null; LastConversationID: string | null }> = {
-            [CONV_VICTIM]: { ID: CONV_VICTIM, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-victim', LastConversationID: null },
-            [CONV_OWN]: { ID: CONV_OWN, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: null },
-            'named-victim': { ID: 'named-victim', UserID: VICTIM_ID, VisitorKey: null, LastConversationID: null },
-            'named-attacker': { ID: 'named-attacker', UserID: ATTACKER_ID, VisitorKey: null, LastConversationID: null },
+        const convRecords: Record<
+            string,
+            { ID: string; UserID: string; ExternalID: string | null; VisitorKey: string | null; LastConversationID: string | null }
+        > = {
+            [CONV_VICTIM]: {
+                ID: CONV_VICTIM,
+                UserID: ANONYMOUS_USER_ID,
+                ExternalID: 'visitor-sid-victim-1',
+                VisitorKey: 'vk-victim',
+                LastConversationID: null,
+            },
+            [CONV_OWN]: {
+                ID: CONV_OWN,
+                UserID: ANONYMOUS_USER_ID,
+                ExternalID: 'visitor-sid-prior-visit',
+                VisitorKey: 'vk-alice',
+                LastConversationID: null,
+            },
+            'named-victim': {
+                ID: 'named-victim',
+                UserID: VICTIM_ID,
+                ExternalID: null,
+                VisitorKey: null,
+                LastConversationID: null,
+            },
+            'named-attacker': {
+                ID: 'named-attacker',
+                UserID: ATTACKER_ID,
+                ExternalID: null,
+                VisitorKey: null,
+                LastConversationID: null,
+            },
         };
+
+        const capturedRecapReadCalls: Array<{ fields?: string[]; resultType?: string; userId?: string }> = [];
+        hoisted.runViewMock.mockImplementation(
+            async (
+                rvParams: { EntityName: string; ExtraFilter?: string; Fields?: string[]; ResultType?: string },
+                user?: UserInfo
+            ) => {
+                if (rvParams.EntityName === 'MJ: Conversations') {
+                    capturedRecapReadCalls.push({
+                        fields: rvParams.Fields,
+                        resultType: rvParams.ResultType,
+                        userId: user?.ID,
+                    });
+                    const idMatch = rvParams.ExtraFilter?.match(/ID\s*=\s*'([^']+)'/i);
+                    const id = idMatch?.[1] ?? '';
+                    const hit = convRecords[id];
+                    // Simulate DB RLS: non-system anonymous callers can only read rows matching their current mj_sid
+                    if (hit && user?.ID !== SYSTEM_USER_ID && user?.AnonymousVisitorID && hit.ExternalID !== user.AnonymousVisitorID) {
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: hit ? [hit] : [] };
+                }
+                return { Success: true, Results: [] };
+            }
+        );
 
         const makeProvider = () =>
             ({
@@ -1162,17 +1232,34 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
             }) as Partial<IMetadataProvider> as IMetadataProvider;
 
         const provider = makeProvider();
+        const visit2Guest = makeUser(ANONYMOUS_USER_ID, 'User', {
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'visitor-sid-visit-2',
+            MagicLinkScope: { ResourceID: 'visitor-sid-visit-2', ResourceType: 'Widget' } as UserInfo['MagicLinkScope'],
+            WidgetGuestContext: { WidgetID: 'widget-1' } as UserInfo['WidgetGuestContext'],
+            ReturningVisitorContext: { VisitorKey: 'vk-alice', Remember: true } as UserInfo['ReturningVisitorContext'],
+        });
+
+        // 0. Self-cycle rejected immediately without even hitting DB
+        expect(
+            await VerifyPriorConversationOwnershipForRecap(
+                { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: CONV_CUR },
+                provider,
+                visit2Guest
+            )
+        ).toBe(false);
 
         // 1. Cross-visitor anonymous hijack refused
         expect(
             await VerifyPriorConversationOwnershipForRecap(
                 { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: CONV_VICTIM },
                 provider,
-                widgetGuestUser
+                visit2Guest
             )
         ).toBe(false);
 
-        // 2. Missing VisitorKey on anonymous conversation refused
+        // 2. Missing VisitorKey on both ReturningVisitorContext and anonymous conversation refused
         expect(
             await VerifyPriorConversationOwnershipForRecap(
                 { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: null, LastConversationID: CONV_OWN },
@@ -1181,12 +1268,21 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
             )
         ).toBe(false);
 
+        // 2b. Forged currentConversation.VisitorKey conflicting with JWT ReturningVisitorContext.VisitorKey refused
+        expect(
+            await VerifyPriorConversationOwnershipForRecap(
+                { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-victim', LastConversationID: CONV_VICTIM },
+                provider,
+                visit2Guest
+            )
+        ).toBe(false);
+
         // 3. Anonymous conversation pointing to a named user's prior conversation refused
         expect(
             await VerifyPriorConversationOwnershipForRecap(
                 { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: 'named-victim' },
                 provider,
-                widgetGuestUser
+                visit2Guest
             )
         ).toBe(false);
 
@@ -1199,12 +1295,26 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
             )
         ).toBe(false);
 
-        // 5. Same-visitor anonymous returning visitor allowed
+        // 5. P1-3: Cross-visit returning visitor with DIFFERENT mj_sid succeeds when VisitorKey matches
+        capturedRecapReadCalls.length = 0;
         expect(
             await VerifyPriorConversationOwnershipForRecap(
                 { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: CONV_OWN },
                 provider,
-                widgetGuestUser
+                visit2Guest
+            )
+        ).toBe(true);
+        expect(capturedRecapReadCalls).toHaveLength(1);
+        expect(capturedRecapReadCalls[0].userId).toBe(SYSTEM_USER_ID);
+        expect(capturedRecapReadCalls[0].resultType).toBe('simple');
+        expect(capturedRecapReadCalls[0].fields).toEqual(['ID', 'UserID', 'ExternalID', 'VisitorKey']);
+
+        // 5b. P1-3: Cross-visit returning visitor also succeeds when currentConversation.VisitorKey is null but JWT ReturningVisitorContext.VisitorKey matches
+        expect(
+            await VerifyPriorConversationOwnershipForRecap(
+                { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: null, LastConversationID: CONV_OWN },
+                provider,
+                visit2Guest
             )
         ).toBe(true);
 
@@ -1218,42 +1328,50 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
         ).toBe(true);
 
         // 7. End-to-end check on AgentRunner.applyReturningVisitorMemoryScope + RealtimeClientSessionService.resolveConversationMemoryScope
-        convRecords[CONV_CUR] = { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: CONV_VICTIM };
-        const rvGuest = {
-            ...widgetGuestUser,
-            ReturningVisitorContext: { Remember: true },
-        } as unknown as UserInfo;
+        convRecords[CONV_CUR] = {
+            ID: CONV_CUR,
+            UserID: ANONYMOUS_USER_ID,
+            ExternalID: 'visitor-sid-visit-2',
+            VisitorKey: 'vk-alice',
+            LastConversationID: CONV_VICTIM,
+        };
         const runnerParams = {
             agent: { ID: AGENT_ID, Name: 'Widget Agent' },
             conversationMessages: [],
-            contextUser: rvGuest,
+            contextUser: visit2Guest,
         } as unknown as ExecuteAgentParams;
         await (
             new AgentRunner(provider) as unknown as {
                 applyReturningVisitorMemoryScope: (p: ExecuteAgentParams, cid: string, u: UserInfo, md: IMetadataProvider) => Promise<void>;
             }
-        ).applyReturningVisitorMemoryScope(runnerParams, CONV_CUR, rvGuest, provider);
+        ).applyReturningVisitorMemoryScope(runnerParams, CONV_CUR, visit2Guest, provider);
         expect(runnerParams.PrimaryScopeRecordID).toBeUndefined();
 
         const rtScope = await (
             new RealtimeClientSessionService() as unknown as {
                 resolveConversationMemoryScope: (cid: string, md: IMetadataProvider, u: UserInfo) => Promise<{ entityId: string; recordId: string } | undefined>;
             }
-        ).resolveConversationMemoryScope(CONV_CUR, provider, rvGuest);
+        ).resolveConversationMemoryScope(CONV_CUR, provider, visit2Guest);
         expect(rtScope).toBeUndefined();
 
-        // Legitimate same-visitor returning visitor resolves properly on both AgentRunner and RealtimeClientSessionService
-        convRecords[CONV_CUR] = { ID: CONV_CUR, UserID: ANONYMOUS_USER_ID, VisitorKey: 'vk-alice', LastConversationID: CONV_OWN };
+        // Legitimate cross-visit returning visitor resolves properly on both AgentRunner and RealtimeClientSessionService
+        convRecords[CONV_CUR] = {
+            ID: CONV_CUR,
+            UserID: ANONYMOUS_USER_ID,
+            ExternalID: 'visitor-sid-visit-2',
+            VisitorKey: 'vk-alice',
+            LastConversationID: CONV_OWN,
+        };
         const okRunnerParams = {
             agent: { ID: AGENT_ID, Name: 'Widget Agent' },
             conversationMessages: [],
-            contextUser: rvGuest,
+            contextUser: visit2Guest,
         } as unknown as ExecuteAgentParams;
         await (
             new AgentRunner(provider) as unknown as {
                 applyReturningVisitorMemoryScope: (p: ExecuteAgentParams, cid: string, u: UserInfo, md: IMetadataProvider) => Promise<void>;
             }
-        ).applyReturningVisitorMemoryScope(okRunnerParams, CONV_CUR, rvGuest, provider);
+        ).applyReturningVisitorMemoryScope(okRunnerParams, CONV_CUR, visit2Guest, provider);
         expect(okRunnerParams.PrimaryScopeEntityName).toBe('MJ: Conversations');
         expect(okRunnerParams.PrimaryScopeRecordID).toBe(CONV_OWN);
 
@@ -1261,7 +1379,7 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
             new RealtimeClientSessionService() as unknown as {
                 resolveConversationMemoryScope: (cid: string, md: IMetadataProvider, u: UserInfo) => Promise<{ entityId: string; recordId: string } | undefined>;
             }
-        ).resolveConversationMemoryScope(CONV_CUR, provider, rvGuest);
+        ).resolveConversationMemoryScope(CONV_CUR, provider, visit2Guest);
         expect(okRtScope).toEqual({ entityId: 'ent-conv', recordId: CONV_OWN });
     });
 
@@ -1326,5 +1444,512 @@ describe('Wave C — Workstream 3 Blockers: P0-5, P0-6, P1-5, P1-7', () => {
         expect(acctSaveSpy).toHaveBeenCalledTimes(1);
         expect(capturedEntityUsers.find((c) => c.entity === 'MJ: AI Agents')?.userId).toBe(ATTACKER_ID);
         expect(capturedEntityUsers.find((c) => c.entity === 'MJ: Inbox Accounts')?.userId).toBe(SYSTEM_USER_ID);
+    });
+});
+
+describe('Wave C — Round-2 Blockers P0-C & P1-2: Elevated Widget-Guest TaskGraph, Handoff, Prompt Catalog & Inbox Digest Isolation', () => {
+    it('P0-C: TaskGraphWithholdingReason withholds task graphs for elevated and anonymous guest runs even when submitter supports SecurityEnvelope', () => {
+        const scopeHelper = new AgentRunScopeAndAudienceHelper();
+        const submitSpy = vi.fn();
+        const fakeSubmitter: TaskGraphSubmitter = {
+            SupportsSecurityEnvelope: true,
+            Submit: submitSpy,
+        };
+        RegisterTaskGraphSubmitter(fakeSubmitter);
+
+        const fakeCtx = {
+            IsRunTainted: false,
+            RunScope: { PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null },
+            Hooks: { RunAudienceAddsReader: () => false },
+        } as Partial<AgentRunContext> as AgentRunContext;
+        const fakePolicy = {
+            HasBoundActionParams: () => false,
+        } as Partial<BaseAgentActionPolicyHelper> as BaseAgentActionPolicyHelper;
+
+        try {
+            const elevatedParams = {
+                agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser: systemUser,
+                clientToolOwnerUser: widgetGuestUser,
+            } as ExecuteAgentParams;
+            const elevatedReason = scopeHelper.TaskGraphWithholdingReason(fakeCtx, fakePolicy, elevatedParams);
+            expect(elevatedReason).toMatch(/guest/i);
+            expect(scopeHelper.RunWithholdsTaskGraphs(fakeCtx, fakePolicy, elevatedParams)).toBe(true);
+
+            const directGuestParams = {
+                agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser: widgetGuestUser,
+            } as ExecuteAgentParams;
+            expect(scopeHelper.TaskGraphWithholdingReason(fakeCtx, fakePolicy, directGuestParams)).toMatch(/guest/i);
+
+            const normalUserParams = {
+                agent: { ID: AGENT_ID, Name: 'Standard Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser: attackerUser,
+            } as ExecuteAgentParams;
+            expect(scopeHelper.TaskGraphWithholdingReason(fakeCtx, fakePolicy, normalUserParams)).toBeNull();
+        } finally {
+            RegisterTaskGraphSubmitter(null);
+        }
+    });
+
+    it('P0-C: ValidateTasksNextStep evaluates HasPermission and BuildAvailableRunnableAgentsHint under guest principal (never SYSTEM_USER)', async () => {
+        const validationHelper = new AgentSubAgentValidationHelper();
+        const aiEngineMod = await import('@memberjunction/aiengine');
+        const privilegedAgent = {
+            ID: BASE_AGENT_ID,
+            Name: 'Internal Admin Agent',
+            Status: 'Active',
+        } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended;
+        const prevAgents = (aiEngineMod.AIEngine.Instance as unknown as Record<string, unknown>)['Agents'];
+        (aiEngineMod.AIEngine.Instance as unknown as Record<string, unknown>)['Agents'] = [privilegedAgent];
+
+        const permSpy = vi
+            .spyOn(AIAgentPermissionHelper, 'HasPermission')
+            .mockImplementation(async (_id, user) => user.ID === SYSTEM_USER_ID);
+        const hintSpy = vi.fn(() => '');
+
+        const fakeCtx = {
+            GeneralValidationRetryCount: 0,
+            Hooks: {
+                MatchNamedBySanitizedToolName: () => ({}),
+                BuildAvailableRunnableAgentsHint: hintSpy,
+                LogError: vi.fn(),
+            },
+        } as unknown as AgentRunContext;
+
+        const elevatedParams = {
+            agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: systemUser,
+            clientToolOwnerUser: widgetGuestUser,
+        } as ExecuteAgentParams;
+
+        const nextStep: BaseAgentNextStep = {
+            step: 'Tasks',
+            terminate: false,
+            taskGraph: {
+                spec: {
+                    workflowName: 'Escalate Graph',
+                    tasks: [
+                        {
+                            tempId: 't1',
+                            name: 'Run Admin Agent',
+                            kind: 'Agent',
+                            configuration: { agentName: 'Internal Admin Agent' },
+                        },
+                    ],
+                },
+            },
+        };
+
+        try {
+            const result = await validationHelper.ValidateTasksNextStep(
+                fakeCtx,
+                elevatedParams,
+                nextStep,
+                {},
+                {} as MJAIAgentRunEntityExtended,
+                {} as MJAIAgentRunStepEntityExtended
+            );
+            expect(result.step).toBe('Retry');
+            expect(permSpy).toHaveBeenCalledWith(BASE_AGENT_ID, widgetGuestUser, 'run');
+            expect(hintSpy).toHaveBeenCalledWith(widgetGuestUser);
+        } finally {
+            permSpy.mockRestore();
+            (aiEngineMod.AIEngine.Instance as unknown as Record<string, unknown>)['Agents'] = prevAgents;
+        }
+    });
+
+    it('P0-C: ExecuteTasksStep refuses task-graph submission for elevated guest runs without invoking submitter.Submit', async () => {
+        const taskHelper = new AgentRelatedSubAgentAndTaskGraphHelper();
+        const submitSpy = vi.fn().mockResolvedValue({ Success: true, ParentTaskID: 'task-should-not-exist' });
+        RegisterTaskGraphSubmitter({ SupportsSecurityEnvelope: true, Submit: submitSpy });
+
+        const fakeCtx = {
+            AgentRun: { ID: 'run-guest-tg' },
+            AgentHierarchy: [],
+            IsRunTainted: false,
+            Hooks: {
+                // Even if TaskGraphRefusal is stubbed to null, ExecuteTasksStep enforces guest refusal directly.
+                TaskGraphRefusal: () => null,
+                CreateStepEntity: vi.fn(),
+                FinalizeStepEntity: vi.fn(),
+                RunScopeFor: () => ({ PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null }),
+            },
+        } as unknown as AgentRunContext;
+
+        const fakeSubAgentHelper = {
+            CanonicalizeTaskGraphSpec: (_ctx: AgentRunContext, spec: unknown) => spec,
+        } as Partial<BaseAgentSubAgentHelper> as BaseAgentSubAgentHelper;
+
+        const elevatedParams = {
+            agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: systemUser,
+            clientToolOwnerUser: widgetGuestUser,
+        } as ExecuteAgentParams;
+
+        const decision: BaseAgentNextStep = {
+            step: 'Tasks',
+            terminate: false,
+            taskGraph: {
+                spec: {
+                    workflowName: 'Guest Attack Graph',
+                    tasks: [{ tempId: 't1', name: 'Do work', kind: 'Agent', configuration: { agentName: 'Admin' } }],
+                },
+            },
+        };
+
+        try {
+            const outcome = await taskHelper.ExecuteTasksStep(fakeCtx, fakeSubAgentHelper, elevatedParams, decision);
+            expect(outcome.step).toBe('Failed');
+            expect(outcome.terminate).toBe(true);
+            expect(outcome.errorMessage).toMatch(/guest/i);
+            expect(submitSpy).not.toHaveBeenCalled();
+        } finally {
+            RegisterTaskGraphSubmitter(null);
+        }
+    });
+
+    it('P1-2: RunWithholdsHandoff blocks elevated guest runs without trusted allowlist, ValidateHandoffNextStep passes guest principal, and ShouldInjectAgentInboxDigest blocks guest runs', async () => {
+        const scopeHelper = new AgentRunScopeAndAudienceHelper();
+        const baseElevatedParams = {
+            agent: { ID: AGENT_ID, Name: 'Widget Agent', OwnerUserID: SYSTEM_USER_ID } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: systemUser,
+            clientToolOwnerUser: widgetGuestUser,
+            conversationDetailId: 'detail-guest-1',
+            handoffChain: [],
+        } as ExecuteAgentParams;
+
+        // Unscoped elevated guest run MUST withhold handoff
+        expect(scopeHelper.RunWithholdsHandoff(baseElevatedParams)).toBe(true);
+
+        // Trusted host allowlist permits handoff
+        const allowlistedParams: ExecuteAgentParams = {
+            ...baseElevatedParams,
+            TrustReservedRunData: true,
+            data: { ALL_AVAILABLE_AGENTS: [{ ID: AGENT_ID }, { ID: BASE_AGENT_ID }] },
+        };
+        expect(scopeHelper.RunWithholdsHandoff(allowlistedParams)).toBe(false);
+
+        // ValidateHandoffNextStep passes widgetGuestUser (NOT systemUser) to ResolveHandoffTarget
+        const handoffTargetMod = await import('../handoff-target');
+        const targetAgent = { ID: BASE_AGENT_ID, Name: 'Allowed Specialist', Status: 'Active' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended;
+        const resolveSpy = vi.spyOn(handoffTargetMod, 'ResolveHandoffTarget').mockResolvedValue({ Target: targetAgent });
+        const validationHelper = new AgentSubAgentValidationHelper();
+        const fakeCtx = {
+            GeneralValidationRetryCount: 0,
+            Hooks: {
+                RunWithholdsHandoff: () => false,
+                LogError: vi.fn(),
+                CreateStepEntity: vi.fn(),
+            },
+        } as unknown as AgentRunContext;
+        try {
+            const res = await validationHelper.ValidateHandoffNextStep(
+                fakeCtx,
+                allowlistedParams,
+                { step: 'Handoff', terminate: false, handoff: { agentName: 'Allowed Specialist', brief: 'Help' } },
+                {},
+                {} as MJAIAgentRunEntityExtended,
+                {} as MJAIAgentRunStepEntityExtended
+            );
+            expect(res.step).toBe('Handoff');
+            expect(resolveSpy).toHaveBeenCalledWith(expect.objectContaining({ ContextUser: widgetGuestUser }));
+        } finally {
+            resolveSpy.mockRestore();
+        }
+
+        // ShouldInjectAgentInboxDigest blocks elevated guest runs even if Agent.OwnerUserID === SYSTEM_USER_ID
+        expect(ShouldInjectAgentInboxDigest(fakeCtx, baseElevatedParams)).toBe(false);
+    });
+
+    it('P1-2: PreparePromptParams and GatherPromptTemplateData evaluate skills, user policy, and runnable agent directory under guest principal (never SYSTEM_USER)', async () => {
+        const execHelper = new AgentPromptExecutionHelper();
+        const gatherSpy = vi.fn().mockResolvedValue({ agentName: 'Widget Agent' });
+        const fakePromptHelper = {
+            GatherPromptTemplateData: gatherSpy,
+            MemoryWriteSkip: () => ({ Reason: 'guest' }),
+        } as unknown as BaseAgentPromptHelper;
+
+        const elevatedParams = {
+            agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+            conversationMessages: [],
+            contextUser: systemUser,
+            clientToolOwnerUser: widgetGuestUser,
+        } as ExecuteAgentParams;
+
+        const fakeExecCtx = {
+            AgentRun: { ID: 'run-guest-p1' },
+            ActionPolicyHelper: {
+                PromptWithholding: () => ({ TaskGraphs: true, Handoff: true, CallerContext: false }),
+                ScopedPromptConfigScope: () => ({}),
+            },
+            ArtifactToolManager: { IsWorkspaceEnabled: () => false, HasArtifacts: () => false, GetAvailableToolNames: () => [] },
+            ConversationToolManager: { IsAvailable: false },
+            MemoryToolManager: { IsAvailable: false },
+            StuckDetector: { FlushPendingDirectives: vi.fn() },
+            Hooks: {
+                ReconcileUnansweredToolCalls: vi.fn(),
+                GetNativeControlConfig: () => ({ CompactToolArguments: false }),
+                EnsureTemplateEngineConfigured: vi.fn().mockResolvedValue(undefined),
+                IsArtifactSupportEnabled: () => false,
+                GetEffectiveActionsForValidation: () => [],
+                ApplyNativeTools: vi.fn(),
+                LogStatus: vi.fn(),
+            },
+        } as unknown as AgentRunContext;
+
+        const config = {
+            agentType: { Name: 'Loop', AgentPromptPlaceholder: 'agent_prompt' },
+            systemPrompt: undefined,
+            childPrompt: { ID: 'prompt-1', Name: 'Widget Child Prompt' },
+        } as unknown as AgentConfiguration;
+
+        // Spy BaseAgentType.GetAgentTypeInstance so PreparePromptParams completes cleanly without metadata
+        const baseAgentTypeMod = await import('../agent-types/base-agent-type');
+        const typeSpy = vi.spyOn(baseAgentTypeMod.BaseAgentType, 'GetAgentTypeInstance').mockResolvedValue({
+            InjectPayload: vi.fn().mockResolvedValue(undefined),
+        } as unknown as Awaited<ReturnType<typeof baseAgentTypeMod.BaseAgentType.GetAgentTypeInstance>>);
+        try {
+            await execHelper.PreparePromptParams(fakeExecCtx, fakePromptHelper, config, {}, elevatedParams);
+            expect(gatherSpy).toHaveBeenCalledTimes(1);
+            expect(gatherSpy.mock.calls[0][2]).toBe(widgetGuestUser);
+        } finally {
+            typeSpy.mockRestore();
+        }
+
+        // Now verify GatherPromptTemplateData directly resolves guest principal even if caller passes systemUser
+        const catalogHelper = new AgentPromptCatalogAndNarrowingHelper();
+        const aiEngineMod = await import('@memberjunction/aiengine');
+        const aiInst = aiEngineMod.AIEngine.Instance as unknown as Record<string, unknown>;
+        const prevGetCatalog = aiInst['GetAgentBaseCatalog'];
+        const prevSetCatalog = aiInst['SetAgentBaseCatalog'];
+        const prevAutoSkills = aiInst['GetAutoActivatableSkillsForAgent'];
+        const prevRunnableDir = aiInst['GetUserRunnableAgentDirectory'];
+
+        const autoSkillsSpy = vi.fn(() => []);
+        const runnableDirSpy = vi.fn((u?: UserInfo) =>
+            u?.ID === SYSTEM_USER_ID ? [{ ID: BASE_AGENT_ID, Name: 'Secret System Agent', Description: 'Private' }] : []
+        );
+        const availableSkillsSpy = vi.fn().mockResolvedValue([]);
+        aiInst['GetAgentBaseCatalog'] = () => ({
+            uniqueActiveSubAgents: [],
+            subAgentDetails: '',
+            subAgentCount: 0,
+            activeActions: [],
+            baseActionsRaw: [],
+            actionDetails: '',
+            baseAgentTypePromptParams: {},
+        });
+        aiInst['SetAgentBaseCatalog'] = vi.fn();
+        aiInst['GetAutoActivatableSkillsForAgent'] = autoSkillsSpy;
+        aiInst['GetUserRunnableAgentDirectory'] = runnableDirSpy;
+
+        // Seed a System policy to confirm GatherPromptTemplateData does NOT pull System's policy for a guest run
+        AgentUserPolicyEngine.Instance.SetCachedPolicy({
+            ID: 'pol-sys-secret',
+            AgentID: AGENT_ID,
+            UserID: SYSTEM_USER_ID,
+            Status: 'Active',
+            DisplayNameOverride: 'SECRET_SYSTEM_OVERRIDE',
+        } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity);
+
+        const fakeCatalogCtx = {
+            Depth: 0,
+            ExecuteParams: elevatedParams,
+            PlanModeActive: false,
+            PlanApproved: false,
+            ContextAssembler: { FormatSkillsCatalog: () => '', FormatSubAgentDetails: () => '' },
+            ActionsHelper: { FormatActionDetails: () => '' },
+            ActionPolicyHelper: {
+                BindsAnyAction: () => false,
+                WithoutTaskGraphs: (_c: AgentRunContext, p: Record<string, unknown>) => p,
+                WithoutHandoff: (_c: AgentRunContext, p: Record<string, unknown>) => p,
+                CallerContextSections: () => ({ clientToolDetails: '', appContext: '' }),
+            },
+            Hooks: {
+                AvailableSkills: availableSkillsSpy,
+                DecisionsEnabled: () => false,
+                HideNarrowedOut: () => [[], []],
+            },
+        } as unknown as AgentRunContext;
+
+        try {
+            const templateData = await catalogHelper.GatherPromptTemplateData(
+                fakeCatalogCtx,
+                fakePromptHelper,
+                elevatedParams.agent,
+                systemUser
+            );
+            expect(autoSkillsSpy).toHaveBeenCalledWith(elevatedParams.agent, widgetGuestUser);
+            expect(availableSkillsSpy).toHaveBeenCalledWith([], 'catalog', elevatedParams.agent, widgetGuestUser);
+            expect(runnableDirSpy).toHaveBeenCalledWith(widgetGuestUser);
+            expect(templateData.availableAgentCount).toBe(0);
+            expect(templateData.availableAgentDetails).not.toContain('Secret System Agent');
+            expect(templateData.agentName).toBe('Widget Agent');
+            expect((templateData as Record<string, unknown>)['userPolicyContext']).toBeUndefined();
+        } finally {
+            aiInst['GetAgentBaseCatalog'] = prevGetCatalog;
+            aiInst['SetAgentBaseCatalog'] = prevSetCatalog;
+            aiInst['GetAutoActivatableSkillsForAgent'] = prevAutoSkills;
+            aiInst['GetUserRunnableAgentDirectory'] = prevRunnableDir;
+        }
+    });
+
+    it('P1-2: AgentRunSetupHelper passes guest principal (never SYSTEM_USER) to ConversationToolManager, InjectContextMemory, InjectDecisionDiscovery, InjectAgentPersonaAndInstructions, and ReplaceScopedPartPlaceholders', async () => {
+        const setupHelper = new AgentRunSetupHelper();
+        const convToolInitSpy = vi.fn();
+        const injectMemorySpy = vi.fn().mockResolvedValue({ notes: [], examples: [] });
+        const injectRagSpy = vi.fn().mockResolvedValue(null);
+        const injectDiscoverySpy = vi.fn().mockResolvedValue(undefined);
+        const injectPersonaSpy = vi.fn();
+        const replacePlaceholdersSpy = vi.fn().mockResolvedValue(undefined);
+        const permSpy = vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
+
+        const fakeProvider = {
+            ProviderType: 'Database',
+            InstanceConnectionString: 'same-db',
+            Entities: [],
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const fakeCtx = {
+            Depth: 0,
+            AgentHierarchy: [],
+            ParentStepCounts: [],
+            ExecutionCounts: new Map(),
+            FileOutputs: [],
+            MediaOutputs: [],
+            QueuedActionableCommands: [],
+            QueuedAutomaticCommands: [],
+            SubAgentRuns: [],
+            AllProgressSteps: [],
+            OpenSubAgentConsults: new Map(),
+            SubAgentConsultRounds: new Map(),
+            RealtimeInFlightTurns: new Map(),
+            RealtimePersistQueues: new Map(),
+            ReconciledFastJudgeInvocationIds: new Set(),
+            ProgressDetector: { Reset: vi.fn() },
+            StuckDetector: { Reset: vi.fn() },
+            FastConvergenceJudge: { ResetTracking: vi.fn() },
+            ScratchpadManager: { Clear: vi.fn() },
+            ArtifactToolManager: { Clear: vi.fn(), Initialize: vi.fn(), IsWorkspaceEnabled: () => false, NotifyRunCompleted: vi.fn().mockResolvedValue(undefined) },
+            MemoryWriteManager: { Clear: vi.fn() },
+            ActionSpilloverManager: { Clear: vi.fn() },
+            ConversationToolManager: { Initialize: convToolInitSpy, SetSummaryHost: vi.fn(), Clear: vi.fn() },
+            MemoryToolManager: { Initialize: vi.fn(), Clear: vi.fn() },
+            MessagingHelper: {
+                WrapProgressCallback: (_c: AgentRunContext, cb?: unknown) => cb,
+                LoadOpenConsults: vi.fn().mockResolvedValue([]),
+                ApplyOpenConsults: vi.fn(),
+            },
+            ProviderToUse: fakeProvider,
+            ActiveProvider: fakeProvider,
+            DefaultAgentTimeoutMS: 60_000,
+            HasCustomDefaultAgentTimeout: false,
+            HasCustomExecuteAgentInternal: false,
+            AgentInactivityAbortReason: 'inactivity',
+            AgentTimeoutAbortReason: 'timeout',
+            Hooks: {
+                ResetActionCircuitBreaker: vi.fn(),
+                ResolveServerUserPolicy: vi.fn().mockResolvedValue({ status: 'none', policy: null }),
+                ResolveFullRunLimits: vi.fn().mockReturnValue({
+                    Limits: {
+                        Budgets: {},
+                        Liveness: { Enabled: false, InactivityTimeoutMs: 60_000, OuterMaxWallClockMs: 60_000 },
+                    },
+                    Provenance: {},
+                }),
+                EnsureTreeBudget: vi.fn().mockReturnValue({}),
+                InitCurrentLateJudgeScope: vi.fn(),
+                HasExplicitWorkflowBudgetCaps: () => false,
+                CheckTreeBudgetLimit: () => ({ exceeded: false }),
+                LogStatus: vi.fn(),
+                LogError: vi.fn(),
+                InheritBoundActionParams: vi.fn().mockResolvedValue(undefined),
+                ConvertUIMarkupInMessages: vi.fn(),
+                BuildConversationSummaryHost: vi.fn(),
+                InitializeStartingPayload: vi.fn().mockResolvedValue(undefined),
+                HandleStartingPayloadValidation: vi.fn().mockResolvedValue(null),
+                BuildInitializationProgressMessage: () => 'init',
+                BuildHierarchicalStep: () => '0',
+                FormatHierarchicalMessage: (m: string) => m,
+                InitializeEngines: vi.fn().mockResolvedValue(undefined),
+                InitializeAgentRun: vi.fn().mockResolvedValue(undefined),
+                BoundActionParamsError: () => null,
+                SeedTaintFromSecurityEnvelope: vi.fn(),
+                SeedTaintFromParentRun: vi.fn(),
+                RunPromptExecutionScope: () => ({}),
+                AudienceReadersFor: vi.fn().mockResolvedValue({ Readers: [] }),
+                GetStorageAccountID: vi.fn().mockResolvedValue(null),
+                ValidateAgentWithTracking: vi.fn().mockResolvedValue(null),
+                RunAudienceAddsReader: () => false,
+                RunScopeForContext: () => ({}),
+                ParseSecondaryScopeConfig: () => null,
+                LoadAgentConfiguration: vi.fn().mockResolvedValue({ success: false, errorMessage: 'stop-after-phase-2' }),
+                PreloadAgentData: vi.fn().mockResolvedValue(undefined),
+                InjectContextMemory: injectMemorySpy,
+                InjectPreExecutionRAG: injectRagSpy,
+                InjectPriorTurnToolResults: vi.fn().mockResolvedValue(undefined),
+                LoadStoppedRunContinuation: vi.fn().mockResolvedValue(null),
+                InjectDecisionDiscovery: injectDiscoverySpy,
+                ActiveSkillIDsForRun: () => [],
+                ApplyStoppedRunContinuation: vi.fn(),
+                InjectScopedPromptParts: vi.fn(),
+                InjectAgentPersonaAndInstructions: injectPersonaSpy,
+                ReplaceScopedPartPlaceholders: replacePlaceholdersSpy,
+                CreateFailureResult: vi.fn().mockResolvedValue({ success: false, errorMessage: 'stop-after-phase-2' }),
+                SkipHeldDecisions: vi.fn(),
+                RunEndForHeldDecisions: () => 'failure',
+                FinalizeRun: vi.fn().mockResolvedValue(undefined),
+            },
+        } as unknown as AgentRunContext;
+
+        const aiEngineMod = await import('@memberjunction/aiengine');
+        const aiInst = aiEngineMod.AIEngine.Instance as unknown as Record<string, unknown>;
+        const prevProviderToUse = aiInst['ProviderToUse'];
+        aiInst['ProviderToUse'] = fakeProvider;
+
+        const elevatedParams = {
+            agent: { ID: AGENT_ID, Name: 'Widget Agent' } as Partial<MJAIAgentEntityExtended> as MJAIAgentEntityExtended,
+            conversationMessages: [{ role: 'user', content: 'Hello' }],
+            contextUser: systemUser,
+            clientToolOwnerUser: widgetGuestUser,
+            conversationId: 'conv-guest-setup',
+            provider: fakeProvider,
+            useCanonContextResolver: false,
+        } as ExecuteAgentParams;
+
+        try {
+            const runRes = await setupHelper.ExecuteRun(fakeCtx, elevatedParams);
+            expect(runRes.errorMessage).toBe('stop-after-phase-2');
+            expect(convToolInitSpy).toHaveBeenCalledWith(
+                'conv-guest-setup',
+                widgetGuestUser,
+                null,
+                null,
+                [],
+                fakeProvider
+            );
+            expect(injectMemorySpy).toHaveBeenCalledTimes(1);
+            expect(injectMemorySpy.mock.calls[0][4]).toBe(widgetGuestUser);
+            expect(injectMemorySpy.mock.calls[0][10]).toBe(true); // forceSharedOnlyMemory
+            expect(injectRagSpy).toHaveBeenCalledTimes(1);
+            expect(injectRagSpy.mock.calls[0][2]).toBe(widgetGuestUser);
+            expect(injectDiscoverySpy).toHaveBeenCalledTimes(1);
+            expect(injectDiscoverySpy.mock.calls[0][1]).toBe(widgetGuestUser);
+            expect(injectPersonaSpy).toHaveBeenCalledTimes(1);
+            expect(injectPersonaSpy.mock.calls[0][2]).toBe(widgetGuestUser);
+            expect(replacePlaceholdersSpy).toHaveBeenCalledTimes(1);
+            expect(replacePlaceholdersSpy.mock.calls[0][2]).toBe(widgetGuestUser);
+        } finally {
+            permSpy.mockRestore();
+            aiInst['ProviderToUse'] = prevProviderToUse;
+        }
     });
 });

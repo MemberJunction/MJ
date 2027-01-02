@@ -903,19 +903,18 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         );
         const participants = participantsResult.Success ? participantsResult.Results : [];
 
+        const isPrivilegedCaller = this.isPrivilegedCrossUserWakeCaller(input.contextUser);
         const callerIsParticipant = participants.some((p) => UUIDsEqual(p.UserID, input.contextUser.ID));
-        if (!callerIsParticipant && !this.isPrivilegedCrossUserWakeCaller(input.contextUser)) {
+        if (!callerIsParticipant && !isPrivilegedCaller) {
             return {
-                channelID: channel.ID,
-                channelStatus: channel.ChannelStatus,
-                pausedByGuard: false,
-                pauseReason: null,
-                results: [
-                    this.notTriggered(
-                        'POLICY_DENIED',
-                        `Caller "${input.contextUser.ID}" is not an active participant in Agent Channel "${channel.ID}".`
-                    ),
-                ],
+                channelID: channel.ID, channelStatus: channel.ChannelStatus, pausedByGuard: false, pauseReason: null,
+                results: [this.notTriggered('POLICY_DENIED', `Caller "${input.contextUser.ID}" is not an active participant in Agent Channel "${channel.ID}".`)],
+            };
+        }
+        if (!UUIDsEqual(senderUserID, input.contextUser.ID) && !isPrivilegedCaller) {
+            return {
+                channelID: channel.ID, channelStatus: channel.ChannelStatus, pausedByGuard: false, pauseReason: null,
+                results: [this.notTriggered('POLICY_DENIED', `Caller "${input.contextUser.ID}" cannot trigger an Agent Channel wake as sender "${senderUserID}".`)],
             };
         }
 

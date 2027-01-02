@@ -125,10 +125,28 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
       return this.failField('TextQuoteAnchorJSON', 'Inline links are managed by Inbox ingestion and feedback.');
     }
     if (!this.IsSaved) {
-      if (this.RedactedSnapshotText || this.PromotionSinkID || this.SinkRecordID || this.PromotedAt) {
+      if (
+        this.RedactedSnapshotText ||
+        this.RedactionsJSON ||
+        this.PreflightWarningsJSON ||
+        this.PromotionSinkID ||
+        this.SinkRecordID ||
+        this.PromotedAt
+      ) {
+        const offendingField = this.PreflightWarningsJSON
+          ? 'PreflightWarningsJSON'
+          : this.RedactionsJSON
+            ? 'RedactionsJSON'
+            : this.PromotionSinkID
+              ? 'PromotionSinkID'
+              : this.SinkRecordID
+                ? 'SinkRecordID'
+                : this.PromotedAt
+                  ? 'PromotedAt'
+                  : 'RedactedSnapshotText';
         return this.failField(
-          'RedactedSnapshotText',
-          'Snapshot promotion fields can only be populated by Inbox.AttachToRecord.',
+          offendingField,
+          'Snapshot promotion, redaction, and preflight fields can only be populated by server-authorized Inbox operations.',
         );
       }
       if (this.ResolvedForUserID && actor?.ID && !UUIDsEqual(this.ResolvedForUserID, actor.ID)) {

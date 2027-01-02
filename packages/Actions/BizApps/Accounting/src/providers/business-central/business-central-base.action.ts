@@ -246,31 +246,29 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         credentialId: string,
         companyIntegrationId: string,
         contextUser: UserInfo,
-        companyId?: string
+        _companyId?: string
     ): Promise<JSONObject> {
         if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonatedCaller(contextUser)) {
             throw new Error('Authenticated non-impersonated context user is required to load Business Central credentials.');
         }
-        const { queryUser, elevatedViaCompanyRead } = await this.resolveCompanyIntegrationReadContext(
-            companyId ?? '',
-            contextUser
-        );
+        this.assertCallerCanReadCompanyIntegrations(contextUser);
 
-        const md = this.requestProvider ?? Metadata.Provider;
-        const credEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Credentials') : undefined;
-        const callerExplicitlyDeniedCredentials =
-            !IsOwnerOrSystemUser(contextUser) &&
-            Boolean(
+        if (!IsOwnerOrSystemUser(contextUser)) {
+            const md = this.requestProvider ?? Metadata.Provider;
+            const credEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Credentials') : undefined;
+            if (
                 credEntity &&
                 typeof credEntity.CheckPermissions === 'function' &&
                 !credEntity.CheckPermissions(contextUser, EntityPermissionType.Read, false)
-            );
-        const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
+            ) {
+                throw new Error("Caller does not have read permission on 'MJ: Credentials'.");
+            }
+        }
 
         // Through CredentialEngine (#4928), so the read writes its access-audit row and LastUsedAt like
         // every other credential consumer, instead of a bare entity Load.
         const engine = CredentialEngine.Instance;
-        await engine.Config(false, elevatedViaCompanyRead ? queryUser : contextUser, this.requestProvider);
+        await engine.Config(false, contextUser, this.requestProvider);
         let resolved: ResolvedCredential;
         try {
             resolved = await engine.GetCredential('', {
@@ -278,7 +276,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
                 contextUser,
                 subsystem: BC_CREDENTIAL_SUBSYSTEM,
                 expectedCredentialTypes: BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
-                requireCallerAuthorization,
+                requireCallerAuthorization: true,
             });
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);

@@ -1689,6 +1689,124 @@ describe('P1-8: ProjectRecordLinkPreRunViewHook blocks blind filter/sort/search/
             expect(GetServerSecurityPredicates(preOwner)).toEqual([]);
         }
     });
+
+    it('P1-6: invokes both PreRunView blind-oracle guard and PostRunView masking hook for ViewID-only, ViewName-only, and ViewEntity.EntityID-only RunView calls', async () => {
+        const userB = makeUser(USER_B_ID, 'User', [{ id: ROLE_UI_ID, name: 'UI' }]);
+        const ownerUser = makeUser(OWNER_ID, 'Owner', [{ id: ROLE_UI_ID, name: 'UI' }]);
+
+        const ENT_PROJ_LINKS_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd9';
+        const ENT_CONTACTS_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddda';
+        const VIEW_PROJ_LINKS_ID = 'ffffffff-ffff-4fff-8fff-fffffffffff1';
+        const VIEW_CONTACTS_ID = 'ffffffff-ffff-4fff-8fff-fffffffffff2';
+
+        const projLinksEntity = new EntityInfo({
+            ID: ENT_PROJ_LINKS_ID,
+            Name: 'MJ: Project Record Links',
+            BaseTable: 'ProjectRecordLink',
+            BaseView: 'vwProjectRecordLinks',
+            Fields: [new EntityFieldInfo({ ID: 'f-pl-id', EntityID: ENT_PROJ_LINKS_ID, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+        });
+        const contactsEntity = new EntityInfo({
+            ID: ENT_CONTACTS_ID,
+            Name: 'Contacts',
+            BaseTable: 'Contact',
+            BaseView: 'vwContacts',
+            Fields: [new EntityFieldInfo({ ID: 'f-c-id', EntityID: ENT_CONTACTS_ID, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+        });
+        const entities = [projLinksEntity, contactsEntity];
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => UUIDsEqual(e.ID, id)),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: User Views') {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (filter.includes(VIEW_PROJ_LINKS_ID) || filter.includes('All Project Record Links')) {
+                        return { Success: true, Results: [{ ID: VIEW_PROJ_LINKS_ID, Entity: 'MJ: Project Record Links' }] };
+                    }
+                    if (filter.includes(VIEW_CONTACTS_ID) || filter.includes('All Contacts')) {
+                        return { Success: true, Results: [{ ID: VIEW_CONTACTS_ID, Entity: 'Contacts' }] };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const viewOnlyProbes: RunViewParams[] = [
+            { ViewID: VIEW_PROJ_LINKS_ID, ResultType: 'simple' },
+            { ViewName: 'All Project Record Links', ResultType: 'simple' },
+            { ViewEntity: { EntityID: ENT_PROJ_LINKS_ID } as RunViewParams['ViewEntity'], ResultType: 'simple' },
+        ];
+
+        for (const probe of viewOnlyProbes) {
+            // PreRunView must resolve MJ: Project Record Links and attach 1 = 0
+            const pre = await ProjectRecordLinkPreRunViewHook(probe, userB, provider);
+            expect(GetServerSecurityPredicates(pre)).toContain('1 = 0');
+
+            // PostRunView must resolve MJ: Project Record Links and empty unmasked rows
+            const post = await ProjectRecordLinkPostRunViewHook(
+                probe,
+                {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'l-leak',
+                            EntityID: ENT_PUBLIC_ID,
+                            RecordID: REC_HIDDEN_ID,
+                            DisplayLabel: 'Secret M&A Deal',
+                            Notes: 'Board eyes only',
+                        },
+                    ],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                },
+                userB,
+                provider
+            );
+            expect(post.Results).toEqual([]);
+            expect(post.RowCount).toBe(0);
+            expect(post.TotalRowCount).toBe(0);
+
+            // Unrestricted Owner remains exempt
+            const preOwner = await ProjectRecordLinkPreRunViewHook(probe, ownerUser, provider);
+            expect(GetServerSecurityPredicates(preOwner)).toEqual([]);
+        }
+
+        // Unrelated ViewID (Contacts) is NOT blocked by ProjectRecordLink hooks
+        const unrelatedProbe: RunViewParams = { ViewID: VIEW_CONTACTS_ID, ResultType: 'simple' };
+        const unrelatedPre = await ProjectRecordLinkPreRunViewHook(unrelatedProbe, userB, provider);
+        expect(GetServerSecurityPredicates(unrelatedPre)).toEqual([]);
+        const unrelatedPost = await ProjectRecordLinkPostRunViewHook(
+            unrelatedProbe,
+            {
+                Success: true,
+                Results: [{ ID: 'c-1', Name: 'Jane' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            userB,
+            provider
+        );
+        expect(unrelatedPost.Results).toEqual([{ ID: 'c-1', Name: 'Jane' }]);
+
+        // Mismatched EntityName vs ViewID fails closed by throwing
+        await expect(
+            ProjectRecordLinkPreRunViewHook(
+                { EntityName: 'Contacts', ViewID: VIEW_PROJ_LINKS_ID, ResultType: 'simple' },
+                userB,
+                provider
+            )
+        ).rejects.toThrow(/does not match view entity/i);
+    });
 });
 
 describe('P2-8: Version-level CanReadArtifactVersion & MJConversationDetailAttachmentEntityServer ArtifactVersionID check', () => {

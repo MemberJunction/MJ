@@ -15,7 +15,6 @@ import {
     type IMetadataProvider,
     RunView,
     type UserInfo,
-    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
 import { CredentialEngine, CredentialExpiredError } from '@memberjunction/credentials';
@@ -424,55 +423,142 @@ describe('F-05: GitHub credential resolution authorization & type enforcement', 
         ).rejects.toBeInstanceOf(CredentialExpiredError);
     });
 
-    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations & MJ: Credentials Read to resolve CompanyID GitHub integration when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
-        const uiProvider = buildProvider({
+    it('P0-A (F-33 & F-05): denies plain UI user with MJ: Companies Read = true when lacking MJ: Company Integrations or MJ: Credentials Read, while authorized callers succeed with requireCallerAuthorization: true', async () => {
+        const runViewSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            Results: [{ ID: 'ci-gh-1', CompanyID: COMPANY_ID, CredentialID: ORG_GH_CRED_ID }],
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+
+        // Plain UI user with MJ: Companies Read = true but MJ: Company Integrations Read = false MUST fail closed
+        const companiesOnlyProvider = buildProvider({
             canReadCredentials: false,
             canReadCompanyIntegrations: false,
             canReadCompanies: true,
         });
-        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
-        const runViewSpy = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
-            if (params.EntityName === 'MJ: Companies') {
-                const readable = params.ExtraFilter?.includes(COMPANY_ID) && user.ID === UI_USER_ID;
-                return { Success: true, Results: readable ? [{ ID: COMPANY_ID }] : [] };
-            }
-            if (params.EntityName === 'MJ: Company Integrations') {
-                expect(user.ID).toBe(SYSTEM_USER_ID);
-                return {
-                    Success: true,
-                    Results: [{ ID: 'ci-gh-1', CompanyID: COMPANY_ID, CredentialID: ORG_GH_CRED_ID }],
-                };
-            }
-            return { Success: true, Results: [] };
-        });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: COMPANY_ID,
+                ContextUser: uiUser,
+                Provider: companiesOnlyProvider,
+                Env: { GITHUB_TOKEN: 'ghp_env_should_not_be_used' },
+            })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+        expect(runViewSpy).not.toHaveBeenCalled();
+        expect(getCredentialSpy).not.toHaveBeenCalled();
 
+        // Even with MJ: Company Integrations Read = true, lacking MJ: Credentials Read MUST fail closed
+        const ciOnlyProvider = buildProvider({
+            canReadCredentials: false,
+            canReadCompanyIntegrations: true,
+            canReadCompanies: true,
+        });
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: COMPANY_ID,
+                ContextUser: uiUser,
+                Provider: ciOnlyProvider,
+                Env: { GITHUB_TOKEN: 'ghp_env_should_not_be_used' },
+            })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+        expect(getCredentialSpy).not.toHaveBeenCalled();
+
+        // Authorized caller with both MJ: Company Integrations + MJ: Credentials Read succeeds under own contextUser with requireCallerAuthorization: true
+        const authorizedProvider = buildProvider({
+            canReadCredentials: true,
+            canReadCompanyIntegrations: true,
+            canReadCompanies: true,
+        });
         const resolved = await ResolveGitHubAuth({
             CompanyID: COMPANY_ID,
             ContextUser: uiUser,
-            Provider: uiProvider,
+            Provider: authorizedProvider,
         });
         expect(resolved?.Token).toBe('ghp_org_privileged_token');
         expect(resolved?.Source).toBe('company-integration');
+        expect(runViewSpy).toHaveBeenLastCalledWith(expect.any(Object), uiUser);
         expect(getCredentialSpy).toHaveBeenCalledWith(
             'Org GitHub PAT',
             expect.objectContaining({
                 credentialId: ORG_GH_CRED_ID,
                 contextUser: uiUser,
                 expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
-                requireCallerAuthorization: false,
+                requireCallerAuthorization: true,
+            })
+        );
+    });
+
+    it('P1-10: denies unprivileged UI user who omits CredentialID from obtaining org-default credential OR GITHUB_TOKEN env fallback', async () => {
+        const deniedProvider = buildProvider({ canReadCredentials: false });
+        const envWithToken = { GITHUB_TOKEN: 'ghp_server_env_token_must_not_leak' };
+
+        // Even with default org credential present AND GITHUB_TOKEN in env, UI user denied MJ: Credentials Read fails closed
+        await expect(
+            ResolveGitHubAuth({
+                ContextUser: uiUser,
+                Provider: deniedProvider,
+                Env: envWithToken,
+            })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+        expect(getCredentialSpy).not.toHaveBeenCalled();
+
+        // Even when CredentialEngine has NO default credentials (falling through Step 4), Step 5 env fallback MUST still fail closed
+        const engine = CredentialEngine.Instance as unknown as Record<string, unknown>;
+        Object.defineProperty(engine, 'Credentials', { configurable: true, get: () => [] });
+        await expect(
+            ResolveGitHubAuth({
+                ContextUser: uiUser,
+                Provider: deniedProvider,
+                Env: envWithToken,
+            })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+    });
+
+    it('P1-10: passes requireCallerAuthorization: true on Step 4 default credential lookup and permits Step 5 GITHUB_TOKEN only for authorized callers (or minimal empty provider)', async () => {
+        const authorizedProvider = buildProvider({ canReadCredentials: true });
+        const defaultAuth = await ResolveGitHubAuth({
+            ContextUser: uiUser,
+            Provider: authorizedProvider,
+        });
+        expect(defaultAuth?.Token).toBe('ghp_org_privileged_token');
+        expect(defaultAuth?.Source).toBe('default-credential');
+        expect(getCredentialSpy).toHaveBeenCalledWith(
+            'Org GitHub PAT',
+            expect.objectContaining({
+                credentialId: ORG_GH_CRED_ID,
+                contextUser: uiUser,
+                expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+                requireCallerAuthorization: true,
             })
         );
 
-        // Another company the UI user cannot read on MJ: Companies MUST fail closed!
-        const otherCompanyId = '44444444-0000-4000-8000-000000000002';
-        await expect(
-            ResolveGitHubAuth({
-                CompanyID: otherCompanyId,
-                ContextUser: uiUser,
-                Provider: uiProvider,
-                Env: { GITHUB_TOKEN: 'ghp_env_should_not_be_used' },
-            })
-        ).rejects.toBeInstanceOf(GitHubAuthError);
+        // When no DB default credential exists, Owner and authorized reader can use GITHUB_TOKEN
+        const engine = CredentialEngine.Instance as unknown as Record<string, unknown>;
+        Object.defineProperty(engine, 'Credentials', { configurable: true, get: () => [] });
+        const ownerEnvAuth = await ResolveGitHubAuth({
+            ContextUser: ownerUser,
+            Provider: buildProvider({ canReadCredentials: false }),
+            Env: { GITHUB_TOKEN: 'ghp_env_owner_ok' },
+        });
+        expect(ownerEnvAuth?.Token).toBe('ghp_env_owner_ok');
+        expect(ownerEnvAuth?.Source).toBe('environment');
+
+        const readerEnvAuth = await ResolveGitHubAuth({
+            ContextUser: uiUser,
+            Provider: authorizedProvider,
+            Env: { GITHUB_TOKEN: 'ghp_env_reader_ok' },
+        });
+        expect(readerEnvAuth?.Token).toBe('ghp_env_reader_ok');
+        expect(readerEnvAuth?.Source).toBe('environment');
+
+        // Standalone / minimal mock provider without MJ: Credentials metadata still permits authenticated env fallback
+        const minimalProvider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const minimalEnvAuth = await ResolveGitHubAuth({
+            ContextUser: uiUser,
+            Provider: minimalProvider,
+            Env: { GITHUB_TOKEN: 'ghp_env_minimal_ok' },
+        });
+        expect(minimalEnvAuth?.Token).toBe('ghp_env_minimal_ok');
+        expect(minimalEnvAuth?.Source).toBe('environment');
     });
 });
