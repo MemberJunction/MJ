@@ -374,7 +374,7 @@
 
 .artifact-meta {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
   gap: 16px;
   margin-bottom: 16px;
   padding: 16px;
@@ -491,9 +491,8 @@
   background: var(--mj-bg-surface);
   border-radius: 12px;
   box-shadow: var(--mj-shadow-lg);
-  max-width: 500px;
-  width: 90%;
-  max-height: 90vh;
+  width: min(94vw, 500px);
+  max-height: 90dvh;
   display: flex;
   flex-direction: column;
 }
@@ -785,7 +784,7 @@
 
 .attributes-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
   gap: 16px;
 }
 
@@ -1073,7 +1072,8 @@
   }
 
   .version-dropdown {
-    right: -96px;
+    right: 0;
+    max-width: calc(100vw - 24px);
   }
 
   .tab-navigation {
@@ -1229,4 +1229,42 @@
 .living-report-remove-btn {
   color: var(--mj-status-error);
   border-color: var(--mj-status-error);
+}
+
+@media (max-width: 640px) {
+  .details-content {
+    padding: 12px;
+  }
+
+  .details-content .artifact-meta,
+  .attributes-section {
+    padding: 14px;
+  }
+
+  .links-container {
+    padding: 12px;
+  }
+
+  .create-collection-row,
+  .guest-share-form,
+  .guest-share-created,
+  .guest-share-row,
+  .file-fallback-card,
+  .living-report-actions {
+    flex-wrap: wrap;
+  }
+
+  .living-report-row {
+    grid-template-columns: 1fr;
+  }
+
+  .guest-share-modal__body {
+    max-height: 75dvh;
+    overflow-y: auto;
+  }
+
+  .panel-header-right > button {
+    min-width: 34px;
+    height: 34px;
+  }
 }

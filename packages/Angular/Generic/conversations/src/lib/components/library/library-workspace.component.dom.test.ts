@@ -2028,4 +2028,241 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
 
     fixture.destroy();
   });
+
+  describe('Responsive Breakpoints & Slide-Over Navigation Drawer', () => {
+    const originalInnerWidth = window.innerWidth;
+
+    function setViewportWidth(width: number): void {
+      Object.defineProperty(window, 'innerWidth', {
+        writable: true,
+        configurable: true,
+        value: width,
+      });
+      window.dispatchEvent(new Event('resize'));
+    }
+
+    afterEach(() => {
+      Object.defineProperty(window, 'innerWidth', {
+        writable: true,
+        configurable: true,
+        value: originalInnerWidth,
+      });
+    });
+
+    it('tracks desktop, tablet drawer (<=960px), and compact mobile (<=640px) breakpoints on resize and closes drawer on return to desktop', () => {
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+      setupTestBed();
+
+      setViewportWidth(1280);
+      const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+      comp.CurrentUser = TEST_USER;
+      comp.IsLoading = false;
+      fixture.detectChanges();
+
+      expect(comp.IsDrawerViewport).toBe(false);
+      expect(comp.IsCompactViewport).toBe(false);
+      expect(comp.MobileNavOpen).toBe(false);
+
+      // Resize into tablet drawer range (<= 960px)
+      setViewportWidth(900);
+      fixture.detectChanges();
+      expect(comp.IsDrawerViewport).toBe(true);
+      expect(comp.IsCompactViewport).toBe(false);
+
+      // Open drawer, then resize down to compact mobile (<= 640px) — drawer stays open
+      comp.OpenMobileNav();
+      expect(comp.MobileNavOpen).toBe(true);
+      setViewportWidth(390);
+      fixture.detectChanges();
+      expect(comp.IsDrawerViewport).toBe(true);
+      expect(comp.IsCompactViewport).toBe(true);
+      expect(comp.MobileNavOpen).toBe(true);
+
+      // Resize back to desktop (> 960px) — drawer auto-closes cleanly
+      setViewportWidth(1280);
+      fixture.detectChanges();
+      expect(comp.IsDrawerViewport).toBe(false);
+      expect(comp.IsCompactViewport).toBe(false);
+      expect(comp.MobileNavOpen).toBe(false);
+
+      fixture.destroy();
+    });
+
+    it('toggles slide-over drawer via header trigger, shows full rail even if desktop rail was collapsed, and closes via backdrop click or Escape with focus restoration', async () => {
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+      setupTestBed();
+
+      setViewportWidth(768);
+      const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+      comp.CurrentUser = TEST_USER;
+      comp.IsLoading = false;
+      comp.LeftRailCollapsed = true; // Persisted desktop preference must not render an empty drawer on mobile
+      fixture.detectChanges();
+
+      const rootEl = fixture.nativeElement as HTMLElement;
+      const triggerBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="library-mobile-drawer-toggle"]');
+      const navRail = rootEl.querySelector<HTMLElement>('[data-testid="library-nav-rail"]');
+      const backdrop = rootEl.querySelector<HTMLElement>('[data-testid="library-rail-backdrop"]');
+      expect(triggerBtn).not.toBeNull();
+      expect(navRail).not.toBeNull();
+      expect(backdrop).not.toBeNull();
+
+      // ShowRailContent must stay true on drawer viewports even when LeftRailCollapsed is true
+      expect(comp.ShowRailContent).toBe(true);
+      expect(navRail!.classList.contains('collapsed')).toBe(false);
+      expect(navRail!.querySelector('[data-testid="rail-nav-home"]')).not.toBeNull();
+
+      // Open drawer via trigger button click
+      triggerBtn!.focus();
+      triggerBtn!.click();
+      fixture.detectChanges();
+      await Promise.resolve();
+
+      expect(comp.MobileNavOpen).toBe(true);
+      expect(navRail!.classList.contains('drawer-open')).toBe(true);
+      expect(backdrop!.classList.contains('open')).toBe(true);
+      expect(navRail!.getAttribute('role')).toBe('dialog');
+      expect(navRail!.getAttribute('aria-modal')).toBe('true');
+
+      const closeBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="library-drawer-close"]');
+      expect(closeBtn).not.toBeNull();
+      expect(document.activeElement).toBe(closeBtn);
+
+      // Backdrop click closes drawer and restores focus to trigger
+      backdrop!.click();
+      fixture.detectChanges();
+      expect(comp.MobileNavOpen).toBe(false);
+      expect(navRail!.classList.contains('drawer-open')).toBe(false);
+      expect(document.activeElement).toBe(triggerBtn);
+
+      // Open again and verify Escape closes drawer ONLY when no modal is open on top
+      triggerBtn!.click();
+      fixture.detectChanges();
+      expect(comp.MobileNavOpen).toBe(true);
+
+      comp.ShowNewProjectDialog = true;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(comp.MobileNavOpen).toBe(true);
+
+      comp.ShowNewProjectDialog = false;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.detectChanges();
+      expect(comp.MobileNavOpen).toBe(false);
+      expect(document.activeElement).toBe(triggerBtn);
+
+      fixture.destroy();
+    });
+
+    it('auto-closes the slide-over drawer when selecting a scope, project, collection, or connected drive', () => {
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+      setupTestBed();
+
+      setViewportWidth(640);
+      const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+      comp.CurrentUser = TEST_USER;
+      comp.IsLoading = false;
+      fixture.detectChanges();
+
+      comp.OpenMobileNav();
+      expect(comp.MobileNavOpen).toBe(true);
+      comp.SetUnifiedScope('projects-all');
+      expect(comp.MobileNavOpen).toBe(false);
+
+      comp.OpenMobileNav();
+      expect(comp.MobileNavOpen).toBe(true);
+      comp.OpenCollectionById('col-123');
+      expect(comp.MobileNavOpen).toBe(false);
+
+      comp.OpenMobileNav();
+      expect(comp.MobileNavOpen).toBe(true);
+      comp.OpenProjectById('proj-456');
+      expect(comp.MobileNavOpen).toBe(false);
+
+      comp.OpenMobileNav();
+      expect(comp.MobileNavOpen).toBe(true);
+      comp.OpenConnectedDrive('drive-789');
+      expect(comp.MobileNavOpen).toBe(false);
+
+      fixture.destroy();
+    });
+
+    it('switches Split Studio to the focused single-pane switcher on <=960px viewports with Items/Preview tabs', () => {
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+      setupTestBed();
+
+      setViewportWidth(768);
+      const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+      comp.CurrentUser = TEST_USER;
+      comp.IsLoading = false;
+      comp.SurfaceMode = 'navigator';
+      comp.ActiveArtifactId = 'art-1';
+      comp.AllItems = [
+        {
+          Id: 'art-1',
+          Name: 'Quarterly Plan',
+          Description: 'Q1 strategy',
+          TypeId: 'type-doc-1',
+          TypeName: 'Markdown Document',
+          DriverClass: 'MarkdownArtifactViewerPlugin',
+          Icon: 'fa-solid fa-file-lines',
+          Category: 'documents',
+          CategoryBadge: 'Doc',
+          LatestVersionId: 'ver-1',
+          LatestVersionNumber: 1,
+          VersionCount: 1,
+          ContentMode: 'Text',
+          MimeType: null,
+          FileName: null,
+          ContentSnippet: 'Q1 strategy summary',
+          UpdatedAt: new Date(),
+          OwnerUserId: TEST_USER.ID,
+          OwnerName: TEST_USER.Name,
+          IsOwnedByCurrentUser: true,
+          IsSharedWithMe: false,
+          IsStarred: false,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          CollectionIds: [],
+          CollectionNames: [],
+          ArtifactEntity: {} as MJArtifactEntity,
+        },
+      ];
+      fixture.detectChanges();
+
+      const rootEl = fixture.nativeElement as HTMLElement;
+      expect(rootEl.querySelector('[data-testid="library-mobile-split-shell"]')).not.toBeNull();
+      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).not.toBeNull();
+      expect(rootEl.querySelector('as-split')).toBeNull();
+
+      const showListBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="mobile-split-show-list-btn"]');
+      expect(showListBtn).not.toBeNull();
+      showListBtn!.click();
+      fixture.detectChanges();
+      expect(comp.SplitMobileShowList).toBe(true);
+      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).toBeNull();
+
+      const showPreviewBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="mobile-split-show-preview-btn"]');
+      expect(showPreviewBtn).not.toBeNull();
+      showPreviewBtn!.click();
+      fixture.detectChanges();
+      expect(comp.SplitMobileShowList).toBe(false);
+      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).not.toBeNull();
+
+      fixture.destroy();
+    });
+  });
 });

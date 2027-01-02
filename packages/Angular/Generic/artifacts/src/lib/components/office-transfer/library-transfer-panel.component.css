@@ -12,6 +12,12 @@
   gap: 6px;
   border-bottom: 1px solid var(--mj-border-default);
   padding-bottom: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mj-transfer-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .mj-transfer-tab {
@@ -26,6 +32,8 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mj-transfer-tab.active {
@@ -253,7 +261,7 @@
 
 .mj-transfer-format-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
   gap: 8px;
 }
 
@@ -370,10 +378,25 @@
 .mj-transfer-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 12px;
   margin-top: auto;
   flex-shrink: 0;
   background: var(--mj-bg-surface);
   border-top: 1px solid var(--mj-border-default);
+}
+
+@media (max-width: 640px) {
+  .mj-transfer-dropzone {
+    padding: 18px 12px;
+  }
+
+  .mj-transfer-preview-header {
+    flex-wrap: wrap;
+  }
+
+  .mj-transfer-mode-group {
+    grid-template-columns: 1fr;
+  }
 }

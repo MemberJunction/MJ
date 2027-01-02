@@ -1,4 +1,4 @@
-import { Component, ViewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit, Optional, ViewChild } from '@angular/core';
 import { FolderTreeComponent } from './folder-tree.component';
 import { StorageAccountWithProvider } from '@memberjunction/core-entities';
 
@@ -6,15 +6,14 @@ import { StorageAccountWithProvider } from '@memberjunction/core-entities';
  * Mac Finder-style file browser component with three-panel layout.
  *
  * Layout:
- * - Left sidebar: Storage account selection
- * - Middle panel: Folder tree navigation
+ * - Left sidebar: Storage account selection & folder tree navigation
  * - Right panel: File grid with current folder contents
  *
  * In the enterprise model, users select from organizational storage accounts
  * rather than connecting their own OAuth credentials.
  *
- * Features responsive design with collapsible sidebar for mobile devices.
- * Responsive layout is handled via CSS media queries.
+ * Features responsive design with a slide-over drawer at `<= 960px` (backdrop click,
+ * Escape key, focus management, and auto-close on folder selection).
  */
 @Component({
   standalone: false,
@@ -22,11 +21,15 @@ import { StorageAccountWithProvider } from '@memberjunction/core-entities';
   templateUrl: './file-browser.component.html',
   styleUrls: ['./file-browser.component.css'],
 })
-export class FileBrowserComponent {
+export class FileBrowserComponent implements OnInit, OnDestroy {
+  public static readonly DRAWER_BREAKPOINT_PX = 960; // Tablet/mobile breakpoint below which sidebar becomes a slide-over drawer
+
   /**
    * Reference to the folder tree component for programmatic navigation
    */
   @ViewChild(FolderTreeComponent) FolderTree!: FolderTreeComponent;
+  @ViewChild('sidebarToggleBtn') private sidebarToggleBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('sidebarCloseBtn') private sidebarCloseBtn?: ElementRef<HTMLButtonElement>;
 
   /** @deprecated Use {@link FolderTree}. */
   get folderTree(): FolderTreeComponent {
@@ -38,8 +41,12 @@ export class FileBrowserComponent {
   }
 
   /**
-   * Controls manual collapse of the sidebar (toggle button on mobile).
-   * CSS media queries handle the responsive layout automatically.
+   * True when the viewport is at or below {@link DRAWER_BREAKPOINT_PX} and the sidebar operates as a slide-over drawer.
+   */
+  public IsDrawerViewport: boolean = false;
+
+  /**
+   * Controls collapse of the sidebar (collapsed by default on narrow drawer viewports, expanded on desktop).
    */
   public IsSidebarCollapsed: boolean = false;
 
@@ -80,19 +87,95 @@ export class FileBrowserComponent {
     this.SelectedFolderPath = value;
   }
 
-  constructor() {}
+  private drawerMediaQuery: MediaQueryList | null = null;
+  private readonly boundMediaChange = (): void => this.SyncResponsiveViewport();
+
+  constructor(@Optional() private cdr?: ChangeDetectorRef) {}
+
+  public ngOnInit(): void {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.drawerMediaQuery = window.matchMedia(`(max-width: ${FileBrowserComponent.DRAWER_BREAKPOINT_PX}px)`);
+      this.drawerMediaQuery.addEventListener?.('change', this.boundMediaChange);
+    }
+    this.SyncResponsiveViewport(true);
+  }
+
+  public ngOnDestroy(): void {
+    this.drawerMediaQuery?.removeEventListener?.('change', this.boundMediaChange);
+    this.drawerMediaQuery = null;
+  }
+
+  public get IsDrawerOpen(): boolean {
+    return this.IsDrawerViewport && !this.IsSidebarCollapsed;
+  }
+
+  @HostListener('window:resize')
+  public OnWindowResize(): void {
+    this.SyncResponsiveViewport(false);
+  }
+
+  @HostListener('document:keydown.escape', ['$event'])
+  public OnDocumentEscape(event: Event): void {
+    if (this.IsDrawerOpen) {
+      event.preventDefault();
+      this.CloseSidebarDrawer(true);
+    }
+  }
+
+  public SyncResponsiveViewport(isInitial = false): void {
+    const matchesMedia = this.drawerMediaQuery?.matches ?? false;
+    const matchesInnerWidth =
+      typeof window !== 'undefined' &&
+      window.innerWidth > 0 &&
+      window.innerWidth <= FileBrowserComponent.DRAWER_BREAKPOINT_PX;
+    const nextDrawer = matchesMedia || matchesInnerWidth;
+    const wasDrawer = this.IsDrawerViewport;
+    this.IsDrawerViewport = nextDrawer;
+    if (isInitial) {
+      if (nextDrawer) {
+        this.IsSidebarCollapsed = true;
+      }
+      this.cdr?.markForCheck();
+      return;
+    }
+    if (nextDrawer && !wasDrawer) {
+      this.IsSidebarCollapsed = true;
+    } else if (!nextDrawer && wasDrawer) {
+      this.IsSidebarCollapsed = false;
+    }
+    this.cdr?.markForCheck();
+  }
 
   /**
    * Toggles the visibility of the accounts sidebar.
-   * Used for manual toggle on mobile devices.
+   * Used for manual toggle on tablet/mobile devices.
    */
   public ToggleSidebar(): void {
+    if (this.IsDrawerOpen) {
+      this.CloseSidebarDrawer(true);
+      return;
+    }
     this.IsSidebarCollapsed = !this.IsSidebarCollapsed;
+    this.cdr?.markForCheck();
+    if (this.IsDrawerOpen) {
+      queueMicrotask(() => {
+        this.sidebarCloseBtn?.nativeElement?.focus();
+      });
+    }
   }
 
   /** @deprecated Use {@link ToggleSidebar}. */
   public toggleSidebar(): void {
     return this.ToggleSidebar();
+  }
+
+  public CloseSidebarDrawer(restoreFocus = false): void {
+    if (!this.IsDrawerViewport) return;
+    this.IsSidebarCollapsed = true;
+    this.cdr?.markForCheck();
+    if (restoreFocus) {
+      this.sidebarToggleBtn?.nativeElement?.focus();
+    }
   }
 
   /**
@@ -117,6 +200,9 @@ export class FileBrowserComponent {
    */
   public OnFolderSelected(folderPath: string): void {
     this.SelectedFolderPath = folderPath;
+    if (this.IsDrawerViewport) {
+      this.CloseSidebarDrawer(false);
+    }
   }
 
   /** @deprecated Use {@link OnFolderSelected}. */

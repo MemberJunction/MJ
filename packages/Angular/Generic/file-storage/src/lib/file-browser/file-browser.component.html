@@ -1,16 +1,51 @@
 <div class="file-browser">
-  <!-- Mobile header with sidebar toggle -->
+  <!-- Tablet/Mobile header with sidebar drawer toggle (<= 960px) -->
   <div class="mobile-header">
-    <button (click)="toggleSidebar()" class="sidebar-toggle">
-      <i class="fa-solid fa-bars"></i>
+    <button
+      #sidebarToggleBtn
+      type="button"
+      (click)="toggleSidebar()"
+      class="sidebar-toggle"
+      [attr.aria-expanded]="!isSidebarCollapsed"
+      aria-controls="file-browser-sidebar"
+      aria-label="Toggle storage accounts and folders"
+      data-testid="file-browser-drawer-toggle">
+      <i class="fa-solid fa-bars" aria-hidden="true"></i>
     </button>
     <h2 class="browser-title">File Browser</h2>
   </div>
 
   <!-- Main two-panel layout -->
   <div class="browser-container">
+    <!-- Backdrop for tablet/mobile slide-over drawer -->
+    <div
+      class="sidebar-backdrop"
+      [class.open]="IsDrawerOpen"
+      (click)="CloseSidebarDrawer(true)"
+      aria-hidden="true"
+      data-testid="file-browser-backdrop"></div>
+
     <!-- Left Sidebar: Accounts + Categories -->
-    <div class="sidebar" [class.collapsed]="isSidebarCollapsed">
+    <aside
+      id="file-browser-sidebar"
+      class="sidebar"
+      [class.collapsed]="isSidebarCollapsed"
+      [class.drawer-open]="IsDrawerOpen"
+      [attr.role]="IsDrawerOpen ? 'dialog' : 'navigation'"
+      [attr.aria-modal]="IsDrawerOpen ? true : null"
+      aria-label="Storage accounts and folders">
+      <div class="drawer-header">
+        <span class="drawer-title">Accounts &amp; Folders</span>
+        <button
+          #sidebarCloseBtn
+          type="button"
+          class="drawer-close-btn"
+          (click)="CloseSidebarDrawer(true)"
+          aria-label="Close storage navigation"
+          data-testid="file-browser-drawer-close">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
       <!-- Accounts Section -->
       <div class="sidebar-section">
         <div class="section-header">
@@ -35,7 +70,7 @@
           ></mj-folder-tree>
         </div>
       </div>
-    </div>
+    </aside>
 
     <!-- Right Panel: File Grid -->
     <div class="main-panel">
