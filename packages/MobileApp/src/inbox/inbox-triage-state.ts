@@ -200,10 +200,14 @@ export interface InboxMessageItem {
     readonly Direction: 'Inbound' | 'Outbound';
     readonly MessageKind: string;
     readonly SourceChannelKind: InboxChannel;
+    /** Optional raw `MJ: Inbox Messages.SourceChannelKind` preserved for strict email vs chat modality checks. */
+    readonly RawSourceChannelKind?: string | null;
     readonly SenderName: string;
     readonly SenderAddress: string | null;
     readonly Subject: string;
     readonly BodyText: string;
+    /** Optional raw HTML email body preserved for safe sandboxed rich HTML rendering. */
+    readonly BodyHTML?: string | null;
     readonly ReceivedAtIso: string | null;
     readonly ReceivedLabel: string;
     readonly IsRead: boolean;
