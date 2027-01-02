@@ -611,9 +611,12 @@ jobs:
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
           cp packages/MJExplorer/src/environments/environment.ts packages/MJExplorer/src/environments/environment.development.ts
           pnpm run build
+          (while true; do echo "[mem] $(date +%T) $(free -m | awk '/Mem:/{print $3" used, "$7" available"}') | $(ps -eo rss,comm --sort=-rss | sed -n 2,5p | awk '{printf "%d MB %s; ", $1/1024, $2}')"; sleep 10; done) &
+          MEM_PID=$!
           # Build Explorer before MJAPI starts, so the two don't need memory at the same time. `ng serve`
           # would keep about 10 GB for the whole job, and the runner shuts down when memory runs out.
           (cd packages/MJExplorer && NODE_OPTIONS='--max-old-space-size=8192' pnpm exec ng build --configuration=development --source-map=false)
+          kill $MEM_PID || true
 
       - name: Migrate + seed metadata + boot MJAPI and Explorer
         env:
@@ -709,10 +712,9 @@ jobs:
           PW_API_URL: http://localhost:4001
           PW_AUTH_MODE: ${{ steps.prereq.outputs.AUTH_MODE }}
           PLAYWRIGHT_JSON_OUTPUT_NAME: /tmp/playwright-results.json
-        run: >-
-          pnpm exec playwright test --config e2e/playwright.config.ts
-          --reporter=line,html,json
-          omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts transaction-group-cache.spec.ts editable-erd-and-designer.spec.ts
+        run: |
+          (while true; do echo "[mem] $(date +%T) $(free -m | awk '/Mem:/{print $3" used, "$7" available"}') | $(ps -eo rss,comm --sort=-rss | sed -n 2,5p | awk '{printf "%d MB %s; ", $1/1024, $2}')"; sleep 10; done) &
+          pnpm exec playwright test --config e2e/playwright.config.ts --reporter=line,html,json omnibar.spec.ts chat-drafts.spec.ts flagship-inbox-and-skills.spec.ts transaction-group-cache.spec.ts editable-erd-and-designer.spec.ts
 
       # Anti-vacuity gate: fail closed if Playwright passed by skipping everything (0 executed specs).
       - name: Verify non-vacuous E2E execution
