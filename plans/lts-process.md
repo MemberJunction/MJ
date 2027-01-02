@@ -1,6 +1,6 @@
 # MemberJunction LTS Release Process
 
-> **Status: CANON** — v1.4.0, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Amith). Owner: Craig Adam (certification owner).
+> **Status: CANON** — v1.4.0, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Alex). Owner: Craig Adam (certification owner).
 > v1.4.0 relaxes the §9.4 due date for security and data-loss fixes from 2 business days to 1 week. With three supported lines, each port needs its own branch, review, CI and a ~350-package publish; 2 business days could not be met reliably (December 2026).
 > v1.3.9 corrects when a line patch takes its labels (§6, §9.4, §10 scenario 3). The text said gates 1–3 pass first, but `publish.yml` moves `lts-x.y`, and `latest` for the newest certified line, when it publishes; 6.1.7 (2026-11-10) did exactly that. The mini-cert runs on the published build.
 > v1.3.8 adds §9.4, when a line patch ships. §5.3 says what may go on a line, but nothing said when to release it, so fixes could wait on a line indefinitely: by 2026-11-09 `lts/6.1` was 39 commits past 6.1.6 (released 2026-10-16), including a fix a production deployment was working around by hand.
@@ -225,7 +225,7 @@ None of this makes the line frozen. It takes fixes it has a reason to take, and 
 | 3 | **Full UX Regression Suite** (AI-driven) against a fresh install of the candidate | AI-automated | Documented pass criteria met. Failure triage: defect → `cert-blocker`; suspected flake → max 2 reruns, must pass clean twice consecutively. Results packet attached to scorecard |
 | 4 | **Fresh-install matrix**: `mj install` of the candidate on clean macOS + Windows; More Cheese and other sample environments stood up | Human + scripted | Install completes; smoke passes: login, Explorer loads, CodeGen runs, entity record created, view renders, agent run completes; **`mj sync push` on the fresh install is a clean no-op** (the single assertion that catches a non-self-contained migration or baseline). The install runs the plain path — no codegen/sync repair step may run before the no-op assertion, because a repair loop silently fixes exactly the defect this gate exists to surface |
 | 5 | **Upgrade matrix**: CDP stage, Skip stage, Izzy stage, MJC stage, Betty stage (from line 6.3) each upgraded to the candidate | Human | Each env owner reports pass/fail + issues within 2 business days of the request |
-| 6 | **Human hammering**: by default, the AIDP Next dev team bases its daily work on the candidate line for the certification window, and that daily use is the soak (cert owner, 2026-11-23; first used for 6.1). Core flows it should touch: navigation/breadcrumbs, search, views (create/edit/render/share), forms, dashboards, auth, performance spot-checks. Structured exploratory sessions only where that use leaves a core flow untouched | Human | The team reports what ran on the line and since when; all findings triaged (blocker vs. recorded) |
+| 6 | **Human hammering**: by default, the Enterprise Host dev team bases its daily work on the candidate line for the certification window, and that daily use is the soak (cert owner, 2026-11-23; first used for 6.1). Core flows it should touch: navigation/breadcrumbs, search, views (create/edit/render/share), forms, dashboards, auth, performance spot-checks. Structured exploratory sessions only where that use leaves a core flow untouched | Human | The team reports what ran on the line and since when; all findings triaged (blocker vs. recorded) |
 | 7 | **Zero open `cert-blocker`s** | Process | Label query returns empty |
 | 8 | **Certification sign-off** | Authority | Craig approves the `release-lines.json` PR — the only way the label applies |
 
@@ -238,26 +238,26 @@ R = does the work · A = accountable/sole approver · C = consulted · I = infor
 
 | Activity | R | A | C | I |
 |---|---|---|---|---|
-| Process doc & policy | Craig | Craig | Amith, Robert Kihm | All-team |
-| Candidate cut & build mechanics | Build engineer — **UNKNOWN (name needed)** | Craig | Robert Kihm | Core team |
+| Process doc & policy | Craig | Craig | Alex, Core Maintainer | All-team |
+| Candidate cut & build mechanics | Build engineer — **UNKNOWN (name needed)** | Craig | Core Maintainer | Core team |
 | Gate 1–2 (CI + integration) | CI / whole team | Craig | — | — |
-| Gate 3 execution (AI UX suite) | Caeleb | Craig (accepts results *and* approach) | Robert Kihm | — |
+| Gate 3 execution (AI UX suite) | Caeleb | Craig (accepts results *and* approach) | Core Maintainer | — |
 | Gate 4 (fresh installs) | BC Labs crew — **names UNKNOWN** | Craig | — | — |
 | Gate 5 (stage upgrades) | Env owners — **CDP: UNKNOWN · Skip: UNKNOWN · Izzy: UNKNOWN · MJC: UNKNOWN** | Craig | Env teams | — |
-| Gate 6 (human hammering) | Craig + the AIDP Next dev team | Craig | — | — |
+| Gate 6 (human hammering) | Craig + the Enterprise Host dev team | Craig | — | — |
 | Backport triage (weekly sweep + labels) | Craig (early cycles; then trained delegates) | Craig | Fix authors | — |
 | Line releases (`publish.yml`, LTS path) | Build engineer — **UNKNOWN** | Craig | — | Core team |
 | `release-lines.json` status changes | Craig | Craig | — | All (via PR) |
 | Platform manifest per era + overrides generation (§3.2) | MJ core (tooling) | Craig | Open App owners | App teams |
 | Local-dev / linked-workspace tooling (link mode, no-write-through guard, `mj doctor` link checks) | Craig (Open App local-dev program) | Craig | Open App owners | App teams |
 | Open App major alignment (Appendix C) | App repo owners | App teams | Craig | — |
-| Cycle comms (Appendix A) | Craig | Craig | Robert Kihm | Core team / All Companies |
-| Cadence decision (§9.1) | Craig (proposal) | **Amith** | Robert Kihm, Johanna Snider | All-team |
+| Cycle comms (Appendix A) | Craig | Craig | Core Maintainer | Core team / All Companies |
+| Cadence decision (§9.1) | Craig (proposal) | **Alex** | Core Maintainer, Release Lead | All-team |
 
 ## 8. Authority & Escalation
 
 - **No build gets the LTS label without the certification owner's sign-off.** Full stop. Craig owns the gate as the process ramps; a successor would be named with the same written authority before anything else changes. Owning the gate ≠ doing all the work — mechanics are delegable, the decision is not.
-- **Overruling a certification block is an explicit leadership escalation to Amith — recorded, never a quiet workaround.**
+- **Overruling a certification block is an explicit leadership escalation to Alex — recorded, never a quiet workaround.**
 - **The authority is mechanical, not aspirational.** `release-lines.json` and `certifications/` are CODEOWNERS-gated to the certification owner.
 
 **What CODEOWNERS actually guarantees (and doesn't):**
@@ -271,9 +271,9 @@ R = does the work · A = accountable/sole approver · C = consulted · I = infor
 
 ## 9. Cadence & Support Windows
 
-### 9.1 Starting cadence — ⚠️ OPEN, exec decision requested (Amith)
+### 9.1 Starting cadence — ⚠️ OPEN, exec decision requested (Alex)
 
-**Proposal: bimonthly** (Craig's position; Amith may overrule — the memo said "monthly for now, quarterly eventually").
+**Proposal: bimonthly** (Craig's position; Alex may overrule — the memo said "monthly for now, quarterly eventually").
 
 The argument for bimonthly:
 
@@ -288,7 +288,7 @@ The argument for monthly: more practice cycles to harden the gates fast. If chos
 | Cycle | Candidate cut | Shape | Effective support (current + grace) |
 |---|---|---|---|
 | #1 — 5.50 LTS (bootstrap) | ~Jul 27, 2026 | Freeze-based (the only one); 5.x-era classic grammar | **Fixed 6 months** |
-| #2 — line 6.1 (first of the era) | Fri Sep 11, 2026 (pulled forward from late Sep for AIDP Next's Oct 1 go-live; cert target ~Sep 25) | Regular (pre-exit dance debuts) | ~4 months |
+| #2 — line 6.1 (first of the era) | Fri Sep 11, 2026 (pulled forward from late Sep for Enterprise Host's Oct 1 go-live; cert target ~Sep 25) | Regular (pre-exit dance debuts) | ~4 months |
 | #3 — line 6.2 | Late Nov 2026 | Regular | ~4–6 months (transition) |
 | **Review** | Dec 2026 | Retro on cycles 1–3: cert cost, backport volume, gate reliability, pre-mode behavior → confirm quarterly for 2027 | — |
 | 2027 steady state | Quarterly (Mar / Jun / Sep / Dec) | Regular | ~6 months each; longer as maturity proves out (extend-only) |
@@ -391,16 +391,16 @@ The repair tier exists because the class is real: the 5.51.0 cert window shipped
 **The biggest immediate threat is the runway:** under two weeks, minus the days it takes to land this process itself. Two structural mitigations:
 
 1. **The process-doc week is real work, planned as such** — this document, the exec review round, and punch items 1–3 are the week's primary deliverables alongside the team's freeze quality work.
-2. **The hackathon date is not magic (Amith, on the PR): "let's do this fast but right."** Aug 3 remains the target for opening 6.x, but it is neither a certification deadline nor a hard split date. If gates aren't honestly green in time, we choose at that point — extend the freeze a few days into hackathon week (figuring out how to keep going on new things there), or split anyway and let certification complete on the 5.x line branch with remaining fixes backported. Either way, windows measure from actual certification, and slipping beats certifying weak.
+2. **The hackathon date is not magic (Alex, on the PR): "let's do this fast but right."** Aug 3 remains the target for opening 6.x, but it is neither a certification deadline nor a hard split date. If gates aren't honestly green in time, we choose at that point — extend the freeze a few days into hackathon week (figuring out how to keep going on new things there), or split anyway and let certification complete on the 5.x line branch with remaining fixes backported. Either way, windows measure from actual certification, and slipping beats certifying weak.
 
 | When | What |
 |---|---|
-| **Jul 20–26** | This process doc + exec review round (Robert Kihm, John, Johanna Snider + scan group) + cadence decision (§9.1) · team freeze work: core-functionality sweep (navigation, search, views, performance), known-defect backlog (Johanna Snider's list → GitHub issue, assigned Craig), integration-suite expansion · punch items 1–3 (§15) · gate-3 pass criteria + delegated-execution dry run (Caeleb) · **name the UNKNOWNs in §7** · comms A.1 goes out |
+| **Jul 20–26** | This process doc + exec review round (Core Maintainer, John, Release Lead + scan group) + cadence decision (§9.1) · team freeze work: core-functionality sweep (navigation, search, views, performance), known-defect backlog (Release Lead's list → GitHub issue, assigned Craig), integration-suite expansion · punch items 1–3 (§15) · gate-3 pass criteria + delegated-execution dry run (Caeleb) · **name the UNKNOWNs in §7** · comms A.1 goes out |
 | **~Jul 27** | Candidate cut (5.50.x era, classic grammar) + gate-checklist tracking issue · comms A.2 |
 | **Jul 27 – Aug 2** | Full gate run (§6) · patch loop on `next` (freeze model) |
 | **Jul 31 – Aug 1** | Batched cert-blocker respin ships **5.51.0 — the last `next`-built 5.x release** (batch closed at an announced time; ruling applied to a SHA, §14.1) · **`lts/5`** cut from its tag · comms: one line to gate-5 owners re-anchoring the soak target version · line-publish dry-check (§14.1) over the weekend, while `next` remains a working fallback |
 | **6.x era opens** (target Aug 3, hackathon) | Era-split tooling (baseline migration, version guard, docker tags) + 6-era platform manifest published (§3.2) + **Edge prerelease grammar begins** (`changeset pre enter edge`; first Edge release `6.1.0-edge.0`) · freeze ends permanently · Open App 6.x alignment begins per Appendix C timing. The 5.x line branch + backport machinery are *already live from the respin cut* — the era open flips `next` only. The v6 baseline migration squash re-runs the gate-4 `mj sync push` no-op assertion against a fresh v6 install — a one-time squash of the whole migration stack is the single riskiest moment for non-self-contained metadata |
-| **When gates pass** (target ~Aug 6–7, flexible per Amith) | Certification sign-off → label, scorecard, `latest` flip, GH latest flag · comms A.3 to MJ Dev (All Companies) |
+| **When gates pass** (target ~Aug 6–7, flexible per Alex) | Certification sign-off → label, scorecard, `latest` flip, GH latest flag · comms A.3 to MJ Dev (All Companies) |
 | **Freeze merge rules (bootstrap only)** | cert-blocker fixes and quality/test/docs PRs merge; feature and refactor PRs queue until 6.x opens |
 
 Cycle #1 additionally carries the **baseline mandate**: certification testing catches things that worked and then broke; it won't catch things that never worked well. The sweep above means the first label reflects the baseline actually being held to the bar, not grandfathered past it.
@@ -453,7 +453,7 @@ Ordered so that **items 1–3 are enough to label and enforce** the first LTS; t
 
 ## 16. Risks
 
-1. **Process lands inside the runway** (top risk, with Amith's explicit slack): mitigations are the §14 flexibility, punch-list ordering (1–3 suffice), and treating this doc as the week's primary deliverable.
+1. **Process lands inside the runway** (top risk, with Alex's explicit slack): mitigations are the §14 flexibility, punch-list ordering (1–3 suffice), and treating this doc as the week's primary deliverable.
 2. **The pre-mode bet (new in v1.2):** permanent changesets prerelease mode at 294-package lockstep scale is the design's biggest tooling assumption — changesets' own docs call pre-mode sharp-edged, and the §3.1 tuple math (non-compounding bumps) must be verified, not assumed. Mitigation: item 5's **mandatory scratch-scope dry run before the era open**, with a thin custom version-calc wrapper as the fallback if pre-mode misbehaves. The grammar is the design; changesets is merely the first-choice implementation.
 3. **Label inflation:** one pressured certification and the label means nothing. Blocking authority is CODEOWNERS-mechanical; overrides are recorded escalations; cycle #1 sets the slip-beats-weak precedent.
 4. **AI-suite reliability as a gate:** flaky gates either block spuriously or get ignored. The gate-3 pass criteria + rerun policy are load-bearing and land before cycle #1.
@@ -465,10 +465,10 @@ Ordered so that **items 1–3 are enough to label and enforce** the first LTS; t
 
 ## 17. Open Items
 
-1. **Cadence** — §9.1, Amith's call. Everything else in §9.2 adjusts mechanically.
+1. **Cadence** — §9.1, Alex's call. Everything else in §9.2 adjusts mechanically.
 2. **Name the UNKNOWNs** (§7): build engineer; stage-env owners for CDP, Skip, Izzy, MJC; fresh-install crew. Due before the candidate cut.
 3. **Pre-mode dry run** (§15 item 5) — must pass before the 6.x era opens; fallback is a thin custom version-calc step.
-4. **Review-round feedback** — Robert Kihm, John, Johanna Snider comments + the scan group (per Amith on the PR) may reshape sections; fold in before merge.
+4. **Review-round feedback** — Core Maintainer, John, Release Lead comments + the scan group (per Alex on the PR) may reshape sections; fold in before merge.
 5. **Gate-6 minimum person-hours** — set after the bootstrap cycle calibrates what "enough hammering" costs.
 6. **endoflife.date registration + public schedule page** — once cadence stabilizes (post-December review).
 7. **Amend `PUBLISH_NO_BREAK_POLICY.md` on merge** (§3.2): scope the additive-only schema rule to eras; retire breaking-forces-a-major in favor of minors + range signaling.

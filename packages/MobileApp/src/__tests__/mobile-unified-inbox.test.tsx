@@ -283,8 +283,8 @@ function createFullTenantProvider(options?: {
                             Direction: 'Outbound',
                             MessageKind: 'Reply',
                             SourceChannelKind: 'Outlook',
-                            SenderName: 'Amith',
-                            SenderAddress: 'amith@mj.example',
+                            SenderName: 'Alex',
+                            SenderAddress: 'alex@mj.example',
                             Subject: 'Re: Q4 Renewal Terms — Acme Corp',
                             BodyPlainText: '',
                             BodyHTML: '<p>Checking with finance now &amp; will confirm shortly.</p>',
@@ -357,7 +357,7 @@ function createFullTenantProvider(options?: {
     );
 
     const provider = {
-        CurrentUser: { ID: USER_ID, Name: 'Amith', Email: 'amith@mj.example' },
+        CurrentUser: { ID: USER_ID, Name: 'Alex', Email: 'alex@mj.example' },
         EntityByName: vi.fn((name: string) => (entities.has(name) ? { Name: name } : undefined)),
         RunView: runView,
         RouteOperation: routeOperation,
@@ -483,7 +483,7 @@ describe('Unified Inbox data service (MJ: Inbox Threads, MJ: Inbox Messages & Re
         expect(loaded.Messages[1]).toMatchObject({
             ID: 'msg-2',
             Direction: 'Outbound',
-            SenderName: 'Amith',
+            SenderName: 'Alex',
             BodyText: 'Checking with finance now & will confirm shortly.',
         });
         expect(StripHtmlToPlainText('<style>body{}</style><p>Hello<br/>World</p>')).toBe(
@@ -767,7 +767,7 @@ describe('MobileInboxScreen & MobileInboxThreadDetail interactive UI and Light/D
             MessageKind: 'Reply',
             SourceChannelKind: 'outlook',
             SenderName: 'You',
-            SenderAddress: 'amith@mj.example',
+            SenderAddress: 'alex@mj.example',
             Subject: 'Re: Q4 Renewal Terms — Acme Corp',
             BodyText: 'Reviewing with finance now.',
             ReceivedAtIso: '2026-12-26T19:30:00.000Z',

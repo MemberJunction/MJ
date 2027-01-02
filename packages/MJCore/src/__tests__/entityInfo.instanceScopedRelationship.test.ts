@@ -44,7 +44,7 @@ describe('EntityInfo.BuildRelationshipViewParams (multi-instance scoping)', () =
             EntityByName: (name: string) => (name === 'Rasa Blast Actions' ? actionEntity : undefined),
         };
 
-        const record = makeParentRecord(blastEntity, { id: 144, __mj_integration_InstanceCode: 'bluecypress' }, provider);
+        const record = makeParentRecord(blastEntity, { id: 144, __mj_integration_InstanceCode: 'northstar' }, provider);
         const rel = new EntityRelationshipInfo({
             EntityID: 'ent-blast',
             RelatedEntityID: 'ent-action',
@@ -56,7 +56,7 @@ describe('EntityInfo.BuildRelationshipViewParams (multi-instance scoping)', () =
 
         const params = EntityInfo.BuildRelationshipViewParams(record, rel);
         expect(params.ExtraFilter).toContain("[blast_id] = '144'");
-        expect(params.ExtraFilter).toContain("[__mj_integration_InstanceCode] = 'bluecypress'");
+        expect(params.ExtraFilter).toContain("[__mj_integration_InstanceCode] = 'northstar'");
     });
 
     it('does not append __mj_integration_InstanceCode when the related entity lacks the column', () => {
@@ -68,7 +68,7 @@ describe('EntityInfo.BuildRelationshipViewParams (multi-instance scoping)', () =
             EntityByName: () => undefined,
         };
 
-        const record = makeParentRecord(blastEntity, { id: 144, __mj_integration_InstanceCode: 'bluecypress' }, provider);
+        const record = makeParentRecord(blastEntity, { id: 144, __mj_integration_InstanceCode: 'northstar' }, provider);
         const rel = new EntityRelationshipInfo({
             EntityID: 'ent-blast',
             RelatedEntityID: 'ent-plain',

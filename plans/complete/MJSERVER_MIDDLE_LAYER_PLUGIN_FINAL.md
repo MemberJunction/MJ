@@ -629,7 +629,7 @@ Different problems, different base classes. Both use the same discovery mechanis
 // packages/server-bootstrap/src/index.ts (BCSaaS)
 
 import type { DynamicPackageResult } from '@memberjunction/global';
-import { bcTenantContextMiddleware, bcPreRunViewHook, bcPreSaveHook } from '@bluecypress/bcsaas-server';
+import { bcTenantContextMiddleware, bcPreRunViewHook, bcPreSaveHook } from '@northstar/bcsaas-server';
 
 export function LoadBCSaaSServer(): DynamicPackageResult {
     return {

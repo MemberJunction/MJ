@@ -97,7 +97,7 @@ describe('AgentInit Command', () => {
 
   it('customizes OPEN_APP_INSTALL_URL when --app flag is passed', async () => {
     const target = path.join(tempDir, 'custom-app-workspace');
-    const customUrl = 'https://github.com/BlueCypress/bc-sampledata';
+    const customUrl = 'https://github.com/MemberJunction/mj-sample-app';
 
     await AgentInit.run([target, '--skip-docker-check', '--no-start', '--app', customUrl]);
 

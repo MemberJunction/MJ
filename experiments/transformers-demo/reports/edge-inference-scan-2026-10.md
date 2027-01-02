@@ -166,5 +166,5 @@ design notes than to this month's "should we invest" question.
    a **re-test** (tool use would change the router's design space materially, per the baseline's Implications #3).
 3. **No action needed** on WebNN, the Semantic Embedder API, or the 4B/12B switch until one of them ships past
    "early design sketch" / "Pending Usage."
-4. Next scheduled full re-evaluation per Amith's decision: **December 2026** (three months from the September
+4. Next scheduled full re-evaluation per Alex's decision: **December 2026** (three months from the September
    baseline); this monthly scan continues in the interim.

@@ -302,7 +302,7 @@ export async function MintGitHubInstallationToken(
 }
 
 /**
- * Parses a comma- or whitespace-separated allowlist string (e.g., `"MemberJunction/*, BlueCypress/Skip-Client-Open-App"`)
+ * Parses a comma- or whitespace-separated allowlist string (e.g., `"MemberJunction/*, NorthstarOrg/Sample-Open-App"`)
  * into normalized pattern strings.
  */
 export function ParseAllowedRepositories(raw: string | null | undefined): string[] {

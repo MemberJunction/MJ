@@ -51,7 +51,7 @@ import {
 
 // ── Fakes ──────────────────────────────────────────────────────────────────
 
-const user = { ID: 'U1', Name: 'Amith', Email: 'amith@x.com' } as unknown as UserInfo;
+const user = { ID: 'U1', Name: 'Alex', Email: 'alex@x.com' } as unknown as UserInfo;
 
 /** A fake BaseEntity for Conversations / Files — records the values set on it. */
 class FakeEntity {

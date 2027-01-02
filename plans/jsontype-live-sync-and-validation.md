@@ -1,6 +1,6 @@
 # JSONType: live object↔string sync, structural Zod, and opt-in validation (`@mjValidate` / `@CHECK`)
 
-Status: **implemented in this PR, awaiting review** (integration bundles IT99/IT100 authored but not yet executed against a database). Owner: Amith Nagarajan.
+Status: **implemented in this PR, awaiting review** (integration bundles IT99/IT100 authored but not yet executed against a database). Owner: Alex Morgan.
 
 ## Why
 

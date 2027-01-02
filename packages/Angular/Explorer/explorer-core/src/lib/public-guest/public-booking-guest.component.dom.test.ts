@@ -183,8 +183,8 @@ describe('PublicBookingGuestComponent (/book/:profileSlug/:eventSlug)', () => {
     slotBtn.click();
     fixture.detectChanges();
 
-    fixture.componentInstance.InviteeName = 'Amith Nagarajan';
-    fixture.componentInstance.InviteeEmail = 'amith@example.com';
+    fixture.componentInstance.InviteeName = 'Alex Morgan';
+    fixture.componentInstance.InviteeEmail = 'alex@example.com';
     fixture.detectChanges();
 
     await fixture.componentInstance.SubmitBooking();

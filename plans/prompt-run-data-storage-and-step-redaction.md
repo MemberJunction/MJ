@@ -6,7 +6,7 @@
 - **Phase 1, storage (branch `CB-agent-run-payload-dedupe`):** `packages/Templates/engine`, `packages/AI/Prompts`, `packages/AI/CorePlus`, the Explorer prompt-run form, the integration-test payload checks, and one column added to this branch's migration.
 - **Phase 2, redaction (its own branch):** `packages/AI/Agents` (Actions steps).
 
-**Related:** `plans/agent-run-duplicate-payload-writes.md` (same branch as phase 1), MJ#5509 (field-level compression), MJ#3947 (prompt subtraction), BlueCypress/Skip-Brain#607 (Skip-side trim of Query Writer data).
+**Related:** `plans/agent-run-duplicate-payload-writes.md` (same branch as phase 1), MJ#5509 (field-level compression), MJ#3947 (prompt subtraction), NorthstarOrg/Sample-Brain#607 (Skip-side trim of Query Writer data).
 
 ---
 

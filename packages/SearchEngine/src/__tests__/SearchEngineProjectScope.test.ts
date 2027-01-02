@@ -20,7 +20,7 @@ describe('SearchEngine — Cross-App Project Scoping (AIAgentUserPolicy + Projec
     vi.restoreAllMocks();
   });
 
-  const user = { ID: 'USER-1', Name: 'Amith', Email: 'amith@example.com', UserRoles: [] } as UserInfo;
+  const user = { ID: 'USER-1', Name: 'Alex', Email: 'alex@example.com', UserRoles: [] } as UserInfo;
 
   function makeHit(entityName: string, recordId: string): SearchResultItem {
     return {

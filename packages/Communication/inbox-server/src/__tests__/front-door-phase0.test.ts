@@ -757,7 +757,7 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
             { ID: 'm-art', Name: 'Art' },
             { ID: 'm-sam', Name: 'Sam' },
             { ID: 'm-code', Name: 'Acme Division', AccountCode: 'ACME-10' },
-            { ID: 'm-real', Name: 'Blue Cypress' },
+            { ID: 'm-real', Name: 'Northstar Industrial' },
           ],
           Contacts: [
             { ID: 'c-al', Name: 'Al', Email: 'al@partner.org' },
@@ -771,13 +771,13 @@ describe('Overnight Track A1 — Front Door Phase 0 Server Audit Fixes', () => {
       const proseDrafts = await resolver.ResolveCandidates(
         provider,
         principal,
-        'Also updated the sample quarterly partner calendar for ACME-105 with Blue Cypress.',
+        'Also updated the sample quarterly partner calendar for ACME-105 with Northstar Industrial.',
         TEST_SECRET,
         [],
         [{ EntityName: 'Members', DisplayField: 'Name', CodeField: 'AccountCode' }],
       );
       expect(proseDrafts.map((d) => d.TargetRecordID)).toEqual(['m-real']);
-      expect(proseDrafts[0]!.Anchor?.Exact).toBe('Blue Cypress');
+      expect(proseDrafts[0]!.Anchor?.Exact).toBe('Northstar Industrial');
 
       // Short-name contact "Al" STILL matches when they are the actual From sender by exact email!
       const emailDrafts = await resolver.ResolveCandidates(

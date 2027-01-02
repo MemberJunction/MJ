@@ -79,7 +79,7 @@ function makeProvider(): IMetadataProvider &
         RouteOperation: ReturnType<typeof vi.fn>;
     } {
     return {
-        CurrentUser: { ID: OWNER_USER_ID, Name: 'Amith' } as UserInfo,
+        CurrentUser: { ID: OWNER_USER_ID, Name: 'Alex' } as UserInfo,
         RunView: vi.fn(async () => ({ Success: true, Results: [] })),
         GetEntityObject: vi.fn(),
         RouteOperation: vi.fn(async () => ({ Success: true, Output: {} })),
