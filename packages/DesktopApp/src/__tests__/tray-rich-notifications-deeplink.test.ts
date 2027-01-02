@@ -286,6 +286,42 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 NotificationId: 'notif-agent-req',
             });
 
+            // Mapped agent-request item carrying BOTH ApprovalId and TargetWebPath MUST preserve ApprovalId
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-agent-req-mapped',
+                    Kind: 'notification',
+                    Title: 'Agent needs approval',
+                    NotificationId: 'notif-agent-req-mapped',
+                    ApprovalId: 'req-9',
+                    TargetWebPath: '/app/AI/Agent%20Requests?requestId=req-9',
+                    ResourceConfiguration: JSON.stringify({ type: 'agent-request', requestId: 'req-9' }),
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-9',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-9',
+                NotificationId: 'notif-agent-req-mapped',
+            });
+
+            // TargetWebPath-only agent-request item also extracts ApprovalId so Explorer invokes OpenApprovalRequest
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-agent-req-twp-only',
+                    Kind: 'notification',
+                    Title: 'Agent needs approval',
+                    NotificationId: 'notif-agent-req-twp-only',
+                    TargetWebPath: '/app/AI/Agent%20Requests?requestId=req-10',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-10',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-10',
+                NotificationId: 'notif-agent-req-twp-only',
+            });
+
             // Direct approval item and mj://approval deep link route via Agent Requests (never nonexistent MJ: Approvals)
             expect(
                 ResolveTrayNotificationNavigation({

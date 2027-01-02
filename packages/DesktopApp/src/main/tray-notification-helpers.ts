@@ -267,6 +267,15 @@ export function ProjectCompanionRecentNotification(item: CompanionRecentItem): J
  */
 export function ResolveTrayNotificationNavigation(item: CompanionRecentItem): QuickSummonSubmitPayload {
     const notificationId = readTrimmed(item.NotificationId) ?? (item.Kind === 'notification' ? readTrimmed(item.Id) : undefined);
+    const config = parseConfigObject(item.ResourceConfiguration);
+
+    // Check approval / agent-request targets BEFORE TargetWebPath so mapped agent-request
+    // notifications carrying both ApprovalId and TargetWebPath always preserve ApprovalId
+    // and invoke Explorer's OpenApprovalRequest handler (with AI -> Chat -> record fallbacks).
+    const fromApproval = resolveApprovalOrAgentRequestTarget(item, config, notificationId);
+    if (fromApproval) {
+        return fromApproval;
+    }
 
     const fromTargetWebPath = resolveFromTargetWebPath(item.TargetWebPath, notificationId);
     if (fromTargetWebPath) {
@@ -278,19 +287,12 @@ export function ResolveTrayNotificationNavigation(item: CompanionRecentItem): Qu
         return fromDeepLink;
     }
 
-    const config = parseConfigObject(item.ResourceConfiguration);
-
     // Check specialized resource handlers BEFORE generic entity record resolution so
     // Conversations, Agent Requests/Approvals, Dashboards, Artifacts, Meetings, User Views,
     // Queries, User Routines, and Inbox Threads are never intercepted as generic records.
     const fromConversation = resolveConversationTarget(item, config, notificationId);
     if (fromConversation) {
         return fromConversation;
-    }
-
-    const fromApproval = resolveApprovalOrAgentRequestTarget(item, config, notificationId);
-    if (fromApproval) {
-        return fromApproval;
     }
 
     const fromDashboard = resolveDashboardTarget(item, config, notificationId);
@@ -338,11 +340,34 @@ function resolveFromTargetWebPath(
     if (!safePath || isGenericInboxNotificationFallbackPath(safePath)) {
         return null;
     }
+    const agentRequestId = extractAgentRequestIdFromPath(safePath);
+    if (agentRequestId) {
+        return {
+            Route: 'explorer',
+            AppSlug: 'ai',
+            ApprovalId: agentRequestId,
+            WebPath: safePath,
+            ...(notificationId ? { NotificationId: notificationId } : {}),
+        };
+    }
     return {
         Route: 'explorer',
         WebPath: safePath,
         ...(notificationId ? { NotificationId: notificationId } : {}),
     };
+}
+
+function extractAgentRequestIdFromPath(path: string): string | undefined {
+    try {
+        const parsed = new URL(path, 'https://mj-local.invalid');
+        const normalizedPath = decodeURIComponent(parsed.pathname).replace(/\/+$/, '').toLowerCase();
+        if (normalizedPath !== '/app/ai/agent requests') {
+            return undefined;
+        }
+        return readTrimmed(parsed.searchParams.get('requestId'));
+    } catch {
+        return undefined;
+    }
 }
 
 function resolveFromDeepLinkUrl(

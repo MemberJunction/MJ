@@ -1429,7 +1429,7 @@ export class DesktopShellStateService implements OnDestroy {
           this.SelectSection('app', intent.AppSlug);
           return;
         case 'approval':
-          this.SelectEntity('MJ: Approvals', intent.ApprovalId);
+          this.SelectEntity('MJ: AI Agent Requests', intent.ApprovalId);
           return;
         case 'inbox':
           this.SelectSection('app', 'inbox');

@@ -316,14 +316,7 @@ describe('ShellComponent desktop wiring helpers', () => {
       expect(h.navigateByUrl).toHaveBeenCalledWith('/app/AI/Prompts?filter=active');
 
       // When OpenApprovalRequest is omitted, approval falls back to Agent Requests URL (never nonexistent MJ: Approvals)
-      const fallbackTargets: DesktopNavigationDispatchTargets = {
-        OpenChat: h.openChat,
-        OpenDashboard: h.openDashboard,
-        TearOffDashboard: h.tearOffDashboard,
-        OpenEntityRecord: h.openEntityRecord,
-        SwitchAppBySlug: h.switchAppBySlug,
-        NavigateByUrl: h.navigateByUrl,
-      };
+      const { OpenApprovalRequest: _omitted, ...fallbackTargets } = h.targets;
       expect(
         await DispatchDesktopDeepLinkIntent({ Kind: 'approval', ApprovalId: 'appr-fallback' }, fallbackTargets)
       ).toBe(true);
