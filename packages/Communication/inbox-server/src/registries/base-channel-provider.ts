@@ -876,7 +876,7 @@ export type InboxProviderConversationModel = 'email-threaded' | 'chat-stream' | 
 /** Supported reply modes declared by a channel provider. */
 export type InboxProviderReplyMode = 'reply' | 'reply-all' | 'forward';
 
-const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
+export const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
   'outlook',
   'teams',
   'microsoft teams',
@@ -917,7 +917,7 @@ const TRAILING_CHANNEL_LABEL_SUFFIXES: ReadonlyArray<string> = [
   'collaboration',
 ];
 
-function stripTrailingAccountDecorations(rawLabel: string): string {
+export function StripTrailingAccountDecorations(rawLabel: string): string {
   let cleaned = rawLabel.trim();
   // Strip trailing parenthetical email annotation, e.g. "Marco Bellini (marco@example.com)" in O(n).
   if (cleaned.endsWith(')')) {
@@ -967,7 +967,7 @@ export function ResolveOutboundSenderDisplayName(
 
   const rawLabel = (account?.DisplayLabel ?? '').trim();
   if (rawLabel) {
-    const cleaned = stripTrailingAccountDecorations(rawLabel);
+    const cleaned = StripTrailingAccountDecorations(rawLabel);
     if (cleaned && !GENERIC_ACCOUNT_LABELS.has(cleaned.toLowerCase())) {
       return cleaned;
     }

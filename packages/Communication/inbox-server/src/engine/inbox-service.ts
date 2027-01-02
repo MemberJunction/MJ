@@ -342,6 +342,8 @@ import {
   IsCustomTriagePromptID,
   MAX_USER_TRIAGE_STEERING_CHARS,
   NormalizePlainTextField,
+  ResolveDraftSenderIdentity,
+  SanitizeDraftSenderPlaceholders,
   SanitizeSuggestedTags,
   type InboxExecutedAutomationSummary,
   type InboxSmartOverrideOptions,
@@ -14111,6 +14113,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Persisting drafts is disabled for NoCache channels to prevent storing uncached message content.',
       };
     }
+    const senderIdentity = ResolveDraftSenderIdentity({
+      User: user,
+      AccountDisplayName: account?.DisplayLabel,
+      AccountEmail: account?.AddressOrHandle,
+      AccountScope: account?.AccountScope,
+    });
     const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
     let draft: {
       Success: boolean;
@@ -14159,8 +14167,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       draft = {
         Success: true,
-        Subject: input.Subject?.trim() || defaultReplySubject,
-        BodyPlainText: directBody,
+        Subject: SanitizeDraftSenderPlaceholders(input.Subject?.trim() || defaultReplySubject, senderIdentity),
+        BodyPlainText: SanitizeDraftSenderPlaceholders(directBody, senderIdentity),
         Cautions: directCautions,
       };
     } else {
@@ -14184,6 +14192,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
         Discrepancies: grounding.Discrepancies,
         UserStylePreferences: userStylePrefs,
+        AccountDisplayName: account?.DisplayLabel ?? null,
+        AccountEmail: account?.AddressOrHandle ?? null,
+        AccountScope: account?.AccountScope ?? null,
+        SenderName: senderIdentity.SenderName,
+        SenderFirstName: senderIdentity.SenderFirstName,
+        SenderEmail: senderIdentity.SenderEmail,
+        SenderTitle: senderIdentity.SenderTitle,
       });
     }
     if (!draft.Success) {
@@ -22778,7 +22793,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`),
           DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
         );
-        draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
+        const extSenderIdentity = ResolveDraftSenderIdentity({
+          User: user,
+          AccountDisplayName: account?.DisplayLabel,
+          AccountEmail: account?.AddressOrHandle,
+          AccountScope: account?.AccountScope,
+        });
+        draft.BodyPlainText = NormalizeCanonicalText(
+          SanitizeDraftSenderPlaceholders(bodyPlainText, extSenderIdentity),
+        );
         draft.SentAt = null;
         draft.ReceivedAt = new Date();
         draft.IsDraft = true;
