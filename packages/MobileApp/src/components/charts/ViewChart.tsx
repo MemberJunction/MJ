@@ -29,15 +29,20 @@ export interface ViewChartProps {
     readonly ShowLegend?: boolean;
     readonly PrimaryAxisLabel?: string | null;
     readonly SecondaryAxisLabel?: string | null;
+    /** Optional drill-down callback invoked when the user taps "View records" on an inspected category. */
+    readonly OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
 }
 
 const CHART_HEIGHT = 230; // Tall enough for dual Y-axes, angled X labels, and bar value annotations
 const PAD_TOP = 22; // Room above tallest bar/point for data labels
 const PAD_BOTTOM = 44; // Room for X-axis category labels
-const PAD_LEFT = 46; // Room for primary Y-axis ticks
-const PAD_RIGHT_SINGLE = 16; // Right margin for single-axis charts
-const PAD_RIGHT_DUAL = 46; // Room for secondary Y-axis ticks in combo charts
-const MIN_CATEGORY_SLOT_PX = 42; // Ensures readable bar/point spacing; widens horizontally in ScrollView when many categories
+const PAD_LEFT = 42; // Room for primary Y-axis ticks on 390px screens
+const PAD_RIGHT_SINGLE = 14; // Right margin for single-axis charts
+const PAD_RIGHT_DUAL = 40; // Room for secondary Y-axis ticks in combo charts
+const MIN_CATEGORY_SLOT_PX = 18; // Fits full 12-month dual-axis combo charts inside 390px viewports with both Y-axes visible
+const SCROLLABLE_CATEGORY_SLOT_PX = 28; // Comfortable horizontal scroll width when > 12 periods/categories are plotted
+const COMPACT_CATEGORY_FIT_LIMIT = 12; // Up to 12 categories fit cleanly inside 390px without horizontal scrolling
+const COMPACT_LABEL_SLOT_THRESHOLD_PX = 28; // Thin out bar data labels when slots are narrow so labels never collide
 const PIE_DIAMETER = 152; // Outer donut diameter on mobile
 const PIE_INNER_RATIO = 0.56; // Donut hole ratio for donut charts
 
@@ -129,6 +134,7 @@ export function ViewChart({
     ShowLegend = true,
     PrimaryAxisLabel,
     SecondaryAxisLabel,
+    OnDrillDownCategory,
 }: ViewChartProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
@@ -174,6 +180,7 @@ export function ViewChart({
                 ShowLegend={ShowLegend}
                 SelectedIdx={selectedIdx}
                 OnSelect={setSelectedIdx}
+                OnDrillDownCategory={OnDrillDownCategory}
             />
         );
     }
@@ -193,7 +200,11 @@ export function ViewChart({
     const secondaryBounds = aligned.Secondary;
 
     const padRight = hasSecondaryAxis ? PAD_RIGHT_DUAL : PAD_RIGHT_SINGLE;
-    const minSvgWidth = Math.max(Width, PAD_LEFT + padRight + Projection.Categories.length * MIN_CATEGORY_SLOT_PX);
+    const slotFloorPx =
+        Projection.Categories.length > COMPACT_CATEGORY_FIT_LIMIT
+            ? SCROLLABLE_CATEGORY_SLOT_PX
+            : MIN_CATEGORY_SLOT_PX;
+    const minSvgWidth = Math.max(Width, PAD_LEFT + padRight + Projection.Categories.length * slotFloorPx);
     const plotW = Math.max(1, minSvgWidth - PAD_LEFT - padRight);
     const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
     const baselineY = PAD_TOP + plotH;
@@ -303,6 +314,18 @@ export function ViewChart({
                         const groupWidth = Math.min(slotW * 0.68, 44);
                         const singleBarW = Math.max(6, groupWidth / Math.max(1, barSeriesList.length) - 2);
                         const color = ChartColorAt(ColorIdx, Colors);
+                        const barDataNumbers = Series.Data.map((v) =>
+                            typeof v === 'number' && Number.isFinite(v) ? v : null,
+                        );
+                        let peakIdx = -1;
+                        let peakVal = -Infinity;
+                        barDataNumbers.forEach((v, i) => {
+                            if (v !== null && v > peakVal) {
+                                peakVal = v;
+                                peakIdx = i;
+                            }
+                        });
+                        const labelStep = slotW < COMPACT_LABEL_SLOT_THRESHOLD_PX ? 2 : 1;
                         return (
                             <G key={`bars-${Series.Name}-${ColorIdx}`}>
                                 {Series.Data.map((val, catIdx) => {
@@ -321,6 +344,10 @@ export function ViewChart({
                                         val < 0
                                             ? Math.min(baselineY - 2, rectY + barH + 11)
                                             : Math.max(12, rectY - 4);
+                                    const showBarLabel =
+                                        shouldDrawDataLabels &&
+                                        barSeriesList.length === 1 &&
+                                        (labelStep === 1 || catIdx === peakIdx || catIdx % labelStep === 0);
                                     return (
                                         <G key={`bar-${catIdx}`}>
                                             <Rect
@@ -332,12 +359,12 @@ export function ViewChart({
                                                 fill={color}
                                                 opacity={selectedIdx === null || selectedIdx === catIdx ? 0.92 : 0.45}
                                             />
-                                            {shouldDrawDataLabels && barSeriesList.length === 1 ? (
+                                            {showBarLabel ? (
                                                 <SvgText
                                                     x={barX + singleBarW / 2}
                                                     y={labelY}
                                                     fill={Colors.ink2}
-                                                    fontSize={9.5}
+                                                    fontSize={labelStep === 1 ? 9.5 : 8.5}
                                                     fontWeight="600"
                                                     textAnchor="middle"
                                                 >
@@ -409,8 +436,11 @@ export function ViewChart({
                     {/* X-axis category labels + transparent hit zones */}
                     {Projection.Categories.map((cat, idx) => {
                         const centerX = PAD_LEFT + idx * slotW + slotW / 2;
-                        const step = categoryCount > 10 && minSvgWidth <= Width ? Math.ceil(categoryCount / 6) : 1;
-                        const showTick = idx % step === 0 || idx === categoryCount - 1;
+                        const maxTicks = Math.max(3, Math.floor(plotW / 54));
+                        const step = categoryCount > maxTicks ? Math.ceil(categoryCount / maxTicks) : 1;
+                        const isLast = idx === categoryCount - 1;
+                        const isTooCloseBeforeLast = !isLast && step > 1 && idx >= categoryCount - 2;
+                        const showTick = isLast || (idx % step === 0 && !isTooCloseBeforeLast);
                         return (
                             <G key={`x-${idx}`}>
                                 {showTick ? (
@@ -418,11 +448,11 @@ export function ViewChart({
                                         x={centerX}
                                         y={baselineY + 15}
                                         fill={selectedIdx === idx ? Colors.brand : Colors.ink3}
-                                        fontSize={10}
+                                        fontSize={9.5}
                                         fontWeight={selectedIdx === idx ? '700' : '400'}
                                         textAnchor="middle"
                                     >
-                                        {truncateLabel(cat, 9)}
+                                        {truncateLabel(cat, 8)}
                                     </SvgText>
                                 ) : null}
                                 <Rect
@@ -442,7 +472,25 @@ export function ViewChart({
             {/* Interactive category detail callout */}
             {selectedIdx !== null && Projection.Categories[selectedIdx] ? (
                 <View style={styles.callout} testID="view-chart-callout">
-                    <Text style={styles.calloutTitle}>{Projection.Categories[selectedIdx]}</Text>
+                    <View style={styles.calloutHeader}>
+                        <Text style={styles.calloutTitle}>{Projection.Categories[selectedIdx]}</Text>
+                        {OnDrillDownCategory && Projection.CategoryIsOverflow[selectedIdx] !== true ? (
+                            <Pressable
+                                testID="view-chart-drilldown-btn"
+                                accessibilityRole="button"
+                                accessibilityLabel={`View records for ${Projection.Categories[selectedIdx]}`}
+                                style={styles.drilldownBtn}
+                                onPress={() =>
+                                    OnDrillDownCategory(
+                                        Projection.Categories[selectedIdx],
+                                        Projection.CategoryIsOverflow[selectedIdx] === true,
+                                    )
+                                }
+                            >
+                                <Text style={styles.drilldownBtnText}>View records</Text>
+                            </Pressable>
+                        ) : null}
+                    </View>
                     <View style={styles.calloutRow}>
                         {Projection.Series.map((s, sIdx) => {
                             const v = s.Data[selectedIdx];
@@ -501,6 +549,7 @@ function PieOrDonutChartView({
     ShowLegend,
     SelectedIdx,
     OnSelect,
+    OnDrillDownCategory,
 }: {
     Projection: ChartProjection;
     IsDonut: boolean;
@@ -508,15 +557,20 @@ function PieOrDonutChartView({
     ShowLegend: boolean;
     SelectedIdx: number | null;
     OnSelect: (idx: number | null) => void;
+    OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const values = Projection.Series[0]?.Data ?? [];
-    const positiveItems: Array<{ Label: string; Value: number }> = [];
+    const positiveItems: Array<{ Label: string; Value: number; IsOverflow: boolean }> = [];
     for (let idx = 0; idx < Projection.Categories.length; idx++) {
         const raw = values[idx];
         if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-            positiveItems.push({ Label: Projection.Categories[idx], Value: raw });
+            positiveItems.push({
+                Label: Projection.Categories[idx],
+                Value: raw,
+                IsOverflow: Projection.CategoryIsOverflow[idx] === true,
+            });
         }
     }
     const total = positiveItems.reduce((sum, item) => sum + item.Value, 0);
@@ -531,7 +585,7 @@ function PieOrDonutChartView({
         );
     }
 
-    // Group trailing slices past MAX_PIE_SLICES into "Other" so slices and legend match 1-to-1.
+    // Group trailing slices past MAX_PIE_SLICES into synthetic overflow "Other" so slices and legend match 1-to-1.
     const items =
         positiveItems.length > MAX_PIE_SLICES
             ? [
@@ -541,6 +595,7 @@ function PieOrDonutChartView({
                       Value: positiveItems
                           .slice(MAX_PIE_SLICES - 1)
                           .reduce((acc, item) => acc + item.Value, 0),
+                      IsOverflow: true,
                   },
               ]
             : positiveItems;
@@ -593,6 +648,29 @@ function PieOrDonutChartView({
                     </View>
                 ) : null}
             </View>
+            {SelectedIdx !== null && items[SelectedIdx] ? (
+                <View style={styles.callout} testID="view-chart-callout">
+                    <View style={styles.calloutHeader}>
+                        <Text style={styles.calloutTitle}>{items[SelectedIdx].Label}</Text>
+                        {OnDrillDownCategory && !items[SelectedIdx].IsOverflow ? (
+                            <Pressable
+                                testID="view-chart-drilldown-btn"
+                                accessibilityRole="button"
+                                accessibilityLabel={`View records for ${items[SelectedIdx].Label}`}
+                                style={styles.drilldownBtn}
+                                onPress={() =>
+                                    OnDrillDownCategory(items[SelectedIdx].Label, items[SelectedIdx].IsOverflow)
+                                }
+                            >
+                                <Text style={styles.drilldownBtnText}>View records</Text>
+                            </Pressable>
+                        ) : null}
+                    </View>
+                    <Text style={styles.calloutValue}>
+                        {formatExactValue(items[SelectedIdx].Value)} ({Math.round((items[SelectedIdx].Value / total) * 100)}%)
+                    </Text>
+                </View>
+            ) : null}
         </View>
     );
 }
@@ -759,10 +837,28 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
         },
+        calloutHeader: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+        },
         calloutTitle: {
+            flex: 1,
             fontSize: 12.5,
             fontWeight: Type.semibold,
             color: Colors.ink,
+        },
+        drilldownBtn: {
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brand,
+        },
+        drilldownBtnText: {
+            fontSize: 11.5,
+            fontWeight: Type.semibold,
+            color: Colors.inverse,
         },
         calloutRow: {
             flexDirection: 'row',

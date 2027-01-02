@@ -2,10 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { UUIDsEqual } from '@memberjunction/global';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
-import { LoadUserApplications, DefaultNavItem, type MobileApplication } from '@/host/applications';
+import {
+    DefaultNavItem,
+    LoadMobileSupportedApplications,
+    ResolveNavItemResourceKey,
+    type MobileApplication,
+} from '@/host/applications';
 import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileResource';
 import { useMJ } from '@/providers/mj-provider';
 
@@ -47,19 +53,19 @@ export default function AppShellScreen() {
         }
         let cancelled = false;
         void (async () => {
-            const apps = await LoadUserApplications().catch(() => [] as MobileApplication[]);
+            const apps = await LoadMobileSupportedApplications().catch(() => [] as MobileApplication[]);
             if (cancelled) return;
-            const found = apps.find((a) => a.ID.toLowerCase() === (appId ?? '').toLowerCase()) ?? null;
-            setApp(found);
+            const narrowedApp = apps.find((a) => UUIDsEqual(a.ID, appId ?? '')) ?? null;
+            setApp(narrowedApp);
             const requestedNav =
-                found && navItem?.trim()
-                    ? found.NavItems.find(
+                narrowedApp && navItem?.trim()
+                    ? narrowedApp.NavItems.find(
                           (item) =>
                               item.Label.trim().toLowerCase() === navItem.trim().toLowerCase() ||
                               (item.DriverClass ?? '').trim().toLowerCase() === navItem.trim().toLowerCase(),
                       ) ?? null
                     : null;
-            setActiveItem(requestedNav ?? (found ? DefaultNavItem(found) : null));
+            setActiveItem(requestedNav ?? (narrowedApp ? DefaultNavItem(narrowedApp) : null));
             setLoading(false);
         })();
         return () => {
@@ -72,11 +78,7 @@ export default function AppShellScreen() {
     // the shell registers surfaces for in `src/host/generic-resources.tsx`. Keyed on the resolved
     // name, so switching items re-resolves and nothing is cached across applications that happen to
     // share a label.
-    const resourceKey = activeItem
-        ? activeItem.ResourceType === 'Custom'
-            ? activeItem.DriverClass
-            : activeItem.ResourceType
-        : undefined;
+    const resourceKey = activeItem ? ResolveNavItemResourceKey(activeItem) : undefined;
     const resource = useMemo(() => ResolveMobileResource(resourceKey), [resourceKey]);
 
     if (loading) {
@@ -131,7 +133,11 @@ export default function AppShellScreen() {
                     <Text style={styles.title} numberOfLines={1}>
                         {resource?.Title ?? app.Name}
                     </Text>
-                    {activeItem ? <Text style={styles.subtitle}>{activeItem.Label}</Text> : null}
+                    {activeItem &&
+                    activeItem.Label.trim().toLowerCase() !==
+                        (resource?.Title ?? app.Name).trim().toLowerCase() ? (
+                        <Text style={styles.subtitle}>{activeItem.Label}</Text>
+                    ) : null}
                 </View>
             </View>
 

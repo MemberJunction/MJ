@@ -816,7 +816,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
             const fx = requireFixture();
             const snoozeUntil = new Date(Date.now() + SNOOZE_HOURS_AHEAD * 60 * 60 * 1000).toISOString();
 
-            // Snooze or Archive Inbox Thread — all 5 operations
+            // Snooze or Archive Inbox Thread — all 5 operations on an archive-capable Email thread
             for (const [op, extra, check] of [
                 [
                     'MarkRead',
@@ -862,14 +862,79 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                     ctx,
                     'Snooze or Archive Inbox Thread',
                     fx.UserA,
-                    { ThreadID: fx.TeamsThreadAId, Operation: op, ...extra },
+                    { ThreadID: fx.EmailThreadAId, Operation: op, ...extra },
                     { AgentID: fx.CosAgentID },
                 );
                 Assert(res.Success, `Snooze or Archive (${op}) failed: ${res.Message}`);
                 const t = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
+                Assert(await t.InnerLoad(CompositeKey.FromID(fx.EmailThreadAId)), `Reload Email thread after ${op}`);
+                check(t);
+            }
+
+            // Conversation-shaped Teams threads support MarkRead/MarkUnread/Snooze/Reopen
+            // and fail closed on Archive (SupportsArchive=false).
+            for (const [op, extra, check] of [
+                [
+                    'MarkRead',
+                    {},
+                    (t: MJInboxThreadEntity) => {
+                        AssertEqual(t.IsRead, true, 'Teams MarkRead sets IsRead=true');
+                        AssertEqual(t.UnreadCount, 0, 'Teams MarkRead sets UnreadCount=0');
+                    },
+                ],
+                [
+                    'MarkUnread',
+                    {},
+                    (t: MJInboxThreadEntity) => {
+                        AssertEqual(t.IsRead, false, 'Teams MarkUnread sets IsRead=false');
+                    },
+                ],
+                [
+                    'Snooze',
+                    { SnoozedUntil: snoozeUntil },
+                    (t: MJInboxThreadEntity) => {
+                        AssertEqual(t.Status, 'Snoozed', 'Teams Snooze sets Status=Snoozed');
+                        Assert(t.SnoozedUntil != null, 'Teams Snooze sets SnoozedUntil');
+                    },
+                ],
+                [
+                    'Reopen',
+                    {},
+                    (t: MJInboxThreadEntity) => {
+                        AssertEqual(t.Status, 'Open', 'Teams Reopen restores Status=Open');
+                        AssertEqual(t.IsArchived, false, 'Teams Reopen keeps IsArchived=false');
+                    },
+                ],
+            ] as const) {
+                const res = await runInboxAction(
+                    ctx,
+                    'Snooze or Archive Inbox Thread',
+                    fx.UserA,
+                    { ThreadID: fx.TeamsThreadAId, Operation: op, ...extra },
+                    { AgentID: fx.CosAgentID },
+                );
+                Assert(res.Success, `Teams Snooze or Archive (${op}) failed: ${res.Message}`);
+                const t = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
                 Assert(await t.InnerLoad(CompositeKey.FromID(fx.TeamsThreadAId)), `Reload Teams thread after ${op}`);
                 check(t);
             }
+
+            const teamsArchiveRes = await runInboxAction(
+                ctx,
+                'Snooze or Archive Inbox Thread',
+                fx.UserA,
+                { ThreadID: fx.TeamsThreadAId, Operation: 'Archive' },
+                { AgentID: fx.CosAgentID },
+            );
+            Assert(!teamsArchiveRes.Success, 'Teams Archive must fail closed because TeamsDelegatedChat declares SupportsArchive=false');
+            Assert(
+                (teamsArchiveRes.Message ?? '').includes('Archiving is not supported by this channel provider.'),
+                `Expected fail-closed unsupported archive refusal message, got: ${teamsArchiveRes.Message ?? ''}`,
+            );
+            const teamsAfterArchive = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
+            Assert(await teamsAfterArchive.InnerLoad(CompositeKey.FromID(fx.TeamsThreadAId)), 'Reload Teams thread after refused Archive');
+            AssertEqual(teamsAfterArchive.Status, 'Open', 'Refused Teams Archive must leave Status=Open');
+            AssertEqual(teamsAfterArchive.IsArchived, false, 'Refused Teams Archive must leave IsArchived=false');
 
             // Explain Inbox Thread Triage ($0 provenance)
             const explainRes = await runInboxAction(

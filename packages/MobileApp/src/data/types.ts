@@ -8,6 +8,8 @@
  * avatar chip needs to render (id, name, a stable color, and an initial).
  */
 export type ConversationParticipantAgent = {
+    LogoURL?: string | null;
+    IconClass?: string | null;
     id: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     color: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
