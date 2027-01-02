@@ -36,6 +36,7 @@ import {
     CompileRLSEntityEnforcementRules,
     type RLSDialectPrimitives,
 } from '../rlsEnforcementDriver';
+import { BuildRLSViewGraph } from '../rlsViewGraph';
 
 const ENTITY_ID = '10000000-0000-4000-8000-000000000001';
 const ROLE_OWNER_FILTER_ID = '20000000-0000-4000-8000-000000000001';
@@ -79,6 +80,28 @@ class ParityProbeProvider extends GenericDatabaseProviderTestBase {
     public SeedMetadata(entities: EntityInfo[], filters: RowLevelSecurityFilterInfo[]): void {
         this._entities = entities;
         this._filters = filters;
+        const stamp = 'parity-probe-stamp';
+        const edges = entities
+            .filter(e => e.SchemaName && e.BaseView && e.BaseTable)
+            .map(e => ({
+                SrcSchema: e.SchemaName,
+                SrcObject: e.BaseView,
+                SrcType: 'V',
+                RefSchema: e.SchemaName,
+                RefObject: e.BaseTable,
+                RefType: 'U',
+            }));
+        (this as unknown as { _rlsViewGraphState: { graph: unknown } })._rlsViewGraphState.graph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: stamp,
+                Edges: edges,
+                Policies: [],
+                Annotations: [],
+            },
+            entities
+        );
+        (this as unknown as { _verifiedRLSCatalogStamp: string })._verifiedRLSCatalogStamp = stamp;
     }
 
     public override get PlatformKey(): DatabasePlatform {
@@ -598,6 +621,7 @@ describe('BuildRLSSessionStamp vs ComputeRunViewRLSWhereClause 100% parity invar
         });
 
         const parityProvider = new ParityProbeProvider();
+        parityProvider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
         parityProvider.SeedMetadata([entity, lookupEntity], [ownerFilter, scopeFilter]);
         Object.defineProperty(lookupEntity, 'OwningProvider', { value: parityProvider, configurable: true });
         for (const p of lookupEntity.Permissions) {
@@ -613,7 +637,6 @@ describe('BuildRLSSessionStamp vs ComputeRunViewRLSWhereClause 100% parity invar
 
         // Unprotected lookup entity (no RLS filters and no native policy): exempt and unrestricted for reads and creates
         // even when Mode is 'all' (the DB does not attach native RLS policies to tables with no filters/sensitive status)
-        parityProvider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
         expect(lookupEntity.UserExemptFromRowLevelSecurity(unscopedAnon, EntityPermissionType.Read)).toBe(true);
         expect(parityProvider.ProbeRunViewRLSWhereClause('Product Categories', unscopedAnon)).toBe('');
         expect(lookupEntity.GetEffectiveRowFilterWhereClause(unscopedAnon, EntityPermissionType.Create, '')).toBe('');

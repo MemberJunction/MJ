@@ -15,10 +15,27 @@
  * @module @memberjunction/core-actions/github
  */
 
-import { LogError, RunView, type UserInfo } from '@memberjunction/core';
+import {
+    EntityPermissionType,
+    type IMetadataProvider,
+    ImpersonationEntityPolicy,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
+    LogError,
+    Metadata,
+    RunView,
+    type UserInfo,
+} from '@memberjunction/core';
 import type { MJCompanyIntegrationEntityType } from '@memberjunction/core-entities';
-import { CredentialEngine } from '@memberjunction/credentials';
-import { IndexByUUID } from '@memberjunction/global';
+import {
+    CredentialAccessDeniedError,
+    CredentialEngine,
+    CredentialExpiredError,
+    CredentialInactiveError,
+    CredentialOwnerMismatchError,
+    CredentialTypeMismatchError,
+} from '@memberjunction/credentials';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     DEFAULT_GITHUB_WRITE_PERMISSIONS,
     IsRepositoryAllowed,
@@ -29,6 +46,7 @@ import {
     ResolveInstallationRepositoryScope,
     TrimTrailingSlashes,
 } from './github-app-auth.js';
+import { GitHubAuthError } from './github-client.js';
 import type {
     GitHubAuthSource,
     GitHubInstallationPermissions,
@@ -37,8 +55,14 @@ import type {
 
 export const GITHUB_INTEGRATION_NAME = 'GitHub';
 
-/** Canonical 8-4-4-4-12 UUID format to prevent SQL boolean injection in RunView ExtraFilter. */
-const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** Credential types strictly permitted for GitHub actions and credential resolution. */
+export const GITHUB_ALLOWED_CREDENTIAL_TYPES: ReadonlyArray<string> = Object.freeze([
+    'GitHub App',
+    'GitHub Personal Access Token',
+]);
+
+/** Name prefix reserved for per-user delegated 3LO credentials (must use `UseUserDelegatedAuth`). */
+const USER_DELEGATED_PREFIX = 'useroauth3lo:';
 
 /**
  * Options for resolving GitHub authentication.
@@ -56,8 +80,10 @@ export interface ResolveGitHubAuthOptions {
     TargetRepository?: { owner: string; repo: string };
     /** Requested GitHub App installation permissions (defaults to `DEFAULT_GITHUB_WRITE_PERMISSIONS`). */
     Permissions?: GitHubInstallationPermissions;
-    /** Server-side user context for `CredentialEngine` audit logging and 3LO ownership checks. */
+    /** Server-side user context for `CredentialEngine` audit logging, RBAC, and 3LO ownership checks. */
     ContextUser?: UserInfo;
+    /** Optional per-request metadata provider for multi-tenant permission and entity lookups. */
+    Provider?: IMetadataProvider;
     /** Injectable `fetch` implementation for deterministic unit testing of token minting. */
     FetchImpl?: typeof fetch;
     /** Injectable environment object for testing. */
@@ -193,93 +219,229 @@ export class GitHubRepoNotAllowedError extends Error {
 
 /**
  * Resolves a {@link GitHubResolvedAuth} using the 5-step priority chain.
- * Returns `null` when no GitHub credentials are configured anywhere.
+ * Requires an authenticated, non-anonymous, non-impersonated `ContextUser` on ALL paths
+ * (including default credential and environment fallback).
+ * Fails closed when an explicit `CredentialID`/`CredentialName`, `UseUserDelegatedAuth`,
+ * or `CompanyID` cannot be resolved.
+ * Returns `null` only when no explicit selector was supplied and no default/env credentials exist.
  */
 export async function ResolveGitHubAuth(
     options: ResolveGitHubAuthOptions,
 ): Promise<GitHubResolvedAuth | null> {
-    const contextUser = options.ContextUser;
+    const authenticatedUser = assertAuthenticatedGitHubCaller(options.ContextUser);
     const hydrateOpts = {
         targetRepository: options.TargetRepository,
         permissions: options.Permissions,
         fetchImpl: options.FetchImpl,
     };
 
-    // 1. Explicit CredentialID or CredentialName
+    // 1. Explicit CredentialID or CredentialName — strictly gated by caller RBAC + GitHub credential type.
+    // Fails closed with GitHubAuthError when unauthorized or mismatched (never falls through to default/env).
     if (options.CredentialID || options.CredentialName) {
-        const explicit = await resolveByCredentialIdOrName(
+        return resolveByCredentialIdOrName(
             options.CredentialID,
             options.CredentialName,
-            contextUser,
+            authenticatedUser,
+            options.Provider,
             hydrateOpts,
         );
-        if (explicit) return explicit;
     }
 
-    // 2. Per-User Delegated OAuth 2.0 (3LO)
-    if (options.UseUserDelegatedAuth && contextUser?.ID) {
-        const delegated = await resolveUserDelegated3LO(contextUser, hydrateOpts);
-        if (delegated) return delegated;
+    // 2. Per-User Delegated OAuth 2.0 (3LO) — explicit opt-in MUST fail closed if caller has no 3LO token.
+    if (options.UseUserDelegatedAuth) {
+        const delegated = await resolveUserDelegated3LO(authenticatedUser, hydrateOpts);
+        if (!delegated) {
+            throw new GitHubAuthError(
+                'No active user-delegated GitHub OAuth (3LO) credential found for the current user.',
+                401,
+                'credential-resolver',
+            );
+        }
+        return delegated;
     }
 
-    // 3. CompanyIntegration lookup
+    // 3. CompanyIntegration lookup — explicit CompanyID MUST fail closed if missing, unauthorized, or unlinked.
     if (options.CompanyID) {
-        const fromCompany = await resolveFromCompanyIntegration(
+        return resolveFromCompanyIntegration(
             options.CompanyID,
-            contextUser,
+            authenticatedUser,
+            options.Provider,
             hydrateOpts,
         );
-        if (fromCompany) return fromCompany;
     }
 
     // 4. Default Credential in CredentialEngine ('GitHub App' or 'GitHub Personal Access Token')
-    const defaultCred = await resolveDefaultGitHubCredential(contextUser, hydrateOpts);
+    const defaultCred = await resolveDefaultGitHubCredential(authenticatedUser, options.Provider, hydrateOpts);
     if (defaultCred) return defaultCred;
 
-    // 5. Process Environment fallback
-    return resolveFromEnvironment(options.Env ?? process.env, hydrateOpts);
+    // 5. Process Environment fallback (only for authenticated, non-impersonated callers authorized to read credentials)
+    return resolveFromEnvironment(authenticatedUser, options.Provider, options.Env ?? process.env, hydrateOpts);
+}
+
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
+}
+
+function assertAuthenticatedGitHubCaller(contextUser: UserInfo | undefined): UserInfo {
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonatedCaller(contextUser)) {
+        throw new GitHubAuthError(
+            'Authenticated non-impersonated user context is required to resolve GitHub credentials.',
+            403,
+            'credential-resolver',
+        );
+    }
+    return contextUser;
+}
+
+function canCallerReadEntity(
+    contextUser: UserInfo,
+    entityName: string,
+    provider?: IMetadataProvider,
+): boolean | null {
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName(entityName) : undefined;
+    if (!entityInfo || typeof entityInfo.CheckPermissions !== 'function') {
+        return null;
+    }
+    return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+}
+
+function assertAuthorizedForExplicitGitHubCredential(
+    contextUser: UserInfo | undefined,
+    provider?: IMetadataProvider,
+): UserInfo {
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonatedCaller(contextUser)) {
+        throw new GitHubAuthError(
+            'Authenticated non-impersonated user context is required to specify GitHub CredentialID or CredentialName.',
+            403,
+            'credential-resolver',
+        );
+    }
+    if (IsOwnerOrSystemUser(contextUser)) {
+        return contextUser;
+    }
+    const canRead = canCallerReadEntity(contextUser, 'MJ: Credentials', provider);
+    if (canRead === true) {
+        return contextUser;
+    }
+    throw new GitHubAuthError(
+        'Caller is not authorized to override GitHub credentials via CredentialID or CredentialName. Use UseUserDelegatedAuth for personal GitHub access.',
+        403,
+        'credential-resolver',
+    );
+}
+
+function resolveCredentialTypeName(credential: { CredentialTypeID?: string | null; CredentialType?: string | null }): string | null {
+    const types = CredentialEngine.Instance.CredentialTypes;
+    if (credential.CredentialTypeID && Array.isArray(types)) {
+        const matched = types.find((t) => UUIDsEqual(t.ID, credential.CredentialTypeID));
+        if (matched?.Name?.trim()) {
+            return matched.Name.trim();
+        }
+    }
+    return credential.CredentialType?.trim() || null;
+}
+
+function isAllowedGitHubCredentialType(typeName: string | null): boolean {
+    if (!typeName) {
+        return false;
+    }
+    const lower = typeName.toLowerCase();
+    return GITHUB_ALLOWED_CREDENTIAL_TYPES.some((allowed) => allowed.toLowerCase() === lower);
 }
 
 async function resolveByCredentialIdOrName(
     credentialId: string | undefined,
     credentialName: string | undefined,
     contextUser: UserInfo | undefined,
+    provider: IMetadataProvider | undefined,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
         permissions?: GitHubInstallationPermissions;
         fetchImpl?: typeof fetch;
     },
-): Promise<GitHubResolvedAuth | null> {
-    await CredentialEngine.Instance.Config(false, contextUser);
+): Promise<GitHubResolvedAuth> {
+    const authorizedUser = assertAuthorizedForExplicitGitHubCredential(contextUser, provider);
 
-    let targetName = credentialName?.trim();
-    if (credentialId) {
-        const match = CredentialEngine.Instance.Credentials.find(
-            (c) => c.ID.toLowerCase() === credentialId.trim().toLowerCase(),
+    const trimmedId = credentialId?.trim();
+    const trimmedName = credentialName?.trim();
+    if (trimmedId && !IsValidUUID(trimmedId)) {
+        throw new GitHubAuthError(`CredentialID '${trimmedId}' is not a valid UUID.`, 400, 'credential-resolver');
+    }
+    if (trimmedName && trimmedName.toLowerCase().startsWith(USER_DELEGATED_PREFIX)) {
+        throw new GitHubAuthError(
+            'User-delegated OAuth credentials cannot be selected by CredentialName; set UseUserDelegatedAuth instead.',
+            403,
+            'credential-resolver',
         );
-        if (!match) {
-            LogError(`ResolveGitHubAuth: MJ: Credentials record '${credentialId}' was not found.`);
-            return null;
-        }
-        if (match.IsActive === false) {
-            LogError(`ResolveGitHubAuth: MJ: Credentials record '${match.Name}' is inactive.`);
-            return null;
-        }
-        targetName = match.Name;
     }
 
-    if (!targetName) return null;
+    await CredentialEngine.Instance.Config(false, authorizedUser, provider);
 
-    const resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(targetName, {
-        credentialId,
-        contextUser,
+    const match = trimmedId
+        ? CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, trimmedId))
+        : CredentialEngine.Instance.Credentials.find(
+              (c) => c.Name.trim().toLowerCase() === (trimmedName ?? '').toLowerCase(),
+          );
+
+    if (!match) {
+        LogError(`ResolveGitHubAuth: MJ: Credentials record '${trimmedId ?? trimmedName}' was not found.`);
+        throw new GitHubAuthError(
+            `GitHub credential '${trimmedId ?? trimmedName}' was not found.`,
+            404,
+            'credential-resolver',
+        );
+    }
+    if (match.IsActive === false) {
+        LogError(`ResolveGitHubAuth: MJ: Credentials record '${match.Name}' is inactive.`);
+        throw new GitHubAuthError(
+            `GitHub credential '${match.Name}' is inactive.`,
+            403,
+            'credential-resolver',
+        );
+    }
+
+    const typeName = resolveCredentialTypeName(match);
+    if (!isAllowedGitHubCredentialType(typeName)) {
+        throw new GitHubAuthError(
+            `Credential '${match.Name}' has type '${typeName ?? 'unknown'}' and is not permitted for GitHub.`,
+            403,
+            'credential-resolver',
+        );
+    }
+
+    const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(match.Name, {
+        credentialId: match.ID,
+        contextUser: authorizedUser,
         subsystem: 'GitHub',
+        expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+        requireCallerAuthorization: true,
     });
 
-    return HydrateGitHubAuthFromValues(resolved.values, 'credential', {
+    const ownerUserId = resolved.values?.ownerUserId;
+    if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, authorizedUser.ID)) {
+        throw new GitHubAuthError(
+            `Credential '${match.Name}' belongs to another user and cannot be used by this caller.`,
+            403,
+            'credential-resolver',
+        );
+    }
+
+    const hydrated = await HydrateGitHubAuthFromValues(resolved.values, 'credential', {
         ...hydrateOpts,
-        credentialId: resolved.credential?.ID ?? credentialId,
+        credentialId: resolved.credential?.ID ?? match.ID,
     });
+    if (!hydrated) {
+        throw new GitHubAuthError(
+            `GitHub credential '${match.Name}' does not contain valid GitHub authentication values.`,
+            400,
+            'credential-resolver',
+        );
+    }
+    return hydrated;
 }
 
 async function resolveUserDelegated3LO(
@@ -344,91 +506,256 @@ async function resolveUserDelegated3LO(
     );
 }
 
-async function resolveFromCompanyIntegration(
-    companyId: string,
-    contextUser: UserInfo | undefined,
+function assertCallerCanReadCompanyIntegrations(
+    authenticatedUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+): void {
+    if (IsOwnerOrSystemUser(authenticatedUser)) {
+        return;
+    }
+    const canRead = canCallerReadEntity(authenticatedUser, 'MJ: Company Integrations', provider);
+    if (canRead !== true) {
+        throw new GitHubAuthError(
+            "Caller does not have read permission on 'MJ: Company Integrations'.",
+            403,
+            'credential-resolver',
+        );
+    }
+}
+
+function assertCallerCanReadCredentials(
+    authenticatedUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+): void {
+    if (IsOwnerOrSystemUser(authenticatedUser)) {
+        return;
+    }
+    const canRead = canCallerReadEntity(authenticatedUser, 'MJ: Credentials', provider);
+    if (canRead !== true) {
+        throw new GitHubAuthError(
+            "Caller does not have read permission on 'MJ: Credentials'.",
+            403,
+            'credential-resolver',
+        );
+    }
+}
+
+async function resolveCompanyDerivedGitHubCredential(
+    credentialId: string,
+    authenticatedUser: UserInfo,
+    provider: IMetadataProvider | undefined,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
         permissions?: GitHubInstallationPermissions;
         fetchImpl?: typeof fetch;
     },
-): Promise<GitHubResolvedAuth | null> {
-    if (!UUID_PATTERN.test(companyId.trim())) {
-        LogError(`ResolveGitHubAuth: CompanyID '${companyId}' is not a valid UUID; refusing to build filter.`);
-        return null;
+): Promise<GitHubResolvedAuth> {
+    const trimmedId = credentialId.trim();
+    if (!IsValidUUID(trimmedId)) {
+        throw new GitHubAuthError(`CredentialID '${trimmedId}' is not a valid UUID.`, 400, 'credential-resolver');
     }
 
-    const rv = new RunView();
+    await CredentialEngine.Instance.Config(false, authenticatedUser, provider);
+    const match = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, trimmedId));
+    if (!match) {
+        throw new GitHubAuthError(`GitHub credential '${trimmedId}' was not found.`, 404, 'credential-resolver');
+    }
+    if (match.IsActive === false) {
+        throw new GitHubAuthError(`GitHub credential '${match.Name}' is inactive.`, 403, 'credential-resolver');
+    }
+    const typeName = resolveCredentialTypeName(match);
+    if (!isAllowedGitHubCredentialType(typeName)) {
+        throw new GitHubAuthError(
+            `Credential '${match.Name}' has type '${typeName ?? 'unknown'}' and is not permitted for GitHub.`,
+            403,
+            'credential-resolver',
+        );
+    }
+
+    const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(match.Name, {
+        credentialId: match.ID,
+        contextUser: authenticatedUser,
+        subsystem: 'GitHub',
+        expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+        requireCallerAuthorization: true,
+    });
+
+    const ownerUserId = resolved.values?.ownerUserId;
+    if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, authenticatedUser.ID)) {
+        throw new GitHubAuthError(
+            `Credential '${match.Name}' belongs to another user and cannot be used by this caller.`,
+            403,
+            'credential-resolver',
+        );
+    }
+
+    const hydrated = await HydrateGitHubAuthFromValues(resolved.values, 'company-integration', {
+        ...hydrateOpts,
+        credentialId: resolved.credential?.ID ?? match.ID,
+    });
+    if (!hydrated) {
+        throw new GitHubAuthError(
+            `GitHub credential '${match.Name}' does not contain valid GitHub authentication values.`,
+            400,
+            'credential-resolver',
+        );
+    }
+    return hydrated;
+}
+
+async function resolveFromCompanyIntegration(
+    companyId: string,
+    authenticatedUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+    hydrateOpts: {
+        targetRepository?: { owner: string; repo: string };
+        permissions?: GitHubInstallationPermissions;
+        fetchImpl?: typeof fetch;
+    },
+): Promise<GitHubResolvedAuth> {
+    const trimmedCompanyId = companyId.trim();
+    if (!IsValidUUID(trimmedCompanyId)) {
+        LogError(`ResolveGitHubAuth: CompanyID '${companyId}' is not a valid UUID; refusing to build filter.`);
+        throw new GitHubAuthError(`CompanyID '${companyId}' is not a valid UUID.`, 400, 'credential-resolver');
+    }
+
+    assertCallerCanReadCompanyIntegrations(authenticatedUser, provider);
+
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const result = await rv.RunView<MJCompanyIntegrationEntityType>(
         {
             EntityName: 'MJ: Company Integrations',
-            ExtraFilter: `CompanyID = '${companyId.trim()}' AND Integration = '${GITHUB_INTEGRATION_NAME}' AND (IsActive IS NULL OR IsActive = 1)`,
+            ExtraFilter: `CompanyID = '${EscapeSQLString(trimmedCompanyId)}' AND Integration = '${EscapeSQLString(GITHUB_INTEGRATION_NAME)}' AND (IsActive IS NULL OR IsActive = 1)`,
             ResultType: 'simple',
         },
-        contextUser,
+        authenticatedUser,
     );
 
-    if (!result.Success || !result.Results?.length) {
-        return null;
+    if (!result.Success) {
+        throw new GitHubAuthError(
+            `Failed to read 'MJ: Company Integrations': ${result.ErrorMessage ?? 'access denied'}`,
+            403,
+            'credential-resolver',
+        );
+    }
+    if (!result.Results?.length) {
+        throw new GitHubAuthError(
+            `No active '${GITHUB_INTEGRATION_NAME}' integration found for company '${trimmedCompanyId}'.`,
+            404,
+            'credential-resolver',
+        );
     }
 
     const row = result.Results[0];
+    if (!UUIDsEqual(row.CompanyID, trimmedCompanyId)) {
+        throw new GitHubAuthError(
+            `CompanyIntegration ${row.ID} does not belong to company ${trimmedCompanyId}.`,
+            403,
+            'credential-resolver',
+        );
+    }
     if (!row.CredentialID) {
         LogError(
             `ResolveGitHubAuth: CompanyIntegration ${row.ID} has no CredentialID. Link an MJ: Credentials record.`,
         );
-        return null;
+        throw new GitHubAuthError(
+            `CompanyIntegration ${row.ID} for company '${trimmedCompanyId}' has no linked CredentialID.`,
+            400,
+            'credential-resolver',
+        );
     }
 
-    const resolved = await resolveByCredentialIdOrName(row.CredentialID, undefined, contextUser, hydrateOpts);
-    if (!resolved) return null;
-    return {
-        ...resolved,
-        Source: 'company-integration',
-    };
+    assertCallerCanReadCredentials(authenticatedUser, provider);
+
+    return resolveCompanyDerivedGitHubCredential(
+        row.CredentialID,
+        authenticatedUser,
+        provider,
+        hydrateOpts,
+    );
+}
+
+function isSecurityOrPolicyGitHubError(error: unknown): boolean {
+    return (
+        error instanceof GitHubRepoNotAllowedError ||
+        error instanceof GitHubAuthError ||
+        error instanceof CredentialInactiveError ||
+        error instanceof CredentialExpiredError ||
+        error instanceof CredentialAccessDeniedError ||
+        error instanceof CredentialOwnerMismatchError ||
+        error instanceof CredentialTypeMismatchError
+    );
 }
 
 async function resolveDefaultGitHubCredential(
-    contextUser: UserInfo | undefined,
+    contextUser: UserInfo,
+    provider: IMetadataProvider | undefined,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
         permissions?: GitHubInstallationPermissions;
         fetchImpl?: typeof fetch;
     },
 ): Promise<GitHubResolvedAuth | null> {
-    try {
-        await CredentialEngine.Instance.Config(false, contextUser);
-        const defaultByTypeId = IndexByUUID(
-            CredentialEngine.Instance.Credentials.filter((c) => c.IsActive !== false && c.IsDefault === true),
-            (c) => c.CredentialTypeID,
+    if (!IsOwnerOrSystemUser(contextUser) && canCallerReadEntity(contextUser, 'MJ: Credentials', provider) === false) {
+        throw new GitHubAuthError(
+            'Caller is not authorized to use the default GitHub credential. Set UseUserDelegatedAuth for personal GitHub access.',
+            403,
+            'credential-resolver',
         );
-        for (const typeName of ['GitHub App', 'GitHub Personal Access Token']) {
-            const credType = CredentialEngine.Instance.CredentialTypes.find(
-                (t) => t.Name.trim().toLowerCase() === typeName.toLowerCase(),
-            );
-            if (!credType) continue;
+    }
 
-            const defaultCred = defaultByTypeId.Get(credType.ID);
-            if (!defaultCred) continue;
-
-            const resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(defaultCred.Name, {
-                credentialId: defaultCred.ID,
-                contextUser,
-                subsystem: 'GitHub',
-            });
-            const hydrated = await HydrateGitHubAuthFromValues(resolved.values, 'default-credential', {
-                ...hydrateOpts,
-                credentialId: defaultCred.ID,
-            });
-            if (hydrated) return hydrated;
+    try {
+        await CredentialEngine.Instance.Config(false, contextUser, provider);
+    } catch (error) {
+        if (isSecurityOrPolicyGitHubError(error)) {
+            throw error;
         }
-    } catch {
-        // Fall through to environment if CredentialEngine is not initialized (e.g. standalone CLI / unit test)
+        // Fall through to environment ONLY if CredentialEngine is not initialized (e.g. standalone CLI / unit test)
+        return null;
+    }
+
+    const defaultByTypeId = IndexByUUID(
+        CredentialEngine.Instance.Credentials.filter((c) => c.IsActive !== false && c.IsDefault === true),
+        (c) => c.CredentialTypeID,
+    );
+    for (const typeName of GITHUB_ALLOWED_CREDENTIAL_TYPES) {
+        const credType = CredentialEngine.Instance.CredentialTypes.find(
+            (t) => t.Name.trim().toLowerCase() === typeName.toLowerCase(),
+        );
+        if (!credType) continue;
+
+        const defaultCred = defaultByTypeId.Get(credType.ID);
+        if (!defaultCred) continue;
+
+        // NEVER swallow GitHubRepoNotAllowedError or credential auth/inactive/expired errors here:
+        // falling through to GITHUB_TOKEN would bypass allowedRepositories, RBAC, and expiry/active policies.
+        const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(defaultCred.Name, {
+            credentialId: defaultCred.ID,
+            contextUser,
+            subsystem: 'GitHub',
+            expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+            requireCallerAuthorization: true,
+        });
+        const ownerUserId = resolved.values?.ownerUserId;
+        if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, contextUser.ID)) {
+            throw new GitHubAuthError(
+                `Credential '${defaultCred.Name}' belongs to another user and cannot be used by this caller.`,
+                403,
+                'credential-resolver',
+            );
+        }
+        const hydrated = await HydrateGitHubAuthFromValues(resolved.values, 'default-credential', {
+            ...hydrateOpts,
+            credentialId: defaultCred.ID,
+        });
+        if (hydrated) return hydrated;
     }
     return null;
 }
 
 async function resolveFromEnvironment(
+    contextUser: UserInfo,
+    provider: IMetadataProvider | undefined,
     env: NodeJS.ProcessEnv,
     hydrateOpts: {
         targetRepository?: { owner: string; repo: string };
@@ -436,6 +763,13 @@ async function resolveFromEnvironment(
         fetchImpl?: typeof fetch;
     },
 ): Promise<GitHubResolvedAuth | null> {
+    if (!IsOwnerOrSystemUser(contextUser) && canCallerReadEntity(contextUser, 'MJ: Credentials', provider) === false) {
+        throw new GitHubAuthError(
+            'Caller is not authorized to use server-level GitHub environment credentials. Set UseUserDelegatedAuth for personal GitHub access.',
+            403,
+            'credential-resolver',
+        );
+    }
     const allowedRepos = ParseAllowedRepositories(env.GITHUB_ALLOWED_REPOS);
     const defaultOwner = env.GITHUB_DEFAULT_OWNER?.trim() || undefined;
     const allowMerge = parseBoolFlag(env.GITHUB_ALLOW_MERGE, false);

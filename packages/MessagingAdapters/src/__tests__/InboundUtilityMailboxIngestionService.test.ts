@@ -257,7 +257,10 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
                 Messages: [
                     {
                         ExternalSystemRecordID: 'graph-msg-1',
-                        Headers: { 'Authentication-Results': 'mx; dmarc=pass header.from=example.com' },
+                        Headers: {
+                            'Authentication-Results':
+                                'nam11-dm6-obe.outbound.protection.outlook.com; dmarc=pass header.from=example.com',
+                        },
                         From: 'alice@example.com',
                         To: 'cos@example.com',
                         Direction: 'Inbound',
@@ -352,6 +355,147 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
             fromAddress: 'alice@example.com',
             subject: 'From Gmail',
         });
+    });
+
+    it('P1-8: CommunicationProviderInboundMailboxFetcher binds RequireTrustedAuthservId to Microsoft Graph / Gmail and blocks spoofed authserv-id and quoted semicolon forgery', async () => {
+        const graphProvider = {
+            supportsOperation: vi.fn(() => true),
+            GetMessages: vi.fn().mockResolvedValue({
+                Success: true,
+                Messages: [
+                    {
+                        ExternalSystemRecordID: 'graph-legit',
+                        Headers: {
+                            'Authentication-Results':
+                                'nam11-dm6-obe.outbound.protection.outlook.com; dmarc=pass header.from=example.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Legit Graph',
+                        Body: 'ok',
+                    },
+                    {
+                        ExternalSystemRecordID: 'graph-spoofed-mta',
+                        Headers: {
+                            'Authentication-Results': 'evil.attacker.invalid; dmarc=pass header.from=example.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Spoofed MTA',
+                        Body: 'spoof',
+                    },
+                    {
+                        ExternalSystemRecordID: 'graph-wrong-provider-mta',
+                        Headers: {
+                            'Authentication-Results': 'mx.google.com; dmarc=pass header.from=example.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Cross-provider MTA',
+                        Body: 'wrong mta',
+                    },
+                ],
+            }),
+            GetSingleMessage: vi.fn().mockResolvedValue({
+                Success: true,
+                Message: {
+                    ExternalSystemRecordID: 'graph-single-spoof',
+                    Headers: {
+                        'Authentication-Results': 'mx; dmarc=pass header.from=example.com',
+                    },
+                    From: 'alice@example.com',
+                    To: 'cos@example.com',
+                    Direction: 'Inbound',
+                    Subject: 'Single spoofed MTA',
+                    Body: 'spoof',
+                },
+            }),
+        } as unknown as BaseCommunicationProvider;
+
+        const gmailProvider = {
+            supportsOperation: vi.fn(() => true),
+            GetMessages: vi.fn().mockResolvedValue({
+                Success: true,
+                Messages: [
+                    {
+                        ExternalSystemRecordID: 'gmail-legit',
+                        Headers: {
+                            'Authentication-Results': 'mx.google.com; dmarc=pass header.from=example.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Legit Gmail',
+                        Body: 'ok',
+                    },
+                    {
+                        ExternalSystemRecordID: 'gmail-wrong-provider-mta',
+                        Headers: {
+                            'Authentication-Results':
+                                'nam11-dm6-obe.outbound.protection.outlook.com; dmarc=pass header.from=example.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Wrong MTA on Gmail',
+                        Body: 'spoof',
+                    },
+                    {
+                        ExternalSystemRecordID: 'gmail-quoted-semicolon-forge',
+                        Headers: {
+                            'Authentication-Results':
+                                'mx.google.com; spf=pass smtp.mailfrom="x; dkim=pass header.d=example.com x"@evil.com',
+                        },
+                        From: 'alice@example.com',
+                        To: 'cos@example.com',
+                        Direction: 'Inbound',
+                        Subject: 'Quoted semicolon bypass attempt',
+                        Body: 'spoof',
+                    },
+                ],
+            }),
+            GetSingleMessage: vi.fn().mockResolvedValue({
+                Success: true,
+                Message: {
+                    ExternalSystemRecordID: 'gmail-single-legit',
+                    Headers: {
+                        'Authentication-Results': 'mx.google.com; dkim=pass header.d=example.com',
+                    },
+                    From: 'alice@example.com',
+                    To: 'cos@example.com',
+                    Direction: 'Inbound',
+                    Subject: 'Single Legit Gmail',
+                    Body: 'ok',
+                },
+            }),
+        } as unknown as BaseCommunicationProvider;
+
+        const fetcher = new CommunicationProviderInboundMailboxFetcher({
+            providerResolver: async (name) => (name === 'Microsoft Graph' ? graphProvider : gmailProvider),
+        });
+
+        const graphResults = await fetcher.FetchMessagesForMailbox('cos@example.com', null, systemUser, 'Microsoft Graph');
+        expect(graphResults.map((m) => [m.messageID, m.senderAuthVerified])).toEqual([
+            ['graph-legit', true],
+            ['graph-spoofed-mta', false],
+            ['graph-wrong-provider-mta', false],
+        ]);
+
+        const graphSingle = await fetcher.FetchSingleMessage('cos@example.com', 'graph-single-spoof', systemUser, 'MSGraph');
+        expect(graphSingle?.senderAuthVerified).toBe(false);
+
+        const gmailResults = await fetcher.FetchMessagesForMailbox('cos@example.com', null, systemUser, 'Gmail');
+        expect(gmailResults.map((m) => [m.messageID, m.senderAuthVerified])).toEqual([
+            ['gmail-legit', true],
+            ['gmail-wrong-provider-mta', false],
+            ['gmail-quoted-semicolon-forge', false],
+        ]);
+
+        const gmailSingle = await fetcher.FetchSingleMessage('cos@example.com', 'gmail-single-legit', systemUser, 'Google Mail');
+        expect(gmailSingle?.senderAuthVerified).toBe(true);
     });
 
     it('normalizes MS Graph handshake/change notifications and Gmail Pub/Sub payloads', () => {

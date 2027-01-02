@@ -18,9 +18,14 @@ import {
 } from '@memberjunction/core';
 import { MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { DashboardEngine } from '@memberjunction/core-entities';
 import { DatasetResolverBase, DatasetResolverExtended, DatasetStatusResolver } from '../resolvers/DatasetResolver.js';
 import { RouteSharedCacheEvent } from '../sharedCache.js';
-import { MetadataDatasetMemo, MetadataRequestShape } from '../resolvers/metadataDatasetMemo.js';
+import {
+    IsMetadataScopeLimitedPrincipal,
+    MetadataDatasetMemo,
+    MetadataRequestShape,
+} from '../resolvers/metadataDatasetMemo.js';
 import { GetImpersonationSession, type ImpersonationSessionInfo } from '../auth/impersonationGuard.js';
 import type { AppContext } from '../types.js';
 
@@ -1374,5 +1379,147 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
         vi.mocked(WellKnownUserSource.Instance.GetSystemUser).mockResolvedValue(SYSTEM_USER);
         await Get(ALICE);
         expect(provider.DatasetReads).toHaveLength(3);
+    });
+
+    describe('M11: per-user MJ: Dashboards filtering, shared base caching & scope-limited omission', () => {
+        const DASH_ALICE = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const DASH_BOB_PRIVATE = 'bbbbbbbb-0000-4000-8000-000000000002';
+        const DASH_BOB_GRANTED = 'bbbbbbbb-0000-4000-8000-000000000003';
+        const DASH_CAT_GRANTED = 'bbbbbbbb-0000-4000-8000-000000000004';
+        const DASH_SYSTEM = 'cccccccc-0000-4000-8000-000000000005';
+        const DASH_CODE_BUILTIN = 'dddddddd-0000-4000-8000-000000000006';
+        const DASH_OWNED_CAT = 'eeeeeeee-0000-4000-8000-000000000007';
+        const CAT_SHARED_ID = 'ffffffff-0000-4000-8000-000000000008';
+        const CAT_ALICE_OWNED_ID = 'ffffffff-0000-4000-8000-000000000009';
+        const OWNER_USER = {
+            ID: '44444444-4444-4444-8444-444444444444',
+            Email: 'owner@example.org',
+            Type: 'Owner',
+        } as UserInfo;
+
+        function addDashboardsItem(p: FakeProvider): void {
+            p.Items.push(
+                ProviderItem('MJ: Dashboards', 'Dashboards', [
+                    { ID: DASH_ALICE, Name: 'Alice Private', UserID: ALICE.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_BOB_PRIVATE, Name: 'Bob Private (default Global scope)', UserID: BOB.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_BOB_GRANTED, Name: 'Bob Granted Directly', UserID: BOB.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_CAT_GRANTED, Name: 'Bob Category Granted', UserID: BOB.ID, CategoryID: CAT_SHARED_ID, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_SYSTEM, Name: 'System Dashboard', UserID: SYSTEM_USER.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_CODE_BUILTIN, Name: 'Code Builtin', UserID: null, CategoryID: null, Type: 'Code', Scope: 'Global' },
+                    { ID: DASH_OWNED_CAT, Name: 'In Alice Owned Category', UserID: BOB.ID, CategoryID: CAT_ALICE_OWNED_ID, Type: 'Config', Scope: 'Global' },
+                ]),
+            );
+            p.Items.push(
+                ProviderItem('MJ: Query SQLs', 'QuerySQLs', [
+                    { ID: 'qsql-1', SQL: 'SELECT * FROM ConfidentialTable' },
+                ]),
+            );
+        }
+
+        function columnarRowsOf(served: ServedDataset, code: string): Row[] {
+            const item = Items(served).find((i) => i.Code === code);
+            if (!item || Array.isArray(item.Results)) {
+                throw new Error(`item ${code} was not served in columnar format`);
+            }
+            const { Columns, Rows } = item.Results;
+            return Rows.map((tuple) => {
+                const obj: Row = {};
+                Columns.forEach((col, idx) => {
+                    obj[col] = tuple[idx];
+                });
+                return obj;
+            });
+        }
+
+        it('caches the shared MJ_Metadata base across users while filtering MJ: Dashboards per caller in both JSON and columnar formats', async () => {
+            addDashboardsItem(provider);
+            vi.spyOn(DashboardEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardPermissions', 'get').mockReturnValue([
+                { DashboardID: DASH_BOB_GRANTED, UserID: ALICE.ID, CanRead: true } as never,
+            ]);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardCategoryPermissions', 'get').mockReturnValue([
+                { DashboardCategoryID: CAT_SHARED_ID, UserID: ALICE.ID, CanRead: true } as never,
+            ]);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardCategories', 'get').mockReturnValue([
+                { ID: CAT_ALICE_OWNED_ID, UserID: ALICE.ID } as never,
+            ]);
+
+            const aliceRes = await Get(ALICE, 'json');
+            const aliceDashIds = RowsOf(aliceRes, 'Dashboards').map((r) => r['ID']);
+            expect(aliceDashIds).toEqual([
+                DASH_ALICE,
+                DASH_BOB_GRANTED,
+                DASH_CAT_GRANTED,
+                DASH_SYSTEM,
+                DASH_CODE_BUILTIN,
+                DASH_OWNED_CAT,
+            ]);
+            expect(aliceDashIds).not.toContain(DASH_BOB_PRIVATE);
+
+            // Bob does NOT see Alice's private dashboard — served from the SAME single DB read!
+            const bobRes = await Get(BOB, 'json');
+            const bobDashIds = RowsOf(bobRes, 'Dashboards').map((r) => r['ID']);
+            expect(bobDashIds).toContain(DASH_BOB_PRIVATE);
+            expect(bobDashIds).not.toContain(DASH_ALICE);
+
+            // Owner and System users receive all dashboards unmodified — still from the SAME single DB read!
+            const ownerRes = await Get(OWNER_USER, 'json');
+            expect(RowsOf(ownerRes, 'Dashboards')).toHaveLength(7);
+            const sysRes = await Get(SYSTEM_USER, 'json');
+            expect(RowsOf(sysRes, 'Dashboards')).toHaveLength(7);
+
+            // Shared DB read was reused across Alice, Bob, Owner, and System (P1-5 caching fix!)
+            expect(provider.DatasetReads).toHaveLength(1);
+            expect(provider.DatasetReads[0].Caller).toBe(SYSTEM_USER.Email);
+
+            // Columnar format also reuses ONE shared DB read across all callers with per-user Dashboards filtering
+            const aliceCol = await Get(ALICE, 'columnar');
+            const bobCol = await Get(BOB, 'columnar');
+            const sysCol = await Get(SYSTEM_USER, 'columnar');
+            expect(columnarRowsOf(aliceCol, 'Dashboards').map((r) => r['ID'])).toEqual(aliceDashIds);
+            expect(columnarRowsOf(bobCol, 'Dashboards').map((r) => r['ID'])).not.toContain(DASH_ALICE);
+            expect(columnarRowsOf(bobCol, 'Dashboards').map((r) => r['ID'])).toContain(DASH_BOB_PRIVATE);
+            expect(columnarRowsOf(sysCol, 'Dashboards')).toHaveLength(7);
+            expect(provider.DatasetReads).toHaveLength(2);
+        });
+
+        it('strips MJ: Dashboards and MJ: Queries / MJ: Query SQLs for scope-limited principals without poisoning normal users', async () => {
+            addDashboardsItem(provider);
+            vi.spyOn(DashboardEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardPermissions', 'get').mockReturnValue([]);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardCategoryPermissions', 'get').mockReturnValue([]);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardCategories', 'get').mockReturnValue([]);
+
+            const scopeLimitedPrincipals: Array<[string, UserInfo]> = [
+                ['IsMagicLinkAnonymous', { ...ALICE, IsMagicLinkAnonymous: true } as UserInfo],
+                ['MagicLinkScope', { ...ALICE, MagicLinkScope: { ResourceID: 'res-1' } } as UserInfo],
+                ['WidgetGuestContext', { ...ALICE, WidgetGuestContext: { SessionID: 'w-1' } as never } as UserInfo],
+                ['APIKeyRowFilters', { ...ALICE, APIKeyRowFilters: [{ EntityName: 'Contacts', Filter: '1=0' }] as never } as UserInfo],
+                ['APIKeyActingContext', { ...ALICE, APIKeyActingContext: { AgentID: 'a-1' } as never } as UserInfo],
+                ['PublicAnonymous', { ...ALICE, AuthMethod: 'PublicAnonymous' } as UserInfo],
+            ];
+
+            expect(IsMetadataScopeLimitedPrincipal(ALICE)).toBe(false);
+            expect(IsMetadataScopeLimitedPrincipal(SYSTEM_USER)).toBe(false);
+
+            for (const [_label, principal] of scopeLimitedPrincipals) {
+                expect(IsMetadataScopeLimitedPrincipal(principal)).toBe(true);
+                const served = await Get(principal);
+                expect(RowsOf(served, 'Dashboards')).toEqual([]);
+                expect(RowsOf(served, 'QuerySQLs')).toEqual([]);
+                for (const queryCode of ProviderBase.QueryMetadataItemCodes) {
+                    expect(RowsOf(served, queryCode)).toEqual([]);
+                }
+                // Non-sensitive core metadata remains intact
+                expect(RowsOf(served, 'Entities')).toHaveLength(2);
+            }
+
+            // Ordinary user still receives Queries and their own Dashboards (scope-limited slot did NOT poison normal slot)
+            const aliceNormal = await Get(ALICE);
+            expect(RowsOf(aliceNormal, 'Queries')).toHaveLength(1);
+            expect(RowsOf(aliceNormal, 'QuerySQLs')).toHaveLength(1);
+            expect(RowsOf(aliceNormal, 'Dashboards').map((r) => r['ID'])).toContain(DASH_ALICE);
+            expect(RowsOf(aliceNormal, 'Dashboards').map((r) => r['ID'])).not.toContain(DASH_BOB_PRIVATE);
+        });
     });
 });

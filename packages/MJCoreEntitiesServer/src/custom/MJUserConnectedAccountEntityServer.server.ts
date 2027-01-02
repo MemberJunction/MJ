@@ -8,6 +8,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    ImpersonationEntityPolicy,
     LogError,
     Metadata,
     PreRunViewHook,
@@ -120,6 +121,18 @@ function isServerSystemUser(user: UserInfo | null | undefined): boolean {
         (systemUserId && UUIDsEqual(user.ID, systemUserId)) ||
             WellKnownUserSource.Instance.IsSystemUser(user)
     );
+}
+
+/**
+ * Returns true when `user` is operating inside an impersonation session (either stamped on
+ * `UserInfo.ImpersonationContext` or active in ALS via `ImpersonationEntityPolicy`).
+ * Connected accounts and their OAuth tokens are strictly off-limits to impersonation sessions.
+ */
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
 }
 
 function resolveRunViewEntityName(params: RunViewParams): string {
@@ -274,6 +287,9 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
         if (resolveRunViewEntityName(params).toLowerCase() !== USER_CONNECTED_ACCOUNT_ENTITY_NAME.toLowerCase()) {
             return params;
         }
+        if (isImpersonatedCaller(contextUser)) {
+            return AttachServerSecurityPredicate(params, '1 = 0');
+        }
         if (isServerSystemUser(contextUser)) {
             return params;
         }
@@ -291,6 +307,9 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
     RegisterEntitySingleRecordReadChecker(
         USER_CONNECTED_ACCOUNT_ENTITY_NAME,
         async (_provider, contextUser, _entityName, record) => {
+            if (isImpersonatedCaller(contextUser)) {
+                return false;
+            }
             if (isServerSystemUser(contextUser)) {
                 return true;
             }
@@ -398,11 +417,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]
     ): Promise<boolean> {
+        const actor = this.ContextCurrentUser;
+        if (isImpersonatedCaller(actor)) {
+            this.NewRecord();
+            return false;
+        }
         const loaded = await super.InnerLoad(CompositeKey, EntityRelationshipsToLoad);
         if (!loaded) {
             return false;
         }
-        const actor = this.ContextCurrentUser;
         if (isServerSystemUser(actor)) {
             return true;
         }
@@ -414,12 +437,20 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied(
+                'Impersonated sessions cannot create or modify connected accounts.',
+                this.IsSaved ? 'update' : 'create'
+            );
+            return false;
+        }
+
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
         if (provider?.ProviderType !== 'Database') {
             return super.Save(options);
         }
 
-        const user = this.ContextCurrentUser;
         const isSystemUser = isServerSystemUser(user);
         const userIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserID') : undefined;
         const typeIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('TypeID') : undefined;
@@ -739,12 +770,17 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied('Impersonated sessions cannot delete connected accounts.', 'delete');
+            return false;
+        }
+
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
         if (provider?.ProviderType !== 'Database') {
             return super.Delete(options);
         }
 
-        const user = this.ContextCurrentUser;
         const isSystemUser = isServerSystemUser(user);
         if (!isSystemUser) {
             if (!user || !UUIDsEqual(this.UserID, user.ID)) {
@@ -932,10 +968,26 @@ export async function RevokeConnectedAccountTokensBestEffort(
     return revocationAttempted;
 }
 
+function buildDeniedDisconnectResult(): DisconnectUserConnectedAccountResult {
+    return {
+        Success: false,
+        DisconnectedCount: 0,
+        PurgedTokenCount: 0,
+        RevocationAttempted: false,
+        DisabledPreferences: 0,
+        DeletedActivities: 0,
+        RemainingActivities: -1,
+        SubscriptionsRemoved: 0,
+        DeletedHomeThreadNotes: 0,
+        ErrorMessage: 'Connected account not found or access denied.',
+    };
+}
+
 /**
  * Canonical single server-side connected-account disconnect operation shared across OAuth REST
  * routes and Explorer UI callers (N2):
- * 1. Verifies strict owner/System authorization.
+ * 1. Verifies strict owner/System authorization (always enforcing `params.UserID` ownership and
+ *    `params.TypeID` matching when supplied, even for System callers — H1).
  * 2. Reads encrypted vault tokens before opening the DB transaction and runs best-effort provider
  *    revocation through the registered {@link ConnectedAccountProviderRevoker}.
  * 3. Atomically purges all token rows and linked work-surface state via {@link PurgeConnectedAccountTokens}
@@ -948,6 +1000,9 @@ export async function DisconnectUserConnectedAccounts(
 ): Promise<DisconnectUserConnectedAccountResult> {
     if (!actingUser?.ID?.trim()) {
         throw new Error('Authenticated user context is required to disconnect an account.');
+    }
+    if (isImpersonatedCaller(actingUser)) {
+        throw new Error('Impersonated sessions cannot disconnect connected accounts.');
     }
     const isSystemCaller = isServerSystemUser(actingUser);
     const targetAccountId = params.ConnectedAccountID?.trim() || '';
@@ -968,26 +1023,28 @@ export async function DisconnectUserConnectedAccounts(
 
     let accounts: MJUserConnectedAccountEntity[] = [];
     if (params.TargetAccount) {
-        if (!isSystemCaller && !UUIDsEqual(params.TargetAccount.UserID, actingUser.ID)) {
-            return {
-                Success: false,
-                DisconnectedCount: 0,
-                PurgedTokenCount: 0,
-                RevocationAttempted: false,
-                DisabledPreferences: 0,
-                DeletedActivities: 0,
-                RemainingActivities: -1,
-                SubscriptionsRemoved: 0,
-                DeletedHomeThreadNotes: 0,
-                ErrorMessage: 'Connected account not found or access denied.',
-            };
+        const ownerMismatch =
+            (!isSystemCaller && !UUIDsEqual(params.TargetAccount.UserID, actingUser.ID)) ||
+            (Boolean(requestedUserId) && !UUIDsEqual(params.TargetAccount.UserID, requestedUserId));
+        const typeMismatch =
+            Boolean(targetTypeId) &&
+            (!params.TargetAccount.TypeID || !UUIDsEqual(params.TargetAccount.TypeID, targetTypeId));
+        if (ownerMismatch || typeMismatch) {
+            return buildDeniedDisconnectResult();
         }
         accounts = [params.TargetAccount];
     } else if (targetAccountId) {
+        const filterParts: string[] = [`ID='${EscapeSQLString(targetAccountId)}'`];
+        if (requestedUserId || !isSystemCaller) {
+            filterParts.push(`UserID='${EscapeSQLString(effectiveUserId)}'`);
+        }
+        if (targetTypeId) {
+            filterParts.push(`TypeID='${EscapeSQLString(targetTypeId)}'`);
+        }
         const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `ID='${EscapeSQLString(targetAccountId)}'`,
+                ExtraFilter: filterParts.join(' AND '),
                 MaxRows: 1,
                 ResultType: 'entity_object',
             },
@@ -997,19 +1054,14 @@ export async function DisconnectUserConnectedAccounts(
             throw new Error(`Failed to load connected account '${targetAccountId}': ${lookup.ErrorMessage}`);
         }
         const match = lookup.Results[0];
-        if (!match || (!isSystemCaller && !UUIDsEqual(match.UserID, actingUser.ID))) {
-            return {
-                Success: false,
-                DisconnectedCount: 0,
-                PurgedTokenCount: 0,
-                RevocationAttempted: false,
-                DisabledPreferences: 0,
-                DeletedActivities: 0,
-                RemainingActivities: -1,
-                SubscriptionsRemoved: 0,
-                DeletedHomeThreadNotes: 0,
-                ErrorMessage: 'Connected account not found or access denied.',
-            };
+        const ownerMismatch =
+            !match ||
+            (!isSystemCaller && !UUIDsEqual(match.UserID, actingUser.ID)) ||
+            (Boolean(requestedUserId) && !UUIDsEqual(match.UserID, requestedUserId));
+        const typeMismatch =
+            Boolean(targetTypeId) && (!match?.TypeID || !UUIDsEqual(match.TypeID, targetTypeId));
+        if (ownerMismatch || typeMismatch) {
+            return buildDeniedDisconnectResult();
         }
         accounts = [match];
     } else if (targetTypeId) {
@@ -1024,7 +1076,11 @@ export async function DisconnectUserConnectedAccounts(
         if (!lookup.Success) {
             throw new Error(`Failed to load connected accounts for disconnect: ${lookup.ErrorMessage}`);
         }
-        accounts = lookup.Results.filter((acct) => UUIDsEqual(acct.UserID, effectiveUserId));
+        accounts = lookup.Results.filter(
+            (acct) =>
+                UUIDsEqual(acct.UserID, effectiveUserId) &&
+                Boolean(acct.TypeID && UUIDsEqual(acct.TypeID, targetTypeId))
+        );
     } else if (targetTypeOrProvider) {
         const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
             {

@@ -343,6 +343,8 @@ describe('Slice 1B Cyber-Regression Suite: Agent Inbox Isolation, Untrusted Guar
             values: { apiKey: 'SG.test-key' },
         } as never);
 
+        const prevHmacSecret = process.env['INBOX_HMAC_SECRET'];
+        process.env['INBOX_HMAC_SECRET'] = 'test-sendgrid-hmac-secret-123456';
         try {
             const ctx = {
                 Account: {
@@ -350,6 +352,9 @@ describe('Slice 1B Cyber-Regression Suite: Agent Inbox Isolation, Untrusted Guar
                     AddressOrHandle: 'pepper@icf-example.org',
                     DisplayLabel: 'Pepper',
                     CredentialID: 'cred-1',
+                    AccountScope: 'Personal',
+                    OwnerUserID: null,
+                    AgentID: AGENT_PEPPER_ID,
                     IsActive: true,
                 },
                 ChannelType: { Name: 'SendGridMail', IsActive: true },
@@ -418,6 +423,11 @@ describe('Slice 1B Cyber-Regression Suite: Agent Inbox Isolation, Untrusted Guar
                 })
             ).rejects.toThrow(/malformed Base64/);
         } finally {
+            if (prevHmacSecret === undefined) {
+                delete process.env['INBOX_HMAC_SECRET'];
+            } else {
+                process.env['INBOX_HMAC_SECRET'] = prevHmacSecret;
+            }
             configSpy.mockRestore();
             sendSpy.mockRestore();
             credCfgSpy.mockRestore();

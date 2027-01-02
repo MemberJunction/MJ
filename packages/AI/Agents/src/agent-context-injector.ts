@@ -467,12 +467,12 @@ export class AgentContextInjector {
         params: GetNotesParams | GetExamplesParams,
         entityExtractor: (metadata: TMetadata) => ScopedMemoryFields
     ): ((metadata: TMetadata) => boolean) | undefined {
-        const scoped = !!(params.primaryScopeRecordId || params.secondaryScopes);
-        if (!scoped && !params.SharedOnly) return undefined;
+        // Always enforce matchesSecondaryScope unconditionally so notes/examples carrying a
+        // PrimaryScopeRecordID or SecondaryScopes are rejected on unscoped runs (F-03).
         return (metadata: TMetadata): boolean => {
             const entity = entityExtractor(metadata);
             if (params.SharedOnly && entity.UserID != null) return false;
-            return !scoped || this.matchesSecondaryScope(
+            return this.matchesSecondaryScope(
                 entity, params.primaryScopeEntityId, params.primaryScopeRecordId, params.secondaryScopes, params.secondaryScopeConfig);
         };
     }
@@ -565,10 +565,9 @@ export class AgentContextInjector {
             if (!(agentOk && userOk && companyOk)) {
                 return false;
             }
-            if (params.primaryScopeRecordId || params.secondaryScopes) {
-                return this.matchesSecondaryScope(note, params.primaryScopeEntityId, params.primaryScopeRecordId, params.secondaryScopes, params.secondaryScopeConfig);
-            }
-            return true;
+            // Enforce scope matching unconditionally so scoped notes (e.g. visitor recaps) are
+            // rejected whenever the run does not supply a matching primary/secondary scope (F-03).
+            return this.matchesSecondaryScope(note, params.primaryScopeEntityId, params.primaryScopeRecordId, params.secondaryScopes, params.secondaryScopeConfig);
         });
     }
 
@@ -633,12 +632,9 @@ export class AgentContextInjector {
                 return false;
             }
 
-            // Check multi-tenant secondary scoping if scope params are provided
-            if (params.primaryScopeRecordId || params.secondaryScopes) {
-                return this.matchesSecondaryScope(example, params.primaryScopeEntityId, params.primaryScopeRecordId, params.secondaryScopes, params.secondaryScopeConfig);
-            }
-
-            return true;
+            // Enforce multi-tenant scope matching unconditionally so scoped examples are rejected
+            // whenever the run has no matching primary/secondary scope (F-03).
+            return this.matchesSecondaryScope(example, params.primaryScopeEntityId, params.primaryScopeRecordId, params.secondaryScopes, params.secondaryScopeConfig);
         });
     }
 
@@ -658,31 +654,30 @@ export class AgentContextInjector {
         const allowSecondaryOnly = scopeConfig?.allowSecondaryOnly ?? false;
 
         // Global entities (no scope at all) always match
-        const exampleSecondary = entity.SecondaryScopes;
-        const hasExampleSecondary = exampleSecondary && exampleSecondary !== '{}';
+        const entityPrimaryRecord = entity.PrimaryScopeRecordID?.trim() ?? '';
+        const hasPrimaryRecord = entityPrimaryRecord.length > 0;
+        const exampleSecondary = entity.SecondaryScopes?.trim() ?? '';
+        const hasExampleSecondary = exampleSecondary.length > 0 && exampleSecondary !== '{}';
 
-        if (!entity.PrimaryScopeRecordID && !hasExampleSecondary) {
+        if (!hasPrimaryRecord && !hasExampleSecondary) {
             return true;
         }
 
         // Handle secondary-only mode
         if (allowSecondaryOnly && !primaryScopeRecordId && hasSecondary) {
-            if (!entity.PrimaryScopeRecordID && !hasExampleSecondary) {
-                return true;
-            }
-            if (!entity.PrimaryScopeRecordID && hasExampleSecondary) {
-                return this.matchSecondaryScopes(exampleSecondary!, secondaryScopes!, scopeConfig);
+            if (!hasPrimaryRecord && hasExampleSecondary) {
+                return this.matchSecondaryScopes(exampleSecondary, secondaryScopes!, scopeConfig);
             }
             return false;
         }
 
-        // No primary scope provided - only global entities match
+        // No primary scope provided - reject any entity carrying primary or secondary scope
         if (!primaryScopeRecordId) {
-            return !entity.PrimaryScopeRecordID && !hasExampleSecondary;
+            return false;
         }
 
         // Primary scope must match (both entity ID and record ID)
-        if (!UUIDsEqual(entity.PrimaryScopeRecordID, primaryScopeRecordId)) {
+        if (!hasPrimaryRecord || !UUIDsEqual(entityPrimaryRecord, primaryScopeRecordId)) {
             return false;
         }
         if (primaryScopeEntityId && entity.PrimaryScopeEntityID && !UUIDsEqual(entity.PrimaryScopeEntityID, primaryScopeEntityId)) {

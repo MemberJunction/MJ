@@ -8,6 +8,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    ImpersonationEntityPolicy,
     Metadata,
     PreRunViewHook,
     RegisterDataHook,
@@ -59,6 +60,19 @@ function isServerSystemUser(user: UserInfo | null | undefined): boolean {
         (systemUserId && UUIDsEqual(user.ID, systemUserId)) ||
             WellKnownUserSource.Instance.IsSystemUser(user)
     );
+}
+
+/**
+ * Returns true when `user` is operating inside an impersonation session (either via
+ * `UserInfo.ImpersonationContext` or via `MJServer`'s registered `ImpersonationEntityPolicy`
+ * backed by `GetImpersonationSession`). Connected account bindings are strictly off-limits
+ * to all impersonation sessions (`F-13`).
+ */
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
 }
 
 function resolveRunViewEntityName(params: RunViewParams): string {
@@ -188,6 +202,9 @@ export function RegisterUserConnectedAccountBindingReadSecurityHook(): void {
         ) {
             return params;
         }
+        if (isImpersonatedCaller(contextUser)) {
+            return AttachServerSecurityPredicate(params, '1 = 0');
+        }
         if (isServerSystemUser(contextUser)) {
             return params;
         }
@@ -205,6 +222,9 @@ export function RegisterUserConnectedAccountBindingReadSecurityHook(): void {
     RegisterEntitySingleRecordReadChecker(
         USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
         async (_provider, contextUser, _entityName, record) => {
+            if (isImpersonatedCaller(contextUser)) {
+                return false;
+            }
             if (isServerSystemUser(contextUser)) {
                 return true;
             }
@@ -246,6 +266,10 @@ export class MJUserConnectedAccountBindingEntityServer extends MJUserConnectedAc
             return false;
         }
         const actor = this.ContextCurrentUser;
+        if (isImpersonatedCaller(actor)) {
+            this.NewRecord();
+            return false;
+        }
         if (isServerSystemUser(actor)) {
             return true;
         }
@@ -263,6 +287,13 @@ export class MJUserConnectedAccountBindingEntityServer extends MJUserConnectedAc
         }
 
         const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied(
+                'Impersonated sessions cannot create or modify connected account bindings.',
+                this.IsSaved ? 'update' : 'create'
+            );
+            return false;
+        }
         const isSystemUser = isServerSystemUser(user);
 
         if (!this.IsSaved && !this.UserID && user?.ID) {
@@ -337,6 +368,10 @@ export class MJUserConnectedAccountBindingEntityServer extends MJUserConnectedAc
         }
 
         const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied('Impersonated sessions cannot delete connected account bindings.', 'delete');
+            return false;
+        }
         if (!isServerSystemUser(user)) {
             if (!user || !UUIDsEqual(this.UserID, user.ID)) {
                 this.recordDenied('You can only delete your own connected account bindings.', 'delete');

@@ -199,6 +199,30 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Meeting Participants',
     'MJ: Meeting Waiting Room Entries',
     'MJ: Meeting Recording Segments',
+    // Security hardening (F-20 / F-07 / F-08 / F-09 / F-21 / F-33 / F-40 / F-41 / F-42 / M1):
+    // Unified Inbox operational tables, Calendar Availability, COS rules/ledgers/bridges,
+    // Conversation skills/compaction, Cross-App Project links, Push devices, OAuth tokens, and Artifact sub-entities.
+    'MJ: Inbox Accounts',
+    'MJ: Inbox Threads',
+    'MJ: Inbox Messages',
+    'MJ: Inbox Categories',
+    'MJ: Inbox Entity Links',
+    'MJ: Inbox Rules',
+    'MJ: Calendar Availability Accounts',
+    'MJ: Calendar Availability Projections',
+    'MJ: AI Agent Channel Policy Rules',
+    'MJ: AI Agent Channel Rate Ledgers',
+    'MJ: AI Agent Session Bridges',
+    'MJ: AI Agent User Policy Projects',
+    'MJ: Conversation Skills',
+    'MJ: Conversation Compaction Runs',
+    'MJ: Project Record Links',
+    'MJ: User Push Devices',
+    'MJ: O Auth Tokens',
+    'MJ: Artifact Renditions',
+    'MJ: Artifact Working States',
+    'MJ: Artifact Guest Share Links',
+    'MJ: Artifact Uses',
 ]);
 
 /**

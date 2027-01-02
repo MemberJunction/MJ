@@ -481,8 +481,28 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
 
     private evaluatePersonalNoteOwnershipError(): ValidationErrorInfo | null {
         const user = this.ContextCurrentUser;
-        if (!user || IsAIAgentNoteSecurityExemptUser(user)) {
+        const isDatabaseProvider = IsMetadataProvider(this.ProviderToUse) && this.ProviderToUse.ProviderType === 'Database';
+        if (!user) {
+            if (isDatabaseProvider) {
+                return new ValidationErrorInfo(
+                    'UserID',
+                    'An authenticated user context is required to save an AI Agent Note.',
+                    this.UserID,
+                    ValidationErrorType.Failure,
+                );
+            }
             return null;
+        }
+        if (IsAIAgentNoteSecurityExemptUser(user)) {
+            return null;
+        }
+        if (IsSetByTransactionVariable(this, ['UserID', 'ID'])) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'UserID and ID on MJ: AI Agent Notes cannot be assigned via transaction variables.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
         }
         const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
         const preSaveOwnerId = typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0
@@ -871,10 +891,11 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             const enteringCanonical = !this.IsSaved || prevCanonical !== true || prevStatus !== 'Active';
             if (enteringCanonical && inScope && this.ContextCurrentUser?.ID) {
                 const now = new Date();
-                this.CanonApprovedByUserID = this.ContextCurrentUser.ID;
+                const approverUserId = this.resolveCanonPromotionApproverUserId();
+                this.CanonApprovedByUserID = approverUserId;
                 this.CanonApprovedAt = now;
                 this._serverStampedCanon = {
-                    CanonApprovedByUserID: this.ContextCurrentUser.ID,
+                    CanonApprovedByUserID: approverUserId,
                     CanonApprovedAtMs: now.getTime(),
                 };
             }
@@ -893,6 +914,22 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
                 CanonApprovedAtMs: null,
             };
         }
+    }
+
+    private resolveCanonPromotionApproverUserId(): string {
+        const user = this.ContextCurrentUser;
+        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+            [AI_AGENT_NOTE_CANON_PROMOTION_OPERATION],
+            AI_AGENT_NOTES_ENTITY_NAME,
+        );
+        const frameMatchesContext =
+            frame != null &&
+            (!frame.userId || (user != null && UUIDsEqual(frame.userId, user.ID))) &&
+            (!frame.targetRecordId || !this.ID?.trim() || UUIDsEqual(frame.targetRecordId, this.ID));
+        if (frameMatchesContext && frame.onBehalfOfUserId?.trim()) {
+            return frame.onBehalfOfUserId.trim();
+        }
+        return user!.ID;
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {

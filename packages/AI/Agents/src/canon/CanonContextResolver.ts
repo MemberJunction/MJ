@@ -195,7 +195,7 @@ export class CanonContextResolver {
         }
         const effectiveAsOf = ResolveEffectiveAsOfDate(asOfInput);
         const audienceReaders = params.AudienceReaders ? [...params.AudienceReaders] : undefined;
-        const sharedOnly = Boolean(audienceReaders && audienceReaders.length > 0);
+        const sharedOnly = params.ForceSharedOnlyMemory === true || Boolean(audienceReaders && audienceReaders.length > 0);
         const includeProposed = params.IncludeProposed === true;
 
         await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
@@ -831,7 +831,7 @@ export class CanonContextResolver {
         const injector = new AgentContextInjector();
         const rerankerConfigJson = effectiveMem?.RerankerConfiguration ?? params.Agent.RerankerConfiguration;
         const rerankerConfig = RerankerService.Instance.parseConfiguration(rerankerConfigJson);
-        const userId = params.UserID ?? params.ContextUser.ID;
+        const userId = sharedOnly ? undefined : (params.UserID ?? params.ContextUser.ID);
 
         const agentMaxNotes = effectiveMem?.MaxNotesToInject ?? params.Agent.MaxNotesToInject;
         const maxNotes = Math.min(agentMaxNotes && agentMaxNotes > 0 ? agentMaxNotes : config.MaxNotes, budget.MaxNotes);

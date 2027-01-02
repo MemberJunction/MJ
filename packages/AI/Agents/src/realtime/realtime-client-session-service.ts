@@ -1,4 +1,5 @@
 import { ConversationHasCapabilityEnvelope, IsRealtimeRelayBlockedByCapabilityEnvelope } from '../helpers/AgentCapabilityEnvelopeHelper';
+import { VerifyPriorConversationOwnershipForRecap } from '../helpers/ElevatedGuestPrincipal';
 /**
  * @fileoverview Server-agnostic preparer + tool relay for a CLIENT-DIRECT realtime session
  * (the Realtime Co-Agent dual-topology design).
@@ -4251,7 +4252,7 @@ export class RealtimeClientSessionService {
             if (conversation.LinkedEntityID && conversation.LinkedRecordID) {
                 return { entityId: conversation.LinkedEntityID, recordId: conversation.LinkedRecordID };
             }
-            if (conversation.LastConversationID) {
+            if (conversation.LastConversationID && await VerifyPriorConversationOwnershipForRecap(conversation, provider, contextUser)) {
                 const conversationsEntityId = provider.EntityByName('MJ: Conversations')?.ID;
                 if (conversationsEntityId) {
                     return { entityId: conversationsEntityId, recordId: conversation.LastConversationID };

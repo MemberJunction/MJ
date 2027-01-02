@@ -3286,7 +3286,9 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
           ProviderThreadID: 'cal-cal-B',
         });
         expect(await thrSharedCreate.Save()).toBe(false);
-        expect(thrSharedCreate.LatestResult?.Message).toMatch(/Org Shared/i);
+        expect(thrSharedCreate.LatestResult?.Message).toBe(
+          'Target Inbox account is not accessible for direct thread creation.',
+        );
 
         // 5. Benign UI thread updates (IsRead / Status / TriagePriority) succeed outside server scope!
         const thrBenign = buildThreadEntity(true, {

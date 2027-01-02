@@ -364,6 +364,8 @@ export interface CanonContextResolverParams {
     ActiveSkillIDs?: string[];
     /** Additional principals besides `ContextUser` who will see the output (shared-room safety). */
     AudienceReaders?: readonly UserInfo[];
+    /** When true, restricts injected notes/examples to shared/scoped-only entries (never user-owned). */
+    ForceSharedOnlyMemory?: boolean;
     /** Optional user policy for persona resolution. */
     UserPolicy?: MJAIAgentUserPolicyEntity | null;
     /** Optional memory rerank observability hook. */

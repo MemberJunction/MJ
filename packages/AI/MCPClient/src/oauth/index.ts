@@ -37,6 +37,19 @@ export { TokenManager } from './TokenManager.js';
 export { OAuthManager } from './OAuthManager.js';
 export { OAuthErrorMessages } from './ErrorMessages.js';
 export { OAuthAuditLogger, GetOAuthAuditLogger, getOAuthAuditLogger } from './OAuthAuditLogger.js';
+export {
+    CONSUMED_PKCE_VERIFIER_SENTINEL,
+    IsAllowedMCPOAuthRedirectUrl,
+    RedactOAuthUrlForLog,
+    SafeOAuthHttpFetch,
+    SealPKCECodeVerifier,
+    UnsealPKCECodeVerifier,
+    ValidateMCPOAuthEndpointUrl,
+    type MCPOAuthDnsLookupAllFn,
+    type PKCEVerifierAadContext,
+    type ResolvedMCPOAuthDnsRecord,
+    type SafeMCPOAuthFetchOptions,
+} from './SafeOAuthHttpFetch.js';
 
 // Type definitions
 export type {

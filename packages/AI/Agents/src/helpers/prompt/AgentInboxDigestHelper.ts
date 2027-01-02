@@ -33,6 +33,7 @@ import { ChatMessage } from '@memberjunction/ai';
 import { AgentExecutionContext, Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { AgentRunContext } from '../AgentRunContext';
+import { IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import { IsCleanContextEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 
@@ -122,6 +123,7 @@ export function ShouldInjectAgentInboxDigest(
 ): boolean {
     if (params.disableInboxDigest === true) return false;
     if (!params.contextUser?.ID || !params.agent?.ID) return false;
+    if (IsElevatedOrAnonymousGuestRun(params)) return false;
     if (IsCleanContextEnvelope(ctx, params)) return false;
     if (ctx.Hooks?.RunAudienceAddsReader?.(params)) return false;
     if (IsUntrustedExternalSenderRun(params)) return false;

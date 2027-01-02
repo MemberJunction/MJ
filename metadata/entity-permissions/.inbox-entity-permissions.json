@@ -261,7 +261,7 @@
       "CanUpdate": true,
       "CanDelete": true,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows"
     },
@@ -283,7 +283,7 @@
       "CanUpdate": false,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows"
     },
@@ -305,7 +305,7 @@
       "CanUpdate": false,
       "CanDelete": false,
       "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Inbox Rows by OwnerUserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows",
       "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Non-Shared Inbox Rows"
     },

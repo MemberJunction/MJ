@@ -412,37 +412,31 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
 
   /**
    * Async target integrity check for direct (outside server write scope) creates on
-   * `MJ: Inbox Messages`. Refuses creating messages on an `Org Shared` account, inside
-   * a thread belonging to a different `AccountID`, or inside an `Org Shared` thread
-   * (failing closed if target account or thread cannot be verified as System).
+   * `MJ: Inbox Messages`. Requires the target account to be non-`'Org Shared'` with
+   * `account.OwnerUserID === actor.ID` AND the target thread to belong to `AccountID` with
+   * `thread.OwnerUserID === actor.ID` (`F-15` / `M4`). Returns a single uniform opaque error
+   * to prevent cross-user UUID and `AccountScope` existence oracles.
    */
   private async checkCreateTargetIntegrity(): Promise<ValidationErrorInfo | null> {
-    if (!this.AccountID) {
-      return this.failField('AccountID', 'AccountID is required when creating an Inbox message.');
-    }
-    if (!this.ThreadID) {
-      return this.failField('ThreadID', 'ThreadID is required when creating an Inbox message.');
+    const opaqueError = 'Target Inbox account or thread is not accessible for direct message creation.';
+    const actor = this.ContextCurrentUser;
+    if (!this.AccountID || !this.ThreadID || !actor?.ID) {
+      return this.failField('AccountID', opaqueError);
     }
     const provider = this.ProviderToUse;
     if (!isMetadataProvider(provider)) {
-      return this.failField(
-        'AccountID',
-        'Cannot verify target account and thread without a metadata provider.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
     const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
     if (!systemUser) {
-      return this.failField(
-        'AccountID',
-        'Cannot verify target account and thread without system authorization context.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AccountScope'>>(
+    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AccountScope' | 'OwnerUserID'>>(
       {
         EntityName: 'MJ: Inbox Accounts',
-        Fields: ['ID', 'AccountScope'],
+        Fields: ['ID', 'AccountScope', 'OwnerUserID'],
         ExtraFilter: `ID = '${EscapeSQLString(this.AccountID)}'`,
         MaxRows: 1,
         BypassCache: true,
@@ -451,23 +445,21 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
       systemUser,
     );
     if (!acctRes.Success || acctRes.Results.length === 0) {
-      return this.failField(
-        'AccountID',
-        'Target Inbox account could not be verified for direct message creation.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
     const account = acctRes.Results[0];
-    if (account.AccountScope === 'Org Shared') {
-      return this.failField(
-        'AccountID',
-        'Direct creation of MJ: Inbox Messages on an Org Shared account is forbidden; use authorized Inbox server operations.',
-      );
+    if (
+      account.AccountScope === 'Org Shared' ||
+      !account.OwnerUserID ||
+      !UUIDsEqual(account.OwnerUserID, actor.ID)
+    ) {
+      return this.failField('AccountID', opaqueError);
     }
 
-    const threadRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'AccountID'>>(
+    const threadRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'AccountID' | 'OwnerUserID'>>(
       {
         EntityName: 'MJ: Inbox Threads',
-        Fields: ['ID', 'AccountID'],
+        Fields: ['ID', 'AccountID', 'OwnerUserID'],
         ExtraFilter: `ID = '${EscapeSQLString(this.ThreadID)}'`,
         MaxRows: 1,
         BypassCache: true,
@@ -476,17 +468,15 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
       systemUser,
     );
     if (!threadRes.Success || threadRes.Results.length === 0) {
-      return this.failField(
-        'ThreadID',
-        'Target Inbox thread could not be verified for direct message creation.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
     const thread = threadRes.Results[0];
-    if (!UUIDsEqual(thread.AccountID, this.AccountID)) {
-      return this.failField(
-        'ThreadID',
-        'Message AccountID must match the target thread AccountID.',
-      );
+    if (
+      !UUIDsEqual(thread.AccountID, this.AccountID) ||
+      !thread.OwnerUserID ||
+      !UUIDsEqual(thread.OwnerUserID, actor.ID)
+    ) {
+      return this.failField('AccountID', opaqueError);
     }
     return null;
   }

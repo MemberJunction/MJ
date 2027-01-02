@@ -25,8 +25,28 @@ vi.mock('@memberjunction/global', () => ({
     },
 }));
 
+const accountingAuthState = vi.hoisted(() => ({
+    alsImpersonated: false,
+    systemUser: { ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E', Name: 'System', Email: 'not.set@nowhere.com', Type: 'Owner' } as Record<string, unknown> | null,
+}));
+
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo {},
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: {
+        Instance: {
+            IsImpersonated: () => accountingAuthState.alsImpersonated,
+        },
+    },
+    IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
+        !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+    IsOwnerOrSystemUser: (u: { ID?: string; Type?: string; IsOwner?: boolean } | null | undefined) =>
+        Boolean(u && (u.IsOwner === true || u.Type?.toLowerCase() === 'owner' || u.ID === 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')),
+    WellKnownUserSource: {
+        Instance: {
+            GetSystemUser: vi.fn(async () => accountingAuthState.systemUser),
+        },
+    },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn()
     })),
@@ -65,7 +85,8 @@ vi.mock('@memberjunction/actions-base', () => ({
 }));
 
 import { MJGlobal } from '@memberjunction/global';
-import { Metadata, RunView } from '@memberjunction/core';
+import { Metadata, RunView, type UserInfo } from '@memberjunction/core';
+import type { RunActionParams } from '@memberjunction/actions-base';
 import { BaseAccountingAction } from '../base/base-accounting-action';
 import { QuickBooksBaseAction } from '../providers/quickbooks/quickbooks-base.action';
 import {
@@ -83,6 +104,12 @@ const COMPANY_ID = 'aaaaaaaa-0000-4000-8000-000000000001';
 const OTHER_COMPANY_ID = 'aaaaaaaa-0000-4000-8000-000000000002';
 const CI_PROD = 'cccccccc-0000-4000-8000-000000000001';
 const CI_UAT = 'cccccccc-0000-4000-8000-000000000002';
+const TEST_USER = {
+    ID: '11111111-1111-4111-8111-111111111111',
+    Name: 'Accounting Tester',
+    Email: 'acct@contoso.com',
+    Type: 'User',
+} as unknown as UserInfo;
 
 type Row = Record<string, unknown>;
 
@@ -178,6 +205,7 @@ describe('BaseAccountingAction', () => {
     let action: TestAccountingAction;
 
     beforeEach(() => {
+        accountingAuthState.alsImpersonated = false;
         action = new TestAccountingAction();
     });
 
@@ -316,7 +344,7 @@ describe('BaseAccountingAction', () => {
                 return { RunView: runViewFn };
             } as never);
 
-            await action['resolveCompanyAccountingIntegration']("abc' OR 1=1--", {} as never);
+            await action['resolveCompanyAccountingIntegration']("abc' OR 1=1--", TEST_USER);
 
             const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
             expect(filter).toContain("CompanyID = 'abc'' OR 1=1--'");
@@ -328,7 +356,7 @@ describe('BaseAccountingAction', () => {
         it('should escape a quote in IntegrationName so it cannot widen the filter', async () => {
             const runViewFn = mockRunViewResults([]);
 
-            await expect(action['resolveCompanyAccountingIntegration'](COMPANY_ID, {} as never, "x') OR (1=1"))
+            await expect(action['resolveCompanyAccountingIntegration'](COMPANY_ID, TEST_USER, "x') OR (1=1"))
                 .rejects.toThrow(/No active/);
 
             const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
@@ -348,7 +376,7 @@ describe('BaseAccountingAction', () => {
                 return { RunView: runViewFn };
             } as never);
 
-            await expect(action['resolveCompanyAccountingIntegration']('comp-1', {} as never))
+            await expect(action['resolveCompanyAccountingIntegration']('comp-1', TEST_USER))
                 .rejects.toMatchObject({ resultCode: 'AMBIGUOUS_ACCOUNTING_INTEGRATION' });
         });
 
@@ -364,7 +392,7 @@ describe('BaseAccountingAction', () => {
                 return { RunView: runViewFn };
             } as never);
 
-            const resolved = await action['resolveCompanyAccountingIntegration']('comp-1', {} as never, 'QuickBooks Online');
+            const resolved = await action['resolveCompanyAccountingIntegration']('comp-1', TEST_USER, 'QuickBooks Online');
             expect(resolved.Name).toBe('QuickBooks Online');
             expect(runViewFn.mock.calls[0][0].ExtraFilter).toContain("'QuickBooks Online'");
             expect(runViewFn.mock.calls[0][0].ExtraFilter).not.toContain('Business Central');
@@ -373,7 +401,7 @@ describe('BaseAccountingAction', () => {
         it('should filter on the Integration view column, not Integration.Name', async () => {
             const runViewFn = mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
 
-            await action['resolveCompanyAccountingIntegration'](COMPANY_ID, {} as never);
+            await action['resolveCompanyAccountingIntegration'](COMPANY_ID, TEST_USER);
 
             const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
             expect(filter).toContain('AND Integration IN (');
@@ -383,7 +411,7 @@ describe('BaseAccountingAction', () => {
         it('should search the connector and legacy Business Central names', async () => {
             const runViewFn = mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
 
-            const resolved = await action['resolveCompanyAccountingIntegration'](COMPANY_ID, {} as never);
+            const resolved = await action['resolveCompanyAccountingIntegration'](COMPANY_ID, TEST_USER);
 
             const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
             expect(filter).toContain("'business-central'");
@@ -399,7 +427,7 @@ describe('BaseAccountingAction', () => {
         it('should expand an IntegrationName alias to every name of its provider', async () => {
             const runViewFn = mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
 
-            await action['resolveCompanyAccountingIntegration'](COMPANY_ID, {} as never, 'business-central');
+            await action['resolveCompanyAccountingIntegration'](COMPANY_ID, TEST_USER, 'business-central');
 
             const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
             expect(filter).toContain("'Microsoft Dynamics 365 Business Central'");
@@ -414,7 +442,7 @@ describe('BaseAccountingAction', () => {
                 bcRow(CI_UAT, 'BC UAT', 'business-central'),
             ]);
 
-            const attempt = action['resolveCompanyAccountingIntegration'](COMPANY_ID, {} as never, 'business-central');
+            const attempt = action['resolveCompanyAccountingIntegration'](COMPANY_ID, TEST_USER, 'business-central');
 
             await expect(attempt).rejects.toMatchObject({ resultCode: 'AMBIGUOUS_ACCOUNTING_INTEGRATION' });
             await expect(attempt).rejects.toThrow(/BC Production.*BC UAT.*Pass CompanyIntegrationID/);
@@ -426,7 +454,7 @@ describe('BaseAccountingAction', () => {
             const runViewFn = mockRunViewResults([]);
             const { loadFn } = mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central'));
 
-            const resolved = await action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, {} as never);
+            const resolved = await action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, TEST_USER);
 
             expect(loadFn).toHaveBeenCalledWith(CI_UAT);
             expect(runViewFn).not.toHaveBeenCalled();
@@ -437,14 +465,14 @@ describe('BaseAccountingAction', () => {
         it('should refuse a connection of a non-accounting Integration', async () => {
             mockCompanyIntegrationLoad(bcRow(CI_UAT, 'HubSpot', 'HubSpot'));
 
-            await expect(action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, {} as never))
+            await expect(action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, TEST_USER))
                 .rejects.toMatchObject({ resultCode: 'NOT_ACCOUNTING_INTEGRATION' });
         });
 
         it('should refuse a connection of a different provider than IntegrationName', async () => {
             mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central'));
 
-            await expect(action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, {} as never, 'QuickBooks Online'))
+            await expect(action['resolveExplicitAccountingIntegration'](CI_UAT, COMPANY_ID, TEST_USER, 'QuickBooks Online'))
                 .rejects.toMatchObject({ resultCode: 'NOT_ACCOUNTING_INTEGRATION' });
         });
     });
@@ -454,13 +482,14 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
     let action: TestBCLookupAction;
 
     beforeEach(() => {
+        accountingAuthState.alsImpersonated = false;
         action = new TestBCLookupAction();
     });
 
     it('should search active connections under every Business Central name using the Integration column', async () => {
         const runViewFn = mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
 
-        const record = await action['getCompanyIntegration'](COMPANY_ID, {} as never);
+        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER);
 
         const filter = runViewFn.mock.calls[0][0].ExtraFilter as string;
         expect(filter).toBe(
@@ -476,7 +505,7 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
             bcRow(CI_UAT, 'BC UAT', 'business-central'),
         ]);
 
-        const attempt = action['getCompanyIntegration'](COMPANY_ID, {} as never);
+        const attempt = action['getCompanyIntegration'](COMPANY_ID, TEST_USER);
 
         await expect(attempt).rejects.toThrow(
             `Company ${COMPANY_ID} has 2 active accounting connections: 'BC Production' (business-central, ID ${CI_PROD}), 'BC UAT' (business-central, ID ${CI_UAT}). Pass CompanyIntegrationID to select one.`
@@ -486,7 +515,7 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
     it('should report when the company has no active connection', async () => {
         mockRunViewResults([]);
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER))
             .rejects.toThrow(/No active Microsoft Dynamics 365 Business Central integration found/);
     });
 
@@ -494,9 +523,9 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
         const runViewFn = mockRunViewResults([]);
         const { loadFn, getEntityObject } = mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central'));
 
-        const record = await action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT);
+        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT);
 
-        expect(getEntityObject).toHaveBeenCalledWith('MJ: Company Integrations', {});
+        expect(getEntityObject).toHaveBeenCalledWith('MJ: Company Integrations', TEST_USER);
         expect(loadFn).toHaveBeenCalledWith(CI_UAT);
         expect(runViewFn).not.toHaveBeenCalled();
         expect(record.ID).toBe(CI_UAT);
@@ -515,10 +544,10 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
         }));
         const provider = { GetEntityObject: providerGetEntityObject };
 
-        await action.Run({ Params: [], ContextUser: {}, Provider: provider } as never);
-        const record = await action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT);
+        await action.Run({ Params: [], ContextUser: TEST_USER, Provider: provider } as unknown as RunActionParams);
+        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT);
 
-        expect(providerGetEntityObject).toHaveBeenCalledWith('MJ: Company Integrations', {});
+        expect(providerGetEntityObject).toHaveBeenCalledWith('MJ: Company Integrations', TEST_USER);
         expect(Metadata).not.toHaveBeenCalled();
         expect(record.ID).toBe(CI_UAT);
     });
@@ -530,8 +559,8 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
         Object.assign(RunView, { FromMetadataProvider: fromProvider });
         vi.mocked(RunView).mockClear();
 
-        await action.Run({ Params: [], ContextUser: {}, Provider: provider } as never);
-        const record = await action['getCompanyIntegration'](COMPANY_ID, {} as never);
+        await action.Run({ Params: [], ContextUser: TEST_USER, Provider: provider } as unknown as RunActionParams);
+        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER);
 
         expect(fromProvider).toHaveBeenCalledWith(provider);
         expect(RunView).not.toHaveBeenCalled();
@@ -542,47 +571,98 @@ describe('BaseAccountingAction.getCompanyIntegration', () => {
     it('should refuse a CompanyIntegrationID that belongs to another company', async () => {
         mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central', { CompanyID: OTHER_COMPANY_ID }));
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT))
             .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_WRONG_COMPANY' });
     });
 
     it('should refuse an inactive CompanyIntegrationID', async () => {
         mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central', { IsActive: false }));
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT))
             .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_INACTIVE' });
     });
 
     it('should refuse a CompanyIntegrationID of another provider', async () => {
         mockCompanyIntegrationLoad(bcRow(CI_UAT, 'QBO', 'QuickBooks Online'));
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT))
             .rejects.toMatchObject({ resultCode: 'NOT_ACCOUNTING_INTEGRATION' });
     });
 
     it('should refuse a CompanyIntegrationID that does not exist', async () => {
         mockCompanyIntegrationLoad(null);
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT))
             .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_NOT_FOUND' });
     });
 
     it('should refuse a malformed CompanyIntegrationID before querying', async () => {
         const { loadFn } = mockCompanyIntegrationLoad(null);
 
-        await expect(action['getCompanyIntegration'](COMPANY_ID, {} as never, "x' OR 1=1--"))
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, "x' OR 1=1--"))
             .rejects.toMatchObject({ resultCode: 'VALIDATION_ERROR' });
         expect(loadFn).not.toHaveBeenCalled();
     });
 
     it('should not reuse a cached connection when a different CompanyIntegrationID is asked for', async () => {
         mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
-        await action['getCompanyIntegration'](COMPANY_ID, {} as never);
+        await action['getCompanyIntegration'](COMPANY_ID, TEST_USER);
 
         mockCompanyIntegrationLoad(bcRow(CI_UAT, 'BC UAT', 'business-central'));
-        const record = await action['getCompanyIntegration'](COMPANY_ID, {} as never, CI_UAT);
+        const record = await action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_UAT);
 
         expect(record.ID).toBe(CI_UAT);
+    });
+
+    it('P1-2: rejects ALS-impersonated callers via ImpersonationEntityPolicy even without UserInfo.ImpersonationContext', async () => {
+        accountingAuthState.alsImpersonated = true;
+        const runViewFn = mockRunViewResults([bcRow(CI_PROD, 'BC Production', 'business-central')]);
+
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER))
+            .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_ACCESS_DENIED' });
+        expect(runViewFn).not.toHaveBeenCalled();
+    });
+
+    it('P0-A (F-33): denies a plain UI user who has MJ: Companies Read = true but lacks MJ: Company Integrations Read (never elevates to systemUser)', async () => {
+        const uiRunViewFn = vi.fn(async () => ({
+            Success: true,
+            Results: [bcRow(CI_PROD, 'BC Production', 'business-central')],
+        }));
+        const provider = {
+            EntityByName: (name: string) => {
+                if (name === 'MJ: Company Integrations') {
+                    return { ID: 'ci-e', Name: name, CheckPermissions: () => false };
+                }
+                if (name === 'MJ: Companies') {
+                    return { ID: 'co-e', Name: name, CheckPermissions: () => true };
+                }
+                return undefined;
+            },
+            GetEntityObject: vi.fn(),
+        };
+        Object.assign(RunView, { FromMetadataProvider: vi.fn(() => ({ RunView: uiRunViewFn })) });
+
+        await action.Run({ Params: [], ContextUser: TEST_USER, Provider: provider } as unknown as RunActionParams);
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER))
+            .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_ACCESS_DENIED' });
+        await expect(action['getCompanyIntegration'](COMPANY_ID, TEST_USER, CI_PROD))
+            .rejects.toMatchObject({ resultCode: 'COMPANY_INTEGRATION_ACCESS_DENIED' });
+        expect(uiRunViewFn).not.toHaveBeenCalled();
+        expect(provider.GetEntityObject).not.toHaveBeenCalled();
+
+        // Owner caller succeeds directly under their own contextUser (never systemUser)
+        const ownerUser = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Org Owner',
+            Email: 'owner@contoso.com',
+            Type: 'Owner',
+            IsOwner: true,
+        } as unknown as UserInfo;
+        const ownerAction = new TestBCLookupAction();
+        await ownerAction.Run({ Params: [], ContextUser: ownerUser, Provider: provider } as unknown as RunActionParams);
+        const ownerRecord = await ownerAction['getCompanyIntegration'](COMPANY_ID, ownerUser);
+        expect(ownerRecord.ID).toBe(CI_PROD);
+        expect(uiRunViewFn).toHaveBeenCalledWith(expect.any(Object), ownerUser);
     });
 });
 
@@ -680,7 +760,7 @@ describe('Stateless ERP verb dispatchers', () => {
                     { Name: 'CompanyID', Value: COMPANY_ID, Type: 'Input' },
                     { Name: 'FiscalYear', Value: 2024, Type: 'Input' },
                 ],
-                ContextUser: {} as never,
+                ContextUser: TEST_USER,
             });
 
             expect(result.Success).toBe(false);
@@ -712,7 +792,7 @@ describe('Stateless ERP verb dispatchers', () => {
                     { Name: 'CompanyID', Value: COMPANY_ID, Type: 'Input' },
                     { Name: 'FiscalYear', Value: 2024, Type: 'Input' },
                 ],
-                ContextUser: {} as never,
+                ContextUser: TEST_USER,
             };
             const result = await action['InternalRunAction'](runParams);
 
@@ -749,7 +829,7 @@ describe('Stateless ERP verb dispatchers', () => {
                 Params: [
                     { Name: 'CompanyID', Value: COMPANY_ID, Type: 'Input' },
                 ],
-                ContextUser: {} as never,
+                ContextUser: TEST_USER,
             });
 
             expect(result.Success).toBe(false);
@@ -780,7 +860,7 @@ describe('Stateless ERP verb dispatchers', () => {
                 Params: [
                     { Name: 'CompanyID', Value: COMPANY_ID, Type: 'Input' },
                 ],
-                ContextUser: {} as never,
+                ContextUser: TEST_USER,
             };
             const result = await action['InternalRunAction'](runParams);
 

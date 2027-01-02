@@ -7,9 +7,9 @@
  * @module @memberjunction/ai-mcp-client/oauth/TokenManager
  */
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsSystemUserIdentity, IsOwnerOrSystemUser, IsAnonymousPrincipal, ImpersonationEntityPolicy } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { DescribeTokenEndpointFailure, UserScopedCacheKey } from '@memberjunction/global';
+import { DescribeTokenEndpointFailure, EscapeSQLString, IsValidUUID, NormalizeUUID, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import type {
     OAuthTokenSet,
     OAuthTokenResponse,
@@ -18,7 +18,18 @@ import type {
 } from './types.js';
 import { OAuthErrorMessages } from './ErrorMessages.js';
 import { GetOAuthAuditLogger } from './OAuthAuditLogger.js';
+import { ResolveOAuthStorageUser, SafeOAuthHttpFetch } from './SafeOAuthHttpFetch.js';
 import { TokenManagerState } from './TokenManagerState.js';
+
+/** Name prefix marking per-user delegated OAuth (3LO) credentials enforced by CredentialEngine. */
+const USER_DELEGATED_CREDENTIAL_PREFIX = 'UserOAuth3LO:';
+
+function assertValidUuid(value: string, argName: string): string {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
+        throw new Error(`${argName} must be a valid UUID`);
+    }
+    return EscapeSQLString(value);
+}
 
 /** Entity name for OAuth tokens */
 const ENTITY_OAUTH_TOKENS = 'MJ: O Auth Tokens';
@@ -117,95 +128,89 @@ export class TokenManager {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<void> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
+        const safeUserId = assertValidUuid(contextUser?.ID ?? '', 'userId');
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         const startRevocationEpoch = this.getRevocationEpoch(stateKey);
         try {
-            // Ensure CredentialEngine is loaded
-            await CredentialEngine.Instance.Config(false, contextUser);
-
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            // System-only OAuth tables require server-resolved System user for CRUD while ownership
+            // remains strictly bound to `contextUser.ID` (P0-2).
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+
+            // Ensure CredentialEngine is loaded
+            await CredentialEngine.Instance.Config(false, storageUser);
+
             const rv = RunView.FromMetadataProvider(md);
 
             // Check if OAuthToken record already exists
             const existing = await rv.RunView<{ ID: string; CredentialID: string | null }>({
                 EntityName: ENTITY_OAUTH_TOKENS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}'`,
                 Fields: ['ID', 'CredentialID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!existing.Success) {
                 throw new Error(`Failed to read the stored OAuth token: ${existing.ErrorMessage}`);
             }
 
-            let credentialId: string;
-
-            // Prepare credential values
+            // Stamp UserOAuth3LO: name and ownerUserId inside encrypted credential Values so
+            // CredentialEngine enforces strict owner isolation and blocks cross-user reuse (F-05 / F-11 / P0-1).
+            const ownerBoundCredentialName = this.buildOwnerBoundCredentialName(connectionId, safeUserId);
             const credentialValues: Record<string, string> = {
-                accessToken: tokens.accessToken
+                accessToken: tokens.accessToken,
+                ownerUserId: safeUserId,
+                expiresAt: String(tokens.expiresAt),
+                tokenType: tokens.tokenType || 'Bearer',
             };
             if (tokens.refreshToken) {
                 credentialValues.refreshToken = tokens.refreshToken;
             }
+            if (tokens.scope) {
+                credentialValues.scope = tokens.scope;
+            }
 
-            if (existing.Results && existing.Results.length > 0) {
-                const existingRecord = existing.Results[0];
+            const existingRecord = existing.Results && existing.Results.length > 0 ? existing.Results[0] : null;
+            const credentialId = await this.persistOwnerBoundCredential(
+                connectionId,
+                ownerBoundCredentialName,
+                credentialValues,
+                tokens,
+                existingRecord?.CredentialID ?? null,
+                contextUser,
+                storageUser,
+                md,
+                provider
+            );
 
-                if (existingRecord.CredentialID) {
-                    // Update existing credential
-                    await CredentialEngine.Instance.updateCredential(
-                        existingRecord.CredentialID,
-                        credentialValues,
-                        contextUser
-                    );
-                    credentialId = existingRecord.CredentialID;
-                } else {
-                    // Create new credential (migrating from old schema)
-                    const credential = await CredentialEngine.Instance.storeCredential(
-                        CREDENTIAL_TYPE_MCP_OAUTH,
-                        `MCP OAuth - ${connectionId.substring(0, 8)}`,
-                        credentialValues,
-                        {
-                            description: `OAuth tokens for MCP server connection ${connectionId}`,
-                            isDefault: false
-                        },
-                        contextUser
-                    );
-                    credentialId = credential.ID;
+            if (existingRecord) {
+                // Only update the shared MJ: O Auth Tokens row when it is unlinked or already points
+                // to this caller's own credential. Never overwrite another user's CredentialID or
+                // expiry metadata on a shared connection — LoadTokens resolves each caller's own
+                // UserOAuth3LO:MCP:<conn>:<user> credential first (P1-9).
+                const canUpdateSharedRow =
+                    !existingRecord.CredentialID || UUIDsEqual(existingRecord.CredentialID, credentialId);
+                if (canUpdateSharedRow) {
+                    const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, storageUser);
+                    const compositeKey = CompositeKey.FromID(existingRecord.ID); // first-pk-ok: ENTITY_OAUTH_TOKENS is the ID-keyed MJ core entity MJ: O Auth Tokens
+                    if (!(await entity.InnerLoad(compositeKey))) {
+                        throw new Error(`Failed to load OAuth token record ${existingRecord.ID}`);
+                    }
+
+                    entity.Set('CredentialID', credentialId);
+                    entity.Set('TokenType', tokens.tokenType);
+                    entity.Set('ExpiresAt', new Date(tokens.expiresAt * 1000));
+                    entity.Set('Scope', tokens.scope ?? null);
+                    entity.Set('IssuerURL', tokens.issuer);
+                    entity.Set('LastRefreshAt', tokens.lastRefreshAt ? new Date(tokens.lastRefreshAt * 1000) : null);
+                    entity.Set('RefreshCount', tokens.refreshCount);
+
+                    await this.saveTokenRecord(entity);
                 }
-
-                // Update OAuthToken metadata
-                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, contextUser);
-                const compositeKey = CompositeKey.FromID(existingRecord.ID); // first-pk-ok: ENTITY_OAUTH_TOKENS is the ID-keyed MJ core entity MJ: O Auth Tokens
-                if (!(await entity.InnerLoad(compositeKey))) {
-                    throw new Error(`Failed to load OAuth token record ${existingRecord.ID}`);
-                }
-
-                entity.Set('CredentialID', credentialId);
-                entity.Set('TokenType', tokens.tokenType);
-                entity.Set('ExpiresAt', new Date(tokens.expiresAt * 1000));
-                entity.Set('Scope', tokens.scope ?? null);
-                entity.Set('IssuerURL', tokens.issuer);
-                entity.Set('LastRefreshAt', tokens.lastRefreshAt ? new Date(tokens.lastRefreshAt * 1000) : null);
-                entity.Set('RefreshCount', tokens.refreshCount);
-
-                await this.saveTokenRecord(entity);
             } else {
-                // Create new credential
-                const credential = await CredentialEngine.Instance.storeCredential(
-                    CREDENTIAL_TYPE_MCP_OAUTH,
-                    `MCP OAuth - ${connectionId.substring(0, 8)}`,
-                    credentialValues,
-                    {
-                        description: `OAuth tokens for MCP server connection ${connectionId}`,
-                        isDefault: false
-                    },
-                    contextUser
-                );
-                credentialId = credential.ID;
-
                 // Create new OAuthToken record
-                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, contextUser);
+                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_TOKENS, storageUser);
                 entity.NewRecord();
                 entity.Set('MCPServerConnectionID', connectionId);
                 entity.Set('CredentialID', credentialId);
@@ -219,7 +224,7 @@ export class TokenManager {
                 await this.saveTokenRecord(entity);
             }
 
-            // Advance connection epoch and clear cached copies across users
+            // Advance this user's connection epoch and clear this user's cached copy
             this.bumpConnectionEpoch(stateKey);
             this.forgetConnection(stateKey);
             if (!this.isRevokedSince(stateKey, startRevocationEpoch)) {
@@ -231,6 +236,213 @@ export class TokenManager {
             LogError(`[OAuth] Failed to store tokens: ${error}`);
             throw error;
         }
+    }
+
+    /** Builds the canonical UserOAuth3LO: credential name binding an MCP OAuth token to its owning user. */
+    private buildOwnerBoundCredentialName(connectionId: string, ownerUserId?: string): string {
+        const normalizedConn = connectionId.trim().toLowerCase();
+        const normalizedOwner = ownerUserId?.trim().toLowerCase();
+        if (normalizedOwner) {
+            return `${USER_DELEGATED_CREDENTIAL_PREFIX}MCP:${normalizedConn}:${normalizedOwner}`;
+        }
+        return `${USER_DELEGATED_CREDENTIAL_PREFIX}MCP:${normalizedConn}`;
+    }
+
+    /**
+     * Persists the MCP OAuth token as an owner-bound `UserOAuth3LO:` credential via `CredentialEngine`.
+     * Uses `StoreUserDelegatedCredential` on the default provider when available (falling back to
+     * `storageUser`-backed `updateCredential`/`storeCredential` if the acting UI user lacks direct
+     * write permissions on `MJ: Credentials`), and NEVER overwrites another user's existing credential.
+     */
+    private async persistOwnerBoundCredential(
+        connectionId: string,
+        ownerBoundCredentialName: string,
+        credentialValues: Record<string, string>,
+        tokens: OAuthTokenSet,
+        existingCredentialId: string | null,
+        contextUser: UserInfo,
+        storageUser: UserInfo,
+        md: IMetadataProvider,
+        provider?: IMetadataProvider
+    ): Promise<string> {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonated(contextUser)) {
+            throw new Error('Authenticated, non-anonymous, non-impersonated user context is required to store MCP OAuth credentials.');
+        }
+
+        const engine = CredentialEngine.Instance;
+        if (!provider && typeof engine.StoreUserDelegatedCredential === 'function') {
+            try {
+                // P0-B: Do NOT stamp short-lived access-token `expiresAt` as `MJ: Credentials.ExpiresAt`
+                // (which causes CredentialEngine to hard-block reads after first access-token expiry and
+                // brick refresh_token loading). Token expiry is tracked in OAuthToken.ExpiresAt and
+                // enforced by TokenManager.IsTokenSetValid.
+                const stored = await engine.StoreUserDelegatedCredential(
+                    {
+                        ownerUserId: contextUser.ID,
+                        principalEmail: contextUser.Email ?? '',
+                        providerName: `MCP:${connectionId.trim().toLowerCase()}`,
+                        accessToken: tokens.accessToken,
+                        refreshToken: tokens.refreshToken,
+                        tokenType: tokens.tokenType,
+                        scope: tokens.scope,
+                        tokenExpiresAt: String(tokens.expiresAt),
+                        credentialTypeName: CREDENTIAL_TYPE_MCP_OAUTH,
+                    },
+                    contextUser
+                );
+                return stored.ID;
+            } catch (error) {
+                if (this.isSecurityRefusalError(error) || storageUser === contextUser) {
+                    throw error;
+                }
+                // Non-owner/UI user may lack direct DB write permission on MJ: Credentials; fall back
+                // to persisting the exact same owner-bound UserOAuth3LO credential under System user.
+            }
+        }
+
+        const ownExistingId = await this.resolveOwnExistingCredentialId(
+            ownerBoundCredentialName,
+            existingCredentialId,
+            contextUser,
+            storageUser,
+            md
+        );
+        if (ownExistingId) {
+            if (typeof engine.UpdateCredential === 'function') {
+                await engine.UpdateCredential(
+                    ownExistingId,
+                    credentialValues,
+                    storageUser,
+                    provider ? { provider } : undefined
+                );
+            } else {
+                await engine.updateCredential(
+                    ownExistingId,
+                    credentialValues,
+                    storageUser
+                );
+            }
+            await this.clearCredentialExpiresAt(md, ownExistingId, storageUser, provider);
+            return ownExistingId;
+        }
+
+        // P0-B: Leave ExpiresAt null/omitted on the credential entity so refresh tokens stay decryptable.
+        const credential = await engine.storeCredential(
+            CREDENTIAL_TYPE_MCP_OAUTH,
+            ownerBoundCredentialName,
+            credentialValues,
+            {
+                description: `Per-user OAuth tokens for MCP server connection ${connectionId}`,
+                isDefault: false,
+                ...(provider ? { provider } : {}),
+            },
+            storageUser
+        );
+        return credential.ID;
+    }
+
+    /** Returns true when `contextUser` is operating under an impersonation session. */
+    private isImpersonated(contextUser: UserInfo | null | undefined): boolean {
+        if (!contextUser) {
+            return false;
+        }
+        return Boolean(contextUser.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser);
+    }
+
+    /**
+     * Identifies security refusal errors from CredentialEngine (owner mismatch, access denied,
+     * anonymous or impersonated caller) that MUST NEVER be swallowed into a System-user fallback.
+     */
+    private isSecurityRefusalError(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        if (
+            error.name === 'CredentialOwnerMismatchError' ||
+            error.name === 'CredentialAccessDeniedError'
+        ) {
+            return true;
+        }
+        return /impersonat|anonymous/i.test(error.message);
+    }
+
+    /**
+     * Clears any legacy short-lived `ExpiresAt` previously stamped on an existing owner-bound
+     * `MJ: Credentials` row so CredentialEngine never hard-blocks refresh-token reads (P0-B).
+     */
+    private async clearCredentialExpiresAt(
+        md: IMetadataProvider,
+        credentialId: string,
+        storageUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const entity = await md.GetEntityObject<BaseEntity>('MJ: Credentials', storageUser);
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(credentialId)); // first-pk-ok: MJ: Credentials is an ID-keyed MJ core entity
+            if (!loaded) {
+                return;
+            }
+            const currentExpiresAt = typeof entity.Get === 'function' ? entity.Get('ExpiresAt') : undefined;
+            if (currentExpiresAt === null || currentExpiresAt === undefined) {
+                return;
+            }
+            entity.Set('ExpiresAt', null);
+            const saved = await entity.Save();
+            if (saved && !provider && typeof CredentialEngine.Instance.Config === 'function') {
+                await CredentialEngine.Instance.Config(true, storageUser);
+            }
+        } catch {
+            // Best-effort legacy ExpiresAt cleanup; resolveCallerCredential also passes expirationPolicy: 'warn'.
+        }
+    }
+
+    /**
+     * Resolves an existing credential ID ONLY if it is owned by `contextUser` — preventing User B
+     * from overwriting User A's credential when both users authorize the same MCP connection.
+     */
+    private async resolveOwnExistingCredentialId(
+        ownerBoundCredentialName: string,
+        existingRecordCredentialId: string | null,
+        contextUser: UserInfo,
+        storageUser: UserInfo,
+        md: IMetadataProvider
+    ): Promise<string | null> {
+        const rv = RunView.FromMetadataProvider(md);
+        const byName = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: Credentials',
+            ExtraFilter: `Name='${EscapeSQLString(ownerBoundCredentialName)}'`,
+            Fields: ['ID'],
+            ResultType: 'simple',
+        }, storageUser);
+        if (byName.Success && byName.Results && byName.Results.length > 0) {
+            return byName.Results[0].ID;
+        }
+
+        if (!existingRecordCredentialId) {
+            return null;
+        }
+
+        try {
+            const resolved = await CredentialEngine.Instance.getCredential<{ ownerUserId?: string }>(
+                ownerBoundCredentialName,
+                {
+                    contextUser,
+                    credentialId: existingRecordCredentialId,
+                    subsystem: 'MCPClient',
+                    expirationPolicy: 'warn',
+                }
+            );
+            const storedOwner = resolved.values.ownerUserId?.trim();
+            if (storedOwner && UUIDsEqual(storedOwner, contextUser.ID)) {
+                return existingRecordCredentialId;
+            }
+            if (!storedOwner && IsSystemUserIdentity(contextUser)) {
+                return existingRecordCredentialId;
+            }
+        } catch {
+            // Credential belongs to a different user or cannot be read by contextUser — create a new per-user row.
+        }
+        return null;
     }
 
     /** Saves an OAuthToken record; throws when it was not saved. */
@@ -263,7 +475,7 @@ export class TokenManager {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<OAuthTokenSet | null> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return null;
         }
@@ -286,7 +498,8 @@ export class TokenManager {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<StoredTokenRead> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return { Tokens: null, ReadFailed: false };
         }
@@ -295,12 +508,15 @@ export class TokenManager {
         const startRevocationEpoch = this.getRevocationEpoch(stateKey);
 
         try {
-            // Ensure CredentialEngine is loaded
-            await CredentialEngine.Instance.Config(false, contextUser);
+            const md = provider ?? Metadata.Provider;
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
 
-            const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider);
+            // Ensure CredentialEngine is loaded under System storage user
+            await CredentialEngine.Instance.Config(false, storageUser);
 
-            // Load OAuthToken metadata
+            const rv = RunView.FromMetadataProvider(md);
+
+            // Load OAuthToken metadata under System storage user (UI role has no direct read on MJ: O Auth Tokens)
             const result = await rv.RunView<{
                 CredentialID: string | null;
                 TokenType: string;
@@ -311,53 +527,73 @@ export class TokenManager {
                 RefreshCount: number;
             }>({
                 EntityName: ENTITY_OAUTH_TOKENS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}'`,
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!result.Success) {
                 throw new Error(result.ErrorMessage);
             }
-            if (!result.Results || result.Results.length === 0) {
-                return { Tokens: null, ReadFailed: false };
-            }
 
-            const record = result.Results[0];
+            const record = result.Results && result.Results.length > 0 ? result.Results[0] : null;
+            const ownerBoundName = this.buildOwnerBoundCredentialName(connectionId, contextUser?.ID);
 
-            if (!record.CredentialID) {
-                // No credential linked - token needs to be re-acquired
-                LogStatus(`[OAuth] No credential linked for connection ${connectionId}`);
-                return { Tokens: null, ReadFailed: false };
-            }
-
-            // Load the credential values via CredentialEngine
-            const resolvedCredential = await CredentialEngine.Instance.getCredential<{
-                accessToken: string;
-                refreshToken?: string;
-            }>(
-                `MCP OAuth - ${connectionId.substring(0, 8)}`,
-                {
-                    contextUser,
-                    credentialId: record.CredentialID,
-                    subsystem: 'MCPClient'
-                }
+            const resolvedCredential = await this.resolveCallerCredential(
+                ownerBoundName,
+                record?.CredentialID ?? null,
+                contextUser
             );
+            if (!resolvedCredential) {
+                if (!record?.CredentialID) {
+                    LogStatus(`[OAuth] No credential linked for connection ${connectionId}`);
+                }
+                return { Tokens: null, ReadFailed: false };
+            }
+
+            // Fail-closed owner verification (P0-1): non-system users MUST have an explicit ownerUserId
+            // matching contextUser.ID; any mismatched ownerUserId is refused for all callers.
+            const ownerUserId = resolvedCredential.values.ownerUserId?.trim();
+            const isSystem = IsSystemUserIdentity(contextUser);
+            if (!ownerUserId) {
+                if (!isSystem) {
+                    LogError(`[OAuth] Refused token access missing ownerUserId binding for connection ${connectionId}`);
+                    return { Tokens: null, ReadFailed: false };
+                }
+            } else if (!contextUser?.ID || !UUIDsEqual(ownerUserId, contextUser.ID)) {
+                LogError(`[OAuth] Refused cross-user token access for connection ${connectionId}`);
+                return { Tokens: null, ReadFailed: false };
+            }
+
+            if (IsAnonymousPrincipal(contextUser) || this.isImpersonated(contextUser)) {
+                LogError(`[OAuth] Refused token access for anonymous or impersonated principal on connection ${connectionId}`);
+                return { Tokens: null, ReadFailed: false };
+            }
 
             if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
                 return { Tokens: null, ReadFailed: false };
             }
 
+            const resolvedCredId = resolvedCredential.credential?.ID;
+            const matchesTokenRow = Boolean(
+                record && (!resolvedCredId || !record.CredentialID || UUIDsEqual(resolvedCredId, record.CredentialID))
+            );
+            const valuesExpiresAt = this.parseOptionalExpiry(resolvedCredential.values.expiresAt);
+            const resolvedExpiresAt = matchesTokenRow && record?.ExpiresAt
+                ? new Date(record.ExpiresAt)
+                : valuesExpiresAt
+                    ?? (resolvedCredential.expiresAt ? new Date(resolvedCredential.expiresAt) : new Date(0));
+
             const tokens: OAuthTokenSet = {
                 accessToken: resolvedCredential.values.accessToken,
-                tokenType: record.TokenType,
-                expiresAt: Math.floor(new Date(record.ExpiresAt).getTime() / 1000),
-                refreshToken: resolvedCredential.values.refreshToken,
-                scope: record.Scope ?? undefined,
-                issuer: record.IssuerURL,
-                lastRefreshAt: record.LastRefreshAt
+                tokenType: (matchesTokenRow ? record?.TokenType : resolvedCredential.values.tokenType) ?? 'Bearer',
+                expiresAt: Math.floor(resolvedExpiresAt.getTime() / 1000),
+                refreshToken: resolvedCredential.values.refreshToken || undefined,
+                scope: (matchesTokenRow ? record?.Scope : resolvedCredential.values.scope) || undefined,
+                issuer: record?.IssuerURL ?? '',
+                lastRefreshAt: matchesTokenRow && record?.LastRefreshAt
                     ? Math.floor(new Date(record.LastRefreshAt).getTime() / 1000)
                     : undefined,
-                refreshCount: record.RefreshCount ?? 0
+                refreshCount: matchesTokenRow ? (record?.RefreshCount ?? 0) : 0
             };
 
             // Populate cache only when no store or revocation occurred during the load
@@ -369,6 +605,102 @@ export class TokenManager {
         } catch (error) {
             LogError(`[OAuth] Failed to read the stored tokens for connection ${connectionId}: ${error}`);
             return { Tokens: null, ReadFailed: true };
+        }
+    }
+
+    /** Parses an optional expiresAt string stored inside credential Values (Unix seconds, ms, or ISO). */
+    private parseOptionalExpiry(raw: string | undefined): Date | null {
+        if (!raw) {
+            return null;
+        }
+        const numeric = Number(raw);
+        if (Number.isFinite(numeric) && numeric > 0) {
+            const msThreshold = 1_000_000_000_000; // Epoch ms threshold (~year 2001) distinguishing seconds vs ms
+            return new Date(numeric < msThreshold ? numeric * 1000 : numeric);
+        }
+        const parsed = new Date(raw);
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    /**
+     * Resolves the caller's own owner-bound credential from CredentialEngine. Prefers lookup by
+     * owner-scoped name (`UserOAuth3LO:MCP:<conn>:<userId>`) so multi-user connections never break
+     * when another user updates the single `OAuthToken` row; falls back to `recordCredentialId`
+     * when name lookup misses (e.g., mocked tests keyed by credentialId). Passes
+     * `expirationPolicy: 'warn'` so an expired access token still decrypts `refreshToken` for
+     * refresh (while TokenManager enforces `tokens.expiresAt` itself). Returns `null` on missing
+     * credentials or cross-user ownership mismatches (never surfacing them as transient DB errors).
+     */
+    private async resolveCallerCredential(
+        ownerBoundName: string,
+        recordCredentialId: string | null,
+        contextUser: UserInfo
+    ): Promise<{
+        credential?: { ID: string } | null;
+        expiresAt?: Date | null;
+        values: {
+            accessToken: string;
+            refreshToken?: string;
+            ownerUserId?: string;
+            tokenType?: string;
+            scope?: string;
+            expiresAt?: string;
+        };
+    } | null> {
+        const isNotFoundOrOwnershipError = (err: unknown): boolean => {
+            if (!(err instanceof Error)) {
+                return false;
+            }
+            return (
+                err.name === 'CredentialNotFoundError' ||
+                err.name === 'CredentialOwnerMismatchError' ||
+                err.name === 'CredentialAccessDeniedError' ||
+                /not found|owner mismatch/i.test(err.message)
+            );
+        };
+
+        try {
+            return await CredentialEngine.Instance.getCredential<{
+                accessToken: string;
+                refreshToken?: string;
+                ownerUserId?: string;
+                tokenType?: string;
+                scope?: string;
+                expiresAt?: string;
+            }>(ownerBoundName, {
+                contextUser,
+                subsystem: 'MCPClient',
+                expirationPolicy: 'warn',
+            });
+        } catch (err) {
+            if (!isNotFoundOrOwnershipError(err)) {
+                throw err;
+            }
+        }
+
+        if (!recordCredentialId) {
+            return null;
+        }
+
+        try {
+            return await CredentialEngine.Instance.getCredential<{
+                accessToken: string;
+                refreshToken?: string;
+                ownerUserId?: string;
+                tokenType?: string;
+                scope?: string;
+                expiresAt?: string;
+            }>(ownerBoundName, {
+                contextUser,
+                credentialId: recordCredentialId,
+                subsystem: 'MCPClient',
+                expirationPolicy: 'warn',
+            });
+        } catch (err) {
+            if (isNotFoundOrOwnershipError(err)) {
+                return null;
+            }
+            throw err;
         }
     }
 
@@ -508,12 +840,12 @@ export class TokenManager {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<TokenRefreshResult> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return this.buildRevokedRefreshResult();
         }
 
-        // Check for existing refresh operation
+        // Check for existing refresh operation (isolated per user via stateKey)
         const existingRefresh = this.state.RefreshLocks.get(stateKey);
         if (existingRefresh) {
             LogStatus(`[OAuth] Waiting for existing refresh operation for ${connectionId}`);
@@ -551,7 +883,7 @@ export class TokenManager {
         return this.RefreshTokens(connectionId, currentTokens, clientRegistration, tokenEndpoint, contextUser, provider);
     }
 
-    /** Performs token refresh under the per-connection lock. A revocation ends the refresh at once. */
+    /** Performs token refresh under the per-user connection lock. A revocation ends the refresh at once. */
     private async performRefresh(
         connectionId: string,
         currentTokens: OAuthTokenSet,
@@ -560,7 +892,7 @@ export class TokenManager {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<TokenRefreshResult> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         const startRevocationEpoch = this.getRevocationEpoch(stateKey);
 
         // Return immediately if this user's cache already holds a valid token set
@@ -754,12 +1086,16 @@ export class TokenManager {
             headers['Authorization'] = `Basic ${credentials}`;
         }
 
-        const response = await fetch(tokenEndpoint, {
-            method: 'POST',
-            headers,
-            body: body.toString(),
-            signal: AbortSignal.timeout(TOKEN_ENDPOINT_TIMEOUT_MS)
-        });
+        const response = await SafeOAuthHttpFetch(
+            tokenEndpoint,
+            {
+                method: 'POST',
+                headers,
+                body: body.toString(),
+                signal: AbortSignal.timeout(TOKEN_ENDPOINT_TIMEOUT_MS)
+            },
+            { TimeoutMs: TOKEN_ENDPOINT_TIMEOUT_MS }
+        );
 
         if (!response.ok) {
             // SECURITY: the previous fallback appended the raw body whenever it failed
@@ -794,10 +1130,11 @@ export class TokenManager {
      * @throws Error if a stored record could not be read or deleted
      */
     public async RevokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        const stateKey = this.stateKey(connectionId, provider);
+        const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
+        const stateKey = this.stateKey(connectionId, provider, contextUser);
         this.beginRevocation(stateKey);
         try {
-            // Wait for any in-flight refresh on this connection to abort or finish before deleting records
+            // Wait for any in-flight refresh for this user+connection to abort or finish before deleting records
             let inFlightRefresh = this.state.RefreshLocks.get(stateKey);
             while (inFlightRefresh) {
                 try {
@@ -813,29 +1150,49 @@ export class TokenManager {
             }
 
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
             const rv = RunView.FromMetadataProvider(md);
 
             const existing = await rv.RunView<{ ID: string; CredentialID: string | null }>({
                 EntityName: ENTITY_OAUTH_TOKENS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}'`,
                 Fields: ['ID', 'CredentialID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!existing.Success) {
                 throw new Error(`Failed to read the stored OAuth token: ${existing.ErrorMessage}`);
             }
-            if (existing.Results && existing.Results.length > 0) {
-                const record = existing.Results[0];
 
-                // The token record refers to the credential, so it goes first
-                await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, contextUser);
-                if (record.CredentialID) {
-                    await this.deleteRecord(md, 'MJ: Credentials', record.CredentialID, contextUser);
-                }
+            const ownerBoundCredentialName = this.buildOwnerBoundCredentialName(connectionId, contextUser?.ID);
+            const record = existing.Results && existing.Results.length > 0 ? existing.Results[0] : null;
+            const ownExistingId = await this.resolveOwnExistingCredentialId(
+                ownerBoundCredentialName,
+                record?.CredentialID ?? null,
+                contextUser,
+                storageUser,
+                md
+            );
+
+            const ownsSharedTokenRow = Boolean(
+                record?.CredentialID && ownExistingId && UUIDsEqual(record.CredentialID, ownExistingId)
+            );
+            const canDeleteUnlinkedSharedRow = Boolean(
+                record && !record.CredentialID && IsOwnerOrSystemUser(contextUser) && !this.isImpersonated(contextUser)
+            );
+
+            if (record && (ownsSharedTokenRow || canDeleteUnlinkedSharedRow)) {
+                // The shared OAuthToken row points to this caller's own credential (or is unlinked and caller
+                // is Owner/System): delete the token row first to satisfy the FK to MJ: Credentials.
+                await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, storageUser);
+            }
+            if (ownExistingId) {
+                // ALWAYS delete the caller's own per-user credential, even when the shared token row
+                // belongs to another user or is unlinked (P1-9).
+                await this.deleteRecord(md, 'MJ: Credentials', ownExistingId, storageUser);
             }
 
-            // Clear every user's cached copy
+            // Clear this user's cached copy
             this.forgetConnection(stateKey);
 
             LogStatus(`[OAuth] Revoked credentials for connection ${connectionId}`);
@@ -887,9 +1244,21 @@ export class TokenManager {
         return this.HandleRefreshFailure(errorMessage);
     }
 
-    /** The key of a connection in the shared state; `provider` defaults to the process-wide one. */
-    private stateKey(connectionId: string, provider?: IMetadataProvider): string {
-        return this.state.StateKey(connectionId, provider ?? Metadata.Provider);
+    /**
+     * The per-user key of a connection in shared process state (`RefreshLocks`, epochs, cache).
+     * Incorporates normalized `contextUser.ID` (or `'__system__'` ONLY for explicit System identity)
+     * so concurrent refreshes or revocations for User A NEVER collide with or leak to User B (P0-1).
+     */
+    private stateKey(connectionId: string, provider?: IMetadataProvider, contextUser?: UserInfo): string {
+        const baseKey = this.state.StateKey(connectionId, provider ?? Metadata.Provider);
+        const rawUserId = contextUser?.ID?.trim();
+        if (rawUserId) {
+            return `${baseKey}|user:${NormalizeUUID(rawUserId)}`;
+        }
+        if (contextUser && IsSystemUserIdentity(contextUser)) {
+            return `${baseKey}|user:__system__`;
+        }
+        throw new Error('User context with a valid ID is required for MCP OAuth token operations.');
     }
 
     /** The cache key for a connection as loaded by `contextUser`, or null when there is no user to key on. */

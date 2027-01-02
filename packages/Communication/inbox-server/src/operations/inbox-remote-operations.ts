@@ -2,7 +2,7 @@ import { UUIDMap } from '@memberjunction/global';
 import type { ChannelSubscriptionConfig } from '@memberjunction/inbox-core';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
-import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseRemotableOperation,
   ProjectEntityValueRowsForUser,
@@ -2266,25 +2266,28 @@ export class InboxNotifySpaceGrantRevokedServerOperation extends BaseRemotableOp
   ): Promise<InboxNotifySpaceGrantRevokedOutput> {
     // Client-triggered revocation ONLY invalidates the authenticated caller's own caches and
     // Personal Graph inferred evidence — never allowing an unverified client RPC to delete
-    // shared vectors needed by other authorized readers (R1-H18).
-    if (input?.AccountID && user.Type !== 'Owner') {
+    // shared vectors needed by other authorized readers (R1-H18) or target another user's account (L7).
+    const isAdmin = Boolean(user.IsOwner || user.Type === 'Owner');
+    if (input?.AccountID && !isAdmin) {
       const rv = RunView.FromMetadataProvider(provider);
       const acctRes = await rv.RunView<{ ID: string; UserID?: string }>(
         {
           EntityName: 'MJ: User Connected Accounts',
-          ExtraFilter: `ID = '${EscapeSQLString(input.AccountID)}'`,
+          ExtraFilter: `ID = '${EscapeSQLString(input.AccountID)}' AND UserID = '${EscapeSQLString(user.ID)}'`,
           Fields: ['ID', 'UserID'],
           MaxRows: 1,
           ResultType: 'simple',
         },
         user,
       );
-      if (!acctRes.Success || !acctRes.Results || acctRes.Results.length === 0) {
+      const matchedAcct = acctRes.Success ? acctRes.Results?.[0] : undefined;
+      if (!matchedAcct || !matchedAcct.UserID || !UUIDsEqual(matchedAcct.UserID, user.ID)) {
         throw new Error('Connected account does not exist or you do not have access to it');
       }
     }
     return getSharedInboxService().HandleSpaceGrantRevoked(provider, user, {
       ...input,
+      RevokedRoleID: undefined,
       AllowGlobalVectorDelete: false,
     });
   }

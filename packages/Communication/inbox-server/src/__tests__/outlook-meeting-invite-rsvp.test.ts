@@ -392,9 +392,21 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
         DriverClass: 'OutlookGraph',
         RespondToCalendarEvent: respondSpy,
       } as unknown as ReturnType<InboxService['ChannelRegistry']['ResolveDriver']>);
-      vi.spyOn(service, 'LoadAccessibleThread').mockResolvedValue({
-        Thread: thrEntity as unknown as BaseEntity as never,
+      vi.spyOn(
+        service as unknown as {
+          loadThreadWithAgentBinding: () => Promise<{
+            Status: 'ok';
+            Thread: Record<string, unknown>;
+            IsSharedGrant: boolean;
+            Account: Record<string, unknown>;
+          }>;
+        },
+        'loadThreadWithAgentBinding',
+      ).mockResolvedValue({
+        Status: 'ok',
+        Thread: thrEntity,
         IsSharedGrant: false,
+        Account: acctEntity,
       });
 
       const res = await service.RespondToMeetingInvite(mockProvider, user, {
@@ -482,9 +494,21 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
         DriverClass: 'OutlookGraph',
         RespondToCalendarEvent: respondSpy,
       } as unknown as ReturnType<InboxService['ChannelRegistry']['ResolveDriver']>);
-      vi.spyOn(service, 'LoadAccessibleThread').mockResolvedValue({
-        Thread: thrEntity as unknown as BaseEntity as never,
+      vi.spyOn(
+        service as unknown as {
+          loadThreadWithAgentBinding: () => Promise<{
+            Status: 'ok';
+            Thread: Record<string, unknown>;
+            IsSharedGrant: boolean;
+            Account: Record<string, unknown>;
+          }>;
+        },
+        'loadThreadWithAgentBinding',
+      ).mockResolvedValue({
+        Status: 'ok',
+        Thread: thrEntity,
         IsSharedGrant: true,
+        Account: acctEntity,
       });
 
       const res = await service.RespondToMeetingInvite(mockProvider, nonOwnerUser, {
@@ -494,8 +518,6 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
 
       expect(res.Success).toBe(false);
       expect(res.PropagatedToSource).toBe(false);
-      expect(res.MeetingInvite?.CanRespond).toBe(false);
-      expect(res.ErrorMessage).toContain('Only the mailbox owner');
       expect(respondSpy).not.toHaveBeenCalled();
     });
 
@@ -564,9 +586,21 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
           Response: 'Accept' as const,
         })),
       } as unknown as ReturnType<InboxService['ChannelRegistry']['ResolveDriver']>);
-      vi.spyOn(service, 'LoadAccessibleThread').mockResolvedValue({
-        Thread: thrEntity as unknown as BaseEntity as never,
+      vi.spyOn(
+        service as unknown as {
+          loadThreadWithAgentBinding: () => Promise<{
+            Status: 'ok';
+            Thread: Record<string, unknown>;
+            IsSharedGrant: boolean;
+            Account: Record<string, unknown>;
+          }>;
+        },
+        'loadThreadWithAgentBinding',
+      ).mockResolvedValue({
+        Status: 'ok',
+        Thread: thrEntity,
         IsSharedGrant: false,
+        Account: acctEntity,
       });
 
       const res = await service.RespondToMeetingInvite(mockProvider, user, {

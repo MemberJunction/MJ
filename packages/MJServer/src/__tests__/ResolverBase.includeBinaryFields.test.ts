@@ -42,7 +42,7 @@ const BYTES = [1, 2, 3, 4];
 const BYTES_BASE64 = 'AQIDBA==';
 
 const fakePayload = () =>
-    ({ email: 'tester@example.com', userRecord: { Email: 'tester@example.com' } as UserInfo } as UserPayload);
+    ({ email: 'tester@example.com', userRecord: { ID: 'user-1', Email: 'tester@example.com' } as UserInfo } as UserPayload);
 
 function entityStub() {
     return {
@@ -62,7 +62,7 @@ function entityStub() {
 function recordingProvider(rows: Record<string, unknown>[] = []) {
     const runViewCalls: RunViewParams[] = [];
     const runViewsCalls: RunViewParams[][] = [];
-    const viewInfo = { ID: 'view-1', Name: 'Saved View', Entity: ENTITY_NAME, EntityID: ENTITY_ID };
+    const viewInfo = { ID: 'view-1', Name: 'Saved View', Entity: ENTITY_NAME, EntityID: ENTITY_ID, UserID: 'user-1' };
     const provider = {
         Entities: [entityStub()],
         EntityByName: (name: string) => (name === ENTITY_NAME ? entityStub() : undefined),

@@ -122,6 +122,17 @@ export {
     OAuthErrorMessages,
     OAuthAuditLogger,
     getOAuthAuditLogger,
+    CONSUMED_PKCE_VERIFIER_SENTINEL,
+    IsAllowedMCPOAuthRedirectUrl,
+    RedactOAuthUrlForLog,
+    SafeOAuthHttpFetch,
+    SealPKCECodeVerifier,
+    UnsealPKCECodeVerifier,
+    ValidateMCPOAuthEndpointUrl,
+    type MCPOAuthDnsLookupAllFn,
+    type PKCEVerifierAadContext,
+    type ResolvedMCPOAuthDnsRecord,
+    type SafeMCPOAuthFetchOptions,
 
     // Error classes
     OAuthAuthorizationRequiredError,

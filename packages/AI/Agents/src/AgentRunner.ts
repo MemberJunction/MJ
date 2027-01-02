@@ -22,7 +22,7 @@ import {
     ExecuteAgentResult, ExecuteAgentParams, MediaOutput, FileOutputRef, InputArtifact, ArtifactDirective, ResolvePromptRunUserID,
     WithAgentRunDataTrustApplied, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended,
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
-    CreateWorkflowBudget, SynchronizeWorkflowBudget, AIPromptParams,
+    CreateWorkflowBudget, SynchronizeWorkflowBudget, AIPromptParams, ParseCapabilityEnvelopeJSON, type AgentCapabilityEnvelope,
 } from '@memberjunction/ai-core-plus';
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
@@ -38,6 +38,7 @@ import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
+import { GetElevatedFromPrincipal, VerifyPriorConversationOwnershipForRecap } from './helpers/ElevatedGuestPrincipal';
 import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
 import { ExecuteWithAgentExperimentInterceptor } from './agent-experiment-hook';
 import {
@@ -783,7 +784,7 @@ export class AgentRunner {
             // Brand-new conversations created right above have zero prior artifacts, so skip the 3 DB queries.
             const historyArtifacts = isNewConversation
                 ? []
-                : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
+                : await this.gatherConversationArtifacts(conversationId, GetElevatedFromPrincipal(params) ?? contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
             const inputArtifacts = MergeAgentInputArtifacts(params.inputArtifacts ?? [], historyArtifacts);
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
@@ -810,7 +811,7 @@ export class AgentRunner {
             // memory scope from THIS conversation's resolved identity / prior-conversation chain so the
             // existing note injection surfaces the recap a prior session left. Returns immediately (no DB
             // read) for every ordinary agent run — see the ReturningVisitorContext hot-path guard in the method.
-            await this.applyReturningVisitorMemoryScope(modifiedParams, conversationId, contextUser, md);
+            await this.applyReturningVisitorMemoryScope(modifiedParams, conversationId, conversationWriter, md);
 
             const agentResult = await this.RunAgent<C, R>(modifiedParams);
 
@@ -1229,7 +1230,7 @@ export class AgentRunner {
                 SourceAgentID: currentParams.agent.ID,
                 HandoffChain: currentParams.handoffChain ?? [],
                 HostAllowedIDs: HostAllowedAgentIDs(trustedData),
-                ContextUser: contextUser,
+                ContextUser: GetElevatedFromPrincipal(currentParams) ?? contextUser,
                 Agents: handoffAgents,
                 Provider: md,
             });
@@ -1310,6 +1311,15 @@ export class AgentRunner {
                 md
             );
 
+            let inheritedEnvelope: AgentCapabilityEnvelope | undefined = currentParams.CapabilityEnvelope;
+            if (!inheritedEnvelope && currentResult.agentRun?.CapabilityEnvelopeJSON) {
+                const parsedEnv = ParseCapabilityEnvelopeJSON(currentResult.agentRun.CapabilityEnvelopeJSON);
+                if (!parsedEnv.Ok) {
+                    await this.recordRefusedHandoffOnSource(currentResult, sourceRowLoaded ? sourceRow : undefined, resolvedTarget.Name || handoff.targetAgentName || handoff.targetAgentId, parsedEnv.Error || 'Invalid capability envelope');
+                    break;
+                }
+                inheritedEnvelope = parsedEnv.Envelope ?? undefined;
+            }
             const targetParams = this.buildHandoffTargetParams(
                 currentParams,
                 baseHistory,
@@ -1318,7 +1328,8 @@ export class AgentRunner {
                 sourceBranchId,
                 presetResult.Preset,
                 priorRunId,
-                hopCallbacks
+                hopCallbacks,
+                inheritedEnvelope
             );
 
             // 7. Execute target agent in conversation
@@ -1555,11 +1566,13 @@ export class AgentRunner {
         branchId: string | null,
         preset: MJAIAgentConfigurationEntity | null,
         priorRunId: string | undefined,
-        callbacks?: HandoffHopCallbacks
+        callbacks?: HandoffHopCallbacks,
+        inheritedCapabilityEnvelope?: AgentCapabilityEnvelope
     ): ExecuteAgentParams<C> {
         const sourceName = sourceParams.agent.Name || 'Agent';
         const briefMsg = HandoffBriefMessage(sourceName, handoff.brief, handoff.reason);
         const effectiveBranchId = branchId ?? sourceParams.ConversationBranchID;
+        const effectiveCapabilityEnvelope = inheritedCapabilityEnvelope ?? sourceParams.CapabilityEnvelope;
 
         const targetParams: ExecuteAgentParams<C> = {
             agent: targetAgent,
@@ -1580,6 +1593,7 @@ export class AgentRunner {
             data: sourceParams.data,
             TrustReservedRunData: sourceParams.TrustReservedRunData,
             ...(sourceParams.clientToolOwnerUser ? { clientToolOwnerUser: sourceParams.clientToolOwnerUser } : {}),
+            ...(effectiveCapabilityEnvelope ? { CapabilityEnvelope: effectiveCapabilityEnvelope } : {}),
             inputArtifacts: sourceParams.inputArtifacts,
             planMode: sourceParams.planMode,
             requestedSkillIDs: sourceParams.requestedSkillIDs,
@@ -3571,7 +3585,7 @@ export class AgentRunner {
             if (convo.LinkedEntityID && convo.LinkedRecordID) {
                 entityName = md.Entities.find((e) => UUIDsEqual(e.ID, convo.LinkedEntityID!))?.Name;
                 recordId = convo.LinkedRecordID;
-            } else if (convo.LastConversationID) {
+            } else if (convo.LastConversationID && await VerifyPriorConversationOwnershipForRecap(convo, md, contextUser)) {
                 entityName = 'MJ: Conversations';
                 recordId = convo.LastConversationID;
             }
@@ -3619,7 +3633,7 @@ export class AgentRunner {
         if (!conversationId) {
             return params;
         }
-        const inputArtifacts = await this.gatherConversationArtifacts(conversationId, params.contextUser, params.ConversationHistoryFrom, params.ConversationBranchID, params.provider);
+        const inputArtifacts = await this.gatherConversationArtifacts(conversationId, GetElevatedFromPrincipal(params) ?? params.contextUser, params.ConversationHistoryFrom, params.ConversationBranchID, params.provider);
         return inputArtifacts.length > 0 ? { ...params, inputArtifacts } : params;
     }
 

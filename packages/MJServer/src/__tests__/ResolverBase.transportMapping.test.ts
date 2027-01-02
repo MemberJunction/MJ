@@ -86,11 +86,11 @@ function fakeProvider(rows: CachedRow[]): DatabaseProviderBase {
 }
 
 const fakeViewInfo = () =>
-    ({ ID: 'view-1', Name: 'Test View', Entity: ENTITY_NAME } as unknown as MJUserViewEntityExtended);
+    ({ ID: 'view-1', Name: 'Test View', Entity: ENTITY_NAME, UserID: 'user-1' } as unknown as MJUserViewEntityExtended);
 
 /** `userRecord` short-circuits the UserCache lookup; no apiKeyHash skips the scope check. */
 const fakePayload = () =>
-    ({ email: 'tester@example.com', userRecord: { Email: 'tester@example.com' } as UserInfo } as UserPayload);
+    ({ email: 'tester@example.com', userRecord: { ID: 'user-1', Email: 'tester@example.com' } as UserInfo } as UserPayload);
 
 describe('ResolverBase.RunViewGenericInternal — cache safety', () => {
     it('leaves the provider\'s (cache-held) rows untouched while returning transport keys', async () => {

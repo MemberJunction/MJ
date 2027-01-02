@@ -1977,7 +1977,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (201 classes)
+// @memberjunction/core-entities-server (202 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -2027,6 +2027,7 @@ import {
     MJActionEntityServer,
     MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
+    MJAgentChannelParticipantEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
@@ -4393,6 +4394,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJActionEntityServer,
     MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
+    MJAgentChannelParticipantEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
@@ -4502,11 +4504,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
-    MJRubricScaleEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJRubricScaleEntityServer,
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
@@ -4706,11 +4708,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSVGWordCloudAction,
     CreateSavedQueryAction,
     CreateUserAction_core_actions,
-    CreateUserViewAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataGovernanceAutoMergeHighConfidenceAction,
     DataGovernanceEvaluateDuplicateMatchesAction,
@@ -4910,11 +4912,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TraverseUserContextAction,
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
-    URLMetadataExtractorAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnlinkRecordFromProjectAction,
@@ -5114,11 +5116,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
-    CommsReinstateSendingDomainServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
@@ -5196,7 +5198,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2255;
+export const CLASS_REGISTRATIONS_COUNT = 2256;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

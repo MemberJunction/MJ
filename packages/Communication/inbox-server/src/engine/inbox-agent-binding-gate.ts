@@ -107,6 +107,11 @@ const DRIVER_PROVIDER_FALLBACK: Readonly<
     AccountTypeCode: 'microsoft365',
     RequiredScopes: ['Chat.Read'],
   },
+  teamsdelegatedchannels: {
+    ProviderName: 'Microsoft 365',
+    AccountTypeCode: 'microsoft365',
+    RequiredScopes: ['Team.ReadBasic.All', 'ChannelMessage.Read.All'],
+  },
   gmail: {
     ProviderName: 'Google',
     AccountTypeCode: 'google',
@@ -152,6 +157,12 @@ const DRIVER_ACCEPTED_SCOPE_SUBSETS: Readonly<Record<string, readonly string[]>>
     'channelmessage.send',
     'team.readbasic.all',
   ],
+  teamsdelegatedchannels: [
+    'team.readbasic.all',
+    'channel.readbasic.all',
+    'channelmessage.read.all',
+    'channelmessage.send',
+  ],
   gmail: [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.modify',
@@ -169,6 +180,13 @@ const DRIVER_ACCEPTED_SCOPE_SUBSETS: Readonly<Record<string, readonly string[]>>
     'https://www.googleapis.com/auth/gmail.modify',
     'https://www.googleapis.com/auth/gmail.compose',
     'https://www.googleapis.com/auth/gmail.send',
+  ],
+  googlechat: [
+    'https://www.googleapis.com/auth/chat.messages.readonly',
+    'https://www.googleapis.com/auth/chat.messages',
+    'https://www.googleapis.com/auth/chat.messages.create',
+    'https://www.googleapis.com/auth/chat.spaces.readonly',
+    'https://www.googleapis.com/auth/chat.spaces',
   ],
   slack: ['channels:read', 'channels:history', 'groups:read', 'groups:history', 'im:read', 'im:history', 'mpim:read', 'mpim:history'],
 });
@@ -237,7 +255,8 @@ export function IsDriverPermittedByBindingScopes(
   const key = (driverClass ?? '').trim().toLowerCase();
   const driverScopes = DRIVER_ACCEPTED_SCOPE_SUBSETS[key];
   if (!driverScopes) {
-    return true;
+    // Security (F-38): Fail closed for unknown/unlisted drivers whenever AllowedScopesJSON is narrowed.
+    return false;
   }
   const allowedLower = new Set(allowedScopes.map((s) => s.trim().toLowerCase()));
   return driverScopes.some((s) => allowedLower.has(s));

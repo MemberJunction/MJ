@@ -327,3 +327,62 @@ export class CredentialOwnerMismatchError extends CredentialResolutionError {
         this.RequestingUserID = requestingUserId;
     }
 }
+
+/**
+ * Thrown when a credential exists but has been deactivated (`IsActive === false`)
+ * and the caller did not explicitly opt in via `allowInactive: true`.
+ */
+export class CredentialInactiveError extends CredentialResolutionError {
+    public readonly CredentialName: string;
+    public readonly CredentialID: string | null;
+
+    constructor(credentialName: string, credentialId: string | null = null) {
+        super(`Credential '${credentialName}' is inactive and cannot be used.`);
+        this.CredentialName = credentialName;
+        this.CredentialID = credentialId;
+    }
+}
+
+/**
+ * Thrown when a resolved credential's `CredentialType` does not match the caller's
+ * `expectedCredentialType` / `expectedCredentialTypes` constraint.
+ */
+export class CredentialTypeMismatchError extends CredentialResolutionError {
+    public readonly CredentialName: string;
+    public readonly CredentialID: string | null;
+    public readonly ActualType: string | null;
+    public readonly ExpectedTypes: ReadonlyArray<string>;
+
+    constructor(
+        credentialName: string,
+        actualType: string | null,
+        expectedTypes: ReadonlyArray<string>,
+        credentialId: string | null = null
+    ) {
+        super(
+            `Credential '${credentialName}' has type '${actualType ?? 'unknown'}', ` +
+            `which is not permitted (expected: ${expectedTypes.join(', ')}).`
+        );
+        this.CredentialName = credentialName;
+        this.CredentialID = credentialId;
+        this.ActualType = actualType;
+        this.ExpectedTypes = [...expectedTypes];
+    }
+}
+
+/**
+ * Thrown when `requireCallerAuthorization` is enabled and the requesting `contextUser`
+ * is missing, anonymous, impersonating, or lacks authorization to read the credential.
+ */
+export class CredentialAccessDeniedError extends CredentialResolutionError {
+    public readonly CredentialName: string;
+    public readonly RequestingUserID: string | null;
+
+    constructor(credentialName: string, requestingUserId: string | null, reason?: string) {
+        super(
+            `Access denied to credential '${credentialName}'${reason ? `: ${reason}` : '.'}`
+        );
+        this.CredentialName = credentialName;
+        this.RequestingUserID = requestingUserId;
+    }
+}

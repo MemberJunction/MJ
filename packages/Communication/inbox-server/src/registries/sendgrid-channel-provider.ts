@@ -16,6 +16,7 @@ import { LogError, RunView } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { MJInboxMessageEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
+import { IsSharedInboxAccountScope } from '@memberjunction/scheduling-engine';
 import {
     CommunicationEngine,
     ComputeAgentOriginHeaderValue,
@@ -551,6 +552,21 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
     private async resolveSendGridCredentials(
         ctx: InboxChannelProviderContext
     ): Promise<ProviderCredentialsBase & Record<string, unknown>> {
+        // Security (F-34 / M3 / P1-5): Enforce the org-credential scope gate BEFORE resolving
+        // CredentialID so Personal non-agent mailboxes (AgentID == null) can NEVER hijack org
+        // SendGrid keys, while server-provisioned personal derived-agent mailboxes (AgentID != null)
+        // and Org Shared accounts continue to send via org SendGrid.
+        const canUseOrgCredential =
+            IsSharedInboxAccountScope(ctx.Account.AccountScope) ||
+            Boolean(ctx.Account.AgentID);
+        if (!canUseOrgCredential) {
+            throw new InboxChannelError(
+                `Personal Inbox account '${ctx.Account.DisplayLabel || ctx.Account.ID}' may not use an organization CredentialID; connect a personal OAuth account instead.`,
+                'Reauth Required',
+                'Definite'
+            );
+        }
+
         const credentialId = ctx.Account.CredentialID?.trim() ?? '';
         if (!credentialId) {
             throw new InboxChannelError(
@@ -561,7 +577,8 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
         }
 
         await CredentialEngine.Instance.Config(false, ctx.Principal.ContextUser, ctx.Provider);
-        const decrypted = await CredentialEngine.Instance.GetCredential(credentialId, {
+        const decrypted = await CredentialEngine.Instance.GetCredential('', {
+            credentialId,
             contextUser: ctx.Principal.ContextUser,
             subsystem: 'SendGridInboxChannelProvider.DispatchMessage',
         });

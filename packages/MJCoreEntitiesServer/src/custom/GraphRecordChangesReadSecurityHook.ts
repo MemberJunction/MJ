@@ -47,6 +47,7 @@ import {
     EnsureRecordChangeSingleRecordReadCheckerRegistered,
     EvaluateRecordChangeTargetAccess,
     IsFastPathSingleUnrestrictedEntityQuery,
+    IsRecordChangeReadSecurityExemptUser,
     ProviderHasConfiguredPermissions,
     RECORD_CHANGE_UNIVERSAL_REQUIRED_FIELDS,
     RegisterGraphRecordChangeDelegate,
@@ -482,7 +483,7 @@ function resolveProvider(hookProvider: IMetadataProvider | undefined, contextUse
 }
 
 function isExemptUser(user: UserInfo | undefined): boolean {
-    return IsProtectedHookExemptUser(user, true);
+    return IsRecordChangeReadSecurityExemptUser(user);
 }
 
 interface GraphScopedEntityIndex {

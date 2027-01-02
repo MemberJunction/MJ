@@ -1,7 +1,8 @@
-import { BaseSingleton, ShutdownRegistry, IShutdownable } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, IsValidUUID, ShutdownRegistry, IShutdownable, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     DatabaseProviderBase,
     IMetadataProvider,
+    IsAnonymousUserIdentity,
     UserInfo,
     CompositeKey,
     RunView,
@@ -30,6 +31,9 @@ const SWEEP_PAGE_SIZE = 200;
 
 /** Entity name for agent rows (the recording storage account is configured on the agent). */
 const AGENT_ENTITY = 'MJ: AI Agents';
+
+/** Entity name for conversation rows checked before system-user returning-visitor recap summarization (F-03). */
+const CONVERSATION_ENTITY = 'MJ: Conversations';
 
 /** A session whose recording recovery has failed this many times is given up on for the life of the process. */
 const MAX_RECOVERY_ATTEMPTS = 8;
@@ -1110,13 +1114,22 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
                 systemUser,
                 provider,
             );
+            // F-03: Before CloseSession triggers WriteReturningVisitorRecap under systemUser, verify
+            // each session's UserID actually owns its target conversation (or matches anonymous scope).
+            const recapAuthorizedBySession = await this.verifySessionConversationOwnershipForRecap(
+                toClose.map(c => c.session),
+                provider,
+                systemUser,
+            );
             for (const { session, reason } of toClose) {
+                const canRecap = recapAuthorizedBySession.Get(session.ID) === true;
                 const closed = await this.sessionManager.CloseSession(
                     session.ID,
                     systemUser,
                     provider,
                     reason,
                     channelsBySession.get(session.ID.toLowerCase()) ?? [],
+                    canRecap ? undefined : { skipRecap: true },
                 );
                 if (closed) {
                     closedCount++;
@@ -1124,6 +1137,79 @@ export class SessionJanitor extends BaseSingleton<SessionJanitor> implements ISh
             }
         });
         return closedCount;
+    }
+
+    /**
+     * F-03: Batch-verifies for a page of closing sessions whether `session.UserID` owns the target
+     * `MJ: Conversations` row (and for shared anonymous sessions, that the conversation carries a
+     * visitor/anonymous scope stamp). Prevents system-user janitor closes from summarizing a victim's
+     * conversation into `MJ: AI Agent Notes`.
+     */
+    private async verifySessionConversationOwnershipForRecap(
+        sessions: readonly MJAIAgentSessionEntity[],
+        provider: IMetadataProvider,
+        systemUser: UserInfo,
+    ): Promise<UUIDMap<boolean>> {
+        const allowed = new UUIDMap<boolean>();
+        const convIds = Array.from(
+            new Set(
+                sessions
+                    .map(s => s.ConversationID?.trim())
+                    .filter((id): id is string => Boolean(id && IsValidUUID(id)))
+            )
+        );
+        if (convIds.length === 0) {
+            return allowed;
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const inList = convIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const res = await rv.RunView<{
+            ID: string;
+            UserID: string | null;
+            ExternalID: string | null;
+            VisitorKey: string | null;
+        }>(
+            {
+                EntityName: CONVERSATION_ENTITY,
+                ExtraFilter: `ID IN (${inList})`,
+                Fields: ['ID', 'UserID', 'ExternalID', 'VisitorKey'],
+                BypassCache: true,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (!res.Success || !Array.isArray(res.Results)) {
+            return allowed;
+        }
+        const convById = new UUIDMap<{
+            ID: string;
+            UserID: string | null;
+            ExternalID: string | null;
+            VisitorKey: string | null;
+        }>();
+        for (const row of res.Results) {
+            convById.Set(row.ID, row);
+        }
+        for (const session of sessions) {
+            if (!session.ConversationID || !session.UserID) {
+                allowed.Set(session.ID, false);
+                continue;
+            }
+            const conv = convById.Get(session.ConversationID);
+            if (!conv || !conv.UserID || !UUIDsEqual(conv.UserID, session.UserID)) {
+                allowed.Set(session.ID, false);
+                continue;
+            }
+            if (IsAnonymousUserIdentity(session.UserID)) {
+                // Anonymous sessions share SHARED_ANONYMOUS_USER_ID: only allow recap when the
+                // conversation carries an explicit visitor/anonymous scope stamp (ExternalID or VisitorKey).
+                allowed.Set(session.ID, Boolean(conv.ExternalID?.trim() || conv.VisitorKey?.trim()));
+                continue;
+            }
+            allowed.Set(session.ID, true);
+        }
+        return allowed;
     }
 
     /**

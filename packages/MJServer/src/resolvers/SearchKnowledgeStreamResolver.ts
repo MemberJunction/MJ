@@ -41,6 +41,7 @@ import { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { SearchKnowledgeResultItem, SearchScoreBreakdown, SearchSourceCounts } from './SearchKnowledgeResolver.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { StatusUpdateOwnerID, StatusUpdateOwnerKey } from '../generic/PushStatusResolver.js';
 
 const SEARCH_STREAM_TOPIC = 'SEARCH_STREAM';
 
@@ -90,6 +91,41 @@ export class SearchStreamNotification {
     ErrorMessage?: string;
 }
 
+/**
+ * Internal PubSub wire envelope carrying the initiating principal's owner key.
+ * `OwnerKey` is strictly a server-side filter anchor and is NEVER exposed on the GraphQL schema.
+ */
+export interface SearchStreamTopicPayload extends SearchStreamNotification {
+    /** Owner principal key (`StatusUpdateOwnerKey`), excluded from client-facing GraphQL output. */
+    OwnerKey: string;
+}
+
+/**
+ * Fail-closed subscription filter for `SearchStreamEvents` (F-12).
+ * Delivers events only when BOTH `StreamID` matches AND the subscriber's principal key matches `OwnerKey`.
+ */
+export function SearchStreamEventsFilter({
+    payload,
+    args,
+    context,
+}: {
+    payload: SearchStreamTopicPayload;
+    args: { streamID: string };
+    context?: AppContext;
+}): boolean {
+    if (!payload?.StreamID || !args?.streamID || !UUIDsEqual(payload.StreamID, args.streamID)) {
+        return false;
+    }
+    const subscriberUser = context?.userPayload?.userRecord as UserInfo | undefined;
+    const subscriberKey = StatusUpdateOwnerKey(subscriberUser);
+    if (!subscriberKey || !payload.OwnerKey) {
+        return false; // fail closed — missing identity on either side never delivers
+    }
+    return subscriberUser?.IsMagicLinkAnonymous
+        ? payload.OwnerKey === subscriberKey
+        : UUIDsEqual(payload.OwnerKey, subscriberKey);
+}
+
 @ObjectType()
 export class SearchStreamStartResult {
     @Field()
@@ -106,20 +142,30 @@ export class SearchStreamStartResult {
 @Resolver()
 export class SearchKnowledgeStreamResolver extends ResolverBase {
     /**
-     * Subscribe to events from a running streamScopedSearch. Filter by
-     * streamID so multiple in-flight streams don't interleave on the same
-     * client.
+     * Subscribe to events from a running streamScopedSearch. Scoped by both
+     * `streamID` and the subscriber's authenticated principal key so one user
+     * cannot eavesdrop on another user's search stream even by knowing its UUID.
      */
     @Subscription(() => SearchStreamNotification, {
         topics: SEARCH_STREAM_TOPIC,
-        filter: ({ payload, args }: { payload: SearchStreamNotification; args: { streamID: string } }) =>
-            UUIDsEqual(payload.StreamID, args.streamID),
+        filter: SearchStreamEventsFilter,
     })
     SearchStreamEvents(
-        @Root() notification: SearchStreamNotification,
+        @Root() notification: SearchStreamTopicPayload,
         @Arg('streamID', () => ID) _streamID: string,
     ): SearchStreamNotification {
-        return notification;
+        // Explicitly project public GraphQL fields so internal OwnerKey is never leaked
+        return {
+            StreamID: notification.StreamID,
+            Phase: notification.Phase,
+            ProviderName: notification.ProviderName,
+            DurationMs: notification.DurationMs,
+            Results: notification.Results,
+            ResultCount: notification.ResultCount,
+            SourceCounts: notification.SourceCounts,
+            ElapsedMs: notification.ElapsedMs,
+            ErrorMessage: notification.ErrorMessage,
+        };
     }
 
     /**
@@ -170,6 +216,8 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 }
             }
 
+            const ownerKey = StatusUpdateOwnerID(userPayload) || StatusUpdateOwnerKey(currentUser);
+
             // Kick off the stream in the background and return immediately.
             // The mutation resolves before any events are published — the
             // client must subscribe first to avoid missing the early ones.
@@ -183,14 +231,16 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 scopeIDs,
                 searchContext,
                 agentID,
-            }, currentUser, pubSub).catch(err => {
+            }, currentUser, ownerKey, pubSub).catch(err => {
                 const msg = err instanceof Error ? err.message : String(err);
                 LogError(`StreamScopedSearch background failure: ${msg}`);
-                void pubSub.publish(SEARCH_STREAM_TOPIC, {
+                const errorEnvelope: SearchStreamTopicPayload = {
                     StreamID: streamID,
                     Phase: 'error',
                     ErrorMessage: msg,
-                } as SearchStreamNotification);
+                    OwnerKey: ownerKey,
+                };
+                void pubSub.publish(SEARCH_STREAM_TOPIC, errorEnvelope);
             });
 
             return { Success: true, StreamID: streamID };
@@ -216,6 +266,7 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
             agentID?: string;
         },
         currentUser: UserInfo,
+        ownerKey: string,
         pubSub: PubSubEngine,
     ): Promise<void> {
         const mappedContext: SearchContext | undefined = params.searchContext
@@ -230,18 +281,23 @@ export class SearchKnowledgeStreamResolver extends ResolverBase {
                 SearchContext: mappedContext,
                 AIAgentID: params.agentID ?? null,
             }, currentUser)) {
-                const notification = this.toNotification(streamID, ev);
+                const notification: SearchStreamTopicPayload = {
+                    ...this.toNotification(streamID, ev),
+                    OwnerKey: ownerKey,
+                };
                 await pubSub.publish(SEARCH_STREAM_TOPIC, notification);
             }
             LogStatus(`StreamScopedSearch ${streamID} completed`);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`StreamScopedSearch ${streamID} failed mid-stream: ${msg}`);
-            await pubSub.publish(SEARCH_STREAM_TOPIC, {
+            const errorEnvelope: SearchStreamTopicPayload = {
                 StreamID: streamID,
                 Phase: 'error',
                 ErrorMessage: msg,
-            } as SearchStreamNotification);
+                OwnerKey: ownerKey,
+            };
+            await pubSub.publish(SEARCH_STREAM_TOPIC, errorEnvelope);
         }
     }
 

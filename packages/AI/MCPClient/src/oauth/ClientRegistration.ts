@@ -7,8 +7,8 @@
  * @module @memberjunction/ai-mcp-client/oauth/ClientRegistration
  */
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
-import { DescribeTokenEndpointFailure } from '@memberjunction/global';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider, IsOwnerOrSystemUser, ImpersonationEntityPolicy } from '@memberjunction/core';
+import { DescribeTokenEndpointFailure, EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 import type {
     AuthServerMetadata,
     DCRRequest,
@@ -16,6 +16,14 @@ import type {
     OAuthClientRegistration,
     OAuthClientRegistrationStatus
 } from './types.js';
+import { ResolveOAuthStorageUser, SafeOAuthHttpFetch } from './SafeOAuthHttpFetch.js';
+
+function assertValidUuid(value: string, argName: string): string {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
+        throw new Error(`${argName} must be a valid UUID`);
+    }
+    return EscapeSQLString(value);
+}
 
 /** Entity name for OAuth client registrations */
 const ENTITY_OAUTH_CLIENT_REGISTRATIONS = 'MJ: O Auth Client Registrations';
@@ -202,8 +210,8 @@ export class ClientRegistration {
             scope: options.scopes
         };
 
-        // Send DCR request
-        const response = await fetch(metadata.registration_endpoint, {
+        // Send DCR request through SSRF-safe HTTP fetch
+        const response = await SafeOAuthHttpFetch(metadata.registration_endpoint, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -338,6 +346,8 @@ export class ClientRegistration {
         contextUser: UserInfo
     ): Promise<OAuthClientRegistration | null> {
         try {
+            const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
+            const storageUser = await ResolveOAuthStorageUser(undefined, contextUser);
             const rv = new RunView();
             const result = await rv.RunView<{
                 ID: string;
@@ -358,9 +368,9 @@ export class ClientRegistration {
                 RegistrationResponse: string;
             }>({
                 EntityName: ENTITY_OAUTH_CLIENT_REGISTRATIONS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}' AND IssuerURL='${issuer.replace(/'/g, "''")}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}' AND IssuerURL='${EscapeSQLString(issuer)}'`,
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!result.Success || !result.Results || result.Results.length === 0) {
                 return null;
@@ -400,19 +410,21 @@ export class ClientRegistration {
         provider?: IMetadataProvider
     ): Promise<OAuthClientRegistration> {
         try {
+            const safeConnectionId = assertValidUuid(registration.connectionId, 'connectionId');
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
             const rv = RunView.FromMetadataProvider(md);
 
-            // Check for existing record
+            // Check for existing record under System storage user (UI role has no direct CRUD on Client Registrations)
             const existing = await rv.RunView<{ ID: string }>({
                 EntityName: ENTITY_OAUTH_CLIENT_REGISTRATIONS,
-                ExtraFilter: `MCPServerConnectionID='${registration.connectionId}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             // Use BaseEntity with Set() method for dynamic field access
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, storageUser);
 
             if (existing.Success && existing.Results && existing.Results.length > 0) {
                 const compositeKey = CompositeKey.FromID(existing.Results[0].ID); // first-pk-ok: ENTITY_OAUTH_CLIENT_REGISTRATIONS is the ID-keyed MJ core entity MJ: O Auth Client Registrations
@@ -453,7 +465,8 @@ export class ClientRegistration {
     private async deleteRegistration(registrationId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, contextUser);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, storageUser);
             const compositeKey = CompositeKey.FromID(registrationId); // first-pk-ok: ENTITY_OAUTH_CLIENT_REGISTRATIONS is the ID-keyed MJ core entity MJ: O Auth Client Registrations
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
@@ -473,14 +486,28 @@ export class ClientRegistration {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<void> {
+        assertValidUuid(registrationId, 'registrationId');
+        if (
+            !contextUser ||
+            !IsOwnerOrSystemUser(contextUser) ||
+            Boolean(contextUser.ImpersonationContext) ||
+            ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser)
+        ) {
+            throw new Error('Permission denied: Owner or System user context is required to update OAuth client registration status.');
+        }
+
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, contextUser);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_CLIENT_REGISTRATIONS, storageUser);
             const compositeKey = CompositeKey.FromID(registrationId); // first-pk-ok: ENTITY_OAUTH_CLIENT_REGISTRATIONS is the ID-keyed MJ core entity MJ: O Auth Client Registrations
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
                 entity.Set('Status', status);
-                await entity.Save();
+                const saved = await entity.Save();
+                if (!saved) {
+                    LogError(`[OAuth] Failed to save registration status for ${registrationId}: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
             }
         } catch (error) {
             LogError(`[OAuth] Failed to update registration status: ${error}`);

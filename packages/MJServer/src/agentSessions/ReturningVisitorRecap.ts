@@ -22,12 +22,30 @@
  * @module @memberjunction/server/agentSessions
  */
 
-import { RunView, UserInfo, LogError, LogStatus, type IMetadataProvider } from '@memberjunction/core';
+import {
+  IsAnonymousUserIdentity,
+  IsOwnerOrSystemUser,
+  RunView,
+  UserInfo,
+  LogError,
+  LogStatus,
+  type IMetadataProvider,
+} from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { MJConversationEntity, MJConversationDetailEntity, MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { ResolveSessionScopeIdentity } from '../realtimeSessions/sessionAccess.js';
+
+/** Optional ownership/scope verification options for {@link WriteReturningVisitorRecap} (F-03). */
+export interface WriteReturningVisitorRecapOptions {
+  /** Expected owner `UserID` from the closing session; refuses recap if `conversation.UserID` mismatches. */
+  ExpectedOwnerUserId?: string | null;
+  /** Expected anonymous scope (`ExternalID`) when summarizing an anonymous visitor conversation. */
+  ExpectedAnonymousScopeId?: string | null;
+}
 
 const CONVERSATIONS_ENTITY = 'MJ: Conversations';
 const CONVERSATION_DETAILS_ENTITY = 'MJ: Conversation Details';
@@ -59,6 +77,7 @@ export async function WriteReturningVisitorRecap(
   contextUser: UserInfo,
   provider: IMetadataProvider,
   retentionDays?: number | null,
+  options?: WriteReturningVisitorRecapOptions,
 ): Promise<void> {
   try {
     if (!conversationId) {
@@ -71,19 +90,35 @@ export async function WriteReturningVisitorRecap(
       return;
     }
 
+    // F-03: Verify session/caller ownership before summarizing so a system-user close or forged
+    // session link can never summarize another user's private conversation.
+    if (!verifyConversationOwnershipForRecap(conversation, contextUser, options)) {
+      LogError(`[ReturningVisitorRecap] refused recap for conversation ${conversationId}: ownership or scope mismatch`);
+      return;
+    }
+
     const scope = resolveRecapScope(conversation, provider);
-    if (!scope) {
+    if (!scope || !scope.entityId.trim() || !scope.recordId.trim()) {
       // Not a returning-visitor conversation (no VisitorKey, no resolved identity) — nothing to remember.
       LogStatus(`[ReturningVisitorRecap] no scope (no VisitorKey/resolved identity) for ${conversationId} — bailing`);
       return;
     }
 
-    if (await recapAlreadyExists(conversationId, contextUser)) {
+    // Determine whether this conversation belongs to a named user vs an anonymous visitor:
+    // Named users' private conversations MUST stamp note.UserID = ownerUserId (never UserID = NULL).
+    // Anonymous visitor recaps require an explicit visitor/anonymous scope stamp (VisitorKey or ExternalID).
+    const noteOwnerUserId = resolveRecapNoteOwnerUserId(conversation, contextUser, options);
+    if (noteOwnerUserId === null && !conversation.VisitorKey?.trim() && !conversation.ExternalID?.trim()) {
+      LogStatus(`[ReturningVisitorRecap] refused unscoped anonymous recap for ${conversationId} (no VisitorKey/ExternalID)`);
+      return;
+    }
+
+    if (await recapAlreadyExists(conversationId, contextUser, provider)) {
       LogStatus(`[ReturningVisitorRecap] recap already exists for ${conversationId} — skipping`);
       return;
     }
 
-    const transcript = await loadTranscript(conversationId, contextUser);
+    const transcript = await loadTranscript(conversationId, contextUser, provider);
     if (!transcript) {
       LogStatus(`[ReturningVisitorRecap] empty transcript for ${conversationId} — bailing`);
       return;
@@ -96,7 +131,16 @@ export async function WriteReturningVisitorRecap(
       return;
     }
 
-    await persistRecapNote({ recap, scope, conversationId, agentId, contextUser, provider, retentionDays });
+    await persistRecapNote({
+      recap,
+      scope,
+      conversationId,
+      agentId,
+      noteOwnerUserId,
+      contextUser,
+      provider,
+      retentionDays,
+    });
   } catch (e) {
     LogError(`[ReturningVisitorRecap] best-effort recap failed for conversation ${conversationId}: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -109,8 +153,59 @@ export async function writeReturningVisitorRecap(
   contextUser: UserInfo,
   provider: IMetadataProvider,
   retentionDays?: number | null,
+  options?: WriteReturningVisitorRecapOptions,
 ): Promise<void> {
-  return WriteReturningVisitorRecap(conversationId, agentId, contextUser, provider, retentionDays);
+  return WriteReturningVisitorRecap(conversationId, agentId, contextUser, provider, retentionDays, options);
+}
+
+/**
+ * Verifies that `conversation` belongs to the expected session owner and/or anonymous scope (F-03).
+ */
+function verifyConversationOwnershipForRecap(
+  conversation: MJConversationEntity,
+  contextUser: UserInfo,
+  options?: WriteReturningVisitorRecapOptions,
+): boolean {
+  const expectedOwner = options?.ExpectedOwnerUserId?.trim();
+  if (expectedOwner) {
+    if (!conversation.UserID || !UUIDsEqual(conversation.UserID, expectedOwner)) {
+      return false;
+    }
+  }
+  const expectedAnonScope =
+    options?.ExpectedAnonymousScopeId?.trim() ??
+    (contextUser.IsMagicLinkAnonymous ? ResolveSessionScopeIdentity(contextUser) : null);
+  if (expectedAnonScope) {
+    const matchesExternal = conversation.ExternalID === expectedAnonScope;
+    const visitorKey = contextUser.ReturningVisitorContext?.VisitorKey;
+    const matchesVisitorKey = Boolean(visitorKey && conversation.VisitorKey === visitorKey);
+    if (!matchesExternal && !matchesVisitorKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Resolves the `UserID` to stamp on the persisted recap note:
+ * - For named-user conversations, ALWAYS returns the named user's ID (never `null`).
+ * - For anonymous visitor conversations (`SHARED_ANONYMOUS_USER_ID`), returns `null` so the recap
+ *   is isolated strictly by `(PrimaryScopeEntityID, PrimaryScopeRecordID, SourceConversationID)`.
+ */
+function resolveRecapNoteOwnerUserId(
+  conversation: MJConversationEntity,
+  contextUser: UserInfo,
+  options?: WriteReturningVisitorRecapOptions,
+): string | null {
+  const candidate =
+    conversation.UserID?.trim() ||
+    options?.ExpectedOwnerUserId?.trim() ||
+    (!contextUser.IsMagicLinkAnonymous && !IsOwnerOrSystemUser(contextUser) ? contextUser.ID?.trim() : '') ||
+    '';
+  if (!candidate || IsAnonymousUserIdentity(candidate)) {
+    return null;
+  }
+  return candidate;
 }
 
 /** The polymorphic scope a recap note is filed under. */
@@ -138,12 +233,16 @@ function resolveRecapScope(conversation: MJConversationEntity, provider: IMetada
 }
 
 /** True when an auto-generated recap note already exists for this conversation (idempotency). */
-async function recapAlreadyExists(conversationId: string, contextUser: UserInfo): Promise<boolean> {
-  const rv = new RunView();
+async function recapAlreadyExists(
+  conversationId: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<boolean> {
+  const rv = typeof RunView.FromMetadataProvider === 'function' ? RunView.FromMetadataProvider(provider) : new RunView();
   const result = await rv.RunView<{ ID: string }>(
     {
       EntityName: AGENT_NOTES_ENTITY,
-      ExtraFilter: `SourceConversationID = '${conversationId}' AND IsAutoGenerated = 1 AND Type = 'Context'`,
+      ExtraFilter: `SourceConversationID = '${EscapeSQLString(conversationId)}' AND IsAutoGenerated = 1 AND Type = 'Context'`,
       Fields: ['ID'],
       MaxRows: 1,
       SkipTotalRowCount: true,
@@ -158,8 +257,12 @@ async function recapAlreadyExists(conversationId: string, contextUser: UserInfo)
  * Builds a compact transcript string from the most recent detail turns in Main that no rerun replaced
  * (a returning visitor's widget conversation has no forks). Returns undefined when there are none.
  */
-async function loadTranscript(conversationId: string, contextUser: UserInfo): Promise<string | undefined> {
-  const rv = new RunView();
+async function loadTranscript(
+  conversationId: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<string | undefined> {
+  const rv = typeof RunView.FromMetadataProvider === 'function' ? RunView.FromMetadataProvider(provider) : new RunView();
   const result = await rv.RunView<MJConversationDetailEntity>(
     {
       EntityName: CONVERSATION_DETAILS_ENTITY,
@@ -210,6 +313,7 @@ async function persistRecapNote(args: {
   scope: RecapScope;
   conversationId: string;
   agentId: string | null | undefined;
+  noteOwnerUserId: string | null;
   contextUser: UserInfo;
   provider: IMetadataProvider;
   retentionDays?: number | null;
@@ -222,6 +326,10 @@ async function persistRecapNote(args: {
   if (args.agentId) {
     note.AgentID = args.agentId;
   }
+  // F-03: Stamp UserID for named users so private conversations never produce UserID = NULL notes.
+  // Anonymous visitor recaps keep UserID = null ONLY alongside strict PrimaryScopeEntityID +
+  // PrimaryScopeRecordID + SourceConversationID isolation.
+  note.UserID = args.noteOwnerUserId;
   note.Note = args.recap;
   note.Type = 'Context';
   note.Status = 'Active';

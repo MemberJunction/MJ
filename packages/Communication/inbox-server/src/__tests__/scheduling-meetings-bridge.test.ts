@@ -9,6 +9,7 @@ import {
   type RunViewParams,
 } from '@memberjunction/core';
 import { CalendarEventLinks, CommunicationEngine } from '@memberjunction/communication-engine';
+import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import type {
   MJCalendarAvailabilityAccountEntity,
   MJCalendarEventLinkEntity,
@@ -50,6 +51,7 @@ const CORE_MEETING_ID = '44444444-4444-4444-8444-444444444444';
 const LINK_ID = '55555555-5555-4555-8555-555555555555';
 const EVENT_TYPE_ID = '66666666-6666-4666-8666-666666666666';
 const ACCOUNT_ID = '77777777-7777-4777-8777-777777777777';
+const HOST_CONNECTED_ACCOUNT_ID = '77777777-7777-4777-8777-000000000099';
 
 function makeUser(
   id: string = HOST_USER_ID,
@@ -69,6 +71,7 @@ function makeAccount(): MJCalendarAvailabilityAccountEntity {
   return {
     ID: ACCOUNT_ID,
     OwnerUserID: HOST_USER_ID,
+    UserConnectedAccountID: HOST_CONNECTED_ACCOUNT_ID,
     ProviderKey: 'MSGraph',
     AccountIdentifier: 'alex@example.test',
     CalendarID: 'primary',
@@ -185,6 +188,15 @@ describe('Scheduling → CalendarEventLink + MJMeetProvider + Post-Booking Hooks
       vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({
         getSupportedOperations: () => ['CreateEvent', 'UpdateEvent', 'CancelEvent', 'GetEvents'],
         CreateEvent: createEventSpy,
+      } as never);
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: HOST_CONNECTED_ACCOUNT_ID,
+        AccessToken: 'delegated-token-host',
+        ExternalEmail: 'alex@example.test',
+        ProviderCode: 'microsoft365',
       } as never);
 
       const mjMeetEntity = makeMJMeetProviderEntity(true, 'https://meet.example.test');
@@ -320,6 +332,15 @@ describe('Scheduling → CalendarEventLink + MJMeetProvider + Post-Booking Hooks
         CreateEvent: vi.fn(async () => {
           throw new Error('Graph API 503');
         }),
+      } as never);
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: HOST_CONNECTED_ACCOUNT_ID,
+        AccessToken: 'delegated-token-host',
+        ExternalEmail: 'alex@example.test',
+        ProviderCode: 'microsoft365',
       } as never);
 
       vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({

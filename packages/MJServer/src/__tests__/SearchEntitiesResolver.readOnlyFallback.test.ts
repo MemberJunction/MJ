@@ -1,9 +1,10 @@
 // type-graphql decorators on the resolver need the Reflect.metadata polyfill at import time.
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
-import type { DatabaseProviderBase, EntitySearchResult, SearchEntityParams } from '@memberjunction/core';
+import type { DatabaseProviderBase, EntitySearchResult, SearchEntityParams, UserInfo } from '@memberjunction/core';
 import { SearchEntitiesResolver } from '../resolvers/SearchEntitiesResolver.js';
-import type { AppContext, ProviderInfo } from '../types.js';
+import { IsRefusedToScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import type { AppContext, ProviderInfo, UserPayload } from '../types.js';
 
 /**
  * `SearchEntities` must run on a server that has no read-only database login.
@@ -74,5 +75,68 @@ describe('SearchEntitiesResolver — provider selection', () => {
         expect(result.Success).toBe(true);
         expect(readOnly.SearchEntities).toHaveBeenCalledTimes(1);
         expect(readWrite.SearchEntities).not.toHaveBeenCalled();
+    });
+});
+
+describe('SearchEntitiesResolver — F-48 scope-limited principal refusal', () => {
+    it('registers @RefuseScopeLimitedPrincipals on SearchEntitiesResolver', () => {
+        expect(IsRefusedToScopeLimitedPrincipals(SearchEntitiesResolver, 'SearchEntities')).toBe(true);
+    });
+
+    it('refuses anonymous magic-link guests, resource-scoped magic links, and anonymous meeting guests without calling provider', async () => {
+        const readWrite = searchingProvider();
+        const resolver = new SearchEntitiesResolver();
+
+        const anonUser = { ID: 'u-anon', Email: 'guest@magic-link.local', IsMagicLinkAnonymous: true } as UserInfo;
+        const anonRes = await resolver.SearchEntities(
+            {
+                providers: [{ provider: readWrite, type: 'Read-Write' }],
+                userPayload: { email: anonUser.Email, userRecord: anonUser } as UserPayload,
+            } as unknown as AppContext,
+            PARAMS as never,
+        );
+        expect(anonRes.Success).toBe(false);
+        expect(anonRes.ErrorMessage).toContain('scope-limited');
+
+        const scopedUser = {
+            ID: 'u-scoped',
+            Email: 'scoped@example.com',
+            MagicLinkScope: { ResourceID: 'res-1' },
+        } as unknown as UserInfo;
+        const scopedRes = await resolver.SearchEntities(
+            {
+                providers: [{ provider: readWrite, type: 'Read-Write' }],
+                userPayload: { email: scopedUser.Email, userRecord: scopedUser } as UserPayload,
+            } as unknown as AppContext,
+            PARAMS as never,
+        );
+        expect(scopedRes.Success).toBe(false);
+        expect(scopedRes.ErrorMessage).toContain('scope-limited');
+
+        const meetingGuestRes = await resolver.SearchEntities(
+            {
+                providers: [{ provider: readWrite, type: 'Read-Write' }],
+                userPayload: { email: USER_EMAIL, isAnonymousGuestMeeting: true } as UserPayload,
+            } as unknown as AppContext,
+            PARAMS as never,
+        );
+        expect(meetingGuestRes.Success).toBe(false);
+        expect(meetingGuestRes.ErrorMessage).toContain('anonymous guest');
+
+        expect(readWrite.SearchEntities).not.toHaveBeenCalled();
+    });
+
+    it('still permits System user', async () => {
+        const readWrite = searchingProvider();
+        const sysUser = { ID: 'u-sys', Email: 'system@example.com', IsMagicLinkAnonymous: true } as UserInfo;
+        const res = await new SearchEntitiesResolver().SearchEntities(
+            {
+                providers: [{ provider: readWrite, type: 'Read-Write' }],
+                userPayload: { email: sysUser.Email, userRecord: sysUser, isSystemUser: true } as UserPayload,
+            } as unknown as AppContext,
+            PARAMS as never,
+        );
+        expect(res.Success).toBe(true);
+        expect(readWrite.SearchEntities).toHaveBeenCalledTimes(1);
     });
 });

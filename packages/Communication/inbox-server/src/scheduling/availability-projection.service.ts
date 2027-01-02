@@ -75,6 +75,19 @@ export interface UnifiedAvailabilityQueryResult {
   HasUnverifiedSource: boolean;
 }
 
+function isAccountVisibleForAudience(
+  acct: Pick<MJCalendarAvailabilityAccountEntity, 'AvailabilityScope'>,
+  audience: SchedulingAudience,
+): boolean {
+  if (audience === 'Owner') {
+    return true;
+  }
+  if (audience === 'Colleague') {
+    return acct.AvailabilityScope === 'Both';
+  }
+  return acct.AvailabilityScope !== 'OwnerOnly';
+}
+
 function hashSourceOccurrence(accountID: string, sourceKey: string, startIso: string, endIso: string): string {
   return createHash('sha256')
     .update(`${accountID.toLowerCase()}|${sourceKey}|${startIso}|${endIso}`)
@@ -475,8 +488,13 @@ export class AvailabilityProjectionService {
 
     const liveVerifiedIds = new UUIDSet();
     if (options.AllowLiveFreeBusyFallback) {
+      // P2-10: Short-circuit OwnerOnly (and Colleague-excluded PublicOnly) calendars BEFORE
+      // triggering live OAuth free/busy fetches on non-owner requests.
       const unprojectedAccounts = accounts.filter(
-        (acct) => !projectedAccountIds.Has(acct.ID) && !acct.LastSyncedAt,
+        (acct) =>
+          !projectedAccountIds.Has(acct.ID) &&
+          !acct.LastSyncedAt &&
+          isAccountVisibleForAudience(acct, options.Audience),
       );
       if (unprojectedAccounts.length > 0) {
         await this.hydrateLiveFreeBusyForUnprojectedAccounts({
@@ -497,10 +515,7 @@ export class AvailabilityProjectionService {
 
     let hasUnverifiedSource = false;
     for (const acct of accounts) {
-      const scopeApplies =
-        options.Audience === 'Owner' ||
-        (options.Audience === 'Colleague' && acct.AvailabilityScope === 'Both') ||
-        (options.Audience === 'Public' && acct.AvailabilityScope !== 'OwnerOnly');
+      const scopeApplies = isAccountVisibleForAudience(acct, options.Audience);
       const isNeverSyncedExternal = acct.ProviderKey !== 'LocalJson' && !acct.LastSyncedAt && !liveVerifiedIds.Has(acct.ID);
       if (
         scopeApplies &&
@@ -804,6 +819,7 @@ export class AvailabilityProjectionService {
       RangeStart: params.RangeStart,
       RangeEnd: params.RangeEnd,
       TimeZone: params.TimeZone,
+      Audience: params.Audience,
     });
     if (!liveRes.Success) {
       return;
@@ -819,7 +835,7 @@ export class AvailabilityProjectionService {
 
     const perAccountRawEvents = new UUIDMap<RawProviderBusyEvent[]>();
     for (const block of liveRes.Blocks) {
-      const acct = this.matchLiveBlockToAccount(block, accountById, accountByInboxId, params.UnprojectedAccounts);
+      const acct = this.matchLiveBlockToAccount(block, accountById, accountByInboxId);
       if (!acct) {
         continue;
       }
@@ -868,7 +884,6 @@ export class AvailabilityProjectionService {
     block: LiveCalendarFreeBusyBlock,
     accountById: UUIDMap<MJCalendarAvailabilityAccountEntity>,
     accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity>,
-    unprojectedAccounts: readonly MJCalendarAvailabilityAccountEntity[],
   ): MJCalendarAvailabilityAccountEntity | null {
     if (block.AccountID) {
       const byId = accountById.Get(block.AccountID);
@@ -882,6 +897,7 @@ export class AvailabilityProjectionService {
         return byInbox;
       }
     }
-    return unprojectedAccounts.length === 1 ? unprojectedAccounts[0]! : null;
+    // Security (F-30): Fail closed for unattributed live blocks — never fall back to an arbitrary account.
+    return null;
   }
 }

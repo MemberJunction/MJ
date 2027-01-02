@@ -71,9 +71,9 @@ function fakeProvider(): DatabaseProviderBase {
 }
 
 /** Saved views by ID, as the caller can load them: `view-1` is a Customers view, `view-salaries` is not. */
-const VIEWS: Record<string, { ID: string; EntityID: string }> = {
-    'view-1': { ID: 'view-1', EntityID: 'Customers' },
-    'view-salaries': { ID: 'view-salaries', EntityID: 'Salaries' },
+const VIEWS: Record<string, { ID: string; EntityID: string; UserID: string }> = {
+    'view-1': { ID: 'view-1', EntityID: 'Customers', UserID: SENDER.ID },
+    'view-salaries': { ID: 'view-salaries', EntityID: 'Salaries', UserID: SENDER.ID },
 };
 
 function fakeView() {

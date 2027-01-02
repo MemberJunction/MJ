@@ -193,8 +193,10 @@ describe('MJUserRoutineEntityServer.Validate', () => {
         expect(result.Errors.some(err => err.Source === 'TargetID')).toBe(true);
     });
 
-    it('passes for a valid schedule + target', () => {
+    it('passes for a valid schedule + target with an authenticated owner', () => {
         const e = makeEntity();
+        e.UserID = 'AAAAAAAA-0000-0000-0000-00000000000A';
+        e.ContextCurrentUser = { ID: 'AAAAAAAA-0000-0000-0000-00000000000A', Type: 'User' };
         expect(e.Validate().Success).toBe(true);
     });
 
@@ -255,11 +257,13 @@ describe('MJUserRoutineEntityServer.Validate', () => {
             expect(e.Validate().Success).toBe(true);
         });
 
-        it('skips the gate when there is no context user (system path)', () => {
+        it('fails closed when there is no context user (P1-7)', () => {
             const e = makeEntity();
             e.UserID = 'AAAAAAAA-0000-0000-0000-00000000000A';
             e.ContextCurrentUser = null;
-            expect(e.Validate().Success).toBe(true);
+            const result = e.Validate();
+            expect(result.Success).toBe(false);
+            expect(result.Errors.some(err => err.Source === 'UserID')).toBe(true);
         });
     });
 });

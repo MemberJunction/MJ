@@ -400,4 +400,45 @@ describe('LocalJsonCommunicationProvider', () => {
         expect(sentReply?.ToRecipients).toEqual([]);
         expect(sentReply?.BCCRecipients).toEqual(['audit@internal.test']);
     });
+
+    it('F-16 / N-2: confines all resolved paths inside MJ_MOCK_COMM_DIR or constructor baseDir and rejects traversal or unset roots', () => {
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-local-json-outside-'));
+        const outsideFile = path.join(outsideDir, 'secret.json');
+        try {
+            // 1. When MJ_MOCK_COMM_DIR is unset and no constructor baseDir is provided, fail closed even if credentials specify mockDir/FixtureFilePath
+            delete process.env[MJ_MOCK_COMM_DIR_ENV];
+            const unconfigured = new LocalJsonCommunicationProvider();
+            expect(unconfigured.ResolveDataDir({ mockDir: outsideDir })).toBeNull();
+            expect(unconfigured.GetMailboxFilePath('alice@example.com', { mockDir: outsideDir })).toBeNull();
+            expect(unconfigured.GetMailboxFilePath('alice@example.com', { FixtureFilePath: outsideFile })).toBeNull();
+            expect(() => unconfigured.LoadOrSeedMailbox('alice@example.com', { mockDir: outsideDir })).toThrow(
+                /requires MJ_MOCK_COMM_DIR/i
+            );
+
+            // 2. When MJ_MOCK_COMM_DIR IS set, paths escaping the confined root are refused
+            process.env[MJ_MOCK_COMM_DIR_ENV] = tempDir;
+            const confined = new LocalJsonCommunicationProvider();
+            expect(() => confined.ResolveDataDir({ mockDir: outsideDir })).toThrow(/outside confined root/i);
+            expect(() => confined.GetMailboxFilePath('alice@example.com', { FixtureFilePath: outsideFile })).toThrow(
+                /outside confined root/i
+            );
+            expect(() =>
+                confined.GetMailboxFilePath('alice@example.com', { FixtureFilePath: '../escape.json' })
+            ).toThrow(/outside confined root/i);
+            expect(() => confined.GetMailboxFilePath('../victim@example.com')).toThrow(
+                /path traversal or separators/i
+            );
+            expect(() => confined.GetMailboxFilePath('dir/victim@example.com')).toThrow(
+                /path traversal or separators/i
+            );
+
+            // 3. Valid fixture file strictly inside tempDir is permitted
+            const validFixture = path.join(tempDir, 'claire.json');
+            expect(confined.GetMailboxFilePath('claire@example.com', { FixtureFilePath: validFixture })).toBe(
+                path.resolve(validFixture)
+            );
+        } finally {
+            fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+    });
 });

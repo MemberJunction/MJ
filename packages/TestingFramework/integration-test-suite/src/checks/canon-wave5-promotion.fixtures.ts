@@ -293,7 +293,10 @@ export async function CreateWave5User(
         }
         await DeleteRecordChangesForUser(ctx, userEntity.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
-        await userEntity.Delete();
+        Assert(
+            await userEntity.Delete(),
+            `Teardown failed deleting MJ: Users '${userEntity.ID}' (${label}): ${userEntity.LatestResult?.CompleteMessage ?? ''}`,
+        );
     });
 
     const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
@@ -303,7 +306,10 @@ export async function CreateWave5User(
     Assert(await userRole.Save(), `Failed assigning role '${roleName}': ${userRole.LatestResult?.CompleteMessage ?? ''}`);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
-        await userRole.Delete();
+        Assert(
+            await userRole.Delete(),
+            `Teardown failed deleting MJ: User Roles '${userRole.ID}' (${roleName}): ${userRole.LatestResult?.CompleteMessage ?? ''}`,
+        );
     });
 
     return new UserInfo(ctx.Provider, {
@@ -653,7 +659,10 @@ export async function CreateWave5ThrowawayAgentAndNote(
         await agent.Delete();
     });
 
-    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', creatorUser);
+    // MJ: AI Agent Notes restricts write DML to System (Developer/Integration/UI have CanCreate=false);
+    // save the fixture note as ctx.User (System) and, when simulating a distinct human creator for
+    // D61 RecordChanges author attribution, stamp the Create RecordChange row to creatorUser.ID.
+    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
     note.NewRecord();
     note.AgentID = agent.ID;
     note.AgentNoteTypeID = lookups.AiNoteTypeID;
@@ -665,6 +674,17 @@ export async function CreateWave5ThrowawayAgentAndNote(
     note.PrimaryScopeRecordID = graphID;
     note.Note = `W5P2 candidate canonical note for D54/D61 ${suffix}`;
     Assert(await note.Save(), `Failed creating candidate agent note: ${note.LatestResult?.CompleteMessage ?? ''}`);
+    if (creatorUser && !UUIDsEqual(creatorUser.ID, ctx.User.ID)) {
+        const lowerNoteId = EscapeSQLString(note.ID.trim().toLowerCase());
+        await ExecDialectSQL(
+            ctx,
+            `UPDATE ${QuoteTable(ctx, 'RecordChange')} ` +
+                `SET ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(creatorUser.ID)}' ` +
+                `WHERE ${QuoteIdent(ctx, 'EntityID')} = '${EscapeSQLString(lookups.NotesEntityID)}' ` +
+                `AND ${QuoteIdent(ctx, 'Type')} = 'Create' ` +
+                `AND LOWER(${QuoteIdent(ctx, 'RecordID')}) IN ('${lowerNoteId}', 'id|${lowerNoteId}')`,
+        );
+    }
     tracker.NoteIDs.push(note.ID);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agent Notes', note.ID);

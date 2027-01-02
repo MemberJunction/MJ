@@ -1650,7 +1650,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (201 classes)
+// @memberjunction/core-entities-server (202 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1700,6 +1700,7 @@ import {
     MJActionEntityServer,
     MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
+    MJAgentChannelParticipantEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
@@ -3787,6 +3788,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJActionEntityServer,
     MJActionFilterEntityServer,
     MJAgentChannelEntityServer,
+    MJAgentChannelParticipantEntityServer,
     MJApplicationEntityServer,
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
@@ -3839,11 +3841,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
-    MJFileEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJFileEntityServer,
     MJFileStorageAccountEntityServer,
     MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
@@ -4043,11 +4045,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     FindGraphPathAction,
     GammaGeneratePresentationAction,
     GenerateImageAction,
-    GenerateIntegrationActionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GenerateIntegrationActionAction,
     GenerateVideoAction,
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
@@ -4247,11 +4249,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CalendarGetFreeBusyServerOperation,
     CalendarListEventsServerOperation,
     CalendarListSourcesServerOperation,
-    CalendarRespondToEventServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CalendarRespondToEventServerOperation,
     CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
@@ -4451,11 +4453,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     VideoStudioSetupHealthServerOperation,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
-    MJWorkQueueDeliveryEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MJWorkQueueDeliveryEntityServer,
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
@@ -4489,7 +4491,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2012;
+export const CLASS_REGISTRATIONS_COUNT = 2013;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

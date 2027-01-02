@@ -1,10 +1,13 @@
 import type { Observable, Subscription } from 'rxjs';
-import { BaseSingleton, MJEventType, MJGlobal, type MJEvent } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, MJEventType, MJGlobal, UUIDSet, UUIDsEqual, type MJEvent } from '@memberjunction/global';
 import {
     BaseEntity,
+    LocalCacheManager,
     LogError,
     ProviderBase,
     RLSSessionContext,
+    RunView,
+    SYSTEM_USER_ID,
     WellKnownUserSource,
     type BaseEntityEvent,
     type DatabaseProviderBase,
@@ -13,10 +16,84 @@ import {
     type DatasetResultType,
     type UserInfo,
 } from '@memberjunction/core';
+import { DashboardEngine } from '@memberjunction/core-entities';
 import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 /** Dataset name served through the process-wide memo when unfiltered. */
 export const METADATA_DATASET_NAME = 'MJ_Metadata';
+
+/** Lower-cased entity names in `MJ_Metadata` whose rows must be filtered per user (M11). */
+const DASHBOARDS_ENTITY_NAME_LOWER = 'mj: dashboards';
+const DASHBOARDS_ITEM_CODE_LOWER = 'dashboards';
+
+/**
+ * Lower-cased entity names omitted (emptied to `[]`) from `MJ_Metadata` for scope-limited principals
+ * (`IsMagicLinkAnonymous`, widget guests, resource-scoped magic links, scope-limited API keys) (M11).
+ */
+const SCOPE_LIMITED_OMITTED_ENTITY_NAMES: ReadonlySet<string> = new Set<string>([
+    'mj: dashboards',
+    'mj: queries',
+    'mj: query sqls',
+    'mj: query categories',
+    'mj: query permissions',
+    'mj: query fields',
+    'mj: query entities',
+    'mj: query parameters',
+    'mj: query dependencies',
+]);
+
+/** Lower-cased `MJ_Metadata` item codes omitted for scope-limited principals (M11). */
+const SCOPE_LIMITED_OMITTED_ITEM_CODES: ReadonlySet<string> = new Set<string>([
+    'dashboards',
+    'queries',
+    'querysqls',
+    'querycategories',
+    'querypermissions',
+    'queryfields',
+    'queryentities',
+    'queryparameters',
+    'querydependencies',
+]);
+
+/**
+ * Returns `true` when `user` is a scope-limited principal whose `MJ_Metadata` payload must omit
+ * `MJ: Dashboards` and `MJ: Queries` / `MJ: Query SQLs` (M11): anonymous magic-link guests,
+ * resource-scoped magic-link sessions, public web-widget guests, public anonymous sessions, and
+ * row-filtered / acting-context scope-limited API keys.
+ */
+export function IsMetadataScopeLimitedPrincipal(user: UserInfo | undefined | null): boolean {
+    if (!user) {
+        return true;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return false;
+    }
+    return (
+        IsScopeLimitedPrincipal(user) ||
+        Boolean(user.WidgetGuestContext) ||
+        Boolean(user.APIKeyRowFilters && user.APIKeyRowFilters.length > 0) ||
+        Boolean(user.APIKeyActingContext) ||
+        user.AuthMethod === 'PublicAnonymous'
+    );
+}
+
+function isDashboardsItem(item: DatasetItemResultType): boolean {
+    return (
+        item.EntityName?.trim().toLowerCase() === DASHBOARDS_ENTITY_NAME_LOWER ||
+        item.Code?.trim().toLowerCase() === DASHBOARDS_ITEM_CODE_LOWER
+    );
+}
+
+function isOmittedForScopeLimitedPrincipal(item: DatasetItemResultType): boolean {
+    const entityLower = item.EntityName?.trim().toLowerCase() ?? '';
+    const codeLower = item.Code?.trim().toLowerCase() ?? '';
+    if (SCOPE_LIMITED_OMITTED_ENTITY_NAMES.has(entityLower) || SCOPE_LIMITED_OMITTED_ITEM_CODES.has(codeLower)) {
+        return true;
+    }
+    // Also honor ProviderBase.QueryMetadataItemCodes dynamically if new query metadata items are added
+    return ProviderBase.QueryMetadataItemCodes.some((c) => c.trim().toLowerCase() === codeLower);
+}
 
 /** The wire formats `GetDatasetByName` can answer in. Each has its own memo slot. */
 export type MetadataWireFormat = 'json' | 'columnar';
@@ -53,8 +130,11 @@ export function MetadataRequestShape(filters: DatasetItemFilterType[] | undefine
     return 'canonical';
 }
 
+/** Internal slot shape — adds `'scope-limited'` isolation slot alongside public `'unfiltered'` / `'canonical'`. */
+type InternalSlotShape = MemoShape | 'scope-limited';
+
 /** A slot's identity: the backend the provider reads, the request shape and the wire format. */
-type MemoKey = `${string}|${MemoShape}|${MetadataWireFormat}`;
+type MemoKey = `${string}|${InternalSlotShape}|${MetadataWireFormat}`;
 
 const WIRE_FORMATS: readonly MetadataWireFormat[] = ['json', 'columnar'];
 
@@ -82,21 +162,39 @@ export type MetadataDatasetBuild = (items: DatasetItemResultType[]) => Promise<D
 /** Serializes protected items in the slot's wire format (`SerializeDatasetItems`). */
 export type MetadataDatasetSerialize = (items: DatasetItemResultType[]) => string;
 
+type MemoSegment =
+    | { kind: 'static'; serializedInner: string }
+    | { kind: 'dashboards'; item: DatasetItemResultType };
+
+interface DashboardSplitSnapshot {
+    segments: readonly MemoSegment[];
+    systemUserId: string | null;
+}
+
 interface MemoEntry {
     signature: string;
     checkedAt: number;
     value: MetadataDatasetResponse;
+    /**
+     * When `hasUserScopedDashboards` is true, holds pre-serialized static non-Dashboard segments
+     * alongside the raw `MJ: Dashboards` item(s) so repeated logins reuse the ~60 MB shared base
+     * and filter/serialize ONLY the tiny `Dashboards` item per caller (P1-5).
+     */
+    dashboardSplit?: DashboardSplitSnapshot;
     /** Lower-cased `EntityName` of every item the copy holds. */
     entityNames: ReadonlySet<string>;
     /** Whether any item's entity is restricted to the System user (`GenericDatabaseProvider.IsSystemOnlyDatasetEntity`). */
     hasSystemOnly: boolean;
+    /** Whether the dataset contains non-empty `MJ: Dashboards` rows requiring per-user filtering for non-privileged callers (M11). */
+    hasUserScopedDashboards: boolean;
     /** UTF-16 upper-bound byte charge (`value.Results.length * UTF16_BYTES_PER_CHAR`). */
     bytes: number;
 }
 
 type LoadOutcome =
-    | { kind: 'shared'; value: MetadataDatasetResponse; hasSystemOnly: boolean }
-    | { kind: 'per-caller'; dataset: DatasetResultType; hasSystemOnly: boolean }
+    | { kind: 'shared'; value: MetadataDatasetResponse; hasSystemOnly: boolean; hasUserScopedDashboards: boolean }
+    | { kind: 'shared-split'; value: MetadataDatasetResponse; dashboardSplit: DashboardSplitSnapshot; hasSystemOnly: boolean; hasUserScopedDashboards: true }
+    | { kind: 'per-caller'; dataset: DatasetResultType; hasSystemOnly: boolean; hasUserScopedDashboards: boolean; systemUserId: string | null }
     | { kind: 'no-system-user' };
 
 /** What a running load knows about the status it read: nothing yet, or the signature (null when the read failed). */
@@ -135,6 +233,8 @@ interface LoadRequest {
     filters: DatasetItemFilterType[] | undefined;
     /** Read past the provider's caches and never answer from the stored copy (a caller's bypass retry). */
     forceRefresh: boolean;
+    /** True when the slot serves scope-limited principals with Dashboards and Queries/QuerySQLs stripped (M11). */
+    stripScopeLimitedItems: boolean;
 }
 
 /** A provider with a configurable server cache verification interval (`GenericDatabaseProvider.ServerCacheVerificationTTL`). */
@@ -256,7 +356,11 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         bypassCache: boolean = false,
     ): Promise<MetadataDatasetResponse> {
         this.ensureBusSubscription();
-        const slot = this.slotFor(MemoKeyOf(MetadataBackendIdentity(md), shape, format));
+        const isSystemCaller = WellKnownUserSource.Instance.IsSystemUser(user);
+        const isScopeLimited = IsMetadataScopeLimitedPrincipal(user);
+        const isPrivilegedDashboard = this.isPrivilegedDashboardReader(user);
+        const slotShape: InternalSlotShape = isScopeLimited ? 'scope-limited' : shape;
+        const slot = this.slotFor(MemoKeyOf(MetadataBackendIdentity(md), slotShape, format));
         const effectiveFilters = shape === 'canonical' ? filters : undefined;
         const honourBypass = bypassCache && this.bypassAllowed(slot);
         if (honourBypass) {
@@ -268,10 +372,16 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         // last forced read), so it goes through the status check below, which reuses the copy only when
         // the status is unchanged and otherwise reads the rows again.
         if (!bypassCache && memo && this.stillFresh(memo, md)) {
-            if (!memo.hasSystemOnly || WellKnownUserSource.Instance.IsSystemUser(user)) {
+            if (memo.hasSystemOnly && !isSystemCaller) {
+                return this.servePerCaller(md, user, effectiveFilters, build, serialize, isScopeLimited);
+            }
+            if (!memo.hasUserScopedDashboards || isPrivilegedDashboard) {
                 return memo.value;
             }
-            return this.servePerCaller(md, user, effectiveFilters, build, serialize);
+            if (memo.dashboardSplit) {
+                return this.materializeFromSplit(memo.value, memo.dashboardSplit, user, md, serialize);
+            }
+            return this.servePerCaller(md, user, effectiveFilters, build, serialize, isScopeLimited);
         }
 
         const outcome = await this.getOrStartLoad(slot, {
@@ -282,12 +392,32 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
             generationAtStart: slot.generation,
             filters: effectiveFilters,
             forceRefresh: honourBypass,
+            stripScopeLimitedItems: isScopeLimited,
         });
-        if (outcome.kind === 'no-system-user' || (outcome.hasSystemOnly && !WellKnownUserSource.Instance.IsSystemUser(user))) {
-            return this.servePerCaller(md, user, effectiveFilters, build, serialize);
+        if (
+            outcome.kind === 'no-system-user' ||
+            (outcome.hasSystemOnly && !isSystemCaller)
+        ) {
+            return this.servePerCaller(md, user, effectiveFilters, build, serialize, isScopeLimited);
+        }
+        if (outcome.kind === 'shared-split') {
+            if (isPrivilegedDashboard) {
+                return outcome.value;
+            }
+            return this.materializeFromSplit(outcome.value, outcome.dashboardSplit, user, md, serialize);
+        }
+        if (outcome.kind === 'shared' && outcome.hasUserScopedDashboards && !isPrivilegedDashboard) {
+            return this.servePerCaller(md, user, effectiveFilters, build, serialize, isScopeLimited);
         }
         if (outcome.kind === 'per-caller') {
-            return this.toResponse(outcome.dataset, serialize(await build(outcome.dataset.Results)));
+            const scopedItems = await this.applyCallerItemProjection(
+                outcome.dataset.Results,
+                user,
+                outcome.systemUserId,
+                md,
+                isScopeLimited
+            );
+            return this.toResponse(outcome.dataset, serialize(await build(scopedItems)));
         }
         return outcome.value;
     }
@@ -330,10 +460,13 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
      */
     public NoteLiveStatus(backend: string, shape: MemoShape, signature: string): void {
         this.ensureBusSubscription();
-        for (const format of WIRE_FORMATS) {
-            const slot = this.slots.get(MemoKeyOf(backend, shape, format));
-            if (slot) {
-                this.applyLiveStatus(slot, signature);
+        const shapesToNotify: readonly InternalSlotShape[] = [shape, 'scope-limited'];
+        for (const targetShape of shapesToNotify) {
+            for (const format of WIRE_FORMATS) {
+                const slot = this.slots.get(MemoKeyOf(backend, targetShape, format));
+                if (slot) {
+                    this.applyLiveStatus(slot, signature);
+                }
             }
         }
     }
@@ -438,7 +571,21 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         const current = slot.memo;
         if (!request.forceRefresh && signature && current?.signature === signature && slot.generation === request.generationAtStart) {
             current.checkedAt = Date.now();
-            return { kind: 'shared', value: current.value, hasSystemOnly: current.hasSystemOnly };
+            if (current.hasUserScopedDashboards && current.dashboardSplit) {
+                return {
+                    kind: 'shared-split',
+                    value: current.value,
+                    dashboardSplit: current.dashboardSplit,
+                    hasSystemOnly: current.hasSystemOnly,
+                    hasUserScopedDashboards: true,
+                };
+            }
+            return {
+                kind: 'shared',
+                value: current.value,
+                hasSystemOnly: current.hasSystemOnly,
+                hasUserScopedDashboards: current.hasUserScopedDashboards,
+            };
         }
 
         const result = await RLSSessionContext.Instance.RunWithUser(systemUser, () =>
@@ -451,14 +598,62 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         // Check system-only membership before encrypted fields so a dataset containing both
         // never hands the System user's unrestricted items to a non-system per-caller path.
         const hasSystemOnly = this.hasSystemOnlyEntities(result.Results);
-        if (this.hasEncryptedFields(result.Results, md)) {
+
+        // For scope-limited principals, strip MJ: Dashboards and MJ: Queries / Query SQLs before
+        // sharing/memoizing inside the isolated 'scope-limited' slot (M11).
+        const effectiveResult: DatasetResultType = request.stripScopeLimitedItems
+            ? { ...result, Results: this.stripScopeLimitedItems(result.Results) }
+            : result;
+
+        // When MJ: Dashboards has rows (non-scope-limited slot), each non-privileged caller receives
+        // only dashboards they own, built-in code/system dashboards, or dashboards granted via
+        // DashboardPermission / DashboardCategoryPermission (M11), while the ~60 MB static base stays cached (P1-5).
+        const hasUserScopedDashboards = !request.stripScopeLimitedItems && this.hasDashboardRows(effectiveResult.Results);
+
+        if (this.hasEncryptedFields(effectiveResult.Results, md)) {
             this.store(slot, request.generationAtStart, null);
-            return { kind: 'per-caller', dataset: result, hasSystemOnly };
+            return {
+                kind: 'per-caller',
+                dataset: effectiveResult,
+                hasSystemOnly,
+                hasUserScopedDashboards,
+                systemUserId: systemUser.ID ?? null,
+            };
+        }
+        if (hasUserScopedDashboards) {
+            const splitBuilt = await this.buildSharedSplit(
+                slot,
+                request,
+                effectiveResult,
+                signature,
+                entityNames,
+                hasSystemOnly,
+                systemUser.ID ?? null,
+            );
+            if (splitBuilt) {
+                return splitBuilt;
+            }
+            return {
+                kind: 'per-caller',
+                dataset: effectiveResult,
+                hasSystemOnly,
+                hasUserScopedDashboards,
+                systemUserId: systemUser.ID ?? null,
+            };
         }
         return {
             kind: 'shared',
-            value: await this.buildShared(slot, request, result, signature, entityNames, hasSystemOnly),
+            value: await this.buildShared(
+                slot,
+                request,
+                effectiveResult,
+                signature,
+                entityNames,
+                hasSystemOnly,
+                false,
+            ),
             hasSystemOnly,
+            hasUserScopedDashboards: false,
         };
     }
 
@@ -469,12 +664,21 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         filters: DatasetItemFilterType[] | undefined,
         build: MetadataDatasetBuild,
         serialize: MetadataDatasetSerialize,
+        isScopeLimited: boolean = IsMetadataScopeLimitedPrincipal(user),
     ): Promise<MetadataDatasetResponse> {
         const result = await md.GetDatasetByName(METADATA_DATASET_NAME, filters, user);
         if (!result) {
             throw new Error(`Error retrieving Dataset: ${METADATA_DATASET_NAME}`);
         }
-        return this.toResponse(result, serialize(await build(result.Results)));
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+        const scopedItems = await this.applyCallerItemProjection(
+            result.Results,
+            user,
+            systemUser?.ID ?? null,
+            md,
+            isScopeLimited,
+        );
+        return this.toResponse(result, serialize(await build(scopedItems)));
     }
 
     /**
@@ -505,6 +709,134 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         }
     }
 
+    /**
+     * Builds and memoizes a split `MJ_Metadata` copy: every non-Dashboard item is pre-serialized
+     * once into static JSON/columnar segments, while the raw `MJ: Dashboards` item(s) are retained
+     * for cheap per-caller filtering and splicing without re-querying or re-serializing the ~60 MB base.
+     */
+    private async buildSharedSplit(
+        slot: MemoSlot,
+        request: LoadRequest,
+        result: DatasetResultType,
+        signature: string | null,
+        entityNames: ReadonlySet<string>,
+        hasSystemOnly: boolean,
+        systemUserId: string | null,
+    ): Promise<Extract<LoadOutcome, { kind: 'shared-split' }> | null> {
+        const items = await request.build(result.Results);
+        const segments: MemoSegment[] = [];
+        const fullInnerParts: string[] = [];
+        let staticRun: DatasetItemResultType[] = [];
+
+        const flushStaticRun = (): boolean => {
+            if (staticRun.length === 0) {
+                return true;
+            }
+            const inner = stripJsonArrayBrackets(request.serialize(staticRun));
+            staticRun = [];
+            if (inner === null) {
+                return false;
+            }
+            if (inner.length > 0) {
+                segments.push({ kind: 'static', serializedInner: inner });
+                fullInnerParts.push(inner);
+            }
+            return true;
+        };
+
+        for (const item of items) {
+            if (isDashboardsItem(item)) {
+                if (!flushStaticRun()) {
+                    return null;
+                }
+                const dashInner = stripJsonArrayBrackets(request.serialize([item]));
+                if (dashInner === null) {
+                    return null;
+                }
+                segments.push({ kind: 'dashboards', item });
+                if (dashInner.length > 0) {
+                    fullInnerParts.push(dashInner);
+                }
+            } else {
+                staticRun.push(item);
+            }
+        }
+        if (!flushStaticRun()) {
+            return null;
+        }
+
+        const fullResults = `[${fullInnerParts.join(',')}]`;
+        const value = this.toResponse(result, fullResults);
+        const dashboardSplit: DashboardSplitSnapshot = { segments, systemUserId };
+        const shareable = result.Success && items.every((item) => item.Success !== false);
+        const entry: MemoEntry | null = signature && shareable
+            ? {
+                signature,
+                checkedAt: Date.now(),
+                value,
+                dashboardSplit,
+                entityNames,
+                hasSystemOnly,
+                hasUserScopedDashboards: true,
+                bytes: fullResults.length * UTF16_BYTES_PER_CHAR,
+            }
+            : null;
+        this.store(slot, request.generationAtStart, entry);
+        return {
+            kind: 'shared-split',
+            value,
+            dashboardSplit,
+            hasSystemOnly,
+            hasUserScopedDashboards: true,
+        };
+    }
+
+    /**
+     * Reuses pre-serialized static segments from a cached `MJ_Metadata` snapshot and filters/serializes
+     * ONLY the `MJ: Dashboards` segment for `user`.
+     */
+    private async materializeFromSplit(
+        baseValue: MetadataDatasetResponse,
+        split: DashboardSplitSnapshot,
+        user: UserInfo,
+        md: DatabaseProviderBase,
+        serialize: MetadataDatasetSerialize,
+    ): Promise<MetadataDatasetResponse> {
+        const grants = await this.loadDashboardGrantsForUser(user, md);
+        const innerParts: string[] = [];
+        for (const segment of split.segments) {
+            if (segment.kind === 'static') {
+                if (segment.serializedInner.length > 0) {
+                    innerParts.push(segment.serializedInner);
+                }
+                continue;
+            }
+            const rawRows = Array.isArray(segment.item.Results) ? segment.item.Results : [];
+            const filteredRows = rawRows.filter((row: Record<string, unknown>) =>
+                this.canUserReadDashboardRow(row, user, split.systemUserId, grants)
+            );
+            LocalCacheManager.FreezeSharedCachePayload({ results: filteredRows });
+            const filteredItem: DatasetItemResultType = { ...segment.item, Results: filteredRows };
+            const inner = stripJsonArrayBrackets(serialize([filteredItem]));
+            if (inner !== null && inner.length > 0) {
+                innerParts.push(inner);
+            }
+        }
+        return { ...baseValue, Results: `[${innerParts.join(',')}]` };
+    }
+
+    /** Returns true when `user` is System, an Owner, or holds the System role and sees all dashboards. */
+    private isPrivilegedDashboardReader(user: UserInfo | undefined | null): boolean {
+        if (!user) {
+            return false;
+        }
+        return (
+            WellKnownUserSource.Instance.IsSystemUser(user) ||
+            user.Type?.trim().toLowerCase() === 'owner' ||
+            Boolean(user.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system'))
+        );
+    }
+
     /** Builds the response every caller of the slot shares, and memoizes it when it is complete. */
     private async buildShared(
         slot: MemoSlot,
@@ -513,6 +845,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         signature: string | null,
         entityNames: ReadonlySet<string>,
         hasSystemOnly: boolean,
+        hasUserScopedDashboards: boolean,
     ): Promise<MetadataDatasetResponse> {
         const items = await request.build(result.Results);
         const value = this.toResponse(result, request.serialize(items));
@@ -524,6 +857,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
                 value,
                 entityNames,
                 hasSystemOnly,
+                hasUserScopedDashboards,
                 bytes: value.Results.length * UTF16_BYTES_PER_CHAR,
             }
             : null;
@@ -647,6 +981,171 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         return items.some((item) => GenericDatabaseProvider.IsSystemOnlyDatasetEntity(item.EntityName));
     }
 
+    private hasDashboardRows(items: readonly DatasetItemResultType[]): boolean {
+        return items.some((item) => isDashboardsItem(item) && Array.isArray(item.Results) && item.Results.length > 0);
+    }
+
+    /** Replaces `MJ: Dashboards` and `MJ: Queries` / `MJ: Query SQLs` items with empty row arrays for scope-limited principals. */
+    private stripScopeLimitedItems(items: readonly DatasetItemResultType[]): DatasetItemResultType[] {
+        return items.map((item) => (isOmittedForScopeLimitedPrincipal(item) ? { ...item, Results: [] } : item));
+    }
+
+    /**
+     * Applies per-caller item projection for `MJ_Metadata` (M11):
+     * - Scope-limited principals receive empty `Results` for `MJ: Dashboards` and all 9 `MJ: Queries` / `MJ: Query *` items.
+     * - System user, Owners, and System-role callers receive all `MJ: Dashboards` rows unmodified.
+     * - Ordinary authenticated users receive ONLY dashboards they own, built-in Code/System dashboards,
+     *   or dashboards granted via `MJ: Dashboard Permissions` / `MJ: Dashboard Category Permissions` / owned categories.
+     */
+    private async applyCallerItemProjection(
+        items: readonly DatasetItemResultType[],
+        user: UserInfo,
+        systemUserId: string | null,
+        md: DatabaseProviderBase,
+        isScopeLimited: boolean,
+    ): Promise<DatasetItemResultType[]> {
+        if (isScopeLimited) {
+            return this.stripScopeLimitedItems(items);
+        }
+        if (this.isPrivilegedDashboardReader(user) || !this.hasDashboardRows(items)) {
+            return [...items];
+        }
+        const grants = await this.loadDashboardGrantsForUser(user, md);
+        return items.map((item) => {
+            if (!isDashboardsItem(item) || !Array.isArray(item.Results) || item.Results.length === 0) {
+                return item;
+            }
+            const filtered = item.Results.filter((row: Record<string, unknown>) =>
+                this.canUserReadDashboardRow(row, user, systemUserId, grants)
+            );
+            LocalCacheManager.FreezeSharedCachePayload({ results: filtered });
+            return { ...item, Results: filtered };
+        });
+    }
+
+    private canUserReadDashboardRow(
+        row: Record<string, unknown>,
+        user: UserInfo,
+        systemUserId: string | null,
+        grants: { GrantedDashboardIds: UUIDSet; GrantedCategoryIds: UUIDSet },
+    ): boolean {
+        const dashId = typeof row['ID'] === 'string' ? row['ID'] : '';
+        const ownerId = typeof row['UserID'] === 'string' ? row['UserID'] : '';
+        const categoryId = typeof row['CategoryID'] === 'string' ? row['CategoryID'] : '';
+        const dashType = typeof row['Type'] === 'string' ? row['Type'].trim().toLowerCase() : '';
+        if (ownerId && UUIDsEqual(ownerId, user.ID)) {
+            return true;
+        }
+        // Built-in compiled Code dashboards and system-owned (or ownerless) dashboards
+        if (
+            dashType === 'code' ||
+            !ownerId ||
+            (systemUserId && UUIDsEqual(ownerId, systemUserId)) ||
+            UUIDsEqual(ownerId, SYSTEM_USER_ID)
+        ) {
+            return true;
+        }
+        if (dashId && grants.GrantedDashboardIds.Has(dashId)) {
+            return true;
+        }
+        if (categoryId && grants.GrantedCategoryIds.Has(categoryId)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Collects dashboard IDs and category IDs readable by `user` via `DashboardEngine` (when loaded)
+     * or via targeted `RunView` queries when the engine is cold. Fails closed on error.
+     */
+    private async loadDashboardGrantsForUser(
+        user: UserInfo,
+        md: DatabaseProviderBase,
+    ): Promise<{ GrantedDashboardIds: UUIDSet; GrantedCategoryIds: UUIDSet }> {
+        const grantedDashboardIds = new UUIDSet();
+        const grantedCategoryIds = new UUIDSet();
+        if (!user?.ID) {
+            return { GrantedDashboardIds: grantedDashboardIds, GrantedCategoryIds: grantedCategoryIds };
+        }
+
+        // Fast path: DashboardEngine already loaded in memory
+        try {
+            const engine = DashboardEngine.Instance;
+            if (engine.Loaded) {
+                for (const perm of engine.DashboardPermissions) {
+                    if (perm.CanRead && UUIDsEqual(perm.UserID, user.ID) && perm.DashboardID) {
+                        grantedDashboardIds.Add(perm.DashboardID);
+                    }
+                }
+                for (const catPerm of engine.DashboardCategoryPermissions) {
+                    if (catPerm.CanRead && UUIDsEqual(catPerm.UserID, user.ID) && catPerm.DashboardCategoryID) {
+                        grantedCategoryIds.Add(catPerm.DashboardCategoryID);
+                    }
+                }
+                for (const cat of engine.DashboardCategories) {
+                    if (cat.UserID && UUIDsEqual(cat.UserID, user.ID) && cat.ID) {
+                        grantedCategoryIds.Add(cat.ID);
+                    }
+                }
+                return { GrantedDashboardIds: grantedDashboardIds, GrantedCategoryIds: grantedCategoryIds };
+            }
+        } catch {
+            // Fall through to DB lookup when engine is cold or permission-constrained
+        }
+
+        // Cold-cache fallback: query permission rows via provider when RunView is available
+        if (typeof (md as unknown as { RunView?: unknown }).RunView !== 'function') {
+            return { GrantedDashboardIds: grantedDashboardIds, GrantedCategoryIds: grantedCategoryIds };
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(md);
+            const escapedUserId = EscapeSQLString(user.ID);
+            // Fetch CanRead in JS to remain dialect-neutral across SQL Server (bit 1) and PostgreSQL (boolean true)
+            const [directRes, catPermRes, ownedCatRes] = await Promise.all([
+                rv.RunView<{ DashboardID: string; CanRead: boolean | number }>({
+                    EntityName: 'MJ: Dashboard Permissions',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['DashboardID', 'CanRead'],
+                    ResultType: 'simple',
+                }, user),
+                rv.RunView<{ DashboardCategoryID: string; CanRead: boolean | number }>({
+                    EntityName: 'MJ: Dashboard Category Permissions',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['DashboardCategoryID', 'CanRead'],
+                    ResultType: 'simple',
+                }, user),
+                rv.RunView<{ ID: string }>({
+                    EntityName: 'MJ: Dashboard Categories',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                }, user),
+            ]);
+            if (directRes?.Success && Array.isArray(directRes.Results)) {
+                for (const r of directRes.Results) {
+                    if (r.DashboardID && (r.CanRead === true || r.CanRead === 1)) {
+                        grantedDashboardIds.Add(r.DashboardID);
+                    }
+                }
+            }
+            if (catPermRes?.Success && Array.isArray(catPermRes.Results)) {
+                for (const r of catPermRes.Results) {
+                    if (r.DashboardCategoryID && (r.CanRead === true || r.CanRead === 1)) {
+                        grantedCategoryIds.Add(r.DashboardCategoryID);
+                    }
+                }
+            }
+            if (ownedCatRes?.Success && Array.isArray(ownedCatRes.Results)) {
+                for (const r of ownedCatRes.Results) {
+                    if (r.ID) grantedCategoryIds.Add(r.ID);
+                }
+            }
+        } catch (err) {
+            LogError(`MetadataDatasetMemo: failed to load dashboard permissions for user ${user.ID}; failing closed: ${err}`);
+        }
+        return { GrantedDashboardIds: grantedDashboardIds, GrantedCategoryIds: grantedCategoryIds };
+    }
+
     private hasEncryptedFields(items: readonly DatasetItemResultType[], md: DatabaseProviderBase): boolean {
         return items.some((item) => (md.EntityByName(item.EntityName)?.EncryptedFields?.length ?? 0) > 0);
     }
@@ -663,6 +1162,14 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     }
 }
 
-function MemoKeyOf(backend: string, shape: MemoShape, format: MetadataWireFormat): MemoKey {
+function stripJsonArrayBrackets(serialized: string): string | null {
+    const trimmed = serialized.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+        return null;
+    }
+    return trimmed.slice(1, -1);
+}
+
+function MemoKeyOf(backend: string, shape: InternalSlotShape, format: MetadataWireFormat): MemoKey {
     return `${backend}|${shape}|${format}`;
 }

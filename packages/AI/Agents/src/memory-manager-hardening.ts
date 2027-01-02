@@ -429,6 +429,16 @@ export function DetermineExtractedNotePersistence(args: {
         };
     }
 
+    // L13: Hold model-proposed non-user-scope global notes (and any note without a user owner)
+    // as Pending for human approval rather than immediately activating them for all users.
+    if (normalizedScopeLevel === 'global' || args.userId == null) {
+        return {
+            Status: 'Pending',
+            ExpiresAt: pendingExpiresAt,
+            ReasonComment: 'Non-user-scope note extracted by Memory Manager: held as Pending for human approval.',
+        };
+    }
+
     return {
         Status: 'Active',
         ExpiresAt: null,

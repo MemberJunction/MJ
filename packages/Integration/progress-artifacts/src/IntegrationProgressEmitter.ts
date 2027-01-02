@@ -27,6 +27,30 @@ export interface EmitterOptions {
      * by run start time. Defaults to MJ_INTEGRATION_MAX_RUN_DIRS env or 200. Set 0 to disable pruning.
      */
     maxRunDirs?: number;
+    /**
+     * Optional user ID of the principal who initiated the run. When supplied and `manifest.ownerUserID`
+     * is unset, stamped onto the run manifest so live subscription hooks and resumed runs preserve ownership.
+     */
+    ownerUserID?: string;
+}
+
+/**
+ * Strips credentials, query parameters, and fragments from an outbound URL before recording it in
+ * durable progress logs or live subscription payloads so query-string API keys/tokens never leak.
+ */
+function sanitizeExternalCallUrl(rawUrl: string): string {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+        return '';
+    }
+    try {
+        const parsed = new URL(rawUrl);
+        return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+        const qIdx = rawUrl.indexOf('?');
+        const hIdx = rawUrl.indexOf('#');
+        const cut = Math.min(qIdx === -1 ? rawUrl.length : qIdx, hIdx === -1 ? rawUrl.length : hIdx);
+        return rawUrl.slice(0, cut);
+    }
 }
 
 /** Default retained run-dir count; env-overridable. Prevents unbounded logs/ growth over many runs. */
@@ -128,11 +152,12 @@ export class IntegrationProgressEmitter {
         IntegrationProgressEmitter._publishHook = hook;
     }
 
+    private readonly manifest: IntegrationRunManifest;
     private readonly root: string;
     private readonly maxRunDirs: number;
 
     constructor(
-        private readonly manifest: IntegrationRunManifest,
+        manifest: IntegrationRunManifest,
         opts: EmitterOptions = {},
         /**
          * Internal — supplied only by {@link Resume}. Its presence switches the emitter into
@@ -141,6 +166,9 @@ export class IntegrationProgressEmitter {
          */
         resumeState?: ResumedRunState
     ) {
+        this.manifest = opts.ownerUserID && !manifest.ownerUserID
+            ? { ...manifest, ownerUserID: opts.ownerUserID }
+            : manifest;
         this.root = opts.rootDir ?? DefaultRunArtifactRoot();
         this.runDir = join(this.root, this.manifest.runID);
         this.progressPath = join(this.runDir, 'progress.jsonl');
@@ -166,6 +194,11 @@ export class IntegrationProgressEmitter {
     /** The run this emitter writes to. */
     public get RunID(): string {
         return this.manifest.runID;
+    }
+
+    /** The owning user ID stamped on this run's manifest, if any. */
+    public get OwnerUserID(): string | undefined {
+        return this.manifest.ownerUserID;
     }
 
     /**
@@ -445,7 +478,8 @@ export class IntegrationProgressEmitter {
     }
 
     public ExternalCallStart(url: string, method: string, data?: Record<string, unknown>): void {
-        this.Emit('external.call.start', { data: { url, method, ...(data ?? {}) }, level: 'debug' });
+        const sanitizedUrl = sanitizeExternalCallUrl(url);
+        this.Emit('external.call.start', { data: { url: sanitizedUrl, method, ...(data ?? {}) }, level: 'debug' });
     }
 
     /** @deprecated Use {@link ExternalCallStart}. */
@@ -453,8 +487,9 @@ export class IntegrationProgressEmitter {
         return this.ExternalCallStart(url, method, data);
     }
     public ExternalCallComplete(url: string, method: string, status: number, durationMs: number): void {
+        const sanitizedUrl = sanitizeExternalCallUrl(url);
         this.Emit('external.call.complete', {
-            data: { url, method, status, durationMs },
+            data: { url: sanitizedUrl, method, status, durationMs },
             level: status >= 400 ? 'warn' : 'debug',
         });
     }

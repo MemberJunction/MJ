@@ -88,7 +88,7 @@ export class ConfigureAgentUserPolicyAction extends BaseAction {
                 };
             }
 
-            if (!AIEngine.Instance.CanUserRunAgent(agent.ID, contextUser)) {
+            if (!(await AIEngine.Instance.CanUserRunAgent(agent.ID, contextUser))) {
                 return {
                     Success: false,
                     ResultCode: 'PERMISSION_DENIED',

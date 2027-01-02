@@ -92,10 +92,27 @@ export function SetupRESTEndpoints(
         ExcludeSchemas: config.excludeSchemas ? config.excludeSchemas.map(s => s.toLowerCase()) : undefined
     });
 
+    // Fail-closed guard against `/api/v1/ops` falling through into the generic entity CRUD router
+    // (`/:entity/:id`) whenever `externalOpsSurface.enabled` is false or `MJAPI_BASE_PATH` differs
+    // from REST's origin-absolute `/api/v1` mount (White Hat OPS-REST).
+    const blockDisabledOpsPrefix: express.RequestHandler = (req, res, next): void => {
+        const p = req.path.toLowerCase();
+        if (p === '/ops' || p.startsWith('/ops/')) {
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(404).json({
+                error: 'Not Found',
+                code: 'EXTERNAL_OPS_SURFACE_DISABLED',
+                message: 'External Remote Operations REST surface is disabled.',
+            });
+            return;
+        }
+        next();
+    };
+
     // Mount REST API at the specified base path with authentication
     // This must come AFTER OAuth routes so they take precedence
     if (authMiddleware) {
-        app.use(basePath, BodyParser.json({ limit: '50mb' }), authMiddleware, restHandler.getRouter());
+        app.use(basePath, blockDisabledOpsPrefix, BodyParser.json({ limit: '50mb' }), authMiddleware, restHandler.getRouter());
     } else {
         // MJServer itself is safe here (its unified auth middleware runs globally before this
         // mount), but a third-party caller passing no authMiddleware may be mounting a fully
@@ -104,7 +121,7 @@ export function SetupRESTEndpoints(
             message: `REST API mounted at ${basePath} WITHOUT a route-level auth middleware. ` +
                 `Ensure an authentication middleware runs globally before this mount, or pass one to SetupRESTEndpoints.`,
         });
-        app.use(basePath, BodyParser.json({ limit: '50mb' }), restHandler.getRouter());
+        app.use(basePath, blockDisabledOpsPrefix, BodyParser.json({ limit: '50mb' }), restHandler.getRouter());
     }
 
     LogStatusEx({ message: `REST API endpoints have been set up at ${basePath}`, verboseOnly: true });

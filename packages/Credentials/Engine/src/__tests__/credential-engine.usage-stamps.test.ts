@@ -57,6 +57,14 @@ function seedEngine() {
     const saves: Array<{ Entity: string; User: string; Set: Record<string, unknown>; Saved: boolean }> = [];
     let auditSaves = true;
     const provider = {
+        EntityByName: (name: string) =>
+            name.trim().toLowerCase() === 'mj: credentials'
+                ? {
+                      ID: 'cred-entity-id',
+                      Name: 'MJ: Credentials',
+                      CheckPermissions: (u: UserInfo, perm: string) => u.ID === READER.ID && perm === 'Read',
+                  }
+                : undefined,
         GetEntityObject: async (entityName: string, user: UserInfo) => {
             const set: Record<string, unknown> = {};
             const mayWrite = () => user.ID === SYSTEM.ID || (entityName === 'MJ: Audit Logs' && auditSaves);

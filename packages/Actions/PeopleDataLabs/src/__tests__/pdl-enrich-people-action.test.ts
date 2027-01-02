@@ -2,9 +2,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunActionParams } from '@memberjunction/actions-base';
 
 vi.mock('@memberjunction/actions', () => ({ BaseAction: class { async Run(params: RunActionParams) { return (this as unknown as { InternalRunAction: (p: RunActionParams) => Promise<unknown> }).InternalRunAction(params); } } }));
-vi.mock('@memberjunction/global', () => ({ RegisterClass: () => (target: unknown) => target }));
-vi.mock('@memberjunction/core', () => ({ LogError: vi.fn(), LogStatus: vi.fn(), RunView: class { RunView() { throw new Error('no database in unit tests'); } } }));
-vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { Config: vi.fn(), Credentials: [], GetCredential: vi.fn() } } }));
+vi.mock('@memberjunction/global', () => ({
+    RegisterClass: () => (target: unknown) => target,
+    EscapeSQLString: (v: string | null | undefined) => String(v ?? '').replace(/'/g, "''"),
+    IsValidUUID: (v: string | null | undefined) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v ?? '').trim()),
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+        Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase()),
+}));
+vi.mock('@memberjunction/core', () => ({
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: { Instance: { IsImpersonated: () => false } },
+    IsAnonymousPrincipal: () => false,
+    IsOwnerOrSystemUser: () => false,
+    WellKnownUserSource: { Instance: { GetSystemUser: vi.fn().mockResolvedValue(null) } },
+    Metadata: { Provider: undefined },
+    LogError: vi.fn(),
+    LogStatus: vi.fn(),
+    RunView: class { RunView() { throw new Error('no database in unit tests'); } },
+}));
+vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { Config: vi.fn(), Credentials: [], CredentialTypes: [], GetCredential: vi.fn() } } }));
 
 process.env.PDL_API_KEY = 'env-key';
 const { PDLEnrichPeopleAction } = await import('../PDLEnrichPeopleAction.js');
@@ -12,8 +29,10 @@ const { PDLCreditsExhaustedError, PDLRateLimitError, PDLAuthError } = await impo
 type Client = import('../PDLPersonClient.js').PDLPersonClient;
 type Match = import('../PDLPersonClient.js').PDLPersonMatch;
 
+const testUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Test User', Email: 'test@example.com' };
+
 function params(values: Record<string, unknown>): RunActionParams {
-    return { Params: Object.entries(values).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })), ContextUser: undefined } as unknown as RunActionParams;
+    return { Params: Object.entries(values).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })), ContextUser: testUser } as unknown as RunActionParams;
 }
 function match(key: string, matched: boolean): Match {
     return { Key: key, Matched: matched, PDLID: matched ? 'id' : null, Likelihood: matched ? 8 : null, LinkedInURL: null, Education: [], Experience: [], ErrorMessage: null };

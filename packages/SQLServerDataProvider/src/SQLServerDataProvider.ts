@@ -66,6 +66,7 @@ import {
   EMPTY_RLS_SESSION_STAMP,
   GetInternalRLSSessionStampSkipMode,
   MarkInternalRLSSessionStampSkip,
+  RLSSessionContext,
   RLSSessionStamp,
   WellKnownUserSource,
   type RowFilterParameterBinder,
@@ -736,6 +737,8 @@ type SQLQueueQuery = {
   parameters: any;
   context: SQLExecutionContext;
   options?: InternalSQLOptions;
+  /** Ambient RLS identity captured synchronously at enqueue time so RxJS concatMap drains never inherit the prior item's ALS store (F-27). */
+  rlsUser: UserInfo | null;
   /** Bound to the ambient handle when enqueued — see the queue's doc on SQLServerDataProvider. */
   ambient: boolean;
   resolve: (value: sql.IResult<any>) => void;
@@ -745,6 +748,8 @@ type SQLQueueAction = {
   kind: 'action';
   description: string;
   handle: sql.Transaction;
+  /** Ambient RLS identity captured synchronously at enqueue time (F-27). */
+  rlsUser: UserInfo | null;
   run: () => Promise<void>;
   resolve: () => void;
   reject: (error: unknown) => void;
@@ -1918,21 +1923,23 @@ export class SQLServerDataProvider
     }
   }
 
-  /** Runs one queue item and settles its promise on success (see the queue's doc). */
+  /** Runs one queue item inside its enqueue-time RLS identity and settles its promise on success (see the queue's doc). */
   private async runQueueItem(item: SQLQueueItem): Promise<void> {
-    if (item.kind === 'action') {
-      await item.run();
-      item.resolve();
-      return;
-    }
-    const handle = item.context.transaction;
-    if (item.ambient && handle && (this._endedHandles.has(handle) || handle !== this._transaction)) {
-      throw new Error(
-        'The ambient transaction ended before this query ran. A query issued on the transaction must be ' +
-        'awaited before the transaction is committed or rolled back; this one was enqueued behind the commit/rollback.'
-      );
-    }
-    item.resolve(await executeSQLCore(item.query, item.parameters, item.context, item.options));
+    await RLSSessionContext.Instance.RunWithUser(item.rlsUser, async () => {
+      if (item.kind === 'action') {
+        await item.run();
+        item.resolve();
+        return;
+      }
+      const handle = item.context.transaction;
+      if (item.ambient && handle && (this._endedHandles.has(handle) || handle !== this._transaction)) {
+        throw new Error(
+          'The ambient transaction ended before this query ran. A query issued on the transaction must be ' +
+          'awaited before the transaction is committed or rolled back; this one was enqueued behind the commit/rollback.'
+        );
+      }
+      item.resolve(await executeSQLCore(item.query, item.parameters, item.context, item.options));
+    });
   }
 
   /**
@@ -3776,6 +3783,7 @@ export class SQLServerDataProvider
     // This prevents EREQINPROG errors when multiple queries try to use the same transaction
     this.initializeQueueProcessor();
     const queue = this.ensureSqlQueue();
+    const capturedRlsUser = RLSSessionContext.Instance.GetAmbientUser();
     const enqueuedDiagnosticContext = options?.diagnosticContext ?? GetDiagnosticContext();
     const effectiveOptions: InternalSQLOptions | undefined = enqueuedDiagnosticContext
       ? { ...options, diagnosticContext: enqueuedDiagnosticContext }
@@ -3787,6 +3795,7 @@ export class SQLServerDataProvider
         parameters,
         context,
         options: effectiveOptions,
+        rlsUser: capturedRlsUser,
         // Ours if it is the ambient handle now, or was one that has since ended: a caller holding
         // the old handle after its commit must be told so, not sent to mssql for ENOTBEGUN.
         ambient: context.transaction === this._transaction || (!!context.transaction && this._endedHandles.has(context.transaction)),
@@ -4784,8 +4793,9 @@ IF ${varName} IS NOT NULL
   private enqueueTransactionAction(description: string, handle: sql.Transaction, run: () => Promise<void>): Promise<void> {
     this.initializeQueueProcessor();
     const queue = this.ensureSqlQueue();
+    const capturedRlsUser = RLSSessionContext.Instance.GetAmbientUser();
     return new Promise<void>((resolve, reject) => {
-      queue.next({ kind: 'action', description, handle, run, resolve, reject });
+      queue.next({ kind: 'action', description, handle, rlsUser: capturedRlsUser, run, resolve, reject });
     });
   }
 

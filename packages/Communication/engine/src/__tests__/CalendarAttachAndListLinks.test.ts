@@ -17,7 +17,7 @@ describe('LocalJson multi-calendar isolation & CalendarEventLinks AttachExisting
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-lj-h4-'));
     const fixtureFile = path.join(tmpDir, 'cal.json');
     try {
-      const provider = new LocalJsonCommunicationProvider();
+      const provider = new LocalJsonCommunicationProvider(tmpDir);
       const creds = { FixtureFilePath: fixtureFile };
       const mailbox = 'claire.dubois@icf-cheese.org';
 

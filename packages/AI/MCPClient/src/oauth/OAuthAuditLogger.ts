@@ -7,8 +7,10 @@
  * @module @memberjunction/ai-mcp-client/oauth/OAuthAuditLogger
  */
 
+import crypto from 'node:crypto';
 import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider } from '@memberjunction/core';
 import { MJAuditLogEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
 
 /**
  * Audit log type IDs for OAuth events.
@@ -116,6 +118,16 @@ export class OAuthAuditLogger {
     private mcpConnectionEntityId: string | null = null;
 
     /**
+     * Computes a truncated SHA-256 correlation tag for a high-entropy CSPRNG state nonce
+     * (256-bit random value, never a user password) so audit logs can correlate events without
+     * persisting the raw CSRF state parameter.
+     */
+    private computeCorrelationTag(nonce: string): string {
+        const digest = crypto.createHash('sha256').update(Buffer.from(nonce, 'utf8')).digest('hex');
+        return digest.slice(0, 16);
+    }
+
+    /**
      * Logs an OAuth authorization initiated event.
      * T047: Implement audit logging for OAuth authorization initiated event
      */
@@ -123,6 +135,9 @@ export class OAuthAuditLogger {
         details: AuthorizationInitiatedDetails,
         contextUser: UserInfo
     ): Promise<void> {
+        const stateHash = details.stateParameter
+            ? this.computeCorrelationTag(details.stateParameter)
+            : undefined;
         await this.logEvent(
             AUDIT_LOG_TYPE_NAMES.AUTHORIZATION_INITIATED,
             'Success',
@@ -133,7 +148,7 @@ export class OAuthAuditLogger {
                 issuerUrl: details.issuerUrl,
                 requestedScopes: details.requestedScopes,
                 usedDynamicRegistration: details.usedDynamicRegistration,
-                stateParameter: details.stateParameter
+                stateHash
             },
             details.connectionId,
             contextUser
@@ -374,7 +389,7 @@ export class OAuthAuditLogger {
             const rv = new RunView();
             const result = await rv.RunView<{ ID: string }>({
                 EntityName: 'MJ: Audit Log Types',
-                ExtraFilter: `Name='${typeName.replace(/'/g, "''")}'`,
+                ExtraFilter: `Name='${EscapeSQLString(typeName)}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
             }, contextUser);

@@ -16,6 +16,7 @@ case "$login" in
     password='MjApiSvc!Str0ngP@ss1'
     grants="
       GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+      GRANT VIEW DEFINITION ON DATABASE::[test] TO [mj_api_svc];
       ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
       ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
       ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];"

@@ -332,9 +332,21 @@ function collectConnectedAccountOriginPolicy(publicUrl: string): ConnectedAccoun
     };
 }
 
+function isCredentialedOAuthPath(rawPath: string): boolean {
+    const normalizedPath = rawPath.toLowerCase().replace(/\/+$/, '');
+    return (
+        normalizedPath === '/connected-accounts' ||
+        normalizedPath.startsWith('/connected-accounts/') ||
+        normalizedPath === '/initiate' ||
+        normalizedPath === '/exchange' ||
+        normalizedPath === '/complete'
+    );
+}
+
 /**
- * Selects strict allowlisted credentialed CORS for `/connected-accounts/*` requests and preserves
- * standard CORS behavior for existing sibling `/oauth/*` endpoints under `ApiRoute('/oauth')`.
+ * Selects strict allowlisted credentialed CORS for `/connected-accounts/*`, `/initiate`, `/exchange`,
+ * and `/complete` requests (so browsers accept/send `HttpOnly` OAuth binding cookies cross-origin),
+ * and preserves standard CORS behavior for remaining sibling `/oauth/*` endpoints under `ApiRoute('/oauth')`.
  */
 export function CreateOAuthCorsMiddleware(
     allowedConnectedAccountOrigins: readonly string[],
@@ -343,8 +355,7 @@ export function CreateOAuthCorsMiddleware(
     const connectedAccountCors = CreateConnectedAccountCorsMiddleware(allowedConnectedAccountOrigins, originOptions);
     const standardCors = cors<cors.CorsRequest>() as RequestHandler;
     return (req, res, next) => {
-        const normalizedPath = req.path.toLowerCase();
-        if (normalizedPath === '/connected-accounts' || normalizedPath.startsWith('/connected-accounts/')) {
+        if (isCredentialedOAuthPath(req.path)) {
             return connectedAccountCors(req, res, next);
         }
         return standardCors(req, res, next);
@@ -362,7 +373,6 @@ function mountOAuthCallback(
         );
         return undefined;
     }
-    const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
     const originPolicy = collectConnectedAccountOriginPolicy(publicUrl);
     const originOptions: ConnectedAccountOriginOptions = {
         AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
@@ -377,7 +387,10 @@ function mountOAuthCallback(
         successRedirectUrl: ApiRoute('/oauth/success', { absolute: true }),
         errorRedirectUrl: ApiRoute('/oauth/error', { absolute: true }),
         // Constrains where a caller-supplied frontendReturnUrl may point (open-redirect guard).
-        allowedFrontendOrigins: allowedOrigins,
+        // Uses the same hardened Explorer/CORS origin policy as Connected Accounts so local dev
+        // (http://localhost:4201) and MJ_EXPLORER_URL work while arbitrary origins fail closed.
+        allowedFrontendOrigins: originPolicy.AllowedOrigins,
+        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
         RateLimits: rateLimits,
     });
     const connectedAccounts = CreateUserConnectedAccountOAuthRouters({
@@ -560,10 +573,48 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
 }
 
 /**
+ * Determines whether an Express `req.path` relative to the primary GraphQL mount (`graphqlRootPath`)
+ * is an exact allowed GraphQL endpoint path (White Hat OPS-GQL-ISOLATION-01).
+ *
+ * Always admits the mount root (`''` or `'/'`). When `graphqlRootPath` does not already end with
+ * `/graphql` (e.g., default `'/'` or `'/api'`), also admits the standard exact `'/graphql'` (and
+ * `'/graphql/'`) alias used by HTTP GraphQL clients while strictly rejecting `/graphql/ops`,
+ * `/graphql/ops/*`, `/graphql/<other>`, and every other subpath.
+ */
+export function IsAllowedPrimaryGraphQLSubpath(reqPath: string, graphqlRootPath: string): boolean {
+    if (reqPath === '' || reqPath === '/') {
+        return true;
+    }
+    const mountedAtGraphQL = /\/graphql\/?$/i.test(graphqlRootPath);
+    if (!mountedAtGraphQL && (reqPath === '/graphql' || reqPath === '/graphql/')) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Creates a fail-closed HTTP 404 handler for disabled external Remote Operations surfaces
+ * (`/graphql/ops` and `/api/v1/ops`). Mounted before the primary GraphQL and generic REST
+ * routers so requests never fall through into the internal Apollo schema or generic entity
+ * CRUD router when `externalOpsSurface.enabled` is false (White Hat OPS-GQL-ISOLATION-01 / OPS-REST).
+ */
+export function CreateDisabledExternalOpsHandler(surface: 'REST' | 'GraphQL'): express.RequestHandler {
+    return (_req: express.Request, res: express.Response): void => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).json({
+            error: 'Not Found',
+            code: 'EXTERNAL_OPS_SURFACE_DISABLED',
+            message: `External Remote Operations ${surface} surface is disabled.`,
+        });
+    };
+}
+
+/**
  * Mounts the hardened external Remote Operations REST surface (`ApiRoute(restPath)`, default
- * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. Returns the mounted path or `undefined`
- * when disabled. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware} so both
- * `PublicAnonymous` and authenticated external operations are served cleanly while invalid
+ * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. When disabled, mounts a fail-closed
+ * HTTP 404 handler on that path (preventing fallthrough to the generic `/api/v1/:entity/:id`
+ * REST router) and returns `undefined`. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware}
+ * so both `PublicAnonymous` and authenticated external operations are served cleanly while invalid
  * credentials still fail closed with 401.
  */
 export function MountExternalOpsRESTRoute(
@@ -572,11 +623,12 @@ export function MountExternalOpsRESTRoute(
     log: RouteLog,
 ): string | undefined {
     const extConfig = configInfo.externalOpsSurface;
+    const restPath = extConfig?.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
+    const mountPath = ApiRoute(restPath);
     if (!extConfig?.enabled) {
+        app.use(mountPath, CreateDisabledExternalOpsHandler('REST'));
         return undefined;
     }
-    const restPath = extConfig.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
-    const mountPath = ApiRoute(restPath);
     const authMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
     const restRouter = CreateExternalOpsRESTRouter({
         ResolveProvider: async () => CreateIsolatedProvider(),

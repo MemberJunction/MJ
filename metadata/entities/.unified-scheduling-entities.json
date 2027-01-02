@@ -4,7 +4,9 @@
       "Server-mediated access only (Opus 5.6 C4): UI-role users MUST NOT read or write raw scheduling rows directly via GraphQL, which would expose OwnerOnly projections, account emails, or invitee details across users. All user access is mediated by Inbox Scheduling Remote Operations, Governed AI Agent Actions, and BookingEdgeRouter."
     ],
     "fields": {
-      "Name": "MJ: Calendar Availability Accounts"
+      "Name": "MJ: Calendar Availability Accounts",
+      "AllowCaching": false,
+      "AllowUserSearchAPI": false
     },
     "relatedEntities": {
       "MJ: Entity Permissions": [
@@ -13,7 +15,11 @@
             "CanRead": false,
             "CanCreate": false,
             "CanUpdate": false,
-            "CanDelete": false
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts&RoleID=@lookup:MJ: Roles.Name=UI"
@@ -21,6 +27,56 @@
           "sync": {
             "lastModified": "2026-12-30T03:46:37.175Z",
             "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Developer",
+            "Type": "Allow",
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Integration",
+            "Type": "Allow",
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=System",
+            "Type": "Allow",
+            "CanRead": true,
+            "CanCreate": true,
+            "CanUpdate": true,
+            "CanDelete": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Accounts&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
           }
         }
       ]
@@ -31,7 +87,9 @@
   },
   {
     "fields": {
-      "Name": "MJ: Calendar Availability Projections"
+      "Name": "MJ: Calendar Availability Projections",
+      "AllowCaching": false,
+      "AllowUserSearchAPI": false
     },
     "relatedEntities": {
       "MJ: Entity Permissions": [
@@ -40,7 +98,11 @@
             "CanRead": false,
             "CanCreate": false,
             "CanUpdate": false,
-            "CanDelete": false
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections&RoleID=@lookup:MJ: Roles.Name=UI"
@@ -48,6 +110,56 @@
           "sync": {
             "lastModified": "2026-12-30T03:46:37.188Z",
             "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Developer",
+            "Type": "Allow",
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Integration",
+            "Type": "Allow",
+            "CanRead": false,
+            "CanCreate": false,
+            "CanUpdate": false,
+            "CanDelete": false,
+            "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts",
+            "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Calendar Availability Accounts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=System",
+            "Type": "Allow",
+            "CanRead": true,
+            "CanCreate": true,
+            "CanUpdate": true,
+            "CanDelete": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Calendar Availability Projections&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
           }
         }
       ]

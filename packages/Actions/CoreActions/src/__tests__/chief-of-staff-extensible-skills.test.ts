@@ -94,7 +94,8 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
         vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser);
         vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([cosAgent]);
-        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockReturnValue(true);
+        vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockResolvedValue(true);
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(true);
         vi.spyOn(AIEngine.Instance, 'AgentSkills', 'get').mockReturnValue([]);
         vi.spyOn(AIEngine.Instance, 'Skills', 'get').mockReturnValue([]);
         vi.spyOn(TypedActionPolicyGuard, 'CheckEntityAccess').mockResolvedValue({
@@ -638,15 +639,24 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
         expect(obsRes.Success).toBe(false);
         expect(obsRes.ResultCode).toBe('POLICY_DENIED');
 
-        // Now Autonomous mode succeeds
-        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
-            status: 'found',
-            policy: {
-                Status: 'Active',
-                CoordinationMode: 'Autonomous',
-                AllowInterAgentCoordination: true,
-            } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
-        });
+        // Now Autonomous mode succeeds (sender Alice + recipient Bob policies both active and opted-in)
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+            .mockResolvedValueOnce({
+                status: 'found',
+                policy: {
+                    Status: 'Active',
+                    CoordinationMode: 'Autonomous',
+                    AllowInterAgentCoordination: true,
+                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+            })
+            .mockResolvedValueOnce({
+                status: 'found',
+                policy: {
+                    Status: 'Active',
+                    CoordinationMode: 'Autonomous',
+                    AllowInterAgentCoordination: true,
+                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+            });
 
         const savedEntities: string[] = [];
         const md = {
@@ -836,14 +846,23 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
                 AgentChannelConsecutiveTurns: 25,
                 AgentChannelWakesPerHour: 12,
             });
-            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
-                status: 'found',
-                policy: {
-                    Status: 'Active',
-                    CoordinationMode: 'Autonomous',
-                    AllowInterAgentCoordination: true,
-                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
-            });
+            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                })
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                });
             const fixture1 = makeChannelMd();
             const res1 = await callAction(new OpenAgentChannelAction() as never, {
                 Action: {} as RunActionParams['Action'],
@@ -866,15 +885,24 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
             expect(fixture1.capturedChannels[0]?.MaxHourlyWakes).toBe(12);
 
             // 2) Ordinary user cannot exceed tighter UserAgentPolicy ceiling
-            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
-                status: 'found',
-                policy: {
-                    Status: 'Active',
-                    CoordinationMode: 'Autonomous',
-                    AllowInterAgentCoordination: true,
-                    InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 7, "AgentChannelWakesPerHour": 4} -->',
-                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
-            });
+            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                        InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 7, "AgentChannelWakesPerHour": 4} -->',
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                })
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                });
             const fixture2 = makeChannelMd();
             const res2 = await callAction(new OpenAgentChannelAction() as never, {
                 Action: {} as RunActionParams['Action'],
@@ -895,15 +923,24 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
             expect(fixture2.capturedChannels[0]?.MaxHourlyWakes).toBe(4);
 
             // 3) Tightening below defaults/policy remains effective for ordinary user
-            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
-                status: 'found',
-                policy: {
-                    Status: 'Active',
-                    CoordinationMode: 'Autonomous',
-                    AllowInterAgentCoordination: true,
-                    InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 15, "AgentChannelWakesPerHour": 10} -->',
-                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
-            });
+            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                        InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 15, "AgentChannelWakesPerHour": 10} -->',
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                })
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                });
             const fixture3 = makeChannelMd();
             const res3 = await callAction(new OpenAgentChannelAction() as never, {
                 Action: {} as RunActionParams['Action'],
@@ -929,15 +966,24 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
                 ID: 'user-agent-admin',
                 UserRoles: [{ RoleID: 'role-manage-agents', Role: 'AI Manager' } as UserInfo['UserRoles'][number]],
             } as UserInfo;
-            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
-                status: 'found',
-                policy: {
-                    Status: 'Active',
-                    CoordinationMode: 'Autonomous',
-                    AllowInterAgentCoordination: true,
-                    InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 7, "AgentChannelWakesPerHour": 4} -->',
-                } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
-            });
+            vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                        InstructionsOverride: '<!-- mj-limits: {"AgentChannelConsecutiveTurns": 7, "AgentChannelWakesPerHour": 4} -->',
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                })
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: {
+                        Status: 'Active',
+                        CoordinationMode: 'Autonomous',
+                        AllowInterAgentCoordination: true,
+                    } as Partial<MJAIAgentUserPolicyEntity> as MJAIAgentUserPolicyEntity,
+                });
             const fixture4 = makeChannelMd();
             const res4 = await callAction(new OpenAgentChannelAction() as never, {
                 Action: {} as RunActionParams['Action'],

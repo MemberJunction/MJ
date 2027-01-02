@@ -39,6 +39,7 @@ import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { GetElevatedFromPrincipal } from '../ElevatedGuestPrincipal';
 
 /**
  * Collaborator handling sub-agent, task-graph, handoff validation and consult resolution.
@@ -92,7 +93,8 @@ export class AgentSubAgentValidationHelper {
 
         const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
         const isSecondaryProvider = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
-        const scopedEngine = GetProviderScopedAIEngine(activeProvider, params.contextUser);
+        const effectiveUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, effectiveUser);
         const seenResumeRunIds = new Set<string>();
         const openConsultsBySubAgent = GroupByUUID(ctx.OpenSubAgentConsults.values(), (c) => c.subAgentId);
         for (const req of requested) {
@@ -111,13 +113,13 @@ export class AgentSubAgentValidationHelper {
                     : undefined;
             const subAgent = directSubAgent ?? catalogSubAgent;
             const hasRunPermission =
-                subAgent && catalogSubAgent && params.contextUser
-                    ? await AIAgentPermissionHelper.HasPermission(subAgent.ID, params.contextUser, 'run')
+                subAgent && catalogSubAgent && effectiveUser
+                    ? await AIAgentPermissionHelper.HasPermission(subAgent.ID, effectiveUser, 'run')
                     : true;
 
             if (!name || !subAgent || !hasRunPermission) {
                 const availableHint = allowFoldedTaskGraphTarget
-                    ? ctx.Hooks.BuildAvailableRunnableAgentsHint(params.contextUser)
+                    ? ctx.Hooks.BuildAvailableRunnableAgentsHint(effectiveUser)
                     : '';
                 ctx.Hooks.LogError(`Sub-agent '${name}' not found or not active for agent '${params.agent.Name}'`, {
                     agent: params.agent,
@@ -333,7 +335,8 @@ export class AgentSubAgentValidationHelper {
         const referencedActions = [...new Set(spec.tasks.flatMap(extractNodeActionNames))];
 
         const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
-        const scopedEngine = GetProviderScopedAIEngine(activeProvider, params.contextUser);
+        const effectiveUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, effectiveUser);
         const hostAllowedIds = HostAllowedAgentIDs(params.data);
         const disallowedAgents: string[] = [];
         const invalidAgents: string[] = [];
@@ -352,8 +355,8 @@ export class AgentSubAgentValidationHelper {
                     continue;
                 }
                 const permitted = matched
-                    ? params.contextUser
-                        ? await AIAgentPermissionHelper.HasPermission(matched.ID, params.contextUser, 'run')
+                    ? effectiveUser
+                        ? await AIAgentPermissionHelper.HasPermission(matched.ID, effectiveUser, 'run')
                         : true
                     : false;
                 if (!matched || !permitted) {
@@ -383,7 +386,7 @@ export class AgentSubAgentValidationHelper {
         }
 
         const invalidActions: string[] = [];
-        const activeActions = GetProviderScopedActions(activeProvider, params.contextUser).filter(
+        const activeActions = GetProviderScopedActions(activeProvider, effectiveUser).filter(
             (act) => act.Status === 'Active'
         );
         if (referencedActions.length > 0 && activeActions.length > 0) {
@@ -404,7 +407,7 @@ export class AgentSubAgentValidationHelper {
 
         const errorParts: string[] = [];
         if (invalidAgents.length > 0) {
-            const availableHint = ctx.Hooks.BuildAvailableRunnableAgentsHint(params.contextUser);
+            const availableHint = ctx.Hooks.BuildAvailableRunnableAgentsHint(effectiveUser);
             errorParts.push(
                 `Task graph "${spec.workflowName}" references unknown or inaccessible agent(s): ${invalidAgents.join(', ')}. ` +
                     `Use only exact agent names from the Available Agents for Task Graph & Sub-Agent Delegation list ` +
@@ -554,16 +557,17 @@ export class AgentSubAgentValidationHelper {
         const reason = nextStep.handoff?.reason ?? '';
         const data = WithAgentRunDataTrustApplied(params).Params.data;
         const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const effectiveUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         const scopedHandoffAgents =
             activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider)
-                ? (GetProviderScopedAIEngine(activeProvider, params.contextUser).Agents ?? [])
+                ? (GetProviderScopedAIEngine(activeProvider, effectiveUser).Agents ?? [])
                 : AIEngine.Instance.Agents;
         const resolution = await ResolveHandoffTarget({
             AgentName: requestedName,
             SourceAgentID: params.agent.ID,
             HandoffChain: params.handoffChain ?? [],
             HostAllowedIDs: HostAllowedAgentIDs(data),
-            ContextUser: params.contextUser,
+            ContextUser: effectiveUser,
             Agents: scopedHandoffAgents,
         });
 

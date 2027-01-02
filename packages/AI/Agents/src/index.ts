@@ -19,6 +19,8 @@ export * from './helpers/AgentHelperSubclassHooks';
 export * from './helpers/AgentRunContext';
 export * from './helpers/AgentHelperResolver';
 export * from './helpers/AgentPrivacyScope';
+export * from './helpers/InterAgentRequestScope';
+export * from './helpers/ElevatedGuestPrincipal';
 export * from './helpers/messaging/BaseAgentMessagingHelper';
 export * from './helpers/messaging/AgentMessagingHelper';
 export * from './helpers/payload/BaseAgentPayloadHelper';

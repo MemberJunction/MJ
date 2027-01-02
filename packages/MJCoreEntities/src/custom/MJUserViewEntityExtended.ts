@@ -328,32 +328,41 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         }
         return this._cachedCanUserView;
     }
+
+    /**
+     * Evaluates whether the explicitly supplied `user` can view this saved view without mutating
+     * or relying on the instance's cached `ContextCurrentUser` (safe for shared `UserViewEngine`
+     * instances on multi-user servers — M10).
+     */
+    public CanUserView(user: UserInfo): boolean {
+        if (!user) {
+            return false;
+        }
+        if (UUIDsEqual(this.UserID, user.ID) || this.IsShared) {
+            return true;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner' || user.UserRoles?.some(r => r.Role?.trim().toLowerCase() === 'system')) {
+            return true;
+        }
+        const permLevel = ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(this.ViewResourceTypeID, this.ID, user);
+        return Boolean(permLevel);
+    }
+
     private calculateUserCanView(): boolean {
         const md = this.ProviderToUse as unknown as IMetadataProvider;
         // Prefer the context user (set on server-side / per-request rendering) over the global
         // current user, consistent with CalculateUserCanEdit/CalculateUserCanDelete. Without this,
         // server-side view-list filtering would evaluate visibility against the wrong user.
         const user: UserInfo = this.ContextCurrentUser || md.CurrentUser;
+        if (!user) {
+            return false;
+        }
         const bOwner = UUIDsEqual(this.UserID, user.ID);
-        if (bOwner) {
-            return true
+        if (bOwner || this.IsShared) {
+            return true;
         }
-        else {
-            // not the owner, let's see if the user has permissions or not.
-            // Resolve the resource type via ViewResourceTypeID (which matches on .Entity ===
-            // 'MJ: User Views'), consistent with UserCanEdit/UserCanDelete below. Matching on
-            // .Name === 'MJ: User Views' was a bug: the seeded ResourceType.Name is 'User Views'
-            // (the 'MJ: ' prefixed value lives on .Entity), so the lookup never matched and threw.
-            // That throw propagated out of UserViewEngine.GetAccessibleViewsForEntity()'s
-            // `.filter(v => v.UserCanView)` — aborting the whole filter and leaving the view
-            // selector empty ("No saved views yet") whenever an entity had any view shared by
-            // another user, taking the current user's own views down with it.
-            const permLevel = ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(this.ViewResourceTypeID, this.ID, user);
-            if (permLevel) // any permission level allows view access
-                return true;
-            else // perm level not found so return false
-                return false;
-        }
+        const permLevel = ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(this.ViewResourceTypeID, this.ID, user);
+        return Boolean(permLevel);
     }
     private _cachedCanUserView: boolean = null
 
@@ -876,7 +885,9 @@ export class ViewInfo {
         const { UserViewEngine } = await import('../engines/UserViewEngine');
         // Ensure the engine is configured before use
         await UserViewEngine.Instance.Config(false, contextUser);
-        const view = UserViewEngine.Instance.GetViewById(viewId);
+        const view = contextUser
+            ? UserViewEngine.Instance.GetViewByIdForUser(viewId, contextUser)
+            : UserViewEngine.Instance.GetViewById(viewId);
         if (view) {
             return view;
         }
@@ -897,7 +908,9 @@ export class ViewInfo {
         const { UserViewEngine } = await import('../engines/UserViewEngine');
         // Ensure the engine is configured before use
         await UserViewEngine.Instance.Config(false, contextUser);
-        const view = UserViewEngine.Instance.GetViewByName(viewName);
+        const view = contextUser
+            ? UserViewEngine.Instance.GetViewByNameForUser(viewName, contextUser)
+            : UserViewEngine.Instance.GetViewByName(viewName);
         if (view) {
             return view;
         }

@@ -4,6 +4,8 @@ import { AppContext } from '../types.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetImpersonationSession, IsEntityForbiddenDuringImpersonation } from '../auth/impersonationGuard.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 
 /**
  * GraphQL surface for {@link Metadata.Provider.SearchEntity} / `SearchEntities`.
@@ -100,6 +102,7 @@ export class SearchEntitiesResponseType {
  */
 const MAX_SEARCH_ENTITIES_BATCH_SIZE = 20;
 
+@RefuseScopeLimitedPrincipals()
 @Resolver(SearchEntitiesResponseType)
 export class SearchEntitiesResolver extends ResolverBase {
     @Query(() => SearchEntitiesResponseType)
@@ -115,6 +118,9 @@ export class SearchEntitiesResolver extends ResolverBase {
                     Groups: params.map(p => ({ EntityName: p.EntityName, Results: [] })),
                 };
             }
+            if (!userPayload?.isSystemUser && userPayload?.isAnonymousGuestMeeting) {
+                throw new AuthorizationError('SearchEntities is not available to anonymous guest sessions.');
+            }
             // Search is a pure read, so the read-write pool is a valid fallback. Without it, a server
             // with no read-only login configured gets `null` here and every search silently returns empty.
             const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
@@ -125,6 +131,9 @@ export class SearchEntitiesResolver extends ResolverBase {
                     ErrorMessage: `User ${userPayload.email} not found`,
                     Groups: params.map(p => ({ EntityName: p.EntityName, Results: [] })),
                 };
+            }
+            if (!userPayload?.isSystemUser && IsScopeLimitedPrincipal(user)) {
+                throw new AuthorizationError('SearchEntities is not available to scope-limited sessions.');
             }
 
             if (GetImpersonationSession(userPayload) || GetImpersonationSession(user)) {

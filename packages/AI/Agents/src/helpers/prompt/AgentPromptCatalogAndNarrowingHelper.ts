@@ -66,6 +66,7 @@ import {
 import { FinishIfModeWarnings } from '../../finish-if-mode-warnings';
 import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import type { AgentRunContext } from '../AgentRunContext';
+import { GetElevatedFromPrincipal } from '../ElevatedGuestPrincipal';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 import type { AgentBaseCatalog, PromptWithholding } from '../base-agent-types';
 import type { BaseAgentPromptHelper } from './BaseAgentPromptHelper';
@@ -99,7 +100,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
         try {
             const engine = AIEngine.Instance;
             const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
-            const effectiveUser = _contextUser ?? ctx?.ExecuteParams?.contextUser;
+            const effectiveUser = GetElevatedFromPrincipal(ctx?.ExecuteParams) ?? _contextUser ?? ctx?.ExecuteParams?.contextUser;
             const isSecondaryProvider = Boolean(activeProvider && !IsEngineBoundToProvider(engine, activeProvider));
             const catalogEngine: AgentBaseCatalogEngine = isSecondaryProvider
                 ? GetProviderScopedAIEngine(activeProvider, effectiveUser)
@@ -189,19 +190,19 @@ export class AgentPromptCatalogAndNarrowingHelper {
 
             const autoSkills = isSecondaryProvider
                 ? []
-                : engine.GetAutoActivatableSkillsForAgent(agent, _contextUser);
+                : engine.GetAutoActivatableSkillsForAgent(agent, effectiveUser);
             const availableSkills = await ctx.Hooks.AvailableSkills(
                 autoSkills,
                 'catalog',
                 agent,
-                _contextUser
+                effectiveUser
             );
 
             await this.EnsureCatalogNarrowing(
                 ctx,
                 promptHelper,
                 agent,
-                _contextUser,
+                effectiveUser,
                 agentTypePromptParams,
                 activeActions,
                 uniqueActiveSubAgents,
@@ -253,13 +254,13 @@ export class AgentPromptCatalogAndNarrowingHelper {
                   ? engine.GetAgentInheritanceChain(agent.ID)
                   : [agent];
             const cachedUserPolicy =
-                !isSecondaryProvider && _contextUser?.ID
+                !isSecondaryProvider && effectiveUser?.ID
                     ? agent.BaseAgentID && inheritanceChain.length > 1
                         ? AgentUserPolicyEngine.Instance.GetCachedEffectivePolicyForAgentChain(
                               inheritanceChain.map((a) => a.ID),
-                              _contextUser.ID
+                              effectiveUser.ID
                           )
-                        : AgentUserPolicyEngine.Instance.GetCachedPolicy(agent.ID, _contextUser.ID)
+                        : AgentUserPolicyEngine.Instance.GetCachedPolicy(agent.ID, effectiveUser.ID)
                     : null;
 
             const agentIsDerivedInstance = Boolean(agent.BaseAgentID);
@@ -279,7 +280,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
 
             const runnableAgentDirectory =
                 !isSecondaryProvider && typeof engine.GetUserRunnableAgentDirectory === 'function'
-                    ? engine.GetUserRunnableAgentDirectory(_contextUser)
+                    ? engine.GetUserRunnableAgentDirectory(effectiveUser)
                     : [];
             const maxPreloadedAgents = 25; // cap preloaded directory entries in prompt context
             const visibleRunnableAgents = runnableAgentDirectory.slice(0, maxPreloadedAgents);
@@ -346,7 +347,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     ? {
                           userPolicyContext: AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(
                               cachedUserPolicy,
-                              _contextUser,
+                              effectiveUser,
                               { agentSchema: agentPolicySettingsSchema }
                           ),
                       }

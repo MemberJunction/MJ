@@ -122,6 +122,7 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: O Auth Auth Server Metadata Caches',
     'MJ: User Connected Accounts',
     'MJ: User Connected Account Tokens',
+    'MJ: User Connected Account Bindings',
     'MJ: User Push Devices',
     'MJ: User Work Surface Preferences',
     'MJ: Work Activities',
@@ -188,7 +189,7 @@ const WRITE_FORBIDDEN_ENTITY_LOWER_SET: ReadonlySet<string> = new Set(
  * explicitly listed in {@link IMPERSONATION_FORBIDDEN_ENTITY_NAMES}.
  */
 const SENSITIVE_ENTITY_NAME_PATTERN =
-    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*(?:links?|endpoints?)|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
+    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|user\s*connected\s*account(?:s|\s+[\w\s]+)?|magic\s*link\s*(?:invites?|redemptions?)|public\s*(?:links?|endpoints?)|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
 
 /**
  * Strict field-name pattern for real credential/secret columns (excludes LLM token counters,

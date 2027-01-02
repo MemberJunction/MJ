@@ -1,5 +1,5 @@
 import { BaseEntity, CompositeKey, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import {
     ArtifactMetadataEngine,
     MJArtifactEntity,
@@ -11,8 +11,11 @@ import {
     DecideInlineStorage,
     RecordRestrictedEntitlementDenial,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
+import { VerifyCallerCanReadArtifactVersion } from './MJConversationChildEntityServers.server';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
+import { HasFileIdFieldChanged, VerifyCallerCanReadFile } from './fileAccessGuard';
 
 /**
  * Server-side hook for `MJ: Conversation Detail Attachments` that:
@@ -47,8 +50,29 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
         return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Detail Attachments');
     }
 
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        const actor = this.ContextCurrentUser;
+        if (!IsServerSystemUser(actor) && IsSetByTransactionVariable(this, ['ID', 'FileID', 'ArtifactVersionID'])) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'ArtifactVersionID',
+                    'Transaction variables cannot target ID, FileID, or ArtifactVersionID on MJ: Conversation Detail Attachments.',
+                    this.ArtifactVersionID ?? null,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+        }
+        return result;
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
@@ -74,35 +98,70 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
         const provider = ResolveMetadataProvider(this.ProviderToUse, actor);
 
         if (provider?.ProviderType === 'Database' && !IsServerSystemUser(actor)) {
-            const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
-            if (rawFileId.length > 0) {
-                const fileIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('FileID') : null;
-                const oldVal = fileIdField?.OldValue;
-                const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
-                const fileIdChanged =
-                    isNewSave ||
-                    !fileIdField ||
-                    fileIdField.OldValue === undefined ||
-                    oldStr === null ||
-                    !(IsValidUUID(oldStr) && IsValidUUID(rawFileId) && UUIDsEqual(oldStr, rawFileId));
+            if (IsSetByTransactionVariable(this, ['ID', 'FileID', 'ArtifactVersionID'])) {
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJConversationDetailAttachmentEntityServer',
+                    actor,
+                    'Transaction variables cannot target ID, FileID, or ArtifactVersionID on MJ: Conversation Detail Attachments.',
+                    action,
+                );
+            }
 
-                if (fileIdChanged) {
-                    const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
-                        FileID: rawFileId,
-                        TargetEntityName: 'MJ: Conversation Detail Attachments',
-                        TargetRecordID: this.ConversationDetailID ?? this.ID ?? '',
-                        Actor: actor,
-                    });
-                    if (!reuseGuard.Allowed) {
-                        return RecordRestrictedEntitlementDenial(
-                            this,
-                            'MJConversationDetailAttachmentEntityServer',
-                            actor,
-                            reuseGuard.Reason ??
-                                'Cannot attach a restricted rendition FileID to a conversation.',
-                            action,
-                        );
-                    }
+            const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
+            if (rawFileId.length > 0 && HasFileIdFieldChanged(this, 'FileID', isNewSave, rawFileId)) {
+                const fileReadCheck = await VerifyCallerCanReadFile(provider, rawFileId, actor);
+                if (!fileReadCheck.Allowed) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        fileReadCheck.Reason ??
+                            'Permission denied: caller does not have read access to the referenced FileID.',
+                        action,
+                    );
+                }
+
+                const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
+                    FileID: rawFileId,
+                    TargetEntityName: 'MJ: Conversation Detail Attachments',
+                    TargetRecordID: this.ConversationDetailID ?? this.ID ?? '',
+                    Actor: actor,
+                });
+                if (!reuseGuard.Allowed) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        reuseGuard.Reason ??
+                            'Cannot attach a restricted rendition FileID to a conversation.',
+                        action,
+                    );
+                }
+            }
+
+            // P2-8: Verify caller read access (including version-level CanReadArtifactVersion) on any
+            // client-supplied or mutated ArtifactVersionID.
+            const rawVersionId = typeof this.ArtifactVersionID === 'string' ? this.ArtifactVersionID.trim() : '';
+            if (rawVersionId.length > 0 && HasFileIdFieldChanged(this, 'ArtifactVersionID', isNewSave, rawVersionId)) {
+                if (!actor) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        'Authenticated user context is required to link an ArtifactVersionID to an attachment.',
+                        action,
+                    );
+                }
+                const versionRefusal = await VerifyCallerCanReadArtifactVersion(provider, actor, rawVersionId);
+                if (versionRefusal) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        versionRefusal,
+                        action,
+                    );
                 }
             }
         }

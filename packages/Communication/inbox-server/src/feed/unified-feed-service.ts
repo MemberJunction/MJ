@@ -1237,37 +1237,54 @@ export class UnifiedFeedService {
     notification: MJUserNotificationEntity,
     requestId: string,
   ): Promise<NotificationResolvedBanner | null> {
+    // Security (F-18): Never query MJ: AI Agent Requests as systemUser! Enforce caller CanRead,
+    // caller RLS (`user`), explicit RequestForUserID ownership, and FLS projection.
+    const reqEntity = provider.EntityByName?.('MJ: AI Agent Requests');
+    if (reqEntity && !reqEntity.GetUserPermisions(user).CanRead) {
+      return null;
+    }
+
     const rv = RunView.FromMetadataProvider(provider);
-    const systemUser =
-      typeof NotificationEngine.Instance.ResolveSystemUser === 'function'
-        ? NotificationEngine.Instance.ResolveSystemUser(user)
-        : user;
-    const reqRes = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'Status' | 'ExpiresAt' | 'RespondedAt' | 'ResponseByUser'>>(
+    const reqRes = await rv.RunView<
+      Pick<MJAIAgentRequestEntity, 'ID' | 'RequestForUserID' | 'Status' | 'ExpiresAt' | 'RespondedAt' | 'ResponseByUser'>
+    >(
       {
         EntityName: 'MJ: AI Agent Requests',
-        ExtraFilter: `ID='${EscapeSQLString(requestId)}'`,
-        Fields: ['ID', 'Status', 'ExpiresAt', 'RespondedAt', 'ResponseByUser'],
+        ExtraFilter: `ID='${EscapeSQLString(requestId)}' AND RequestForUserID='${EscapeSQLString(user.ID)}'`,
+        Fields: ['ID', 'RequestForUserID', 'Status', 'ExpiresAt', 'RespondedAt', 'ResponseByUser'],
         MaxRows: 1,
         ResultType: 'simple',
       },
-      systemUser,
+      user,
     );
-    const req = reqRes.Success ? reqRes.Results?.[0] : undefined;
-    if (!req) {
+    const rawReq = reqRes.Success ? reqRes.Results?.[0] : undefined;
+    if (!rawReq || !rawReq.RequestForUserID || !UUIDsEqual(rawReq.RequestForUserID, user.ID)) {
+      return null;
+    }
+
+    const safeReq = (ProjectEntityValuesForUser(
+      provider,
+      reqEntity,
+      rawReq as unknown as Record<string, unknown>,
+      user,
+    ) ?? rawReq) as Partial<
+      Pick<MJAIAgentRequestEntity, 'ID' | 'Status' | 'ExpiresAt' | 'RespondedAt' | 'ResponseByUser'>
+    >;
+    if (!safeReq.Status) {
       return null;
     }
 
     const isExpiredByClock =
-      req.Status === 'Requested' &&
-      req.ExpiresAt != null &&
-      new Date(req.ExpiresAt).getTime() < Date.now();
-    const isResolved = req.Status !== 'Requested' || isExpiredByClock;
+      safeReq.Status === 'Requested' &&
+      safeReq.ExpiresAt != null &&
+      new Date(safeReq.ExpiresAt).getTime() < Date.now();
+    const isResolved = safeReq.Status !== 'Requested' || isExpiredByClock;
     if (!isResolved) {
       return null;
     }
 
     if (!notification.ActionCompletedAt) {
-      notification.ActionCompletedAt = req.RespondedAt ? new Date(req.RespondedAt) : new Date();
+      notification.ActionCompletedAt = safeReq.RespondedAt ? new Date(safeReq.RespondedAt) : new Date();
       try {
         const saved = await notification.Save();
         if (!saved) {
@@ -1281,7 +1298,7 @@ export class UnifiedFeedService {
       }
     }
 
-    const effectiveStatus = isExpiredByClock ? 'Expired' : req.Status;
+    const effectiveStatus = isExpiredByClock ? 'Expired' : safeReq.Status;
     const statusMap: Record<string, NotificationResolvedBanner['Status']> = {
       Approved: 'approved',
       Rejected: 'rejected',
@@ -1292,9 +1309,9 @@ export class UnifiedFeedService {
     return {
       Status: statusMap[effectiveStatus] ?? 'completed',
       Label: `This request was already ${effectiveStatus.toLowerCase()}.`,
-      ResolvedByName: req.ResponseByUser ?? null,
-      ResolvedAt: req.RespondedAt ? toIsoString(req.RespondedAt) : null,
-      FallbackRoute: `/resource/record/MJ%3A%20AI%20Agent%20Requests/${encodeURIComponent(req.ID)}`,
+      ResolvedByName: safeReq.ResponseByUser ?? null,
+      ResolvedAt: safeReq.RespondedAt ? toIsoString(safeReq.RespondedAt) : null,
+      FallbackRoute: `/resource/record/MJ%3A%20AI%20Agent%20Requests/${encodeURIComponent(rawReq.ID)}`,
       FallbackLabel: 'View Agent Request Record',
     };
   }

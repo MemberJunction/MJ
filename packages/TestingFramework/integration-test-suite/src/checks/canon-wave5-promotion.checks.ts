@@ -1424,7 +1424,9 @@ async function verifyW5P1PreA42AuditWithdrawal(
     req.Status = 'Requested';
     req.RequestedAt = new Date();
     req.Request = `Legacy pre-A42 D69 audit request ${suffix}`;
-    req.RequestForUserID = null;
+    // Satisfy UI: Own AI Agent Requests Create RLS for `raiser` so RecordChanges logs Create UserID = raiser.ID;
+    // the UPDATE below then rewrites RequestForUserID = assignee.ID to simulate a pre-A42 legacy row.
+    req.RequestForUserID = raiser.ID;
     req.ResponseSchema = JSON.stringify({ auditRunId: `legacy-${suffix}` });
     const created = await ServerOperationScopeManager.Instance.RunWithAuthority(
         {

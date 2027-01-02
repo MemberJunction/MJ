@@ -1386,7 +1386,11 @@ async function persistProposalAndSourcesInTx(ctx: {
                 typeof provider.GetEntityObject === 'function' &&
                 provider.EntityByName?.(AGENT_NOTES_ENTITY)
             ) {
-                const pendingNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, contextUser);
+                // MJ: AI Agent Notes restricts write DML to System; link OriginProposalID as System
+                // inside the authorized AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION frame after proposal
+                // authorization has already been verified.
+                const noteWriteUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, contextUser);
+                const pendingNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, noteWriteUser);
                 const loadedPending = await pendingNote.InnerLoad(CompositeKey.FromID(resolvedAppliedNoteID.trim())); // first-pk-ok: MJ: AI Agent Notes single PK ID
                 if (!loadedPending) {
                     throw new Error(
@@ -1420,7 +1424,7 @@ async function persistProposalAndSourcesInTx(ctx: {
                             operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                             source: 'ServerEngine',
                             allowedEntities: [AGENT_NOTES_ENTITY],
-                            userId: contextUser.ID,
+                            userId: noteWriteUser.ID,
                             targetRecordId: pendingNote.ID,
                         },
                         async () => {
@@ -1646,15 +1650,25 @@ async function createNonWakingProposalReviewRequest(
     provider: IMetadataProvider,
 ): Promise<MJAIAgentRequestEntity> {
     const requestTypeID = resolveSeededRequestTypeID(options.RequestTypeName);
+    const targetRequestForUserID = options.RequestForUserID !== undefined ? options.RequestForUserID : null;
+    // Unassigned Canon proposal review requests (RequestForUserID = null) are created BEFORE the
+    // ledger row links ApprovalRequestID = request.ID on the very next statement inside the same
+    // transaction; persist via the system user (matching AgentConstraintConflictRequests) after
+    // CreateProposalReviewRequest has verified caller graph permission, while stamping contextUser.ID
+    // as the authoritative server-created raiser on both ResponseSchema and the operation scope frame.
+    const writeUser =
+        targetRequestForUserID == null
+            ? await WellKnownUserSource.Instance.GetSystemUserOr(provider, contextUser)
+            : contextUser;
 
-    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, contextUser);
+    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, writeUser);
     request.NewRecord();
     request.AgentID = CANON_REVIEWER_AGENT_ID;
     request.RequestTypeID = requestTypeID;
     request.RequestedAt = new Date();
     // Finding 416: Canon review requests are addressed to no single user (RequestForUserID = null);
     // settlement enforces per-graph Approve permission and refuses proposer self-settlement.
-    request.RequestForUserID = options.RequestForUserID !== undefined ? options.RequestForUserID : null;
+    request.RequestForUserID = targetRequestForUserID;
     request.Status = 'Requested';
     request.Priority = options.Priority ?? DEFAULT_REVIEW_REQUEST_PRIORITY;
     request.Request = options.RequestText;

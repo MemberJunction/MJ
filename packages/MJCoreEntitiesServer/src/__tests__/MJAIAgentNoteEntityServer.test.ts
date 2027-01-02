@@ -907,4 +907,40 @@ describe('MJAIAgentNoteEntityServer — personal note ownership write/delete gua
             }
         }
     });
+
+    it('D54 / W5P2: stamps CanonApprovedByUserID from scope frame onBehalfOfUserId when System persists promotion for an approving human steward', async () => {
+        const systemUser = {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            Type: 'Owner',
+            UserRoles: [{ Role: 'System' }],
+        } as unknown as UserInfo;
+        const note = makeNote({
+            IsSaved: true,
+            IsCanonical: true,
+            Status: 'Active',
+            User: systemUser,
+            FieldState: {
+                IsCanonical: { Dirty: true, OldValue: false },
+                Status: { Dirty: true, OldValue: 'Pending' },
+            },
+        });
+        note.ID = '11111111-1111-4111-8111-111111111111';
+
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Notes'],
+                userId: systemUser.ID,
+                onBehalfOfUserId: steward.ID,
+                targetRecordId: note.ID,
+            },
+            () => note.Save(),
+        );
+        expect(saved).toBe(true);
+        expect(note.CanonApprovedByUserID).toBe(steward.ID);
+        expect(note.CanonApprovedAt).toBeInstanceOf(Date);
+    });
 });

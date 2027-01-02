@@ -43,7 +43,10 @@ vi.mock('@memberjunction/credentials', () => ({
             Config: vi.fn(),
             getCredential: vi.fn(async (_name: string, options: { contextUser?: UserInfo }) => {
                 state.credentialReads.push(options.contextUser?.ID);
-                return { values: { accessToken: 'access-token-for-connection' } };
+                if (!state.visibleTo.has(options.contextUser?.ID ?? '')) {
+                    return null;
+                }
+                return { values: { accessToken: 'access-token-for-connection', ownerUserId: options.contextUser?.ID } };
             }),
         },
     },
@@ -91,13 +94,13 @@ describe('TokenManager token cache is scoped to the user', () => {
         expect(state.lookups).toEqual([ALICE.ID]);
     });
 
-    it('never caches a load made without a user ID', async () => {
+    it('fails closed and never caches a load made without a user ID', async () => {
         state.visibleTo = new Set(['']);
         const manager = new TokenManager();
         const anonymous = {} as UserInfo;
-        await manager.LoadTokens(CONNECTION_ID, anonymous);
-        await manager.LoadTokens(CONNECTION_ID, anonymous);
+        await expect(manager.LoadTokens(CONNECTION_ID, anonymous)).rejects.toThrow(/valid ID/i);
+        await expect(manager.LoadTokens(CONNECTION_ID, anonymous)).rejects.toThrow(/valid ID/i);
 
-        expect(state.lookups).toEqual([undefined, undefined]);
+        expect(state.lookups).toEqual([]);
     });
 });

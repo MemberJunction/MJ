@@ -318,4 +318,43 @@ describe('IntegrationProgressEmitter', () => {
             expect((await listDirs()).length).toBe(3); // nothing pruned
         });
     });
+
+    describe('M9 security hardening — owner stamping & outbound URL sanitization', () => {
+        it('stamps ownerUserID from EmitterOptions onto manifest and forwards it to the publish hook', async () => {
+            const seenOwners: Array<string | undefined> = [];
+            IntegrationProgressEmitter.SetPublishHook((manifest) => {
+                seenOwners.push(manifest.ownerUserID);
+            });
+            try {
+                const emitter = new IntegrationProgressEmitter(makeManifest('owned-run'), {
+                    rootDir,
+                    ownerUserID: '11111111-1111-4111-8111-111111111111',
+                });
+                expect(emitter.OwnerUserID).toBe('11111111-1111-4111-8111-111111111111');
+                emitter.RunStart('started');
+                await emitter.Flush();
+
+                expect(seenOwners).toEqual(['11111111-1111-4111-8111-111111111111']);
+                const manifestRaw = await fs.readFile(join(rootDir, 'owned-run', 'manifest.json'), 'utf-8');
+                expect(JSON.parse(manifestRaw).ownerUserID).toBe('11111111-1111-4111-8111-111111111111');
+            } finally {
+                IntegrationProgressEmitter.SetPublishHook(undefined);
+            }
+        });
+
+        it('strips query parameters, fragments, and credentials from outbound URLs in ExternalCallStart/Complete', async () => {
+            const emitter = makeEmitter('url-redact-run');
+            emitter.ExternalCallStart('https://user:secret@api.vendor.example/v1/contacts?api_key=SUPER_SECRET#frag', 'GET');
+            emitter.ExternalCallComplete('https://api.vendor.example/v1/contacts?access_token=TOK_123', 'GET', 200, 42);
+            await emitter.Flush();
+
+            const events = await readEvents('url-redact-run');
+            expect(events).toHaveLength(2);
+            expect(events[0].data?.url).toBe('https://api.vendor.example/v1/contacts');
+            expect(events[1].data?.url).toBe('https://api.vendor.example/v1/contacts');
+            expect(JSON.stringify(events)).not.toContain('SUPER_SECRET');
+            expect(JSON.stringify(events)).not.toContain('TOK_123');
+            expect(JSON.stringify(events)).not.toContain('user:secret');
+        });
+    });
 });

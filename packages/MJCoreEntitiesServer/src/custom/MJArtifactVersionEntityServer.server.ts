@@ -6,6 +6,7 @@ import {
     ValidateDirectDiagramVersionSave,
     ValidateSignedFrozenScenesInVersionContent,
 } from './diagram-version-validation';
+import { VerifyCallerCanReadFile } from './fileAccessGuard';
 import {
     AttachVersionDependentCancellationInGroup,
     FindPendingVersionTxItemsInGroup,
@@ -1179,6 +1180,18 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         trimmedVersionFileId.length > 0 &&
                         IsValidUUID(trimmedVersionFileId)
                     ) {
+                        const fileReadCheck = await VerifyCallerCanReadFile(
+                            provider,
+                            trimmedVersionFileId,
+                            actor
+                        );
+                        if (!fileReadCheck.Allowed) {
+                            return this.recordPermissionFailure(
+                                saveType,
+                                fileReadCheck.Reason ??
+                                    'Permission denied: caller does not have read access to the referenced FileID.'
+                            );
+                        }
                         const fileReuseGuard = await CheckRestrictedFileIdReuseForArtifacts(
                             provider,
                             trimmedVersionFileId,

@@ -82,6 +82,11 @@ export interface ProcessInboundWorkItemOptions {
     ) => Promise<GetMessageMessage | null>;
     /** Optional router override (defaults to the singleton registered router). */
     router?: InboundCommsRouterCallback;
+    /**
+     * Optional explicit trusted RFC 8601 `authserv-id` allowlist overriding provider defaults
+     * (`P1-9`). Passing an empty array `[]` fails closed on `Authentication-Results` headers.
+     */
+    trustedAuthservIds?: ReadonlyArray<string>;
 }
 
 interface ExistingInboundLogRow {
@@ -345,7 +350,13 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         const rawDataRecord = notification.RawData as Record<string, unknown> | undefined;
         const senderAuth =
             payload.Channel === 'Email'
-                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord, rawMsg.Headers)
+                ? EvaluateInboundEmailSenderAuth(from, rawDataRecord, rawMsg.Headers, {
+                      ProviderKey: payload.ProviderKey,
+                      ...(options?.trustedAuthservIds !== undefined
+                          ? { TrustedAuthservIds: options.trustedAuthservIds }
+                          : {}),
+                      RequireTrustedAuthservId: true,
+                  })
                 : { Verified: false, Detail: null };
         const loopSuppression =
             payload.Channel === 'Email'

@@ -136,6 +136,7 @@ import {
     type EntityHopSecurityResult,
     type FilterNode,
     GetRecordChangeQueryRowFilter,
+    SYSTEM_USER_ID,
     WellKnownUserSource,
     type RLSEnforcementRolloutConfig,
     type RLSStampAttachment,
@@ -229,6 +230,7 @@ import {
 import { AutoParameterizeLiteralUUIDs } from './uuidFilterParameterizer.js';
 import {
     BuildRLSViewGraph,
+    ContainsSessionOrVolatileFunction,
     NormalizeCatalogObjectKey,
     RLSViewGraph,
     type RLSViewGraphDiagnostics,
@@ -1450,16 +1452,137 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     protected override ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string {
         const user = contextUser ?? this.CurrentUser;
-        if (!user || !params.EntityName) {
+        if (!user) {
             return '';
         }
-        const entity = this.EntityByName(params.EntityName);
+        const entity = this.ResolveRunViewEntitySync(params);
         if (!entity) {
             return '';
         }
-        return entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
-            HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+        return entity.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Read,
+            '',
+            undefined,
+            this.PlatformKey,
+            {
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+            }
+        );
+    }
+
+    /**
+     * Computes an additional RunView cache-key partition segment (folded into the hashed `rls:`
+     * segment by {@link ComputeRunViewCacheFingerprint} without mutating the pure SQL predicate
+     * returned by {@link ComputeRunViewRLSWhereClause}, preserving INV-2).
+     */
+    protected override ComputeRunViewRLSCacheScopeSegment(
+        params: RunViewParams,
+        contextUser?: UserInfo,
+        directRLSClause?: string
+    ): string {
+        const user = contextUser ?? this.CurrentUser;
+        if (!user) {
+            return '';
+        }
+        const entity = this.ResolveRunViewEntitySync(params);
+        if (!entity) {
+            return '';
+        }
+        const directClause = directRLSClause ?? this.ComputeRunViewRLSWhereClause(params, user);
+        if (directClause === '(1=0)') {
+            return '';
+        }
+        return this.computeRunViewJoinedRLSCacheSegment(entity, params, user, directClause);
+    }
+
+    /**
+     * Computes an additional cache-key partition segment when a `RunView`'s direct RLS clause uses
+     * session/volatile SQL functions or when the entity's `BaseView` / `AlternateBaseView`
+     * transitively joins native-RLS-protected tables (`_rlsViewGraph` + `ComputeRLSCachePosture`,
+     * F-25). Returns `''` when the view touches no joined RLS tables and the caller is unrestricted,
+     * preserving shared cache slots for ordinary metadata/catalog views.
+     */
+    private computeRunViewJoinedRLSCacheSegment(
+        entity: EntityInfo,
+        params: RunViewParams,
+        user: UserInfo,
+        directClause: string
+    ): string {
+        if (directClause && ContainsSessionOrVolatileFunction(directClause, this.Dialect)) {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+        if (!this.EnableRLSSessionStamping || entity.ExternalDataSourceID) {
+            return '';
+        }
+        if (!this._rlsViewGraph || !this._verifiedRLSCatalogStamp || this._verifiedRLSCatalogStamp !== this._rlsViewGraph.CatalogStamp) {
+            // Fail closed to caller-scoped partition whenever native RLS stamping is active but
+            // the live view dependency graph has not yet converged with the verified catalog stamp.
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+
+        const rootRelation = this.resolveRunViewCatalogRelationKey(entity, params);
+        if (!rootRelation) {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+
+        const verifiedNative = this._verifiedNativeReadEntitiesRef === this.Entities
+            ? this._verifiedNativeReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const verifiedView = this._verifiedViewReadEntitiesRef === this.Entities
+            ? this._verifiedViewReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const driftEntities = this._rlsDriftEntities && this._rlsDriftEntities.size > 0
+            ? new Set(this._rlsDriftEntities.keys())
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+
+        const isNarrowed = this.isCallerNarrowedForRLSCache(user);
+        const posture = ComputeRLSCachePosture({
+            Platform: this.PlatformKey as DatabasePlatform,
+            Dialect: this.Dialect,
+            Entities: this.Entities,
+            User: user,
+            ViewGraph: this._rlsViewGraph,
+            VerifiedNativeReadEntities: verifiedNative,
+            VerifiedViewReadEntities: verifiedView,
+            DriftEntities: driftEntities,
+            RootRelations: [rootRelation],
+            // Evaluate view-graph reachability first so purely unprotected lookup views
+            // (Kind === 'nothing-protected') remain unpartitioned; any non-trivial posture
+            // for a narrowed caller fails closed to per-caller scope below.
+            IsCallerNarrowed: false,
+            DefaultSchema: this.MJCoreSchemaName,
         });
+
+        if (posture.Kind === 'nothing-protected') {
+            return '';
+        }
+        if (isNarrowed || posture.Kind === 'per-user') {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+        if ((posture.Kind === 'filtered' || posture.Kind === 'exempt-everywhere') && posture.PostureKey) {
+            return `posture:${posture.PostureKey}`;
+        }
+        return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+    }
+
+    /** Resolves the normalized `schema.view` key for a `RunView` call's BaseView or AlternateBaseView. */
+    private resolveRunViewCatalogRelationKey(entity: EntityInfo, params: RunViewParams): string | null {
+        const abvName = GetEffectiveAlternateBaseViewName(params);
+        if (abvName) {
+            const normalizedAbv = abvName.trim().toLowerCase();
+            const alt = (entity.AlternateBaseViews ?? []).find(
+                v => v.IsUsable && v.Name?.trim().toLowerCase() === normalizedAbv
+            );
+            if (!alt || !alt.ViewName) {
+                return null;
+            }
+            return NormalizeCatalogObjectKey(alt.EffectiveSchemaName || entity.SchemaName, alt.ViewName);
+        }
+        if (!entity.BaseView) {
+            return null;
+        }
+        return NormalizeCatalogObjectKey(entity.SchemaName, entity.BaseView);
     }
 
     /**
@@ -2252,6 +2375,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
             this._verifiedNativeOpsByEntityRef = entities;
             this._verifiedRLSCatalogStamp = preVerifyCatalogStamp;
+            // Warm the live RLS view dependency graph immediately once startup RLS health is
+            // verified so RunView cache fingerprints on unprotected entities (e.g., MJ: Queries)
+            // evaluate real view-graph posture instead of failing closed before the first RunQuery.
+            await this.ensureRLSViewGraphLoaded();
         } else {
             this._verifiedNativeReadEntities = new Set<string>();
             this._verifiedNativeReadEntitiesRef = null;
@@ -2504,11 +2631,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
-     * stamping is enabled. Shares the loaded graph, single-flight load promise, and failure
-     * backoff across all per-request providers cloned from the same root provider.
+     * Single-flight lazy loader for the live-catalog RLS view dependency graph.
+     * Shared across {@link VerifyRLSEnforcementRuntimeHealth}, {@link PrepareQueryCache},
+     * and {@link PrepareRunViewCache} so neither RunQuery nor RunView fails closed to per-user
+     * cache keys solely because the graph has not been loaded yet.
      */
-    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+    private async ensureRLSViewGraphLoaded(): Promise<void> {
         const state = this._rlsViewGraphState;
         if (!this.EnableRLSSessionStamping || state.graph !== null) {
             return;
@@ -2529,6 +2657,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             state.loadPromise = promise;
         }
         await state.loadPromise;
+    }
+
+    /**
+     * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
+     * stamping is enabled. Shares the loaded graph, single-flight load promise, and failure
+     * backoff across all per-request providers cloned from the same root provider.
+     */
+    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        await this.ensureRLSViewGraphLoaded();
+    }
+
+    /**
+     * Lazy-loads the live-catalog RLS view graph on first cached RunView use when RLS session
+     * stamping is enabled so unprotected metadata/catalog views retain shared maintainable slots.
+     */
+    protected override async PrepareRunViewCache(_params: RunViewParams | RunViewParams[], _user?: UserInfo): Promise<void> {
+        await this.ensureRLSViewGraphLoaded();
     }
 
     /** Returns the currently loaded live-catalog RLS view graph, or null when unavailable. */
@@ -8297,6 +8442,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
 
+            // Prepare the live-catalog RLS view graph (including retry after backoff) before
+            // smart-cache RLS classification, slot lookups, and cache writes compute fingerprints (XS11).
+            await this.PrepareRunViewCache(params.map((item) => item.params), user);
+
             const limits = GetOrCreateReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
             // ── Superset/projection contract (same as the ProviderBase pipeline) ──
@@ -9021,6 +9170,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // external source has caching disabled — skip the write to avoid stale data.
                 const ttlMs = await this.resolveExternalCacheTTLMs(params, contextUser);
                 if (ttlMs !== 0) {
+                    await this.PrepareRunViewCache(params, contextUser);
                     const fingerprint = this.ComputeRunViewCacheFingerprint(params, contextUser);
                     const maxUpdatedAt = result.maxUpdatedAt || new Date().toISOString();
                     const cacheEntity = this.resolveEntityForRunViewParams(params);
@@ -9325,7 +9475,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (entityInfo.RecordAccessModel === 'RecordGrant') {
             return true;
         }
-        if (this.ComputeRunViewRLSWhereClause(params, user).length > 0) {
+        const directRls = this.ComputeRunViewRLSWhereClause(params, user);
+        if (directRls.length > 0 || this.ComputeRunViewRLSCacheScopeSegment(params, user, directRls).length > 0) {
             return true;
         }
         if (!params.EntityName && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
@@ -14062,9 +14213,111 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /** An ItemFilter that is exactly `1=0` (spacing aside): the caller wants no rows from the item. */
     private static readonly _noRowItemFilter = /^\s*1\s*=\s*0\s*$/;
 
+    /**
+     * Lower-cased `MJ_Metadata` entity names omitted for scope-limited principals
+     * (matching `MetadataDatasetMemo` / `IsMetadataScopeLimitedPrincipal`).
+     */
+    private static readonly _scopeLimitedOmittedMetadataEntities: ReadonlySet<string> = new Set<string>([
+        'mj: dashboards',
+        'mj: queries',
+        'mj: query sqls',
+        'mj: query categories',
+        'mj: query permissions',
+        'mj: query fields',
+        'mj: query entities',
+        'mj: query parameters',
+        'mj: query dependencies',
+    ]);
+
+    /** Lower-cased `MJ_Metadata` item codes omitted for scope-limited principals. */
+    private static readonly _scopeLimitedOmittedMetadataCodes: ReadonlySet<string> = new Set<string>([
+        'dashboards',
+        'queries',
+        'querysqls',
+        'querycategories',
+        'querypermissions',
+        'queryfields',
+        'queryentities',
+        'queryparameters',
+        'querydependencies',
+    ]);
+
     /** Whether a dataset ItemFilter asks for no rows at all, so the item needs no read. */
     private static isNoRowItemFilter(filter: string | undefined): boolean {
         return !!filter && GenericDatabaseProvider._noRowItemFilter.test(filter);
+    }
+
+    /**
+     * Returns `true` when `user` is a scope-limited principal whose `MJ_Metadata` payload must omit
+     * `MJ: Dashboards` and all `MJ: Queries` / `MJ: Query *` metadata items (matching
+     * `IsMetadataScopeLimitedPrincipal` in MJServer).
+     */
+    private isMetadataScopeLimitedPrincipal(user: UserInfo): boolean {
+        if (this.isSystemCaller(user)) {
+            return false;
+        }
+        const magicLinkScope = user.MagicLinkScope;
+        const hasMagicLinkScope = Boolean(magicLinkScope?.ResourceID || magicLinkScope?.ResourceType);
+        return (
+            Boolean(user.IsMagicLinkAnonymous) ||
+            hasMagicLinkScope ||
+            Boolean(user.WidgetGuestContext) ||
+            Boolean(user.APIKeyRowFilters && user.APIKeyRowFilters.length > 0) ||
+            Boolean(user.APIKeyActingContext) ||
+            user.AuthMethod === 'PublicAnonymous'
+        );
+    }
+
+    /** True when the given `MJ_Metadata` item must be emptied for scope-limited principals. */
+    private isOmittedForScopeLimitedMetadata(entityLower: string, codeLower: string): boolean {
+        if (
+            GenericDatabaseProvider._scopeLimitedOmittedMetadataEntities.has(entityLower) ||
+            GenericDatabaseProvider._scopeLimitedOmittedMetadataCodes.has(codeLower)
+        ) {
+            return true;
+        }
+        return ProviderBase.QueryMetadataItemCodes.some((c) => c.trim().toLowerCase() === codeLower);
+    }
+
+    /**
+     * Builds the dialect-neutral SQL row filter for `MJ: Dashboards` inside `MJ_Metadata` using the
+     * actual `DashboardPermission`, `DashboardCategoryPermission`, and `DashboardCategory` schema.
+     * Qualifies every outer column reference against the entity's base view so correlated subqueries
+     * never produce ambiguous column references on SQL Server or PostgreSQL.
+     */
+    private buildDashboardMetadataRowFilter(
+        item: Record<string, unknown>,
+        entity: EntityInfo | undefined,
+        contextUser: UserInfo,
+    ): string {
+        const escapedUid = EscapeSQLString(contextUser.ID);
+        const systemUserId = UserCache.Instance.GetSystemUser()?.ID ?? SYSTEM_USER_ID;
+        const escapedSysUid = EscapeSQLString(systemUserId);
+        const baseViewName = String(item['EntityBaseView'] || entity?.BaseView || 'vwDashboards');
+        const outerRef = this.Dialect.QuoteIdentifier(baseViewName);
+        const idCol = this.Dialect.QuoteIdentifier('ID');
+        const uidCol = this.Dialect.QuoteIdentifier('UserID');
+        const typeCol = this.Dialect.QuoteIdentifier('Type');
+        const catIdCol = this.Dialect.QuoteIdentifier('CategoryID');
+        const dashIdCol = this.Dialect.QuoteIdentifier('DashboardID');
+        const dashCatIdCol = this.Dialect.QuoteIdentifier('DashboardCategoryID');
+        const canReadCol = this.Dialect.QuoteIdentifier('CanRead');
+        const trueLit = this.Dialect.BooleanLiteral(true);
+        const dpTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardPermission');
+        const dcpTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardCategoryPermission');
+        const dcTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardCategory');
+
+        return (
+            `(${outerRef}.${typeCol} = 'Code' ` +
+            `OR ${outerRef}.${uidCol} = '${escapedUid}' ` +
+            `OR ${outerRef}.${uidCol} = '${escapedSysUid}' ` +
+            `OR ${outerRef}.${uidCol} IS NULL ` +
+            `OR EXISTS (SELECT 1 FROM ${dpTbl} dp WHERE dp.${dashIdCol} = ${outerRef}.${idCol} AND dp.${uidCol} = '${escapedUid}' AND dp.${canReadCol} = ${trueLit}) ` +
+            `OR (${outerRef}.${catIdCol} IS NOT NULL AND (` +
+            `EXISTS (SELECT 1 FROM ${dcpTbl} dcp WHERE dcp.${dashCatIdCol} = ${outerRef}.${catIdCol} AND dcp.${uidCol} = '${escapedUid}' AND dcp.${canReadCol} = ${trueLit}) ` +
+            `OR EXISTS (SELECT 1 FROM ${dcTbl} dc WHERE dc.${idCol} = ${outerRef}.${catIdCol} AND dc.${uidCol} = '${escapedUid}')` +
+            `)))`
+        );
     }
 
     /**
@@ -14103,7 +14356,32 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     : `Access denied: ${entityName} is an internal server-only entity and cannot be read via Datasets by non-system callers.`,
             };
         }
-        if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+        if (!contextUser) {
+            return { Filter: filter, RowFilter: '', Refusal: null };
+        }
+        if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+            const entityLower = entityName.trim().toLowerCase();
+            const codeLower = code.trim().toLowerCase();
+            // M11: MJ_Metadata skips generic CanRead for core schema bootstrap, but user-authored
+            // Dashboards and all 9 Query metadata entities must never leak to scope-limited principals.
+            if (this.isMetadataScopeLimitedPrincipal(contextUser) && this.isOmittedForScopeLimitedMetadata(entityLower, codeLower)) {
+                return { Filter: '1=0', RowFilter: '', Refusal: null };
+            }
+            const isPrivilegedDashboardReader =
+                this.isSystemCaller(contextUser) ||
+                contextUser.Type?.trim().toLowerCase() === 'owner' ||
+                Boolean(contextUser.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system'));
+            if (entityLower === 'mj: dashboards' && !isPrivilegedDashboardReader) {
+                const entity = this.EntityByName(entityName);
+                const rlsClause = entity
+                    ? entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '', undefined, this.PlatformKey)
+                    : '';
+                if (rlsClause) {
+                    return { Filter: filter, RowFilter: rlsClause, Refusal: null };
+                }
+                const dashboardOwnerOrGranted = this.buildDashboardMetadataRowFilter(item, entity, contextUser);
+                return { Filter: filter, RowFilter: dashboardOwnerOrGranted, Refusal: null };
+            }
             return { Filter: filter, RowFilter: '', Refusal: null };
         }
 
@@ -14379,11 +14657,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 });
                 continue;
             }
-            // An ItemFilter of exactly `1=0` asks for no rows, whatever the stored WhereClause or the
-            // caller's row filter add to it, so the item is answered without a read. The scoped
-            // metadata reload (ProviderBase.TryPartialMetadataReload) sends it for every item it does
-            // not reload; each used to run its own empty SELECT, one pool connection apiece.
-            if (GenericDatabaseProvider.isNoRowItemFilter(itemFilters?.find(f => f?.ItemCode === code)?.Filter)) {
+            // An ItemFilter (or scope-limited omission) of exactly `1=0` asks for no rows, whatever
+            // the stored WhereClause or the caller's row filter add to it, so the item is answered
+            // without a read. The scoped metadata reload (ProviderBase.TryPartialMetadataReload)
+            // sends it for every item it does not reload; each used to run its own empty SELECT, one
+            // pool connection apiece.
+            if (
+                GenericDatabaseProvider.isNoRowItemFilter(itemFilters?.find(f => f?.ItemCode === code)?.Filter) ||
+                GenericDatabaseProvider.isNoRowItemFilter(scope.Filter)
+            ) {
                 noRowResults.push({
                     EntityID: entityID,
                     EntityName: entityName,
@@ -14793,7 +15075,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Scope checks have already succeeded for every item. Mirror the
             // data path only for its exact empty filter, never for a substring.
             const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
-            if (GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+            if (
+                GenericDatabaseProvider.isNoRowItemFilter(filter) ||
+                GenericDatabaseProvider.isNoRowItemFilter(scopes[index].Filter)
+            ) {
                 return { ...common, query: -1 };
             }
 

@@ -1,6 +1,15 @@
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseSocialMediaAction, SocialPost, SocialAnalytics, MediaFile } from '../../base/base-social.action';
-import { LogStatus, RunView } from '@memberjunction/core';
+import {
+  EntityPermissionType,
+  IMetadataProvider,
+  ImpersonationEntityPolicy,
+  IsAnonymousPrincipal,
+  IsOwnerOrSystemUser,
+  LogStatus,
+  Metadata,
+  UserInfo,
+} from '@memberjunction/core';
 import { HttpPost, IsHttpError } from '@memberjunction/network-utils';
 import { BaseAction } from '@memberjunction/actions';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
@@ -12,6 +21,23 @@ import { CredentialEngine } from '@memberjunction/credentials';
 
 export type BufferPostStatus = 'draft' | 'buffer' | 'sent' | 'failed' | 'canceled' | 'approved' | 'rejected';
 export type BufferShareMode = 'addToQueue' | 'shareNext' | 'shareNow' | 'customScheduled';
+
+/**
+ * Credential type names explicitly permitted when overriding Buffer authentication via `CredentialID`.
+ * Includes the real seeded generic API/OAuth types from `metadata/credential-types/.credential-types.json`
+ * as well as custom `Buffer*` types, while excluding unrelated provider token types (e.g. `MCP OAuth Token`).
+ */
+export const BUFFER_ALLOWED_CREDENTIAL_TYPES: ReadonlyArray<string> = Object.freeze([
+  'API Key',
+  'API Key with Endpoint',
+  'OAuth2 Client Credentials',
+  'OAuth2 Password Grant',
+  'Buffer',
+  'Buffer API',
+  'Buffer OAuth',
+  'Buffer Personal Access Token',
+  'Buffer Access Token',
+]);
 
 const MAX_SEARCH_PAGES = 50;
 const MAX_RATE_LIMIT_RETRIES = 3;
@@ -282,6 +308,7 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
    * Returns null on success, or an error result.
    */
   protected async ensureAuthenticated(params: RunActionParams): Promise<ActionResultSimple | null> {
+    this._credentialAccessToken = null;
     const companyIntegrationId = this.getParamValue(params.Params, 'CompanyIntegrationID');
     if (!companyIntegrationId) {
       return { Success: false, ResultCode: 'MISSING_PARAM', Message: 'CompanyIntegrationID is required', Params: params.Params };
@@ -302,16 +329,17 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
   /**
    * Load an access token out of an `MJ: Credentials` row.
    *
-   * This is the seam for acting as an identity other than the tenant's own Buffer
-   * connection — publishing to an employee's personal channel, reading the queue of
-   * the person who owns it. The token stays in the credential store; only its ID
-   * travels through action params.
+   * Security boundary (F-05):
+   * - Requires an authenticated, non-anonymous, non-impersonated `ContextUser`.
+   * - Caller MUST be an organization `Owner`/`System` principal or hold explicit `Read`
+   *   permission on `MJ: Credentials`. Unprivileged `UI` users cannot supply arbitrary
+   *   `CredentialID` overrides to hijack another user's or organization credential.
+   * - Enforces strict `CredentialType` matching against {@link BUFFER_ALLOWED_CREDENTIAL_TYPES}
+   *   both locally and via `CredentialEngine.GetCredential(..., { expectedCredentialTypes, requireCallerAuthorization: true })`.
+   * - Rejects inactive credentials and credentials whose `ownerUserId` belongs to another user.
    *
-   * A `CredentialID` that was supplied but cannot be read is **fatal**, never a
-   * silent fallback to the CompanyIntegration token: falling back would publish
-   * under the wrong identity, and the caller would have no way to notice.
-   *
-   * Returns the token, or an error result to hand straight back to the caller.
+   * A `CredentialID` that was supplied but cannot be authorized or read is **fatal**, never a
+   * silent fallback to the CompanyIntegration token.
    */
   protected async resolveCredentialAccessToken(
     credentialId: string,
@@ -324,21 +352,30 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
       Params: params.Params,
     });
 
-    // Resolved through CredentialEngine rather than a direct RunView, which buys three things a
-    // raw read cannot: an ACCESS AUDIT TRAIL (`logAccess` writes an `MJ: Audit Logs` row carrying
-    // the credential's EntityID/RecordID, and stamps LastUsedAt), JSON-schema validation of Values
-    // against the credential type, and the engine's cache instead of a query per invocation.
-    //
-    // The audit row is the part that matters most here: this seam exists to publish under ANOTHER
-    // IDENTITY, and "who posted as whom, when" should not be unrecorded.
-    await CredentialEngine.Instance.Config(false, params.ContextUser);
+    const contextUser = params.ContextUser;
+    const isImpersonated = Boolean(contextUser?.ImpersonationContext) ||
+      Boolean(contextUser && ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser));
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonated) {
+      return {
+        Success: false,
+        ResultCode: 'INSUFFICIENT_PERMISSIONS',
+        Message: 'Authenticated non-impersonated user context is required to override Buffer credentials via CredentialID.',
+        Params: params.Params,
+      };
+    }
 
-    // IsActive is still checked HERE. CredentialEngine's by-name path filters on it, but the
-    // by-ID path (`resolveCredential` -> `getCredentialById`) does not — so dropping this check
-    // while switching would have quietly widened what this accepts.
-    const credential = CredentialEngine.Instance.Credentials.find(
-      (c) => c.ID.toLowerCase() === credentialId.toLowerCase(),
-    );
+    if (!this.isAuthorizedForCredentialOverride(contextUser, params.Provider)) {
+      return {
+        Success: false,
+        ResultCode: 'INSUFFICIENT_PERMISSIONS',
+        Message: 'Caller is not authorized to override Buffer credentials via CredentialID.',
+        Params: params.Params,
+      };
+    }
+
+    await CredentialEngine.Instance.Config(false, contextUser, params.Provider);
+
+    const credential = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, credentialId));
     if (!credential) {
       return notUsable('not found');
     }
@@ -346,22 +383,71 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
       return notUsable('not active');
     }
 
+    const actualTypeName = this.resolveCredentialTypeName(credential);
+    if (!this.isAllowedBufferCredentialType(actualTypeName)) {
+      return notUsable(`credential type '${actualTypeName ?? 'unknown'}' is not permitted for Buffer`);
+    }
+
     let resolved: { values?: Record<string, string> };
     try {
-      resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(credential.Name, {
+      resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(credential.Name, {
         credentialId,
-        contextUser: params.ContextUser,
+        contextUser,
         subsystem: 'Buffer',
+        expectedCredentialTypes: BUFFER_ALLOWED_CREDENTIAL_TYPES,
+        requireCallerAuthorization: true,
       });
     } catch (err) {
       return notUsable(`it could not be resolved (${err instanceof Error ? err.message : String(err)})`);
     }
 
-    const token = resolved.values?.accessToken;
-    if (typeof token !== 'string' || token.length === 0) {
-      return notUsable('its Values carry no accessToken');
+    const ownerUserId = resolved.values?.ownerUserId;
+    if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, contextUser.ID)) {
+      return notUsable('credential belongs to another user');
+    }
+
+    const rawAccessToken = typeof resolved.values?.accessToken === 'string' ? resolved.values.accessToken.trim() : '';
+    const rawApiKey = typeof resolved.values?.apiKey === 'string' ? resolved.values.apiKey.trim() : '';
+    const token = rawAccessToken || rawApiKey;
+    if (token.length === 0) {
+      return notUsable('its Values carry no accessToken or apiKey');
     }
     return token;
+  }
+
+  /**
+   * Returns true only when `contextUser` is a System/Owner principal or holds explicit `Read`
+   * permission on `MJ: Credentials` on the active metadata provider.
+   */
+  private isAuthorizedForCredentialOverride(contextUser: UserInfo, provider?: IMetadataProvider): boolean {
+    if (IsOwnerOrSystemUser(contextUser)) {
+      return true;
+    }
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Credentials') : undefined;
+    if (!entityInfo || typeof entityInfo.CheckPermissions !== 'function') {
+      return false;
+    }
+    return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+  }
+
+  private resolveCredentialTypeName(credential: { CredentialTypeID?: string | null; CredentialType?: string | null }): string | null {
+    const types = CredentialEngine.Instance.CredentialTypes;
+    if (credential.CredentialTypeID && Array.isArray(types)) {
+      const matched = types.find((t) => UUIDsEqual(t.ID, credential.CredentialTypeID));
+      if (matched?.Name?.trim()) {
+        return matched.Name.trim();
+      }
+    }
+    return credential.CredentialType?.trim() || null;
+  }
+
+  private isAllowedBufferCredentialType(typeName: string | null): boolean {
+    if (!typeName) {
+      return false;
+    }
+    const lower = typeName.toLowerCase();
+    return BUFFER_ALLOWED_CREDENTIAL_TYPES.some((allowed) => allowed.toLowerCase() === lower);
   }
 
   /**

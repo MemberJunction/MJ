@@ -1,12 +1,25 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { BaseEntity, IMetadataProvider, LogError, Metadata, type MJLimitsOverride, RunView, UserInfo } from '@memberjunction/core';
+import {
+    BaseEntity,
+    EntityInfo,
+    IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
+    LogError,
+    Metadata,
+    type MJLimitsOverride,
+    ProjectEntityValuesForUser,
+    RunView,
+    UserInfo,
+} from '@memberjunction/core';
 import {
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATION_TYPE_CODES,
     ConversationEngine,
     MJAIAgentRequestEntity,
+    MJAIAgentUserPolicyEntity,
     MJAgentChannelEntity,
     MJAgentChannelParticipantEntity,
     MJConversationDetailEntity,
@@ -137,18 +150,31 @@ function extractContextAgentId(context: unknown): string | undefined {
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
 }
 
+function isOtherUsersPrivateAgent(agent: MJAIAgentEntityExtended, contextUser: UserInfo | undefined): boolean {
+    const isPersonalDerived = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
+    if (!isPersonalDerived) {
+        return false;
+    }
+    if (!contextUser?.ID) {
+        return true;
+    }
+    return !UUIDsEqual(agent.OwnerUserID, contextUser.ID) && !IsOwnerOrSystemUser(contextUser);
+}
+
 function resolveAgent(params: RunActionParams, idParam: string, nameParam: string): MJAIAgentEntityExtended | null {
+    const contextUser = params.ContextUser;
+    const visibleAgents = AIEngine.Instance.Agents.filter((a) => !isOtherUsersPrivateAgent(a, contextUser));
     const explicitId = readStringParam(params, idParam);
     if (explicitId) {
-        return AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
+        return visibleAgents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
     }
     const contextId = idParam === 'AgentID' ? extractContextAgentId(params.Context) : undefined;
     if (contextId) {
-        return AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, contextId)) ?? null;
+        return visibleAgents.find((a) => UUIDsEqual(a.ID, contextId)) ?? null;
     }
     const explicitName = readStringParam(params, nameParam) ?? DEFAULT_AGENT_NAME;
-    const callerUserId = params.ContextUser?.ID ?? null;
-    const matches = AIEngine.Instance.Agents.filter(
+    const callerUserId = contextUser?.ID ?? null;
+    const matches = visibleAgents.filter(
         (a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase() && (a.Status == null || a.Status === 'Active')
     );
     if (callerUserId && matches.length > 1) {
@@ -159,9 +185,50 @@ function resolveAgent(params: RunActionParams, idParam: string, nameParam: strin
     }
     return (
         matches[0] ??
-        AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()) ??
+        visibleAgents.find((a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()) ??
         null
     );
+}
+
+async function canUserViewAndRunAgent(agentId: string, contextUser: UserInfo): Promise<boolean> {
+    if (typeof AIEngine.Instance.CanUserViewAgent === 'function') {
+        const canView = await AIEngine.Instance.CanUserViewAgent(agentId, contextUser);
+        if (!canView) {
+            return false;
+        }
+    }
+    if (typeof AIEngine.Instance.CanUserRunAgent === 'function') {
+        const canRun = await AIEngine.Instance.CanUserRunAgent(agentId, contextUser);
+        if (!canRun) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function targetPolicyAllowsInterAgentChannel(
+    targetPolicy: MJAIAgentUserPolicyEntity | null | undefined,
+    senderUserId: string
+): boolean {
+    if (!targetPolicy || targetPolicy.Status !== 'Active' || targetPolicy.AllowInterAgentCoordination !== true) {
+        return false;
+    }
+    const settingsObj: object | null =
+        targetPolicy.SettingsObject && typeof targetPolicy.SettingsObject === 'object'
+            ? targetPolicy.SettingsObject
+            : typeof targetPolicy.Settings === 'string'
+              ? SafeJSONParse<Record<string, unknown>>(targetPolicy.Settings)
+              : targetPolicy.Settings && typeof targetPolicy.Settings === 'object'
+                ? targetPolicy.Settings
+                : null;
+    const allowlist = settingsObj
+        ? (Reflect.get(settingsObj, 'allowedInterAgentSenderUserIDs') ??
+           Reflect.get(settingsObj, 'AllowedInterAgentSenderUserIDs'))
+        : undefined;
+    if (Array.isArray(allowlist) && allowlist.length > 0) {
+        return allowlist.some((id) => typeof id === 'string' && UUIDsEqual(id, senderUserId));
+    }
+    return true;
 }
 
 function setOutputParam(params: RunActionParams, name: string, value: unknown): ActionParam[] {
@@ -217,6 +284,14 @@ export class OpenAgentChannelAction extends BaseAction {
                     Params: params.Params,
                 };
             }
+            if (isGuestOrElevatedGuestCall(contextUser, params.Context)) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'Guest and scope-limited principals cannot access Agent Channels.',
+                    Params: params.Params,
+                };
+            }
 
             const topic = readStringParam(params, 'Topic');
             const initialMessage = readStringParam(params, 'InitialMessage');
@@ -266,22 +341,35 @@ export class OpenAgentChannelAction extends BaseAction {
                     Params: params.Params,
                 };
             }
+            if (!(await canUserViewAndRunAgent(senderAgent.ID, contextUser))) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'You do not have permission to use the requested sender agent in an Agent Channel.',
+                    Params: params.Params,
+                };
+            }
             const resolvedTargetAgent = explicitTargetAgentRef
                 ? resolveAgent(params, 'TargetAgentID', 'TargetAgentName')
                 : senderAgent;
             if (!resolvedTargetAgent) {
-                const requestedRef =
-                    readStringParam(params, 'TargetAgentName') ??
-                    readStringParam(params, 'TargetAgentID') ??
-                    'unknown';
                 return {
                     Success: false,
                     ResultCode: 'AGENT_NOT_FOUND',
-                    Message: `Target agent "${requestedRef}" was not found.`,
+                    Message: 'Target agent was not found or is not accessible.',
                     Params: params.Params,
                 };
             }
             const targetAgent = resolvedTargetAgent;
+
+            if (!UUIDsEqual(targetAgent.ID, senderAgent.ID) && !(await canUserViewAndRunAgent(targetAgent.ID, contextUser))) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: 'You do not have permission to include the requested target agent in an Agent Channel.',
+                    Params: params.Params,
+                };
+            }
 
             if (targetUserIds.length === 0 && UUIDsEqual(targetAgent.ID, senderAgent.ID)) {
                 return {
@@ -292,29 +380,18 @@ export class OpenAgentChannelAction extends BaseAction {
                 };
             }
 
-            // Same-user sibling channel (e.g., Pepper <-> Cato owned by or accessible to contextUser)
-            const sameUserPeerUserId =
-                targetUserIds.length === 0
-                    ? targetAgent.OwnerUserID && !UUIDsEqual(targetAgent.OwnerUserID, contextUser.ID)
-                        ? targetAgent.OwnerUserID
-                        : contextUser.ID
-                    : null;
-            if (
-                sameUserPeerUserId &&
-                UUIDsEqual(sameUserPeerUserId, contextUser.ID) &&
-                !AIEngine.Instance.CanUserViewAgent(targetAgent.ID, contextUser)
-            ) {
+            // P0-4: Never pivot targetAgent.OwnerUserID into a cross-user peer target from a private agent.
+            // Same-user sibling channels (e.g., Pepper <-> Cato) require the target agent to belong to
+            // contextUser or be a shared/root agent (never another user's private derived agent).
+            if (targetUserIds.length === 0 && isOtherUsersPrivateAgent(targetAgent, contextUser)) {
                 return {
                     Success: false,
                     ResultCode: 'POLICY_DENIED',
-                    Message: `You do not have permission to include agent "${targetAgent.Name}" in an Agent Channel.`,
+                    Message: 'Target agent is not accessible for a same-user Agent Channel.',
                     Params: params.Params,
                 };
             }
-            const effectiveCrossUserIds =
-                sameUserPeerUserId && !UUIDsEqual(sameUserPeerUserId, contextUser.ID)
-                    ? [sameUserPeerUserId]
-                    : targetUserIds;
+            const effectiveCrossUserIds = targetUserIds;
             const hasCrossUserTargets = effectiveCrossUserIds.length > 0;
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
@@ -334,46 +411,53 @@ export class OpenAgentChannelAction extends BaseAction {
             }
 
             const senderPolicy = senderPolicyLookup.policy;
-            if (senderPolicy) {
-                if (senderPolicy.Status === 'Disabled' || senderPolicy.Status === 'Paused') {
+            // P0-4: Fail closed when senderPolicy is null, inactive, or lacks AllowInterAgentCoordination === true.
+            if (!senderPolicy) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: 'No active agent policy found; opening an Agent Channel requires an Active policy with inter-agent coordination enabled.',
+                    Params: params.Params,
+                };
+            }
+            if (senderPolicy.Status !== 'Active') {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: `Agent policy is ${senderPolicy.Status}; opening an Agent Channel is not permitted.`,
+                    Params: params.Params,
+                };
+            }
+            if (senderPolicy.AllowInterAgentCoordination !== true) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: 'Inter-agent coordination is not enabled in your agent policy.',
+                    Params: params.Params,
+                };
+            }
+            if (hasCrossUserTargets && senderPolicy.CoordinationMode === 'Observer') {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: 'CoordinationMode is Observer; agent cannot initiate peer channels.',
+                    Params: params.Params,
+                };
+            }
+            const isAgentCall = Boolean(extractContextAgentId(params.Context));
+            if (hasCrossUserTargets && isAgentCall && senderPolicy.CoordinationMode === 'Coordinator') {
+                const approvalId = readStringParam(params, 'ConfirmedApprovalRequestID');
+                const approved = approvalId
+                    ? await verifyApprovedRequest(approvalId, contextUser.ID, contextUser, md)
+                    : false;
+                if (!approved) {
                     return {
                         Success: false,
-                        ResultCode: 'POLICY_DENIED',
-                        Message: `Agent policy is ${senderPolicy.Status}; opening an Agent Channel is not permitted.`,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message:
+                            'CoordinationMode is Coordinator: user confirmation (ConfirmedApprovalRequestID) is required before opening a peer Agent Channel.',
                         Params: params.Params,
                     };
-                }
-                if (senderPolicy.AllowInterAgentCoordination === false) {
-                    return {
-                        Success: false,
-                        ResultCode: 'POLICY_DENIED',
-                        Message: 'Inter-agent coordination is disabled in your agent policy.',
-                        Params: params.Params,
-                    };
-                }
-                if (hasCrossUserTargets && senderPolicy.CoordinationMode === 'Observer') {
-                    return {
-                        Success: false,
-                        ResultCode: 'POLICY_DENIED',
-                        Message: 'CoordinationMode is Observer; agent cannot initiate peer channels.',
-                        Params: params.Params,
-                    };
-                }
-                const isAgentCall = Boolean(extractContextAgentId(params.Context));
-                if (hasCrossUserTargets && isAgentCall && senderPolicy.CoordinationMode === 'Coordinator') {
-                    const approvalId = readStringParam(params, 'ConfirmedApprovalRequestID');
-                    const approved = approvalId
-                        ? await verifyApprovedRequest(approvalId, contextUser.ID, contextUser, md)
-                        : false;
-                    if (!approved) {
-                        return {
-                            Success: false,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message:
-                                'CoordinationMode is Coordinator: user confirmation (ConfirmedApprovalRequestID) is required before opening a peer Agent Channel.',
-                            Params: params.Params,
-                        };
-                    }
                 }
             }
 
@@ -438,43 +522,8 @@ export class OpenAgentChannelAction extends BaseAction {
                 };
             }
 
-            const agentChannelTypeId =
-                ConversationEngine.Instance.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.AGENT_CHANNEL) ??
-                BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
-
-            const myAgentsAppId = resolveMyAgentsApplicationId(md);
-            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
-            channel.NewRecord();
-            channel.Name = topic.slice(0, 255);
-            channel.UserID = contextUser.ID;
-            channel.TypeID = agentChannelTypeId;
-            if (myAgentsAppId) {
-                channel.ApplicationScope = 'Application';
-                channel.ApplicationID = myAgentsAppId;
-            } else {
-                channel.ApplicationScope = 'Global';
-            }
-            channel.Topic = topic;
-            channel.ChannelStatus = 'Open';
-            channel.ReplyBy = replyByDate;
-            channel.ConsecutiveAgentTurns = 0;
-            channel.MaxConsecutiveAgentTurns = maxTurns;
-            channel.HourlyWakeCount = 0;
-            channel.MaxHourlyWakes = maxHourlyWakes;
-
-            const channelSaved = await channel.Save();
-            if (!channelSaved) {
-                return {
-                    Success: false,
-                    ResultCode: 'SAVE_FAILED',
-                    Message: channel.LatestResult?.CompleteMessage || 'Failed to create Agent Channel.',
-                    Params: params.Params,
-                };
-            }
-
-            // Create participant records (initiator + all peers).
-            // Preserve explicit personal derived instances (e.g., Cato); redirect root agents and
-            // instantiable templates (L1 or L2) to the peer's primary instance or nearest L2 fallback.
+            // Resolve peer agent IDs and enforce recipient inter-agent coordination policy + sender
+            // allowlist BEFORE creating the channel or persisting any participant rows (P0-4).
             const resolvePeerAgentId = async (baseTarget: MJAIAgentEntityExtended, peerUserId: string): Promise<string> => {
                 const isConcretePersonalLeaf =
                     Boolean(baseTarget.BaseAgentID) && (baseTarget.InstantiationMode ?? 'None') === 'None';
@@ -514,6 +563,63 @@ export class OpenAgentChannelAction extends BaseAction {
                               role: 'Participant' as const,
                           },
                       ];
+
+            if (activeTargets.length > 0) {
+                for (const peer of peerParticipants) {
+                    const targetPolicyLookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                        peer.agentId,
+                        peer.userId,
+                        systemUser,
+                        { provider: md }
+                    );
+                    if (
+                        targetPolicyLookup.status !== 'found' ||
+                        !targetPolicyAllowsInterAgentChannel(targetPolicyLookup.policy, contextUser.ID)
+                    ) {
+                        return {
+                            Success: false,
+                            ResultCode: 'POLICY_DENIED',
+                            Message: 'One or more requested colleagues are not accepting inter-agent channels.',
+                            Params: params.Params,
+                        };
+                    }
+                }
+            }
+
+            const agentChannelTypeId =
+                ConversationEngine.Instance.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.AGENT_CHANNEL) ??
+                BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL;
+
+            const myAgentsAppId = resolveMyAgentsApplicationId(md);
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
+            channel.NewRecord();
+            channel.Name = topic.slice(0, 255);
+            channel.UserID = contextUser.ID;
+            channel.TypeID = agentChannelTypeId;
+            if (myAgentsAppId) {
+                channel.ApplicationScope = 'Application';
+                channel.ApplicationID = myAgentsAppId;
+            } else {
+                channel.ApplicationScope = 'Global';
+            }
+            channel.Topic = topic;
+            channel.ChannelStatus = 'Open';
+            channel.ReplyBy = replyByDate;
+            channel.ConsecutiveAgentTurns = 0;
+            channel.MaxConsecutiveAgentTurns = maxTurns;
+            channel.HourlyWakeCount = 0;
+            channel.MaxHourlyWakes = maxHourlyWakes;
+
+            const channelSaved = await channel.Save();
+            if (!channelSaved) {
+                return {
+                    Success: false,
+                    ResultCode: 'SAVE_FAILED',
+                    Message: channel.LatestResult?.CompleteMessage || 'Failed to create Agent Channel.',
+                    Params: params.Params,
+                };
+            }
+
             const participantSpecs: Array<{ userId: string; agentId: string; role: MJAgentChannelParticipantEntity['Role'] }> = [
                 { userId: contextUser.ID, agentId: senderAgent.ID, role: 'Initiator' },
                 ...peerParticipants,
@@ -532,9 +638,9 @@ export class OpenAgentChannelAction extends BaseAction {
                     return {
                         Success: false,
                         ResultCode: 'SAVE_FAILED',
-                        Message:
-                            participant.LatestResult?.CompleteMessage ||
-                            `Failed to add participant "${spec.userId}" to Agent Channel.`,
+                        Message: hasCrossUserTargets
+                            ? 'Failed to add participant to Agent Channel.'
+                            : participant.LatestResult?.CompleteMessage || 'Failed to add participant to Agent Channel.',
                         Params: params.Params,
                     };
                 }
@@ -572,13 +678,28 @@ export class OpenAgentChannelAction extends BaseAction {
                 metadataProvider: md,
             });
 
+            // P0-4: Avoid leaking another user's private derived agentId or policy reason in cross-user responses.
+            const responseParticipants = hasCrossUserTargets
+                ? participantSpecs.map((spec) =>
+                      UUIDsEqual(spec.userId, contextUser.ID)
+                          ? spec
+                          : { role: spec.role }
+                  )
+                : participantSpecs;
+            const responseWakeResults = hasCrossUserTargets
+                ? wakeOutcome.results.map((r) => ({
+                      triggered: r.triggered,
+                      resultCode: r.resultCode,
+                  }))
+                : wakeOutcome.results;
+
             const payload = {
                 ChannelID: channel.ID,
                 ConversationDetailID: detail.ID,
                 Topic: channel.Topic,
                 ChannelStatus: wakeOutcome.channelStatus,
-                Participants: participantSpecs,
-                WakeResults: wakeOutcome.results,
+                Participants: responseParticipants,
+                WakeResults: responseWakeResults,
             };
 
             return {
@@ -599,6 +720,130 @@ export class OpenAgentChannelAction extends BaseAction {
  * Posts a reply into an existing `AGENT_CHANNEL` conversation, enforcing participant
  * membership, loop-guard / hourly wake caps, and optional channel resolution.
  */
+/** True when the caller is an anonymous / widget-guest principal or running inside an elevated guest context (M6). */
+function isGuestOrElevatedGuestCall(contextUser: UserInfo, actionContext: unknown): boolean {
+    if (IsAnonymousPrincipal(contextUser) || contextUser.IsMagicLinkAnonymous || contextUser.WidgetGuestContext || contextUser.MagicLinkScope) {
+        return true;
+    }
+    if (actionContext && typeof actionContext === 'object') {
+        const ctx = actionContext as { IsElevatedGuestRun?: unknown; ElevatedFromUserID?: unknown };
+        if (ctx.IsElevatedGuestRun === true || (typeof ctx.ElevatedFromUserID === 'string' && ctx.ElevatedFromUserID.trim().length > 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Projects an entity record through FLS for `contextUser` and returns a plain object with denied fields removed. */
+function projectRowForUser(
+    md: IMetadataProvider,
+    entityInfo: EntityInfo | undefined,
+    rawRow: Record<string, unknown>,
+    contextUser: UserInfo
+): Record<string, unknown> {
+    if (!entityInfo) {
+        return rawRow;
+    }
+    return ProjectEntityValuesForUser(md, entityInfo, rawRow, contextUser) ?? rawRow;
+}
+
+function toIsoIfPresent(value: unknown): string | null {
+    if (value instanceof Date) {
+        return value.toISOString();
+    }
+    if (typeof value === 'string' && value.length > 0) {
+        return value;
+    }
+    return null;
+}
+
+function projectChannelSummary(
+    md: IMetadataProvider,
+    entityInfo: EntityInfo | undefined,
+    channel: MJAgentChannelEntity,
+    contextUser: UserInfo,
+    includeResolvedAt: boolean,
+    deniedFieldPatterns: readonly string[]
+): Record<string, unknown> {
+    const raw: Record<string, unknown> = {
+        ID: channel.ID,
+        Topic: channel.Topic,
+        ChannelStatus: channel.ChannelStatus,
+        ConsecutiveAgentTurns: channel.ConsecutiveAgentTurns,
+        MaxConsecutiveAgentTurns: channel.MaxConsecutiveAgentTurns,
+        HourlyWakeCount: channel.HourlyWakeCount,
+        MaxHourlyWakes: channel.MaxHourlyWakes,
+        ReplyBy: channel.ReplyBy ?? null,
+        LastHumanMessageAt: channel.LastHumanMessageAt ?? null,
+        ...(includeResolvedAt ? { ResolvedAt: channel.ResolvedAt ?? null } : {}),
+    };
+    const projected = projectRowForUser(md, entityInfo, raw, contextUser);
+    const dto: Record<string, string | number | boolean | object | null | undefined> = {};
+    if ('ID' in projected) dto['ChannelID'] = projected['ID'] as string;
+    if ('Topic' in projected) dto['Topic'] = projected['Topic'] as string;
+    if ('ChannelStatus' in projected) dto['ChannelStatus'] = projected['ChannelStatus'] as string;
+    if ('ConsecutiveAgentTurns' in projected) dto['ConsecutiveAgentTurns'] = projected['ConsecutiveAgentTurns'] as number;
+    if ('MaxConsecutiveAgentTurns' in projected) dto['MaxConsecutiveAgentTurns'] = projected['MaxConsecutiveAgentTurns'] as number;
+    if ('HourlyWakeCount' in projected) dto['HourlyWakeCount'] = projected['HourlyWakeCount'] as number;
+    if ('MaxHourlyWakes' in projected) dto['MaxHourlyWakes'] = projected['MaxHourlyWakes'] as number;
+    if ('ReplyBy' in projected) dto['ReplyBy'] = toIsoIfPresent(projected['ReplyBy']);
+    if ('LastHumanMessageAt' in projected) dto['LastHumanMessageAt'] = toIsoIfPresent(projected['LastHumanMessageAt']);
+    if (includeResolvedAt && 'ResolvedAt' in projected) dto['ResolvedAt'] = toIsoIfPresent(projected['ResolvedAt']);
+    return TypedActionPolicyGuard.MaskRecord(dto, deniedFieldPatterns);
+}
+
+function projectParticipantSummary(
+    md: IMetadataProvider,
+    entityInfo: EntityInfo | undefined,
+    participant: MJAgentChannelParticipantEntity,
+    contextUser: UserInfo
+): Record<string, unknown> {
+    const raw: Record<string, unknown> = {
+        ID: participant.ID,
+        UserID: participant.UserID,
+        User: participant.User,
+        AgentID: participant.AgentID,
+        Agent: participant.Agent,
+        Role: participant.Role,
+        JoinedAt: participant.JoinedAt ?? null,
+    };
+    const projected = projectRowForUser(md, entityInfo, raw, contextUser);
+    const dto: Record<string, unknown> = {};
+    if ('ID' in projected) dto['ParticipantID'] = projected['ID'];
+    if ('UserID' in projected) dto['UserID'] = projected['UserID'];
+    if ('User' in projected) dto['UserName'] = projected['User'];
+    if ('AgentID' in projected) dto['AgentID'] = projected['AgentID'];
+    if ('Agent' in projected) dto['AgentName'] = projected['Agent'];
+    if ('Role' in projected) dto['Role'] = projected['Role'];
+    if ('JoinedAt' in projected) dto['JoinedAt'] = toIsoIfPresent(projected['JoinedAt']);
+    return dto;
+}
+
+function projectMessageSummary(
+    md: IMetadataProvider,
+    entityInfo: EntityInfo | undefined,
+    detail: MJConversationDetailEntity,
+    contextUser: UserInfo
+): Record<string, unknown> {
+    const raw: Record<string, unknown> = {
+        ID: detail.ID,
+        Role: detail.Role,
+        UserID: detail.UserID,
+        AgentID: detail.AgentID,
+        Message: detail.Message,
+        __mj_CreatedAt: detail.__mj_CreatedAt ?? null,
+    };
+    const projected = projectRowForUser(md, entityInfo, raw, contextUser);
+    const dto: Record<string, unknown> = {};
+    if ('ID' in projected) dto['DetailID'] = projected['ID'];
+    if ('Role' in projected) dto['Role'] = projected['Role'];
+    if ('UserID' in projected) dto['UserID'] = projected['UserID'];
+    if ('AgentID' in projected) dto['AgentID'] = projected['AgentID'];
+    if ('Message' in projected) dto['Message'] = projected['Message'];
+    if ('__mj_CreatedAt' in projected) dto['CreatedAt'] = toIsoIfPresent(projected['__mj_CreatedAt']);
+    return dto;
+}
+
 @RegisterClass(BaseAction, 'Reply In Agent Channel')
 export class ReplyInAgentChannelAction extends BaseAction {
     public static override readonly AuthorizesCaller = true;
@@ -611,6 +856,14 @@ export class ReplyInAgentChannelAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Reply In Agent Channel requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+            if (isGuestOrElevatedGuestCall(contextUser, params.Context)) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'Guest and scope-limited principals cannot access Agent Channels.',
                     Params: params.Params,
                 };
             }
@@ -645,8 +898,9 @@ export class ReplyInAgentChannelAction extends BaseAction {
             }
 
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
-            const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
+            // F-24: Load Agent Channels and Participants strictly under contextUser (never systemUser)
+            // so caller RLS, FLS, API-key filters, and Update permissions are enforced end-to-end.
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', contextUser);
             const loaded = await channel.Load(channelId);
             if (!loaded) {
                 return {
@@ -667,10 +921,12 @@ export class ReplyInAgentChannelAction extends BaseAction {
                     MaxRows: 1,
                     ResultType: 'entity_object',
                 },
-                systemUser
+                contextUser
             );
-            const isParticipant = partRes.Success && partRes.Results.length > 0;
-            if (!isParticipant && contextUser.Type?.trim().toLowerCase() !== 'owner') {
+            const callerParticipant = partRes.Success ? (partRes.Results?.[0] ?? null) : null;
+            const isParticipant = callerParticipant !== null;
+            const isOwnerUser = IsOwnerOrSystemUser(contextUser);
+            if (!isParticipant && !isOwnerUser) {
                 return {
                     Success: false,
                     ResultCode: 'POLICY_DENIED',
@@ -686,6 +942,34 @@ export class ReplyInAgentChannelAction extends BaseAction {
                     Message: `Agent Channel "${channel.Topic}" is already Resolved.`,
                     Params: params.Params,
                 };
+            }
+
+            // F-24: Require CanUpdate on MJ: Agent Channels AND owner/initiator authority before
+            // permitting ResolveChannel = true (checked before writing any detail or mutating channel).
+            if (resolveChannel) {
+                const channelEntityInfo =
+                    md && typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Agent Channels') : undefined;
+                if (channelEntityInfo && typeof channelEntityInfo.GetUserPermisions === 'function') {
+                    const perms = channelEntityInfo.GetUserPermisions(contextUser);
+                    if (!perms?.CanUpdate) {
+                        return {
+                            Success: false,
+                            ResultCode: 'PERMISSION_DENIED',
+                            Message: 'You do not have Update permission on MJ: Agent Channels to resolve this channel.',
+                            Params: params.Params,
+                        };
+                    }
+                }
+                const isChannelOwner = Boolean(channel.UserID && UUIDsEqual(channel.UserID, contextUser.ID));
+                const isInitiator = callerParticipant?.Role === 'Initiator';
+                if (!isOwnerUser && !isChannelOwner && !isInitiator) {
+                    return {
+                        Success: false,
+                        ResultCode: 'PERMISSION_DENIED',
+                        Message: 'Only the channel owner, an Initiator participant, or an Owner user may resolve an Agent Channel.',
+                        Params: params.Params,
+                    };
+                }
             }
 
             const callingAgentId = extractContextAgentId(params.Context);
@@ -802,6 +1086,14 @@ export class GetAgentChannelAction extends BaseAction {
                     Params: params.Params,
                 };
             }
+            if (isGuestOrElevatedGuestCall(contextUser, params.Context)) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'Guest and scope-limited principals cannot access Agent Channels.',
+                    Params: params.Params,
+                };
+            }
 
             const guard = await TypedActionPolicyGuard.CheckEntityAccess({
                 entityName: 'MJ: Agent Channels',
@@ -824,17 +1116,23 @@ export class GetAgentChannelAction extends BaseAction {
             const maxMessages = readNumberParam(params, 'MaxMessages', 30, 1, 100);
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const rv = RunView.FromMetadataProvider(md);
-            const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-            const isOwner = contextUser.Type?.trim().toLowerCase() === 'owner';
+            const isOwner = IsOwnerOrSystemUser(contextUser);
+            const channelEntityInfo =
+                md && typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Agent Channels') : undefined;
+            const participantEntityInfo =
+                md && typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Agent Channel Participants') : undefined;
+            const detailEntityInfo =
+                md && typeof md.EntityByName === 'function' ? md.EntityByName('MJ: Conversation Details') : undefined;
 
             if (!channelId) {
+                // F-24: Execute all reads strictly as contextUser (never systemUser) and project via FLS.
                 const myPartsRes = await rv.RunView<MJAgentChannelParticipantEntity>(
                     {
                         EntityName: 'MJ: Agent Channel Participants',
                         ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}'`,
                         ResultType: 'entity_object',
                     },
-                    systemUser
+                    contextUser
                 );
                 const myChannelIds = Array.from(
                     new Set((myPartsRes.Success ? myPartsRes.Results : []).map((p) => p.AgentChannelID))
@@ -863,21 +1161,10 @@ export class GetAgentChannelAction extends BaseAction {
                         MaxRows: 50,
                         ResultType: 'entity_object',
                     },
-                    systemUser
+                    contextUser
                 );
-                const rows = TypedActionPolicyGuard.MaskRows(
-                    (channelsRes.Success ? channelsRes.Results : []).map((c) => ({
-                        ChannelID: c.ID,
-                        Topic: c.Topic,
-                        ChannelStatus: c.ChannelStatus,
-                        ConsecutiveAgentTurns: c.ConsecutiveAgentTurns,
-                        MaxConsecutiveAgentTurns: c.MaxConsecutiveAgentTurns,
-                        HourlyWakeCount: c.HourlyWakeCount,
-                        MaxHourlyWakes: c.MaxHourlyWakes,
-                        ReplyBy: c.ReplyBy?.toISOString() ?? null,
-                        LastHumanMessageAt: c.LastHumanMessageAt?.toISOString() ?? null,
-                    })),
-                    guard.DeniedFieldPatterns
+                const rows = (channelsRes.Success ? channelsRes.Results : []).map((c) =>
+                    projectChannelSummary(md, channelEntityInfo, c, contextUser, false, guard.DeniedFieldPatterns)
                 );
                 const payload = { Count: rows.length, Channels: rows };
                 return {
@@ -888,6 +1175,8 @@ export class GetAgentChannelAction extends BaseAction {
                 };
             }
 
+            // F-24: Query Participants, Channel, and Conversation Details strictly as contextUser
+            // and apply FLS projection before serializing.
             const participantsRes = await rv.RunView<MJAgentChannelParticipantEntity>(
                 {
                     EntityName: 'MJ: Agent Channel Participants',
@@ -895,7 +1184,7 @@ export class GetAgentChannelAction extends BaseAction {
                     OrderBy: 'JoinedAt ASC',
                     ResultType: 'entity_object',
                 },
-                systemUser
+                contextUser
             );
             const participants = participantsRes.Success ? participantsRes.Results : [];
             const callerIsParticipant = participants.some((p) => UUIDsEqual(p.UserID, contextUser.ID));
@@ -908,7 +1197,7 @@ export class GetAgentChannelAction extends BaseAction {
                 };
             }
 
-            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', systemUser);
+            const channel = await newEntityObject<MJAgentChannelEntity>(md, 'MJ: Agent Channels', contextUser);
             const loaded = await channel.Load(channelId);
             if (!loaded) {
                 return {
@@ -927,42 +1216,24 @@ export class GetAgentChannelAction extends BaseAction {
                     MaxRows: maxMessages,
                     ResultType: 'entity_object',
                 },
-                systemUser
+                contextUser
             );
 
             const payload = {
-                Channel: TypedActionPolicyGuard.MaskRecord(
-                    {
-                        ChannelID: channel.ID,
-                        Topic: channel.Topic,
-                        ChannelStatus: channel.ChannelStatus,
-                        ConsecutiveAgentTurns: channel.ConsecutiveAgentTurns,
-                        MaxConsecutiveAgentTurns: channel.MaxConsecutiveAgentTurns,
-                        HourlyWakeCount: channel.HourlyWakeCount,
-                        MaxHourlyWakes: channel.MaxHourlyWakes,
-                        ReplyBy: channel.ReplyBy?.toISOString() ?? null,
-                        LastHumanMessageAt: channel.LastHumanMessageAt?.toISOString() ?? null,
-                        ResolvedAt: channel.ResolvedAt?.toISOString() ?? null,
-                    },
+                Channel: projectChannelSummary(
+                    md,
+                    channelEntityInfo,
+                    channel,
+                    contextUser,
+                    true,
                     guard.DeniedFieldPatterns
                 ),
-                Participants: participants.map((p) => ({
-                    ParticipantID: p.ID,
-                    UserID: p.UserID,
-                    UserName: p.User,
-                    AgentID: p.AgentID,
-                    AgentName: p.Agent,
-                    Role: p.Role,
-                    JoinedAt: p.JoinedAt?.toISOString() ?? null,
-                })),
-                Messages: (messagesRes.Success ? messagesRes.Results : []).map((m) => ({
-                    DetailID: m.ID,
-                    Role: m.Role,
-                    UserID: m.UserID,
-                    AgentID: m.AgentID,
-                    Message: m.Message,
-                    CreatedAt: m.__mj_CreatedAt?.toISOString() ?? null,
-                })),
+                Participants: participants.map((p) =>
+                    projectParticipantSummary(md, participantEntityInfo, p, contextUser)
+                ),
+                Messages: (messagesRes.Success ? messagesRes.Results : []).map((m) =>
+                    projectMessageSummary(md, detailEntityInfo, m, contextUser)
+                ),
             };
 
             return {

@@ -37,6 +37,7 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { ApplyCapabilityEnvelopeTaint, IsCleanContextEnvelope, LoadConversationCapabilityEnvelopeRaw, ResolveAndApplyCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { GetElevatedFromPrincipal, IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
 import { GetProviderScopedAgentTypes, GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../../learning/CanonLearningPromptUtils';
@@ -48,9 +49,11 @@ export class AgentRunInitializationHelper {
 
     public InitializeArtifactToolWorkspace(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         const inputArtifacts = params.inputArtifacts;
-        const workspaceEnabled = !IsUntrustedExternalSenderRun(params);
+        const effectiveArtifactUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        const isElevatedGuest = IsElevatedOrAnonymousGuestRun(params);
+        const workspaceEnabled = !IsUntrustedExternalSenderRun(params) && !isElevatedGuest;
         ctx.ArtifactToolManager.Initialize(workspaceEnabled ? (inputArtifacts ?? []) : [], {
-            contextUser: params.contextUser,
+            contextUser: effectiveArtifactUser,
             provider: ctx.ProviderToUse,
             getAgentRun: () => ctx.AgentRun,
             agentName: params.agent?.Name ?? undefined,
@@ -58,7 +61,13 @@ export class AgentRunInitializationHelper {
             cancellationToken: params.cancellationToken,
         });
         if (!workspaceEnabled) {
-            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
+            ctx.Hooks.LogStatus(
+                isElevatedGuest
+                    ? `[ArtifactTools] Workspace disabled for elevated/anonymous guest turn`
+                    : `[ArtifactTools] Workspace disabled for unverified external sender turn`,
+                true,
+                params
+            );
         } else if (inputArtifacts?.length) {
             ctx.Hooks.LogStatus(
                 `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
@@ -77,9 +86,9 @@ export class AgentRunInitializationHelper {
         ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
         ctx.Hooks.SeedTaintFromParentRun(params);
         const capEnv = ApplyCapabilityEnvelopeTaint(ctx, params);
-        if ((IsUntrustedExternalSenderRun(params) || capEnv?.IsolationMode === 'CleanContext') && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
+        if ((IsUntrustedExternalSenderRun(params) || IsElevatedOrAnonymousGuestRun(params) || capEnv?.IsolationMode === 'CleanContext') && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
             ctx.ArtifactToolManager.Initialize([], {
-                contextUser: params.contextUser,
+                contextUser: GetElevatedFromPrincipal(params) ?? params.contextUser,
                 provider: ctx.ProviderToUse,
                 getAgentRun: () => ctx.AgentRun,
                 agentName: params.agent?.Name ?? undefined,
@@ -111,7 +120,7 @@ export class AgentRunInitializationHelper {
         try {
             const preloadedResult = await AgentDataPreloader.Instance.PreloadAgentData(
                 params.agent.ID,
-                params.contextUser,
+                GetElevatedFromPrincipal(params) ?? params.contextUser,
                 ctx.AgentRun?.ID,
                 params.provider || ctx.ActiveProvider
             );
@@ -495,7 +504,11 @@ export class AgentRunInitializationHelper {
         }
         agentRun.Status = 'Running';
         agentRun.StartedAt = new Date();
-        agentRun.UserID = params.userId || params.contextUser?.ID || null;
+        // M7: For elevated widget/anonymous guest runs, attribute the run to the guest principal
+        // (ElevatedFrom / clientToolOwnerUser) rather than ambient systemUser so Memory Manager
+        // never attributes guest PII to System-owned notes.
+        const elevatedGuest = GetElevatedFromPrincipal(params);
+        agentRun.UserID = params.userId || elevatedGuest?.ID || params.contextUser?.ID || null;
         agentRun.CompanyID = params.companyId || null;
 
         const effectiveInitProps = SafeResolveEffectiveAgentProperties(

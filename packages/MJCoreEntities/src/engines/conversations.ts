@@ -4171,9 +4171,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     ): Promise<ConversationDetailCache> {
         ConversationEngine.assertScopeOf(conversationId, scope);
         const key = NormalizeUUID(conversationId);
+        // F-48: Server-side Database providers serve multiple users concurrently on one engine
+        // singleton; never read from or populate the unpartitioned _detailCache on the server.
+        const isDatabaseProvider = this.ProviderToUse?.ProviderType === 'Database';
 
         // Return cached if available and not forcing
-        if (!forceRefresh) {
+        if (!forceRefresh && !isDatabaseProvider) {
             const cached = this._detailCache.get(key);
             if (cached) {
                 return ConversationEngine.scopedEntry(cached, scope);
@@ -4183,7 +4186,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const load: InFlightDetailLoad = { Key: key, Invalidated: false };
         this.detailLoadsInFlight.add(load);
         try {
-            return ConversationEngine.scopedEntry(await this.fetchDetailEntry(conversationId, contextUser, load), scope);
+            return ConversationEngine.scopedEntry(
+                await this.fetchDetailEntry(conversationId, contextUser, load, !isDatabaseProvider),
+                scope
+            );
         } finally {
             this.detailLoadsInFlight.delete(load);
         }
@@ -4196,7 +4202,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     private async fetchDetailEntry(
         conversationId: string,
         contextUser: UserInfo,
-        load: InFlightDetailLoad
+        load: InFlightDetailLoad,
+        allowCacheStore: boolean = true
     ): Promise<ConversationDetailCache> {
         const cacheEpoch = this._cacheEpoch;
 
@@ -4228,7 +4235,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         // Build the cache entry from the rich query result
         const cacheEntry = await this.buildDetailCacheFromRawData(rawData, contextUser);
-        if (this._cacheEpoch === cacheEpoch && !load.Invalidated) {
+        if (allowCacheStore && this._cacheEpoch === cacheEpoch && !load.Invalidated) {
             this._detailCache.set(load.Key, cacheEntry);
         }
 

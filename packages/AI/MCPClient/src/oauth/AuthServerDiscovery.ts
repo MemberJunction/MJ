@@ -8,7 +8,9 @@
  */
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import type { AuthServerMetadata, CachedAuthServerMetadata } from './types.js';
+import { ResolveOAuthStorageUser, SafeOAuthHttpFetch, ValidateMCPOAuthEndpointUrl } from './SafeOAuthHttpFetch.js';
 
 /** Entity name for OAuth auth server metadata cache */
 const ENTITY_OAUTH_METADATA_CACHE = 'MJ: O Auth Auth Server Metadata Cache';
@@ -243,7 +245,7 @@ export class AuthServerDiscovery {
         // Try OAuth 2.0 discovery endpoint first (RFC 8414)
         const oauthUrl = `${issuerUrl}/.well-known/oauth-authorization-server`;
         try {
-            const metadata = await this.fetchFromEndpoint(oauthUrl);
+            const metadata = await this.fetchFromEndpoint(oauthUrl, issuerUrl);
             if (metadata) {
                 return metadata;
             }
@@ -254,7 +256,7 @@ export class AuthServerDiscovery {
         // Fallback to OpenID Connect discovery
         const oidcUrl = `${issuerUrl}/.well-known/openid-configuration`;
         try {
-            const metadata = await this.fetchFromEndpoint(oidcUrl);
+            const metadata = await this.fetchFromEndpoint(oidcUrl, issuerUrl);
             if (metadata) {
                 return metadata;
             }
@@ -273,10 +275,11 @@ export class AuthServerDiscovery {
      * Fetches and validates metadata from a specific endpoint.
      *
      * @param url - The discovery endpoint URL
+     * @param expectedIssuer - Normalized issuer URL requested by the client (RFC 8414 §3.3)
      * @returns Validated metadata or null if invalid
      */
-    private async fetchFromEndpoint(url: string): Promise<AuthServerMetadata | null> {
-        const response = await fetch(url, {
+    private async fetchFromEndpoint(url: string, expectedIssuer: string): Promise<AuthServerMetadata | null> {
+        const response = await SafeOAuthHttpFetch(url, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json'
@@ -289,9 +292,9 @@ export class AuthServerDiscovery {
 
         const data = await response.json();
 
-        // Validate required fields per RFC 8414
-        if (!this.validateMetadata(data)) {
-            LogError(`[OAuth] Invalid metadata from ${url}: missing required fields`);
+        // Validate required fields and RFC 8414 §3.3 issuer equality
+        if (!this.validateMetadata(data, expectedIssuer)) {
+            LogError(`[OAuth] Invalid metadata from ${url}: failed required fields or RFC 8414 §3.3 issuer validation`);
             return null;
         }
 
@@ -299,12 +302,13 @@ export class AuthServerDiscovery {
     }
 
     /**
-     * Validates that metadata contains all required fields.
+     * Validates that metadata contains all required fields and satisfies RFC 8414 §3.3 issuer equality.
      *
      * @param data - The metadata object to validate
+     * @param expectedIssuer - Normalized issuer identifier used to construct the well-known URL
      * @returns true if valid
      */
-    private validateMetadata(data: Record<string, unknown>): boolean {
+    private validateMetadata(data: Record<string, unknown>, expectedIssuer: string): boolean {
         const required = ['issuer', 'authorization_endpoint', 'token_endpoint', 'response_types_supported'];
 
         for (const field of required) {
@@ -314,16 +318,29 @@ export class AuthServerDiscovery {
             }
         }
 
-        // Validate issuer is a URL
+        // RFC 8414 §3.3: returned issuer MUST match the issuer identifier used to fetch metadata
         if (typeof data['issuer'] !== 'string') {
             return false;
         }
-
-        // Validate endpoints are URLs
-        if (typeof data['authorization_endpoint'] !== 'string') {
+        const normalizedReturnedIssuer = data['issuer'].replace(/\/$/, '');
+        const normalizedExpectedIssuer = expectedIssuer.replace(/\/$/, '');
+        if (normalizedReturnedIssuer !== normalizedExpectedIssuer) {
+            LogError(`[OAuth] RFC 8414 §3.3 issuer mismatch: expected '${normalizedExpectedIssuer}', received '${normalizedReturnedIssuer}'`);
             return false;
         }
-        if (typeof data['token_endpoint'] !== 'string') {
+
+        // Validate endpoints are SSRF-safe URLs
+        if (typeof data['authorization_endpoint'] !== 'string' || ValidateMCPOAuthEndpointUrl(data['authorization_endpoint'], 'authorization_endpoint') !== null) {
+            return false;
+        }
+        if (typeof data['token_endpoint'] !== 'string' || ValidateMCPOAuthEndpointUrl(data['token_endpoint'], 'token_endpoint') !== null) {
+            return false;
+        }
+        if (
+            data['registration_endpoint'] !== undefined &&
+            (typeof data['registration_endpoint'] !== 'string' ||
+                ValidateMCPOAuthEndpointUrl(data['registration_endpoint'], 'registration_endpoint') !== null)
+        ) {
             return false;
         }
 
@@ -347,6 +364,7 @@ export class AuthServerDiscovery {
         contextUser: UserInfo
     ): Promise<CachedAuthServerMetadata | null> {
         try {
+            const storageUser = await ResolveOAuthStorageUser(undefined, contextUser);
             const rv = new RunView();
             const result = await rv.RunView<{
                 MetadataJSON: string;
@@ -354,10 +372,10 @@ export class AuthServerDiscovery {
                 ExpiresAt: Date;
             }>({
                 EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                 Fields: ['MetadataJSON', 'CachedAt', 'ExpiresAt'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!result.Success || !result.Results || result.Results.length === 0) {
                 return null;
@@ -402,22 +420,23 @@ export class AuthServerDiscovery {
                 }
 
                 const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+                const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
                 const rv = RunView.FromMetadataProvider(md);
 
                 // Check if record exists
                 const existing = await rv.RunView<{ ID: string }>({
                     EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                    ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                    ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                     Fields: ['ID'],
                     ResultType: 'simple'
-                }, contextUser);
+                }, storageUser);
 
                 if (expectedGeneration !== undefined && !this.canPopulateCache(issuerUrl, expectedGeneration)) {
                     return;
                 }
 
                 // Use dynamic entity to work with new entities that might not have generated classes yet
-                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, contextUser);
+                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, storageUser);
 
                 if (existing.Success && existing.Results && existing.Results.length > 0) {
                     // Update existing record
@@ -507,17 +526,18 @@ export class AuthServerDiscovery {
     private async deleteFromDatabase(issuerUrl: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
             const rv = RunView.FromMetadataProvider(md);
 
             const existing = await rv.RunView<{ ID: string }>({
                 EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (existing.Success && existing.Results && existing.Results.length > 0) {
-                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, contextUser);
+                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, storageUser);
                 const compositeKey = CompositeKey.FromID(existing.Results[0].ID); // first-pk-ok: ENTITY_OAUTH_METADATA_CACHE is the ID-keyed MJ core entity MJ: O Auth Auth Server Metadata Cache
                 const loaded = await entity.InnerLoad(compositeKey);
                 if (loaded) {

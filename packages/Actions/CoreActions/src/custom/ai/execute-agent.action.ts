@@ -1,7 +1,15 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { LogError, Metadata, ProjectEntityValueRowsForUser, type BaseEntity, type RecordChangeMetadataSource, type UserInfo } from '@memberjunction/core';
+import {
+    IsAnonymousPrincipal,
+    LogError,
+    Metadata,
+    ProjectEntityValueRowsForUser,
+    type BaseEntity,
+    type RecordChangeMetadataSource,
+    type UserInfo,
+} from '@memberjunction/core';
 import { ChatMessage } from '@memberjunction/ai';
 import { ExecuteAgentResult, MJAIAgentEntityExtended, type AgentRunAudience, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentRunner, EnsureProviderScopedAICatalog } from '@memberjunction/ai-agents';
@@ -94,6 +102,13 @@ export class ExecuteAgentAction extends BaseAction {
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
             const persistArtifacts = this.getBooleanParam(params, 'persistartifacts', false);
 
+            // M6: Refuse cross-scope ConversationDetailID, ConversationID, or LastRunID whenever
+            // invoked by a widget guest, anonymous magic-link principal, or elevated guest run.
+            const guestScopeError = this.checkElevatedGuestScopeParams(params, conversationDetailId, lastRunId);
+            if (guestScopeError) {
+                return { ...guestScopeError, PreDispatchAborted: true };
+            }
+
             const runner = new AgentRunner(params.Provider);
             // Astra R15-M24: Cross the launch boundary strictly BEFORE invoking runner.RunAgent.
             if (typeof this.MarkLaunchStarted === 'function') {
@@ -162,6 +177,75 @@ export class ExecuteAgentAction extends BaseAction {
                 Message: `Error executing agent: ${message}`
             };
         }
+    }
+
+    /**
+     * M6: Prevents widget-guest, anonymous magic-link, or elevated-guest runs from supplying
+     * arbitrary `ConversationDetailID`, `ConversationID`, `ChannelID`, or `LastRunID` inputs to
+     * `Execute Agent` to probe or persist artifacts against another user's conversation or run.
+     */
+    private checkElevatedGuestScopeParams(
+        params: RunActionParams,
+        conversationDetailId: string | undefined,
+        lastRunId: string | undefined
+    ): ActionResultSimple | null {
+        const user = params.ContextUser;
+        const ctx =
+            params.Context && typeof params.Context === 'object'
+                ? (params.Context as {
+                      IsElevatedGuestRun?: unknown;
+                      ElevatedFromUserID?: unknown;
+                      AllowedConversationID?: unknown;
+                      AllowedConversationDetailID?: unknown;
+                  })
+                : undefined;
+        const isElevatedOrGuest = Boolean(
+            (user && (IsAnonymousPrincipal(user) || user.IsMagicLinkAnonymous || user.WidgetGuestContext || user.MagicLinkScope)) ||
+            ctx?.IsElevatedGuestRun === true ||
+            (typeof ctx?.ElevatedFromUserID === 'string' && ctx.ElevatedFromUserID.trim().length > 0)
+        );
+        if (!isElevatedOrGuest) {
+            return null;
+        }
+        const channelId = this.getStringParam(params, 'channelid') ?? this.getStringParam(params, 'agentchannelid');
+        if (channelId) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: 'Guest and elevated-guest runs cannot pass ChannelID to Execute Agent.',
+                Params: params.Params,
+            };
+        }
+        if (lastRunId) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: 'Guest and elevated-guest runs cannot pass LastRunID to Execute Agent.',
+                Params: params.Params,
+            };
+        }
+        const allowedDetailId =
+            typeof ctx?.AllowedConversationDetailID === 'string' ? ctx.AllowedConversationDetailID.trim() : '';
+        if (conversationDetailId && (!allowedDetailId || !UUIDsEqual(conversationDetailId, allowedDetailId))) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: 'Guest and elevated-guest runs cannot pass cross-scope ConversationDetailID to Execute Agent.',
+                Params: params.Params,
+            };
+        }
+        const conversationId = this.getStringParam(params, 'conversationid');
+        const allowedConvId =
+            typeof ctx?.AllowedConversationID === 'string' ? ctx.AllowedConversationID.trim() : '';
+        if (conversationId && (!allowedConvId || !UUIDsEqual(conversationId, allowedConvId))) {
+            return {
+                Success: false,
+                ResultCode: 'PERMISSION_DENIED',
+                Message: 'Guest and elevated-guest runs cannot pass cross-scope ConversationID to Execute Agent.',
+                Params: params.Params,
+            };
+        }
+        return null;
     }
 
     /**

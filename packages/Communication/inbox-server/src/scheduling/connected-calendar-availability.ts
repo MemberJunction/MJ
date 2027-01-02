@@ -24,8 +24,9 @@ import {
   UUIDSet,
   UUIDsEqual,
 } from '@memberjunction/global';
-import type { SchedulingBusyStatus } from '@memberjunction/scheduling-core';
+import type { SchedulingAudience, SchedulingBusyStatus } from '@memberjunction/scheduling-core';
 import {
+  BuildCalendarSourceID,
   GetSharedInboxCalendarService,
   ParseCalendarSourceID,
 } from '../engine/inbox-calendar-service.js';
@@ -58,6 +59,7 @@ export type LiveCalendarFreeBusyFetcher = (params: {
   RangeStart: Date;
   RangeEnd: Date;
   TimeZone: string;
+  Audience?: SchedulingAudience;
 }) => Promise<LiveCalendarFreeBusyResult>;
 
 /** Descriptor for an active connected calendar account discovered from MJ: User Connected Accounts / MJ: Inbox Accounts. */
@@ -215,6 +217,22 @@ export async function ResolveTargetUserInfoForFreeBusy(
  * M365/Google/LocalJson calendars powering the Calendar tab), stripping ALL event titles,
  * subjects, attendees, and bodies before returning.
  */
+function isCalendarAccountEligibleForLiveAudience(
+  acct: Pick<MJCalendarAvailabilityAccountEntity, 'Status' | 'IncludeInFreeBusy' | 'AvailabilityScope'>,
+  audience: SchedulingAudience,
+): boolean {
+  if ((acct.Status ?? 'Active') !== 'Active' || acct.IncludeInFreeBusy === false) {
+    return false;
+  }
+  if (audience === 'Colleague') {
+    return acct.AvailabilityScope === 'Both';
+  }
+  if (audience === 'Public') {
+    return acct.AvailabilityScope !== 'OwnerOnly';
+  }
+  return true;
+}
+
 export async function FetchLivePrivacyStrippedFreeBusy(params: {
   Provider: IMetadataProvider;
   TargetUser: UserInfo;
@@ -222,13 +240,25 @@ export async function FetchLivePrivacyStrippedFreeBusy(params: {
   RangeStart: Date;
   RangeEnd: Date;
   TimeZone: string;
+  Audience?: SchedulingAudience;
 }): Promise<LiveCalendarFreeBusyResult> {
+  // P2-10: Short-circuit OwnerOnly (and Colleague-excluded PublicOnly) / paused / excluded
+  // calendars BEFORE any InboxCalendarService or delegated OAuth fetch occurs.
+  const audience: SchedulingAudience = params.Audience ?? 'Owner';
+  const eligibleAccounts = params.Accounts.filter((acct) =>
+    isCalendarAccountEligibleForLiveAudience(acct, audience),
+  );
+  if (eligibleAccounts.length === 0) {
+    return { Success: true, IsComplete: true, Blocks: [] };
+  }
+  const scopedParams = { ...params, Accounts: eligibleAccounts };
+
   const blocks: LiveCalendarFreeBusyBlock[] = [];
   const coveredAccountIds = new UUIDSet();
   let anySucceeded = false;
   let allComplete = true;
 
-  const inboxResult = await fetchFreeBusyViaInboxCalendarService(params);
+  const inboxResult = await fetchFreeBusyViaInboxCalendarService(scopedParams);
   if (inboxResult.Attempted) {
     if (inboxResult.Success) {
       anySucceeded = true;
@@ -244,7 +274,7 @@ export async function FetchLivePrivacyStrippedFreeBusy(params: {
     }
   }
 
-  for (const acct of params.Accounts) {
+  for (const acct of eligibleAccounts) {
     if (coveredAccountIds.Has(acct.ID) || !acct.UserConnectedAccountID) {
       continue;
     }
@@ -564,14 +594,22 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
   Blocks: LiveCalendarFreeBusyBlock[];
   CoveredAccountIds: string[];
 }> {
-  const inboxLinkedAccounts = params.Accounts.filter((a) => Boolean(a.InboxAccountID));
+  // Security (F-30): Only query active, included Inbox-linked calendars via explicit SourceIDs
+  // so OwnerOnly, IncludeInFreeBusy=false, or Paused calendars are NEVER queried or attributed.
+  const inboxLinkedAccounts = params.Accounts.filter(
+    (a) => Boolean(a.InboxAccountID) && a.IncludeInFreeBusy !== false && (a.Status ?? 'Active') === 'Active',
+  );
   if (inboxLinkedAccounts.length === 0) {
     return { Attempted: false, Success: false, IsComplete: false, Blocks: [], CoveredAccountIds: [] };
   }
-  const accountByInboxId = new UUIDMap<MJCalendarAvailabilityAccountEntity>();
+  const accountByInboxId = new UUIDMap<MJCalendarAvailabilityAccountEntity[]>();
+  const sourceIds: string[] = [];
   for (const acct of inboxLinkedAccounts) {
     if (acct.InboxAccountID) {
-      accountByInboxId.Set(acct.InboxAccountID, acct);
+      const list = accountByInboxId.Get(acct.InboxAccountID) ?? [];
+      list.push(acct);
+      accountByInboxId.Set(acct.InboxAccountID, list);
+      sourceIds.push(BuildCalendarSourceID(acct.InboxAccountID, (acct.CalendarID ?? '').trim() || 'primary'));
     }
   }
   try {
@@ -579,6 +617,7 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
       WindowStartIso: params.RangeStart.toISOString(),
       WindowEndIso: params.RangeEnd.toISOString(),
       TimeZone: params.TimeZone,
+      SourceIDs: sourceIds,
     });
     if (!fb.Success) {
       return { Attempted: true, Success: false, IsComplete: false, Blocks: [], CoveredAccountIds: [] };
@@ -604,10 +643,24 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
 
 function mapCalendarFreeBusyIntervalToStrippedBlock(
   interval: CalendarFreeBusyInterval,
-  accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity>,
+  accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity[]>,
 ): LiveCalendarFreeBusyBlock | null {
   const parsed = ParseCalendarSourceID(interval.SourceID);
-  const matchedAcct = parsed ? accountByInboxId.Get(parsed.AccountID) : undefined;
+  if (!parsed) {
+    return null;
+  }
+  const candidates = accountByInboxId.Get(parsed.AccountID);
+  if (!candidates || candidates.length === 0) {
+    // Security (F-30): Fail closed for any interval whose source does not belong to an included account.
+    return null;
+  }
+  const intervalCalLower = (parsed.CalendarID || 'primary').trim().toLowerCase();
+  const matchedAcct = candidates.find(
+    (acct) => ((acct.CalendarID ?? '').trim() || 'primary').toLowerCase() === intervalCalLower,
+  );
+  if (!matchedAcct) {
+    return null;
+  }
   const status = mapShowAsToSchedulingBusyStatus(interval.Status, matchedAcct);
   if (!status) {
     return null;
@@ -619,8 +672,8 @@ function mapCalendarFreeBusyIntervalToStrippedBlock(
   }
   // Privacy-stripped: Subject, SourceLabel, and attendee metadata are intentionally discarded here.
   return {
-    AccountID: matchedAcct?.ID,
-    InboxAccountID: parsed?.AccountID,
+    AccountID: matchedAcct.ID,
+    InboxAccountID: parsed.AccountID,
     StartAt: startAt,
     EndAt: endAt,
     Status: status,

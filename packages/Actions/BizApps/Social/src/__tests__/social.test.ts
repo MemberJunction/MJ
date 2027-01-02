@@ -21,6 +21,8 @@ vi.mock('@memberjunction/actions', () => ({
 
 vi.mock('@memberjunction/global', () => ({
   RegisterClass: () => (target: unknown) => target,
+  UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+    Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase()),
 }));
 
 vi.mock('@memberjunction/credentials', () => ({
@@ -28,6 +30,8 @@ vi.mock('@memberjunction/credentials', () => ({
     Instance: {
       Config: vi.fn(async () => undefined),
       Credentials: [],
+      CredentialTypes: [],
+      GetCredential: vi.fn(async () => ({ values: {} })),
       getCredential: vi.fn(async () => ({ values: {} })),
     },
   },
@@ -36,6 +40,9 @@ vi.mock('@memberjunction/credentials', () => ({
 vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
   Metadata: vi.fn(),
+  EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+  IsAnonymousPrincipal: () => false,
+  IsOwnerOrSystemUser: () => true,
   LogStatus: vi.fn(),
   LogError: vi.fn(),
   RunView: vi.fn().mockImplementation(() => ({
