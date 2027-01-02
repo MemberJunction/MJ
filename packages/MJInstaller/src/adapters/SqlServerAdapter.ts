@@ -213,6 +213,36 @@ export class SqlServerAdapter {
       await pool.close().catch(() => undefined);
     }
   }
+
+  /**
+   * Query the database roles that `principalName` currently belongs to inside
+   * `target.Database`. Used after `mj migrate` to verify the API login's
+   * actual runtime role memberships (for example confirming `MJ_Connect` was
+   * removed from `db_datareader` and `db_datawriter`).
+   *
+   * @param target - Server, target database, and credentials able to inspect role metadata.
+   * @param principalName - Database user name to check.
+   * @returns Role names the principal belongs to.
+   */
+  async QueryRoleMemberships(target: SqlLoginTarget, principalName: string): Promise<string[]> {
+    const pool = new sql.ConnectionPool(buildPoolConfig(target));
+    try {
+      await pool.connect();
+      const request = pool.request();
+      request.input('PrincipalName', sql.NVarChar(128), principalName);
+      const result = await request.query<{ RoleName: string }>(`
+        SELECT rp.name AS RoleName
+        FROM sys.database_role_members rm
+        INNER JOIN sys.database_principals rp ON rm.role_principal_id = rp.principal_id
+        INNER JOIN sys.database_principals mp ON rm.member_principal_id = mp.principal_id
+        WHERE mp.name = @PrincipalName
+        ORDER BY rp.name
+      `);
+      return result.recordset.map((row) => row.RoleName);
+    } finally {
+      await pool.close().catch(() => undefined);
+    }
+  }
 }
 
 /**

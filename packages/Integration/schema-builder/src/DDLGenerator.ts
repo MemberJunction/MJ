@@ -175,6 +175,13 @@ export class DDLGenerator {
         const createTable = this.generateIdempotentCreateTableStatement(fullTable, body, platform);
 
         const trailing: string[] = [...softIndexes, ...this.GenerateDescriptions(config, platform)];
+        if (platform === 'sqlserver') {
+            trailing.push(
+                `IF OBJECT_ID(N'${fullTable}', N'U') IS NOT NULL ` +
+                `AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL ` +
+                `GRANT SELECT, UPDATE, DELETE ON ${fullTable} TO [cdp_Integration];`
+            );
+        }
 
         if (trailing.length > 0) {
             return createTable + '\n\n' + trailing.join('\n\n');

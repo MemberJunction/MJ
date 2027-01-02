@@ -32,6 +32,7 @@ import { SchemaEvolution } from './SchemaEvolution.js';
 import {
     OrderSoftPrimaryKeyIndexColumns,
     STANDARD_COLUMN_DESCRIPTIONS,
+    ValidateIdentifier,
     type StandardIntegrationColumnName,
 } from './DDLGenerator.js';
 import { IsIntegrationWriteAllowed } from './AccessControl.js';
@@ -112,6 +113,10 @@ export class SchemaBuilder {
             // may already exist with no MJ entity yet (e.g. a prior run created the table but
             // CodeGen hadn't created the entity), and re-running must not collide.
             ddlParts.push(ddlGen.GenerateCreateTable(tableDef, input.Platform, { IfNotExists: true }));
+            const grantSQL = this.generateIntegrationTableGrantSQL(config.SchemaName, config.TableName, input.Platform);
+            if (grantSQL) {
+                ddlParts.push(grantSQL);
+            }
             ddlParts.push(''); // blank line separator
         }
 
@@ -135,6 +140,10 @@ export class SchemaBuilder {
             }
 
             ddlParts.push(this.evolution.GenerateEvolutionMigration(diff, config.SchemaName, config.TableName, input.Platform));
+            const grantSQL = this.generateIntegrationTableGrantSQL(config.SchemaName, config.TableName, input.Platform);
+            if (grantSQL) {
+                ddlParts.push(grantSQL);
+            }
             ddlParts.push(''); // blank line separator
         }
 
@@ -694,6 +703,30 @@ export class SchemaBuilder {
         }
 
         return fromSource;
+    }
+
+    /**
+     * Emit an idempotent single-statement SQL Server grant giving `[cdp_Integration]`
+     * minimal table-level DML (`SELECT, UPDATE, DELETE`) on an integration-owned target
+     * table. Required so a `cdp_*`-only API login (without `db_datawriter`) can run
+     * set-based `IntegrationEngine.touchLastReconciledAt` (`UPDATE`) and
+     * `ClearRekeyedObjectData` (`DELETE`). Returns `null` on PostgreSQL.
+     */
+    private generateIntegrationTableGrantSQL(
+        schemaName: string,
+        tableName: string,
+        platform: DatabasePlatform
+    ): string | null {
+        if (platform !== 'sqlserver') return null;
+        ValidateIdentifier(schemaName, 'schema');
+        ValidateIdentifier(tableName, 'table');
+        const d = GetDialect(platform);
+        const fullTable = `${d.QuoteIdentifier(schemaName)}.${d.QuoteIdentifier(tableName)}`;
+        return (
+            `IF OBJECT_ID(N'${fullTable}', N'U') IS NOT NULL ` +
+            `AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL ` +
+            `GRANT SELECT, UPDATE, DELETE ON ${fullTable} TO [cdp_Integration];`
+        );
     }
 
 }
