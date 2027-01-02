@@ -639,13 +639,23 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
         }
 
         .remote-drive-body.has-preview {
-          grid-template-columns: 1fr;
-          grid-template-rows: minmax(180px, 38%) minmax(320px, 1fr);
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        }
+
+        .remote-drive-body.has-preview .remote-list-pane {
+          min-height: 0;
         }
 
         .remote-preview-pane {
+          min-height: 0;
+          overflow: hidden;
           border-left: none;
           border-top: 1px solid var(--mj-border-default);
+        }
+
+        .remote-pdf-frame {
+          min-height: 0;
         }
       }
 
@@ -685,10 +695,6 @@ const MAX_TEXT_PREVIEW_READ_BYTES = 102_400;
           width: 100%;
           justify-content: flex-end;
           flex-wrap: wrap;
-        }
-
-        .remote-pdf-frame {
-          min-height: 340px;
         }
       }
     `,

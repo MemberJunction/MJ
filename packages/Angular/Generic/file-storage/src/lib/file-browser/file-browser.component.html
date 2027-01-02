@@ -27,13 +27,19 @@
 
     <!-- Left Sidebar: Accounts + Categories -->
     <aside
+      #sidebarDrawer
       id="file-browser-sidebar"
       class="sidebar"
       [class.collapsed]="isSidebarCollapsed"
       [class.drawer-open]="IsDrawerOpen"
       [attr.role]="IsDrawerOpen ? 'dialog' : 'navigation'"
       [attr.aria-modal]="IsDrawerOpen ? true : null"
-      aria-label="Storage accounts and folders">
+      [attr.aria-hidden]="IsDrawerViewport && !IsDrawerOpen ? 'true' : null"
+      [attr.inert]="IsDrawerViewport && !IsDrawerOpen ? '' : null"
+      aria-label="Storage accounts and folders"
+      tabindex="-1"
+      (keydown)="OnDrawerKeydown($event)"
+      data-testid="file-browser-sidebar">
       <div class="drawer-header">
         <span class="drawer-title">Accounts &amp; Folders</span>
         <button

@@ -49,21 +49,38 @@ describe('FileBrowserComponent (DOM)', () => {
       imports: [FileStorageModule],
     });
     const comp = fixture.componentInstance;
+    const sidebar = query(fixture, '[data-testid="file-browser-sidebar"]') as HTMLElement | null;
+    expect(sidebar).not.toBeNull();
     expect(comp.IsDrawerViewport).toBe(true);
     expect(comp.IsSidebarCollapsed).toBe(true);
     expect(comp.IsDrawerOpen).toBe(false);
+    // Collapsed mobile drawer must be inert & aria-hidden so hidden controls stay out of Tab order
+    expect(sidebar!.hasAttribute('inert')).toBe(true);
+    expect(sidebar!.getAttribute('aria-hidden')).toBe('true');
 
     // Toggle open
     expect(query(fixture, '[data-testid="file-browser-drawer-toggle"]')).not.toBeNull();
     click(fixture, '[data-testid="file-browser-drawer-toggle"]');
     fixture.detectChanges();
     expect(comp.IsDrawerOpen).toBe(true);
+    expect(sidebar!.hasAttribute('inert')).toBe(false);
+    expect(sidebar!.getAttribute('aria-hidden')).toBeNull();
 
-    // Backdrop click closes drawer
+    // Tab containment wraps focus back inside the open drawer
+    const closeBtn = query(fixture, '[data-testid="file-browser-drawer-close"]') as HTMLButtonElement | null;
+    expect(closeBtn).not.toBeNull();
+    closeBtn!.focus();
+    const shiftTabEvent = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true, bubbles: true });
+    sidebar!.dispatchEvent(shiftTabEvent);
+    expect(shiftTabEvent.defaultPrevented).toBe(true);
+    expect(sidebar!.contains(document.activeElement)).toBe(true);
+
+    // Backdrop click closes drawer and restores inert
     expect(query(fixture, '[data-testid="file-browser-backdrop"]')).not.toBeNull();
     click(fixture, '[data-testid="file-browser-backdrop"]');
     fixture.detectChanges();
     expect(comp.IsDrawerOpen).toBe(false);
+    expect(sidebar!.hasAttribute('inert')).toBe(true);
 
     // Escape closes drawer
     comp.ToggleSidebar();
@@ -80,10 +97,12 @@ describe('FileBrowserComponent (DOM)', () => {
     expect(comp.SelectedFolderPath).toBe('/Reports');
     expect(comp.IsDrawerOpen).toBe(false);
 
-    // Resizing back to desktop restores expanded desktop sidebar
+    // Resizing back to desktop restores expanded desktop sidebar without inert
     setViewportWidth(1280);
     fixture.detectChanges();
     expect(comp.IsDrawerViewport).toBe(false);
     expect(comp.IsSidebarCollapsed).toBe(false);
+    expect(sidebar!.hasAttribute('inert')).toBe(false);
+    expect(sidebar!.getAttribute('aria-hidden')).toBeNull();
   });
 });

@@ -28,6 +28,7 @@ export class FileBrowserComponent implements OnInit, OnDestroy {
    * Reference to the folder tree component for programmatic navigation
    */
   @ViewChild(FolderTreeComponent) FolderTree!: FolderTreeComponent;
+  @ViewChild('sidebarDrawer') private sidebarDrawer?: ElementRef<HTMLElement>;
   @ViewChild('sidebarToggleBtn') private sidebarToggleBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('sidebarCloseBtn') private sidebarCloseBtn?: ElementRef<HTMLButtonElement>;
 
@@ -116,10 +117,58 @@ export class FileBrowserComponent implements OnInit, OnDestroy {
 
   @HostListener('document:keydown.escape', ['$event'])
   public OnDocumentEscape(event: Event): void {
-    if (this.IsDrawerOpen) {
+    if (this.IsDrawerOpen && !this.hasNestedModalOpen()) {
       event.preventDefault();
       this.CloseSidebarDrawer(true);
     }
+  }
+
+  /**
+   * Contains keyboard Tab navigation inside the slide-over drawer while open on <= 960px viewports.
+   */
+  public OnDrawerKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Tab' || !this.IsDrawerOpen || this.hasNestedModalOpen()) {
+      return;
+    }
+    const container = this.sidebarDrawer?.nativeElement;
+    if (!container) return;
+    const focusables = this.getDrawerFocusableElements(container);
+    if (focusables.length === 0) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey) {
+      if (active === first || active === container || !container.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !container.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  private hasNestedModalOpen(): boolean {
+    if (typeof document === 'undefined') return false;
+    const drawerEl = this.sidebarDrawer?.nativeElement ?? null;
+    const modals = document.querySelectorAll('[role="dialog"][aria-modal="true"], .mj-dialog-backdrop');
+    return Array.from(modals).some((el) => el !== drawerEl);
+  }
+
+  private getDrawerFocusableElements(container: HTMLElement): HTMLElement[] {
+    const selector = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+      if (el.hasAttribute('hidden') || el.hasAttribute('inert')) {
+        return false;
+      }
+      if (typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          return false;
+        }
+      }
+      return true;
+    });
   }
 
   public SyncResponsiveViewport(isInitial = false): void {

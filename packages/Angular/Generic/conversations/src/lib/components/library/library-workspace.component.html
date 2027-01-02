@@ -165,6 +165,8 @@
         [class.drawer-open]="MobileNavOpen"
         [attr.role]="MobileNavOpen && IsDrawerViewport ? 'dialog' : 'navigation'"
         [attr.aria-modal]="MobileNavOpen && IsDrawerViewport ? true : null"
+        [attr.aria-hidden]="IsDrawerViewport && !MobileNavOpen ? 'true' : null"
+        [attr.inert]="IsDrawerViewport && !MobileNavOpen ? '' : null"
         aria-label="Library navigation"
         tabindex="-1"
         (keydown)="OnDrawerKeydown($event)"
