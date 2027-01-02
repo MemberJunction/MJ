@@ -1,6 +1,6 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { BehaviorSubject, Subscription } from 'rxjs';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
   EntityInfo,
@@ -21,6 +21,7 @@ import {
   MJDashboardEntity,
   MJEnvironmentEntityExtended,
   MJUserNotificationEntity,
+  MJUserNotificationTypeEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -1180,7 +1181,8 @@ export class DesktopShellStateService implements OnDestroy {
     const rawAgents = safeReadPermissionConstrainedArray(() => aiEngine.Agents);
     const availableAgents = mapCompanionAgents(rawAgents);
     const rawNotifications = safeReadPermissionConstrainedArray(() => userInfoEngine.UserNotifications);
-    const recentNotifications = mapCompanionNotifications(rawNotifications);
+    const notificationTypes = safeReadPermissionConstrainedArray(() => userInfoEngine.NotificationTypes);
+    const recentNotifications = mapCompanionNotifications(rawNotifications, notificationTypes);
     const unreadNotificationCount = rawNotifications.filter((n) => Boolean(n.Unread)).length;
 
     const snap = this.Snapshot;
@@ -1695,28 +1697,50 @@ function mapCompanionAgents(
   return out.sort((a, b) => a.Name.localeCompare(b.Name));
 }
 
-function mapCompanionNotifications(rawNotifications: readonly MJUserNotificationEntity[]): CompanionRecentItem[] {
+function mapCompanionNotifications(
+  rawNotifications: readonly MJUserNotificationEntity[],
+  notificationTypes: readonly MJUserNotificationTypeEntity[] = []
+): CompanionRecentItem[] {
+  const typesById = IndexByUUID(notificationTypes);
   const sorted = [...rawNotifications].sort((a, b) => {
     const timeA = a.__mj_CreatedAt ? new Date(a.__mj_CreatedAt).getTime() : 0;
     const timeB = b.__mj_CreatedAt ? new Date(b.__mj_CreatedAt).getTime() : 0;
     return timeB - timeA;
   });
   return sorted.slice(0, MAX_COMPANION_NOTIFICATIONS).map((n) => {
+    const typeEntity = n.NotificationTypeID ? typesById.Get(n.NotificationTypeID) : undefined;
     const resourceType = n.ResourceType?.trim() || '';
-    const notificationType = n.NotificationType?.trim() || '';
+    const notificationType = n.NotificationType?.trim() || typeEntity?.Name?.trim() || '';
     const isApproval =
       resourceType.toLowerCase().includes('approval') || notificationType.toLowerCase().includes('approval');
     const isConversation = resourceType.toLowerCase().includes('conversation');
     const title = n.Title?.trim() || n.Message?.trim() || 'Notification';
-    const subtitle = n.Title?.trim() && n.Message?.trim() ? n.Message.trim() : undefined;
+    const subtitle = n.Title?.trim() && n.Message?.trim() && n.Message.trim() !== n.Title.trim() ? n.Message.trim() : undefined;
     const recordId = n.ResourceRecordID?.trim() || undefined;
+    const sourceLabel = n.SourceAgent?.trim() || n.SourceApplication?.trim() || undefined;
+    const createdAt = n.__mj_CreatedAt instanceof Date ? n.__mj_CreatedAt.toISOString() : undefined;
+    const priority = n.Priority === 'Low' || n.Priority === 'Normal' || n.Priority === 'High' ? n.Priority : undefined;
     return {
       Id: n.ID,
       Kind: isApproval ? 'approval' : 'notification',
       Title: title,
+      NotificationId: n.ID,
+      InboxPath: `/app/inbox?notification=${encodeURIComponent(n.ID)}`,
       ...(subtitle ? { Subtitle: subtitle } : {}),
       ...(isConversation && recordId ? { ConversationId: recordId } : {}),
       ...(!isConversation && resourceType && recordId ? { EntityName: resourceType, RecordKey: recordId } : {}),
+      ...(typeof n.NeedsAction === 'boolean' ? { NeedsAction: n.NeedsAction } : {}),
+      ...(priority ? { Priority: priority } : {}),
+      ...(typeof n.Unread === 'boolean' ? { IsUnread: n.Unread } : {}),
+      ...(createdAt ? { CreatedAt: createdAt } : {}),
+      ...(typeEntity?.Icon?.trim() ? { IconClass: typeEntity.Icon.trim() } : {}),
+      ...(typeEntity?.Color?.trim() ? { AccentColor: typeEntity.Color.trim() } : {}),
+      ...(notificationType ? { CategoryLabel: notificationType } : {}),
+      ...(sourceLabel ? { SourceLabel: sourceLabel } : {}),
+      ...(n.ResourceTypeID?.trim() ? { ResourceTypeId: n.ResourceTypeID.trim() } : {}),
+      ...(resourceType ? { ResourceTypeName: resourceType } : {}),
+      ...(recordId ? { ResourceRecordId: recordId } : {}),
+      ...(n.ResourceConfiguration?.trim() ? { ResourceConfiguration: n.ResourceConfiguration.trim() } : {}),
     };
   });
 }

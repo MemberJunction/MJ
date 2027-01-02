@@ -60,6 +60,11 @@ export interface CompanionRecentItem {
     readonly EntityName?: string;
     readonly RecordKey?: string;
     readonly ConversationId?: string;
+    readonly MessageId?: string;
+    readonly DashboardId?: string;
+    readonly ApprovalId?: string;
+    readonly AppSlug?: string;
+    readonly InboxThreadKey?: string;
     readonly DeepLinkUrl?: string;
     readonly NotificationId?: string;
     readonly NeedsAction?: boolean;
@@ -67,6 +72,16 @@ export interface CompanionRecentItem {
     readonly IsUnread?: boolean;
     readonly CreatedAt?: string;
     readonly InboxPath?: string;
+    readonly TargetWebPath?: string;
+    readonly IconClass?: string;
+    readonly AccentColor?: string;
+    readonly CategoryLabel?: string;
+    readonly SourceLabel?: string;
+    readonly ChannelLabel?: string;
+    readonly ResourceTypeId?: string;
+    readonly ResourceTypeName?: string;
+    readonly ResourceRecordId?: string;
+    readonly ResourceConfiguration?: string;
 }
 
 /** Brand logos mirrored from the main desktop shell into companion surfaces (Tray Popover). */
@@ -517,38 +532,42 @@ function serializeCompanionRecentItem(item: CompanionRecentItem): JsonObject {
         Kind: item.Kind,
         Title: item.Title,
     };
-    if (item.Subtitle !== undefined) {
-        obj.Subtitle = item.Subtitle;
-    }
-    if (item.EntityName !== undefined) {
-        obj.EntityName = item.EntityName;
-    }
-    if (item.RecordKey !== undefined) {
-        obj.RecordKey = item.RecordKey;
-    }
-    if (item.ConversationId !== undefined) {
-        obj.ConversationId = item.ConversationId;
-    }
-    if (item.DeepLinkUrl !== undefined) {
-        obj.DeepLinkUrl = item.DeepLinkUrl;
-    }
-    if (item.NotificationId !== undefined) {
-        obj.NotificationId = item.NotificationId;
+    const optionalStringFields: ReadonlyArray<readonly [string, string | undefined]> = [
+        ['Subtitle', item.Subtitle],
+        ['EntityName', item.EntityName],
+        ['RecordKey', item.RecordKey],
+        ['ConversationId', item.ConversationId],
+        ['MessageId', item.MessageId],
+        ['DashboardId', item.DashboardId],
+        ['ApprovalId', item.ApprovalId],
+        ['AppSlug', item.AppSlug],
+        ['InboxThreadKey', item.InboxThreadKey],
+        ['DeepLinkUrl', item.DeepLinkUrl],
+        ['NotificationId', item.NotificationId],
+        ['Priority', item.Priority],
+        ['CreatedAt', item.CreatedAt],
+        ['InboxPath', item.InboxPath],
+        ['TargetWebPath', item.TargetWebPath],
+        ['IconClass', item.IconClass],
+        ['AccentColor', item.AccentColor],
+        ['CategoryLabel', item.CategoryLabel],
+        ['SourceLabel', item.SourceLabel],
+        ['ChannelLabel', item.ChannelLabel],
+        ['ResourceTypeId', item.ResourceTypeId],
+        ['ResourceTypeName', item.ResourceTypeName],
+        ['ResourceRecordId', item.ResourceRecordId],
+        ['ResourceConfiguration', item.ResourceConfiguration],
+    ];
+    for (const [key, value] of optionalStringFields) {
+        if (value !== undefined) {
+            obj[key] = value;
+        }
     }
     if (item.NeedsAction !== undefined) {
         obj.NeedsAction = item.NeedsAction;
     }
-    if (item.Priority !== undefined) {
-        obj.Priority = item.Priority;
-    }
     if (item.IsUnread !== undefined) {
         obj.IsUnread = item.IsUnread;
-    }
-    if (item.CreatedAt !== undefined) {
-        obj.CreatedAt = item.CreatedAt;
-    }
-    if (item.InboxPath !== undefined) {
-        obj.InboxPath = item.InboxPath;
     }
     return obj;
 }

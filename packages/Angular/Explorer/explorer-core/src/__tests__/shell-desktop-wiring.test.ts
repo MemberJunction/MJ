@@ -353,6 +353,7 @@ describe('ShellComponent desktop wiring helpers', () => {
           {
             Route: 'chat',
             ChatConversationId: 'conv-99',
+            MessageId: 'msg-42',
             PromptText: 'Summarize Q4',
             AgentId: 'sage-1',
             AgentName: 'Sage',
@@ -363,11 +364,27 @@ describe('ShellComponent desktop wiring helpers', () => {
       ).toBe(true);
       expect(h.openChat).toHaveBeenCalledWith({
         ConversationId: 'conv-99',
+        MessageId: 'msg-42',
         PromptText: 'Summarize Q4',
         AgentId: 'sage-1',
         AgentName: 'Sage',
         VoiceSessionActive: true,
       });
+
+      // Generic inbox fallback WebPath delegates to OpenNotificationTarget first when NotificationId is present
+      const openNotificationTarget = vi.fn(async () => true);
+      expect(
+        await DispatchDesktopMainNavigateEvent(
+          {
+            Route: 'explorer',
+            AppSlug: 'inbox',
+            WebPath: '/app/inbox?notification=n-tour-1',
+            NotificationId: 'n-tour-1',
+          },
+          { ...h.targets, OpenNotificationTarget: openNotificationTarget }
+        )
+      ).toBe(true);
+      expect(openNotificationTarget).toHaveBeenCalledWith('n-tour-1');
     });
   });
 
@@ -434,6 +451,84 @@ describe('ShellComponent desktop wiring helpers', () => {
         },
       ]);
       expect(MapUserNotificationsToCompanionItems(null)).toEqual([]);
+    });
+
+    it('enriches mapped companion notification items with type icon/color, source/category labels, and exact resource targets', () => {
+      const mockTypes = [
+        { ID: 'type-agent', Name: 'Agent Completion', Icon: 'fa-robot', Color: '#2563EB' },
+        { ID: 'type-share', Name: 'Resource Shared', Icon: 'fa-light fa-share-nodes', Color: '#16A34A' },
+      ];
+
+      const richNotifications = [
+        {
+          ID: 'n-chat-1',
+          Title: 'Sage finished',
+          Message: 'Your Q4 analysis is ready',
+          NotificationTypeID: 'type-agent',
+          NotificationType: 'Agent Completion',
+          SourceAgent: 'Sage',
+          ResourceType: 'Conversations',
+          ResourceRecordID: 'conv-88',
+          ResourceConfiguration: JSON.stringify({
+            type: 'conversation',
+            conversationId: 'conv-88',
+            messageId: 'msg-14',
+          }),
+          Unread: true,
+        },
+        {
+          ID: 'n-rec-1',
+          Title: 'Account shared',
+          Message: 'Ada shared Acme Corp',
+          NotificationTypeID: 'type-share',
+          SourceApplication: 'CRM',
+          ResourceType: 'Records',
+          ResourceRecordID: 'acc-5',
+          ResourceConfiguration: JSON.stringify({ Entity: 'Accounts' }),
+          Unread: true,
+        },
+        {
+          ID: 'n-req-1',
+          Title: 'Approval needed',
+          Message: 'Approve budget',
+          ResourceRecordID: 'req-9',
+          ResourceConfiguration: JSON.stringify({ type: 'agent-request', requestId: 'req-9' }),
+          NeedsAction: true,
+          Priority: 'High' as const,
+          Unread: true,
+        },
+      ];
+
+      expect(MapUserNotificationsToCompanionItems(richNotifications, mockTypes)).toEqual([
+        expect.objectContaining({
+          Id: 'n-chat-1',
+          IconClass: 'fa-solid fa-robot',
+          AccentColor: '#2563EB',
+          CategoryLabel: 'Agent Completion',
+          SourceLabel: 'Sage',
+          ConversationId: 'conv-88',
+          MessageId: 'msg-14',
+          ResourceTypeName: 'Conversations',
+          ResourceRecordId: 'conv-88',
+        }),
+        expect.objectContaining({
+          Id: 'n-rec-1',
+          IconClass: 'fa-solid fa-share-nodes',
+          AccentColor: '#16A34A',
+          CategoryLabel: 'Resource Shared',
+          SourceLabel: 'CRM',
+          EntityName: 'Accounts',
+          RecordKey: 'acc-5',
+          ResourceTypeName: 'Records',
+          ResourceRecordId: 'acc-5',
+        }),
+        expect.objectContaining({
+          Id: 'n-req-1',
+          NeedsAction: true,
+          Priority: 'High',
+          TargetWebPath: '/app/AI/Agent%20Requests?requestId=req-9',
+        }),
+      ]);
     });
 
     it('computes matching dedup keys across DeepLinkIntent$ and MainNavigate$ while keeping Quick Summon prompts distinct', () => {

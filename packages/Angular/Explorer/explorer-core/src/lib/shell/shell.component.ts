@@ -20,8 +20,14 @@ import {
   type MeetActiveSessionSnapshot
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent, type IMetadataProvider } from '@memberjunction/core';
-import { MJEventType, MJGlobal, NormalizeUUID, uuidv4, UUIDsEqual } from '@memberjunction/global';
-import { INBOX_APPLICATION_ID } from '@memberjunction/notifications-core';
+import { IndexByUUID, MJEventType, MJGlobal, NormalizeUUID, uuidv4, UUIDsEqual } from '@memberjunction/global';
+import {
+  BuildNavigationIntentFromConfig,
+  INBOX_APPLICATION_ID,
+  NormalizeNotificationIconClass,
+  ParseAgentRequestConfig,
+  SanitizeNotificationHexColor,
+} from '@memberjunction/notifications-core';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
@@ -50,7 +56,7 @@ import {
   type DesktopCompanionUserInfo,
 } from '../services/desktop-companion-sync.service';
 import { MJNotificationService, OSNotificationService } from '@memberjunction/ng-notifications';
-import { NavigateToOSNotificationDeepLink } from '../user-notifications/notification-action.helpers';
+import { NavigateToNotificationTarget, NavigateToOSNotificationDeepLink } from '../user-notifications/notification-action.helpers';
 import { UserAvatarService } from '@memberjunction/ng-user-avatar';
 import { UserSharingCenterDialogService } from './services/user-sharing-center-dialog.service';
 import { AboutDialogService } from './services/about-dialog.service';
@@ -62,7 +68,7 @@ import { AppAccessDialogComponent, AppAccessDialogConfig, AppAccessDialogResult 
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMenuDivider, ApplicationInfoRef } from '../user-menu';
 import { MJUserImpersonationService } from '../user-impersonation';
-import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
+import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine, type MJUserNotificationEntity, type MJUserNotificationTypeEntity } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { FeedbackDialogService, FeedbackService } from '@memberjunction/ng-feedback';
@@ -162,6 +168,7 @@ function parseCssRgbColor(raw: string): readonly [string, string, string, string
 /** Options forwarded when opening a Chat conversation from a desktop deep link or companion overlay. */
 export interface DesktopChatNavigationOptions {
   readonly ConversationId?: string;
+  readonly MessageId?: string;
   readonly PromptText?: string;
   readonly AgentId?: string;
   readonly AgentName?: string;
@@ -176,6 +183,7 @@ export interface DesktopNavigationDispatchTargets {
   readonly OpenEntityRecord: (entityName: string, recordId: string) => boolean;
   readonly SwitchAppBySlug: (appSlug: string) => Promise<boolean>;
   readonly NavigateByUrl: (relativePath: string) => Promise<boolean>;
+  readonly OpenNotificationTarget?: (notificationId: string) => Promise<boolean>;
 }
 
 /** Callbacks required to dispatch native OS menu actions inside the shell. */
@@ -320,41 +328,131 @@ export function ResolveDesktopCompanionBrandName(
   return null;
 }
 
-/** Maps `MJ: User Notifications` records into strongly-typed desktop companion tray items. */
+/** Minimal projection of `MJ: User Notifications` accepted by {@link MapUserNotificationsToCompanionItems}. */
+export type CompanionNotificationInput = Pick<
+  MJUserNotificationEntity,
+  'ID' | 'Title' | 'Message' | 'ResourceRecordID'
+> &
+  Partial<
+    Pick<
+      MJUserNotificationEntity,
+      | 'NeedsAction'
+      | 'Priority'
+      | 'Unread'
+      | '__mj_CreatedAt'
+      | 'NotificationTypeID'
+      | 'NotificationType'
+      | 'ResourceTypeID'
+      | 'ResourceType'
+      | 'ResourceConfiguration'
+      | 'SourceApplication'
+      | 'SourceAgent'
+      | 'SourceConversationDetailID'
+      | 'SourceInboxMessageID'
+    >
+  >;
+
+function readCachedNotificationTypes(): readonly MJUserNotificationTypeEntity[] {
+  try {
+    return UserInfoEngine.Instance.NotificationTypes ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function readTrimmedOptional(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function resolveNotificationTargetFields(
+  notification: CompanionNotificationInput
+): Partial<DesktopCompanionRecentItem> {
+  const resourceTypeName = readTrimmedOptional(notification.ResourceType);
+  const resourceRecordId = readTrimmedOptional(notification.ResourceRecordID);
+  const rawConfig = readTrimmedOptional(notification.ResourceConfiguration);
+  const agentReq = rawConfig ? ParseAgentRequestConfig(rawConfig, resourceRecordId) : null;
+  if (agentReq?.RequestID && rawConfig && /"type"\s*:\s*"agent-request"/i.test(rawConfig)) {
+    return {
+      TargetWebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(agentReq.RequestID)}`,
+    };
+  }
+
+  const intent = BuildNavigationIntentFromConfig(rawConfig, resourceTypeName, resourceRecordId);
+  if (intent) {
+    switch (intent.Kind) {
+      case 'conversation':
+        return {
+          ...(intent.ConversationID ? { ConversationId: intent.ConversationID } : {}),
+          ...(intent.MessageID ? { MessageId: intent.MessageID } : {}),
+        };
+      case 'dashboard':
+        return intent.DashboardID ? { DashboardId: intent.DashboardID } : {};
+      case 'record':
+        return intent.EntityName && intent.RecordID
+          ? { EntityName: intent.EntityName, RecordKey: intent.RecordID }
+          : {};
+      case 'view':
+        return intent.ViewID ? { TargetWebPath: `/resource/view/${encodeURIComponent(intent.ViewID)}` } : {};
+      case 'query':
+        return intent.QueryID ? { TargetWebPath: `/resource/query/${encodeURIComponent(intent.QueryID)}` } : {};
+      case 'inbox':
+        return intent.ThreadID ? { InboxThreadKey: intent.ThreadID } : {};
+      default:
+        return {};
+    }
+  }
+
+  const sourceInboxMessageId = readTrimmedOptional(notification.SourceInboxMessageID);
+  if (sourceInboxMessageId) {
+    return { InboxThreadKey: sourceInboxMessageId };
+  }
+  return {};
+}
+
+/** Maps `MJ: User Notifications` records into rich, resource-routable desktop companion tray items. */
 export function MapUserNotificationsToCompanionItems(
-  notifications:
-    | readonly (Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'> &
-        Partial<Pick<MJUserNotificationEntity, 'NeedsAction' | 'Priority' | 'Unread' | '__mj_CreatedAt'>>)[]
-    | null
-    | undefined
+  notifications: readonly CompanionNotificationInput[] | null | undefined,
+  notificationTypes?: readonly Pick<MJUserNotificationTypeEntity, 'ID' | 'Name' | 'Icon' | 'Color'>[]
 ): DesktopCompanionRecentItem[] {
   if (!Array.isArray(notifications) || notifications.length === 0) {
     return [];
   }
+  const typesById = IndexByUUID(
+    Array.isArray(notificationTypes) ? notificationTypes : readCachedNotificationTypes()
+  );
   const items: DesktopCompanionRecentItem[] = [];
   for (const notification of notifications) {
-    const id = typeof notification?.ID === 'string' ? notification.ID.trim() : '';
+    const id = readTrimmedOptional(notification?.ID);
     if (!id) {
       continue;
     }
-    const rawTitle = typeof notification.Title === 'string' ? notification.Title.trim() : '';
-    const rawMessage = typeof notification.Message === 'string' ? notification.Message.trim() : '';
+    const rawTitle = readTrimmedOptional(notification.Title) ?? '';
+    const rawMessage = readTrimmedOptional(notification.Message) ?? '';
     const title = rawTitle || rawMessage || 'Notification';
     const subtitle = rawTitle && rawMessage && rawMessage !== rawTitle ? rawMessage : undefined;
-    const recordKey =
-      typeof notification.ResourceRecordID === 'string' && notification.ResourceRecordID.trim().length > 0
-        ? notification.ResourceRecordID.trim()
-        : undefined;
+    const recordKey = readTrimmedOptional(notification.ResourceRecordID);
     const createdAt =
       notification.__mj_CreatedAt instanceof Date
         ? notification.__mj_CreatedAt.toISOString()
-        : typeof notification.__mj_CreatedAt === 'string' && notification.__mj_CreatedAt.trim().length > 0
-          ? notification.__mj_CreatedAt.trim()
-          : undefined;
+        : readTrimmedOptional(notification.__mj_CreatedAt as string | undefined);
     const priority =
       notification.Priority === 'Low' || notification.Priority === 'Normal' || notification.Priority === 'High'
         ? notification.Priority
         : undefined;
+    const typeEntity = notification.NotificationTypeID ? typesById.Get(notification.NotificationTypeID) : undefined;
+    const iconClass = typeEntity?.Icon?.trim() ? NormalizeNotificationIconClass(typeEntity.Icon) : undefined;
+    const accentColor = SanitizeNotificationHexColor(typeEntity?.Color) ?? undefined;
+    const categoryLabel = readTrimmedOptional(notification.NotificationType) ?? readTrimmedOptional(typeEntity?.Name);
+    const sourceLabel = readTrimmedOptional(notification.SourceAgent) ?? readTrimmedOptional(notification.SourceApplication);
+    const resourceTypeId = readTrimmedOptional(notification.ResourceTypeID);
+    const resourceTypeName = readTrimmedOptional(notification.ResourceType);
+    const resourceConfiguration = readTrimmedOptional(notification.ResourceConfiguration);
+    const targetFields = resolveNotificationTargetFields(notification);
+
     items.push({
       Id: id,
       Kind: 'notification',
@@ -367,6 +465,15 @@ export function MapUserNotificationsToCompanionItems(
       ...(priority ? { Priority: priority } : {}),
       ...(typeof notification.Unread === 'boolean' ? { IsUnread: notification.Unread } : {}),
       ...(createdAt ? { CreatedAt: createdAt } : {}),
+      ...(iconClass ? { IconClass: iconClass } : {}),
+      ...(accentColor ? { AccentColor: accentColor } : {}),
+      ...(categoryLabel ? { CategoryLabel: categoryLabel } : {}),
+      ...(sourceLabel ? { SourceLabel: sourceLabel } : {}),
+      ...(resourceTypeId ? { ResourceTypeId: resourceTypeId } : {}),
+      ...(resourceTypeName ? { ResourceTypeName: resourceTypeName } : {}),
+      ...(resourceTypeName && recordKey ? { ResourceRecordId: recordKey } : {}),
+      ...(resourceConfiguration ? { ResourceConfiguration: resourceConfiguration } : {}),
+      ...targetFields,
     });
   }
   return items;
@@ -457,6 +564,14 @@ export async function DispatchDesktopMainNavigateEvent(
   event: DesktopShellNavigateEvent,
   targets: DesktopNavigationDispatchTargets
 ): Promise<boolean> {
+  const isGenericInboxNotificationWebPath =
+    typeof event.WebPath === 'string' &&
+    /^\/app\/inbox(?:\?|$)/i.test(event.WebPath.trim());
+  if (event.NotificationId && isGenericInboxNotificationWebPath && targets.OpenNotificationTarget) {
+    if (await targets.OpenNotificationTarget(event.NotificationId)) {
+      return true;
+    }
+  }
   if (typeof event.WebPath === 'string') {
     const validated = ValidateExplorerRelativePath(event.WebPath);
     if (validated) {
@@ -479,11 +594,15 @@ export async function DispatchDesktopMainNavigateEvent(
   if (event.Route === 'chat' || event.ChatConversationId || event.PromptText || event.VoiceSessionActive) {
     return targets.OpenChat({
       ConversationId: event.ChatConversationId,
+      MessageId: event.MessageId,
       PromptText: event.PromptText,
       AgentId: event.AgentId,
       AgentName: event.AgentName,
       VoiceSessionActive: event.VoiceSessionActive,
     });
+  }
+  if (event.NotificationId && targets.OpenNotificationTarget) {
+    return targets.OpenNotificationTarget(event.NotificationId);
   }
   if (event.Route === 'dashboards') {
     return targets.SwitchAppBySlug('Home');
@@ -5554,7 +5673,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       ),
       User$: this.desktopCompanionUser$.asObservable(),
       RecentNotifications$: MJNotificationService.Notifications$.pipe(
-        map(MapUserNotificationsToCompanionItems)
+        map((notifications) => MapUserNotificationsToCompanionItems(notifications))
       ),
       UnreadNotifications$: MJNotificationService.UnreadCount$,
       CallState$: this.meetActiveSession
@@ -5591,7 +5710,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     if (!trimmed) {
       return;
     }
-    const target = UserInfoEngine.Instance.UserNotifications.find((n) => UUIDsEqual(n.ID, trimmed));
+    let target: MJUserNotificationEntity | undefined;
+    try {
+      target = UserInfoEngine.Instance.UserNotificationsIfPermitted.find((n) => UUIDsEqual(n.ID, trimmed));
+    } catch {
+      return;
+    }
     if (!target || !target.Unread) {
       return;
     }
@@ -5644,6 +5768,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private handleDesktopMainNavigate(event: DesktopShellNavigateEvent): Promise<boolean> {
     if (this.shouldSkipDuplicateDesktopNavigation(BuildDesktopMainNavigateDedupKey(event), 'main-navigate')) {
       return Promise.resolve(false);
+    }
+    if (event.NotificationId) {
+      void this.markCompanionNotificationRead(event.NotificationId);
     }
     return DispatchDesktopMainNavigateEvent(event, this.buildDesktopNavigationTargets());
   }
@@ -5701,7 +5828,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       OpenEntityRecord: (entityName, recordId) => this.openEntityRecordForDesktop(entityName, recordId),
       SwitchAppBySlug: (appSlug) => this.switchAppBySlugForDesktop(appSlug),
       NavigateByUrl: (relativePath) => this.router.navigateByUrl(relativePath),
+      OpenNotificationTarget: (notificationId) => this.openNotificationTargetForDesktop(notificationId),
     };
+  }
+
+  private async openNotificationTargetForDesktop(notificationId: string): Promise<boolean> {
+    const trimmed = notificationId.trim();
+    if (!trimmed) {
+      return false;
+    }
+    let entity: MJUserNotificationEntity | null = null;
+    try {
+      entity = UserInfoEngine.Instance.UserNotifications.find((n) => UUIDsEqual(n.ID, trimmed)) ?? null;
+    } catch {
+      return false;
+    }
+    if (!entity || !this.sharedService || !this.navigationService || !this.appManager) {
+      return false;
+    }
+    return NavigateToNotificationTarget(entity, {
+      SharedService: this.sharedService,
+      NavigationService: this.navigationService,
+      AppManager: this.appManager,
+      Provider: this.getProviderSafe() ?? undefined,
+    });
   }
 
   private async openChatForDesktop(options: DesktopChatNavigationOptions): Promise<boolean> {
@@ -5712,6 +5862,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const navConfig: Record<string, string> = {};
     if (options.ConversationId) {
       navConfig['conversationId'] = options.ConversationId;
+    }
+    if (options.MessageId) {
+      navConfig['messageId'] = options.MessageId;
     }
     if (options.PromptText) {
       navConfig['prompt'] = options.PromptText;

@@ -726,39 +726,51 @@ function parseRecentItems(raw: object | string | number | boolean | null | undef
     const id = Reflect.get(item, 'Id');
     const kind = Reflect.get(item, 'Kind');
     const title = Reflect.get(item, 'Title');
-    const subtitle = Reflect.get(item, 'Subtitle');
-    const entityName = Reflect.get(item, 'EntityName');
-    const recordKey = Reflect.get(item, 'RecordKey');
-    const conversationId = Reflect.get(item, 'ConversationId');
-    const deepLinkUrl = Reflect.get(item, 'DeepLinkUrl');
-    const notificationId = Reflect.get(item, 'NotificationId');
+    if (
+      typeof id !== 'string' ||
+      typeof title !== 'string' ||
+      (kind !== 'thread' && kind !== 'record' && kind !== 'notification' && kind !== 'approval')
+    ) {
+      continue;
+    }
+    const readStr = (key: string): string | undefined => {
+      const val = Reflect.get(item, key);
+      return typeof val === 'string' && val.length > 0 ? val : undefined;
+    };
     const needsAction = Reflect.get(item, 'NeedsAction');
     const priority = Reflect.get(item, 'Priority');
     const isUnread = Reflect.get(item, 'IsUnread');
-    const createdAt = Reflect.get(item, 'CreatedAt');
-    const inboxPath = Reflect.get(item, 'InboxPath');
-    if (
-      typeof id === 'string' &&
-      typeof title === 'string' &&
-      (kind === 'thread' || kind === 'record' || kind === 'notification' || kind === 'approval')
-    ) {
-      out.push({
-        Id: id,
-        Kind: kind,
-        Title: title,
-        ...(typeof subtitle === 'string' ? { Subtitle: subtitle } : {}),
-        ...(typeof entityName === 'string' ? { EntityName: entityName } : {}),
-        ...(typeof recordKey === 'string' ? { RecordKey: recordKey } : {}),
-        ...(typeof conversationId === 'string' ? { ConversationId: conversationId } : {}),
-        ...(typeof deepLinkUrl === 'string' ? { DeepLinkUrl: deepLinkUrl } : {}),
-        ...(typeof notificationId === 'string' ? { NotificationId: notificationId } : {}),
-        ...(typeof needsAction === 'boolean' ? { NeedsAction: needsAction } : {}),
-        ...(priority === 'Low' || priority === 'Normal' || priority === 'High' ? { Priority: priority } : {}),
-        ...(typeof isUnread === 'boolean' ? { IsUnread: isUnread } : {}),
-        ...(typeof createdAt === 'string' ? { CreatedAt: createdAt } : {}),
-        ...(typeof inboxPath === 'string' ? { InboxPath: inboxPath } : {}),
-      });
-    }
+    out.push({
+      Id: id,
+      Kind: kind,
+      Title: title,
+      ...(readStr('Subtitle') ? { Subtitle: readStr('Subtitle') } : {}),
+      ...(readStr('EntityName') ? { EntityName: readStr('EntityName') } : {}),
+      ...(readStr('RecordKey') ? { RecordKey: readStr('RecordKey') } : {}),
+      ...(readStr('ConversationId') ? { ConversationId: readStr('ConversationId') } : {}),
+      ...(readStr('MessageId') ? { MessageId: readStr('MessageId') } : {}),
+      ...(readStr('DashboardId') ? { DashboardId: readStr('DashboardId') } : {}),
+      ...(readStr('ApprovalId') ? { ApprovalId: readStr('ApprovalId') } : {}),
+      ...(readStr('AppSlug') ? { AppSlug: readStr('AppSlug') } : {}),
+      ...(readStr('InboxThreadKey') ? { InboxThreadKey: readStr('InboxThreadKey') } : {}),
+      ...(readStr('DeepLinkUrl') ? { DeepLinkUrl: readStr('DeepLinkUrl') } : {}),
+      ...(readStr('NotificationId') ? { NotificationId: readStr('NotificationId') } : {}),
+      ...(typeof needsAction === 'boolean' ? { NeedsAction: needsAction } : {}),
+      ...(priority === 'Low' || priority === 'Normal' || priority === 'High' ? { Priority: priority } : {}),
+      ...(typeof isUnread === 'boolean' ? { IsUnread: isUnread } : {}),
+      ...(readStr('CreatedAt') ? { CreatedAt: readStr('CreatedAt') } : {}),
+      ...(readStr('InboxPath') ? { InboxPath: readStr('InboxPath') } : {}),
+      ...(readStr('TargetWebPath') ? { TargetWebPath: readStr('TargetWebPath') } : {}),
+      ...(readStr('IconClass') ? { IconClass: readStr('IconClass') } : {}),
+      ...(readStr('AccentColor') ? { AccentColor: readStr('AccentColor') } : {}),
+      ...(readStr('CategoryLabel') ? { CategoryLabel: readStr('CategoryLabel') } : {}),
+      ...(readStr('SourceLabel') ? { SourceLabel: readStr('SourceLabel') } : {}),
+      ...(readStr('ChannelLabel') ? { ChannelLabel: readStr('ChannelLabel') } : {}),
+      ...(readStr('ResourceTypeId') ? { ResourceTypeId: readStr('ResourceTypeId') } : {}),
+      ...(readStr('ResourceTypeName') ? { ResourceTypeName: readStr('ResourceTypeName') } : {}),
+      ...(readStr('ResourceRecordId') ? { ResourceRecordId: readStr('ResourceRecordId') } : {}),
+      ...(readStr('ResourceConfiguration') ? { ResourceConfiguration: readStr('ResourceConfiguration') } : {}),
+    });
   }
   return out;
 }

@@ -89,12 +89,14 @@ const LOCAL_CONNECT_SCREEN_URL = 'app://mj-shell/index.html';
 export interface DesktopNavigationState {
     Route: DesktopPrimaryRoute;
     ChatConversationId?: string;
+    MessageId?: string;
     DashboardId?: string;
     EntityName?: string;
     RecordKey?: string;
     ApprovalId?: string;
     AppSlug?: string;
     InboxThreadKey?: string;
+    NotificationId?: string;
     WebPath?: string;
     VoiceSessionActive?: boolean;
     PromptText?: string;
@@ -127,6 +129,9 @@ export interface QuickSummonSubmitPayload {
     readonly AgentName?: string;
     readonly StartVoice?: boolean;
     readonly ConversationId?: string;
+    readonly MessageId?: string;
+    readonly DashboardId?: string;
+    readonly ApprovalId?: string;
     readonly EntityName?: string;
     readonly RecordKey?: string;
     readonly AppSlug?: string;
@@ -1491,11 +1496,13 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     }
 
     /**
-     * Handles a Quick Summon submission (prompt, 1-click voice talk, or recent thread/record jump),
-     * dismissing Quick Summon and routing the Main Window accordingly.
+     * Handles a Quick Summon or Tray Popover submission (prompt, 1-click voice talk, or exact
+     * resource / thread / record jump), dismissing companion overlays and focusing the Main Window.
+     * Specific resource targets always take precedence over the Inbox notification fallback.
      */
     public async SubmitQuickSummon(payload: QuickSummonSubmitPayload): Promise<void> {
         this.HideQuickSummon();
+        this.trayController?.HidePopover();
         if (payload.StartVoice) {
             await this.StartVoiceCall({
                 AgentId: payload.AgentId,
@@ -1503,30 +1510,76 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             });
             return;
         }
-        if (payload.NotificationId) {
-            await this.OpenInbox(payload.InboxThreadKey, payload.NotificationId);
-            return;
-        }
-        if (payload.WebPath?.startsWith('/app/inbox?')) {
+        const notifId = payload.NotificationId;
+        if (payload.DashboardId) {
             await this.NavigateMain({
-                Route: payload.Route ?? 'explorer',
-                AppSlug: 'inbox',
-                WebPath: ValidateTearOffRelativePath(payload.WebPath),
+                Route: 'dashboards',
+                DashboardId: payload.DashboardId,
+                ...(notifId ? { NotificationId: notifId } : {}),
             });
             return;
         }
-        if (payload.InboxThreadKey || payload.AppSlug === 'inbox' || payload.WebPath?.startsWith('/app/inbox')) {
-            await this.OpenInbox(payload.InboxThreadKey);
+        if (payload.ApprovalId) {
+            await this.NavigateMain({
+                Route: 'explorer',
+                ApprovalId: payload.ApprovalId,
+                ...(notifId ? { NotificationId: notifId } : {}),
+            });
+            return;
+        }
+        if (payload.EntityName && payload.RecordKey) {
+            await this.NavigateMain({
+                Route: 'explorer',
+                EntityName: payload.EntityName,
+                RecordKey: payload.RecordKey,
+                ...(notifId ? { NotificationId: notifId } : {}),
+            });
+            return;
+        }
+        if (payload.ConversationId) {
+            await this.NavigateMain({
+                Route: 'chat',
+                ChatConversationId: payload.ConversationId,
+                ...(payload.MessageId ? { MessageId: payload.MessageId } : {}),
+                ...(payload.PromptText ? { PromptText: payload.PromptText } : {}),
+                ...(payload.AgentId ? { AgentId: payload.AgentId } : {}),
+                ...(payload.AgentName ? { AgentName: payload.AgentName } : {}),
+                ...(notifId ? { NotificationId: notifId } : {}),
+            });
             return;
         }
         if (payload.WebPath) {
+            const validatedWebPath = ValidateTearOffRelativePath(payload.WebPath);
+            const isInboxPath = validatedWebPath === '/app/inbox' || validatedWebPath.startsWith('/app/inbox/') || validatedWebPath.startsWith('/app/inbox?');
+            await this.NavigateMain({
+                Route: payload.Route ?? 'explorer',
+                AppSlug: isInboxPath ? 'inbox' : payload.AppSlug,
+                WebPath: validatedWebPath,
+                ...(payload.InboxThreadKey ? { InboxThreadKey: payload.InboxThreadKey } : {}),
+                ...(payload.EntityName ? { EntityName: payload.EntityName } : {}),
+                ...(payload.RecordKey ? { RecordKey: payload.RecordKey } : {}),
+                ...(notifId ? { NotificationId: notifId } : {}),
+            });
+            return;
+        }
+        if (payload.InboxThreadKey) {
+            await this.OpenInbox(payload.InboxThreadKey, notifId);
+            return;
+        }
+        if (payload.AppSlug && payload.AppSlug !== 'inbox') {
             await this.NavigateMain({
                 Route: payload.Route ?? 'explorer',
                 AppSlug: payload.AppSlug,
-                WebPath: ValidateTearOffRelativePath(payload.WebPath),
-                ...(payload.EntityName ? { EntityName: payload.EntityName } : {}),
-                ...(payload.RecordKey ? { RecordKey: payload.RecordKey } : {}),
+                ...(notifId ? { NotificationId: notifId } : {}),
             });
+            return;
+        }
+        if (notifId) {
+            await this.OpenInbox(undefined, notifId);
+            return;
+        }
+        if (payload.AppSlug === 'inbox') {
+            await this.OpenInbox();
             return;
         }
         if (payload.EntityName) {
@@ -1540,6 +1593,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         await this.NavigateMain({
             Route: payload.Route ?? 'chat',
             ChatConversationId: payload.ConversationId,
+            ...(payload.MessageId ? { MessageId: payload.MessageId } : {}),
             AppSlug: payload.AppSlug,
             PromptText: payload.PromptText,
             AgentId: payload.AgentId,
@@ -1563,6 +1617,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             AppSlug: 'inbox',
             WebPath: webPath,
             ...(trimmedKey ? { InboxThreadKey: trimmedKey } : {}),
+            ...(trimmedNotifId ? { NotificationId: trimmedNotifId } : {}),
         });
     }
 
@@ -2069,6 +2124,9 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     if (state.ChatConversationId !== undefined) {
         obj.ChatConversationId = state.ChatConversationId;
     }
+    if (state.MessageId !== undefined) {
+        obj.MessageId = state.MessageId;
+    }
     if (state.DashboardId !== undefined) {
         obj.DashboardId = state.DashboardId;
     }
@@ -2086,6 +2144,9 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     }
     if (state.InboxThreadKey !== undefined) {
         obj.InboxThreadKey = state.InboxThreadKey;
+    }
+    if (state.NotificationId !== undefined) {
+        obj.NotificationId = state.NotificationId;
     }
     if (state.WebPath !== undefined) {
         obj.WebPath = state.WebPath;
