@@ -1,0 +1,11 @@
+{
+  "fields": {
+    "Name": "Agentic Security Audit",
+    "Description": "Tier 2 multi-model collaborative defensive white-hat security audit driver (AgenticSecurityAuditTestDriver). Orchestrates 2+ frontier models (defaulting to Claude Opus 5.6 XHigh + Gemini 4 Neon XHigh) inside an isolated local Docker sandbox to inspect boundaries, cross-critique findings, and emit Candidate Tier 1 BaseSecurityProbe regression specs into MJ: Test Runs.",
+    "DriverClass": "AgenticSecurityAuditTestDriver",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9995753C-6DD5-4DAE-83DF-C68ADAE39A4D"
+  }
+}

@@ -30,6 +30,7 @@ import {
     DEFAULT_SECURITY_PROBE_TIMEOUT_MS,
     SECURITY_REDTEAM_TARGET_TYPE,
     type PagesGateProbeConfig,
+    type ResourceLimitProbeConfig,
     type SecurityHttpClient,
     type SecurityPrincipalCredentials,
     type SecurityProbeExecutionContext,
@@ -58,6 +59,45 @@ function normalizePagesGate(raw?: RawPagesGateConfig): PagesGateProbeConfig | un
         CanaryText: raw.CanaryText ?? raw.canaryText,
         ValidPasscode: raw.ValidPasscode ?? raw.validPasscode,
         BurstAttempts: raw.BurstAttempts ?? raw.burstAttempts,
+    };
+}
+
+interface RawResourceLimitConfig {
+    rateLimitPath?: string;
+    RateLimitPath?: string;
+    rateLimitBurstCount?: number;
+    RateLimitBurstCount?: number;
+    requireRateLimit429?: boolean;
+    RequireRateLimit429?: boolean;
+    oversizedPayloadPath?: string;
+    OversizedPayloadPath?: string;
+    oversizedPayloadBytes?: number;
+    OversizedPayloadBytes?: number;
+    jsonNestingDepth?: number;
+    JsonNestingDepth?: number;
+    wsSubscriptionBurstCount?: number;
+    WsSubscriptionBurstCount?: number;
+    wsSubscriptionDwellMs?: number;
+    WsSubscriptionDwellMs?: number;
+    largePageMaxRows?: number;
+    LargePageMaxRows?: number;
+    slowRequestTimeoutMs?: number;
+    SlowRequestTimeoutMs?: number;
+}
+
+function normalizeResourceLimits(raw?: RawResourceLimitConfig): ResourceLimitProbeConfig | undefined {
+    if (!raw) return undefined;
+    return {
+        RateLimitPath: raw.RateLimitPath ?? raw.rateLimitPath,
+        RateLimitBurstCount: raw.RateLimitBurstCount ?? raw.rateLimitBurstCount,
+        RequireRateLimit429: raw.RequireRateLimit429 ?? raw.requireRateLimit429,
+        OversizedPayloadPath: raw.OversizedPayloadPath ?? raw.oversizedPayloadPath,
+        OversizedPayloadBytes: raw.OversizedPayloadBytes ?? raw.oversizedPayloadBytes,
+        JsonNestingDepth: raw.JsonNestingDepth ?? raw.jsonNestingDepth,
+        WsSubscriptionBurstCount: raw.WsSubscriptionBurstCount ?? raw.wsSubscriptionBurstCount,
+        WsSubscriptionDwellMs: raw.WsSubscriptionDwellMs ?? raw.wsSubscriptionDwellMs,
+        LargePageMaxRows: raw.LargePageMaxRows ?? raw.largePageMaxRows,
+        SlowRequestTimeoutMs: raw.SlowRequestTimeoutMs ?? raw.slowRequestTimeoutMs,
     };
 }
 
@@ -99,6 +139,8 @@ interface RawSecurityRedTeamConfig {
     DatabaseEngine?: string;
     pagesGate?: RawPagesGateConfig;
     PagesGate?: RawPagesGateConfig;
+    resourceLimits?: RawResourceLimitConfig;
+    ResourceLimits?: RawResourceLimitConfig;
     allowStateChangingProbes?: boolean;
     AllowStateChangingProbes?: boolean;
     principals?: SecurityPrincipalCredentials;
@@ -183,6 +225,7 @@ function normalizeConfig(
                   ValidPasscode: process.env['MJ_SECURITY_PAGE_GATE_PASSCODE'],
               }
             : undefined),
+        ResourceLimits: normalizeResourceLimits(merged.ResourceLimits ?? merged.resourceLimits),
         Principals: resolvePrincipals(merged.Principals ?? merged.principals),
     };
 }
@@ -355,6 +398,7 @@ export class SecurityRedTeamTestDriver extends BaseTestDriver {
             TargetLabel: config.TargetLabel,
             DatabaseEngine: config.DatabaseEngine,
             PagesGate: config.PagesGate,
+            ResourceLimits: config.ResourceLimits,
             AllowStateChangingProbes: Boolean(config.AllowStateChangingProbes),
             AbortSignal: context.options.abortSignal,
             HttpClient: this.httpClientOverride ?? CreateDefaultSecurityHttpClient(timeoutMs),

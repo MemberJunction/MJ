@@ -2194,9 +2194,10 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (20 classes)
+// @memberjunction/testing-engine (22 classes)
 import {
     AgentEvalDriver,
+    AgenticSecurityAuditTestDriver,
     BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
     GraphQLWsAndLimitsProbe,
@@ -2210,6 +2211,7 @@ import {
     PromptEvalDriver,
     RecordedReplayDriver,
     RemoteOpsSurfaceProbe,
+    ResourceLimitVerificationProbe,
     RubricCalibrationTestDriver,
     SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
@@ -2768,7 +2770,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (61 classes)
+// @memberjunction/server (63 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2826,6 +2828,8 @@ import {
     SequencedRoleBucketBroadcastProvider,
     SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4550,6 +4554,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
+    AgenticSecurityAuditTestDriver,
     BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
     GraphQLWsAndLimitsProbe,
@@ -4563,6 +4568,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PromptEvalDriver,
     RecordedReplayDriver,
     RemoteOpsSurfaceProbe,
+    ResourceLimitVerificationProbe,
     RubricCalibrationTestDriver,
     SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
@@ -4700,12 +4706,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
-    CreateSVGWordCloudAction,
-    CreateSavedQueryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CreateSVGWordCloudAction,
+    CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -4904,12 +4910,12 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
-    TraverseUserContextAction,
-    TriggerAgentWakeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    TraverseUserContextAction,
+    TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
@@ -5108,12 +5114,12 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
-    CommsSimulateComplianceGateServerOperation,
-    CommsTransitionPrincipalPreferenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    CommsSimulateComplianceGateServerOperation,
+    CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -5143,6 +5149,8 @@ const CLASS_REGISTRATIONS_11: any[] = [
     SequencedRoleBucketBroadcastProvider,
     SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -5186,7 +5194,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2250;
+export const CLASS_REGISTRATIONS_COUNT = 2254;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

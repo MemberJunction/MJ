@@ -1,0 +1,43 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agentic Security Audit",
+    "Name": "IT-SEC-0007 - White-Hat Security: Agentic Multi-Model Auth and RLS/FLS Audit",
+    "Description": "Tier 2 collaborative multi-model white-hat defensive audit (Claude Opus 5.6 XHigh + Gemini 4 Neon XHigh) verifying authentication boundaries, RLS/FLS isolation, and synthesizing Candidate Tier 1 BaseSecurityProbe regression specs inside an isolated local Docker sandbox.",
+    "InputDefinition": {
+      "description": "Targets an isolated local/Docker sandbox (MJ_API_URL, optional MJ_EXPLORER_URL) with AllowLocalTarget=true. Uses deterministic $0 mock mode by default; set RUN_AGENT_TESTS=1 for live multi-model execution."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "High",
+      "maxBlockingGaps": 0
+    },
+    "Configuration": {
+      "goal": "rls-fls-isolation-audit",
+      "maxTurns": 3,
+      "requireIsolatedSandbox": true,
+      "allowLocalTarget": true,
+      "severityGate": "High",
+      "timeoutMs": 15000,
+      "reviewers": [
+        {
+          "id": "reviewer-opus",
+          "role": "inspector",
+          "modelName": "Claude Opus 5.6",
+          "effortLevel": "xhigh",
+          "focusArea": "Auth, RLS, FLS, and impersonation fail-closed boundary inspection"
+        },
+        {
+          "id": "reviewer-neon",
+          "role": "critic",
+          "modelName": "Gemini 4 Neon",
+          "effortLevel": "xhigh",
+          "focusArea": "Peer critique, read-only sandbox cross-checks, and Candidate Tier 1 BaseSecurityProbe synthesis"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "00044ACE-4C3E-4BCA-9543-30D7505AE2A9"
+  }
+}

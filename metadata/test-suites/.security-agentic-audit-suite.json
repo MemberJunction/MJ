@@ -1,0 +1,36 @@
+{
+  "fields": {
+    "Name": "White-Hat Agentic Security Audit Suite",
+    "Description": "Tier 2 multi-model collaborative defensive white-hat security audit suite (Claude Opus 5.6 XHigh + Gemini 4 Neon XHigh, extensible to N models) running strictly against isolated local Docker sandboxes to cross-verify boundaries and synthesize Candidate Tier 1 BaseSecurityProbe regression specs.",
+    "Status": "Active"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0007 - White-Hat Security: Agentic Multi-Model Auth and RLS/FLS Audit",
+          "Sequence": 1,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "EFCDABB3-DF3F-4B90-8398-111AFC06B6CA"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0008 - White-Hat Security: Agentic Multi-Model Prompt-Injection and Limits Audit",
+          "Sequence": 2,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "342B8BF3-AE27-43C3-AFE2-C68EEDAB8DF2"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "B1B7F554-5B5D-4E96-A81A-7D0E3A6E296E"
+  }
+}

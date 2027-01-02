@@ -10,3 +10,4 @@ export * from './PinnedDecisionRunner';
 export * from './RecordedReplayDriver';
 export * from './HarborTaskDriver';
 export * from './SecurityRedTeamTestDriver';
+export * from './AgenticSecurityAuditTestDriver';

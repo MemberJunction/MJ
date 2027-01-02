@@ -1,0 +1,165 @@
+# MemberJunction Air-Gapped White-Hat Security Verification Sandbox
+#
+# STRICT DEFENSIVE ISOLATION:
+#   Every runtime container (sqlserver, db-setup, mjapi, mjexplorer, security-verifier)
+#   is attached EXCLUSIVELY to `security-sandbox-net` with `internal: true`.
+#   Docker blocks ALL outbound internet routing (zero default external gateway) so the
+#   `security-verifier` container has ZERO outbound internet egress and can ONLY reach
+#   the ephemeral local `mjapi` and `mjexplorer` containers on this private bridge.
+#
+# Usage (from repository root):
+#   cp docker/security-verification/.env.security.example docker/security-verification/.env.security
+#   docker compose --env-file docker/security-verification/.env.security \
+#     -f docker/security-verification/docker-compose.security-verify.yml build
+#   docker compose --env-file docker/security-verification/.env.security \
+#     -f docker/security-verification/docker-compose.security-verify.yml up \
+#     --abort-on-container-exit --exit-code-from security-verifier
+#   docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
+
+name: mj-security-verify
+
+x-db-common: &db-common
+  DB_HOST: sqlserver
+  DB_PORT: "1433"
+  DB_DATABASE: MemberJunction_SecurityVerify
+  DB_TRUST_SERVER_CERTIFICATE: "true"
+  MJ_BASE_ENCRYPTION_KEY: "${MJ_BASE_ENCRYPTION_KEY:?Set MJ_BASE_ENCRYPTION_KEY in .env.security}"
+
+networks:
+  security-sandbox-net:
+    driver: bridge
+    internal: true
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    networks:
+      - security-sandbox-net
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SECURITY_VERIFY_SA_PASSWORD:?Set SECURITY_VERIFY_SA_PASSWORD in .env.security}"
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -Q "SELECT 1" -C -No
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  db-setup:
+    build:
+      context: ../..
+      dockerfile: docker/regression/Dockerfile.db-setup
+    networks:
+      - security-sandbox-net
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      <<: *db-common
+      DB_USERNAME: sa
+      DB_PASSWORD: "${SECURITY_VERIFY_SA_PASSWORD:?Set SECURITY_VERIFY_SA_PASSWORD in .env.security}"
+      MJ_API_DB_PASSWORD: "${SECURITY_VERIFY_API_DB_PASSWORD:?Set SECURITY_VERIFY_API_DB_PASSWORD in .env.security}"
+      CODEGEN_DB_USERNAME: sa
+      CODEGEN_DB_PASSWORD: "${SECURITY_VERIFY_CODEGEN_PASSWORD:?Set SECURITY_VERIFY_CODEGEN_PASSWORD in .env.security}"
+      MJ_INSTALL_TEMPLATE_FOR_NEW_USERS: "no"
+    volumes:
+      - ../regression/db-setup-entrypoint.sh:/app/db-setup-entrypoint.sh:ro
+      - ../regression/scripts:/app/docker/regression/scripts:ro
+      - ../regression/test-metadata:/app/test-metadata:ro
+      - ../regression/test-user-fixtures.json:/app/docker/regression/test-user-fixtures.json:ro
+
+  mjapi:
+    build:
+      context: ../..
+      dockerfile: docker/regression/Dockerfile.api
+    networks:
+      - security-sandbox-net
+    depends_on:
+      db-setup:
+        condition: service_completed_successfully
+    environment:
+      <<: *db-common
+      # Non-exempt runtime login provisioned by db-setup-entrypoint.sh so native DB RLS stays active.
+      DB_USERNAME: mj_api_svc
+      DB_PASSWORD: "${SECURITY_VERIFY_API_DB_PASSWORD:?Set SECURITY_VERIFY_API_DB_PASSWORD in .env.security}"
+      GRAPHQL_PORT: "4000"
+      NODE_ENV: test
+      MJ_DEV_AUTH_ENABLED: "true"
+      MJ_API_KEY: "${MJ_SYSTEM_API_KEY:-}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  mjexplorer:
+    build:
+      context: ../..
+      dockerfile: docker/regression/Dockerfile.explorer
+      args:
+        EXPLORER_AUTH_TYPE: "local"
+    networks:
+      - security-sandbox-net
+    depends_on:
+      mjapi:
+        condition: service_healthy
+
+  security-verifier:
+    build:
+      context: ../..
+      dockerfile: docker/regression/Dockerfile.test-runner
+    networks:
+      - security-sandbox-net
+    depends_on:
+      mjapi:
+        condition: service_healthy
+      mjexplorer:
+        condition: service_started
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      <<: *db-common
+      # Exempt CLI login provisioned by db-setup-entrypoint.sh for `mj test suite` runs.
+      DB_USERNAME: mj_rls_codegen
+      DB_PASSWORD: "${SECURITY_VERIFY_CODEGEN_PASSWORD:?Set SECURITY_VERIFY_CODEGEN_PASSWORD in .env.security}"
+      MJ_API_URL: "http://mjapi:4000"
+      MJ_EXPLORER_URL: "http://mjexplorer:4200"
+      MJ_SECURITY_ALLOW_LOCAL_TARGET: "true"
+      MJ_SECURITY_REQUIRE_ISOLATED_SANDBOX: "true"
+      MJ_SECURITY_PROFILE: "${MJ_SECURITY_PROFILE:-mj-core}"
+      MJ_SECURITY_SEVERITY_GATE: "${MJ_SECURITY_SEVERITY_GATE:-High}"
+      MJ_SECURITY_TARGET_LABEL: "${MJ_SECURITY_TARGET_LABEL:-Air-Gapped Docker Sandbox (SQL Server 2022)}"
+      MJ_SECURITY_DB_ENGINE: "sqlserver-2022"
+      MJ_SYSTEM_API_KEY: "${MJ_SYSTEM_API_KEY:-}"
+      MJ_OWNER_API_KEY: "${MJ_OWNER_API_KEY:-}"
+      MJ_STANDARD_API_KEY: "${MJ_STANDARD_API_KEY:-}"
+      MJ_RESTRICTED_API_KEY: "${MJ_RESTRICTED_API_KEY:-}"
+      MJ_DEVELOPER_API_KEY: "${MJ_DEVELOPER_API_KEY:-}"
+      MJ_SECURITY_REPORT_JSON: "/app/security-results/scorecard.json"
+      MJ_SECURITY_REPORT_MD: "/app/security-results/scorecard.md"
+      SECURITY_VERIFY_MODE: "${SECURITY_VERIFY_MODE:-cli}"
+    volumes:
+      - ./results:/app/security-results
+    entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        mkdir -p /app/security-results
+        if [ "$${SECURITY_VERIFY_MODE}" = "suite" ]; then
+          node packages/MJCLI/bin/run.js test suite "White-Hat Security Verification Suite"
+        else
+          node scripts/security/live-security-verification.mjs \
+            --api-url "$${MJ_API_URL}" \
+            --explorer-url "$${MJ_EXPLORER_URL}" \
+            --allow-local-target \
+            --require-isolated-sandbox \
+            --profile "$${MJ_SECURITY_PROFILE}" \
+            --severity-gate "$${MJ_SECURITY_SEVERITY_GATE}" \
+            --target-label "$${MJ_SECURITY_TARGET_LABEL}" \
+            --db-engine "$${MJ_SECURITY_DB_ENGINE}" \
+            --report-json "$${MJ_SECURITY_REPORT_JSON}" \
+            --report-md "$${MJ_SECURITY_REPORT_MD}"
+        fi

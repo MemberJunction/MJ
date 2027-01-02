@@ -80,6 +80,17 @@
           "lastModified": "2027-01-02T01:54:06.138Z",
           "checksum": "09ca28674fb674087f5944f5c86d8e77628ea6d6fe7637fa0e55f0f4484517e9"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0006 - White-Hat Security: Defensive Resource Limits, Payload Caps and Rate Limits",
+          "Sequence": 6,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "762DCCF6-6502-4607-826C-C1511887E621"
+        }
       }
     ]
   },
