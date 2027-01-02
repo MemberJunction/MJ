@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EntityInfo, EntityPermissionType, UserInfo, type BaseEntity, type RunViewParams } from '@memberjunction/core';
+import {
+    EntityInfo,
+    EntityPermissionType,
+    InMemoryLocalStorageProvider,
+    LocalCacheManager,
+    UserInfo,
+    type BaseEntity,
+    type RunViewParams,
+    type RunViewResult,
+} from '@memberjunction/core';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { IsBalancedSQLFragment, IsReadOnlyQuery } from '@memberjunction/sql-parser';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
@@ -340,6 +349,85 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         );
         expect(loadGraphSpy).toHaveBeenCalledTimes(1);
         expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+    });
+
+    it('XS11: RunViewsWithCacheCheck prepares _rlsViewGraph and recovers after transient load failure + retry backoff expiry', async () => {
+        await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), { verboseLogging: false });
+
+        class SmartCacheRecoveryProvider extends TestRLSCacheProvider {
+            public InternalRunViewCalls = 0;
+            protected override CheckUserReadPermissions(): void {
+                // Allow alice in unit harness
+            }
+            protected override async InternalRunView<T = unknown>(params: RunViewParams): Promise<RunViewResult<T>> {
+                this.InternalRunViewCalls++;
+                const rows = [{ ID: 'q-1', Name: 'Catalog Query', __mj_UpdatedAt: '2027-01-02T00:00:00.000Z' }] as unknown as T[];
+                return {
+                    Success: true,
+                    Results: rows,
+                    UserViewRunID: '',
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                } as RunViewResult<T>;
+            }
+        }
+
+        const provider = new SmartCacheRecoveryProvider();
+        const queriesEntity = new EntityInfo({
+            ID: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+            Name: 'MJ: Queries',
+            SchemaName: '__mj',
+            BaseTable: 'Query',
+            BaseView: 'vwQueries',
+            AllowCaching: true,
+        });
+        vi.spyOn(queriesEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+        provider.TestEntities = [queriesEntity];
+        provider.EnableRLSSessionStamping = true;
+        const stamp = 'stamp-xs11-smart-cache';
+        (provider as unknown as { _verifiedRLSCatalogStamp: string })._verifiedRLSCatalogStamp = stamp;
+
+        const loadGraphSpy = vi
+            .spyOn(provider as unknown as { LoadRLSViewGraph: () => Promise<unknown> }, 'LoadRLSViewGraph')
+            .mockRejectedValueOnce(new Error('transient catalog query failure'))
+            .mockResolvedValueOnce({
+                Platform: 'sqlserver',
+                CatalogStamp: stamp,
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwQueries', SrcType: 'V', RefSchema: '__mj', RefObject: 'Query', RefType: 'U' },
+                ],
+                Policies: [],
+                Annotations: [],
+            });
+
+        const viewParams: RunViewParams = { EntityName: 'MJ: Queries', CacheLocal: true };
+
+        // Call 1: transient graph load failure -> fails closed (per-user RLS segment) and hits DB
+        const firstRes = await provider.RunViewsWithCacheCheck([{ params: viewParams }], alice);
+        expect(firstRes.success).toBe(true);
+        expect(loadGraphSpy).toHaveBeenCalledTimes(1);
+        expect(provider.InternalRunViewCalls).toBe(1);
+        expect(provider.ExposeComputeRunViewRLSWhereClause(viewParams, alice)).toMatch(/^scope:/);
+
+        // Expire the retry backoff window so the next RunViewsWithCacheCheck retries loading the graph
+        const graphState = (provider as unknown as { _rlsViewGraphState: { lastFailureAtMs: number } })._rlsViewGraphState;
+        graphState.lastFailureAtMs = Date.now() - 120_000;
+
+        // Call 2: RunViewsWithCacheCheck retries graph load, succeeds, clears |rls: segment, and populates clean cache slot
+        const secondRes = await provider.RunViewsWithCacheCheck([{ params: viewParams }], alice);
+        expect(secondRes.success).toBe(true);
+        expect(loadGraphSpy).toHaveBeenCalledTimes(2);
+        expect(provider.InternalRunViewCalls).toBe(2);
+        expect(provider.ExposeComputeRunViewRLSWhereClause(viewParams, alice)).toBe('');
+        expect(provider.ComputeRunViewCacheFingerprint(viewParams, alice)).not.toContain('|rls:');
+
+        // Call 3: served directly from the clean shared server cache slot with zero DB hit
+        const thirdRes = await provider.RunViewsWithCacheCheck([{ params: viewParams }], alice);
+        expect(thirdRes.success).toBe(true);
+        expect(loadGraphSpy).toHaveBeenCalledTimes(2);
+        expect(provider.InternalRunViewCalls).toBe(2);
     });
 
     it('F-20: includes Inbox, Calendar Availability, COS Policy/Ledger/Bridge, Conversation Skills/Compaction, Push Devices, OAuth Tokens, and Artifact sub-entities in SENSITIVE_RLS_ENTITY_NAMES', () => {

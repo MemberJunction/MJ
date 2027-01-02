@@ -8427,6 +8427,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
 
+            // Prepare the live-catalog RLS view graph (including retry after backoff) before
+            // smart-cache RLS classification, slot lookups, and cache writes compute fingerprints (XS11).
+            await this.PrepareRunViewCache(params.map((item) => item.params), user);
+
             const limits = GetOrCreateReadLimits();
             if (!IsSystemUser(contextUser)) limits.ChargeBatchItems(params.length);
             // ── Superset/projection contract (same as the ProviderBase pipeline) ──
@@ -9151,6 +9155,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // external source has caching disabled — skip the write to avoid stale data.
                 const ttlMs = await this.resolveExternalCacheTTLMs(params, contextUser);
                 if (ttlMs !== 0) {
+                    await this.PrepareRunViewCache(params, contextUser);
                     const fingerprint = this.ComputeRunViewCacheFingerprint(params, contextUser);
                     const maxUpdatedAt = result.maxUpdatedAt || new Date().toISOString();
                     const cacheEntity = this.resolveEntityForRunViewParams(params);

@@ -788,16 +788,29 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 );
                 AssertEqual(disputesBefore.Results.length, 0, 'Steward must receive 0 requests before owner disputes');
 
-                // 3. Bob (non-owner) attempting to read or answer Alice's owner conflict request -> REFUSED!
-                // With F-10 RLS on Developer role, Read RLS blocks Bob from even loading Alice's request;
-                // if loaded, MJAIAgentRequestEntityServer.Save() also refuses non-owner answers.
-                const bobTamper = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', bob);
-                const bobLoaded = await bobTamper.InnerLoad(CompositeKey.FromID(ownerReqID));
-                if (bobLoaded) {
-                    bobTamper.Status = 'Responded';
-                    bobTamper.ResponseData = JSON.stringify({ decision: 'dispute', reason: 'Spoofed' });
-                    AssertEqual(await bobTamper.Save(), false, 'Non-owner must be refused when answering another user instance conflict request');
-                }
+                // 3a. Bob (non-owner Developer) attempting to read Alice's owner conflict request -> REFUSED by F-10 Read RLS!
+                const bobReadAttempt = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', bob);
+                const bobLoaded = await bobReadAttempt.InnerLoad(CompositeKey.FromID(ownerReqID));
+                AssertEqual(
+                    bobLoaded,
+                    false,
+                    'F-10 Read RLS must prevent non-owner Bob (Developer) from loading Alice instance conflict request',
+                );
+
+                // 3b-pre. Defense-in-depth write contract: even if Bob constructs a hydrated entity copy of Alice's row
+                // and attempts to answer it, Save() MUST refuse non-owner answers (Update RLS + MJAIAgentRequestEntityServer).
+                const bobWriteAttempt = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', bob);
+                Assert(
+                    await bobWriteAttempt.LoadFromData(ownerReqs.Results[0]),
+                    'Failed hydrating entity copy for Bob non-owner write-refusal check',
+                );
+                bobWriteAttempt.Status = 'Responded';
+                bobWriteAttempt.ResponseData = JSON.stringify({ decision: 'dispute', reason: 'Spoofed' });
+                AssertEqual(
+                    await bobWriteAttempt.Save(),
+                    false,
+                    'Non-owner must be refused when answering another user instance conflict request',
+                );
 
                 // 3b. Finding 541: non-approver UI user attempting to create a forged Canon Constraint Dispute Review
                 // naming themselves as raiser with Alice's conflictRequestId -> REFUSED!

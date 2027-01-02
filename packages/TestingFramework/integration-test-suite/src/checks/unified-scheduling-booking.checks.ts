@@ -1145,9 +1145,18 @@ const usb4CyberAgentActionsConsentAndZeroLeak: NamedCheck = {
                 { provider: ctx.Provider, user: world.ClaireUser },
             );
             AssertEqual(
-                Boolean(uiLocalJsonRes.Output?.Success),
+                uiLocalJsonRes.Success,
+                true,
+                `USB4 (F-04): LocalJson rejection must return a structured operation output (got ErrorMessage=${uiLocalJsonRes.ErrorMessage ?? ''})`,
+            );
+            AssertEqual(
+                uiLocalJsonRes.Output?.Success,
                 false,
                 'USB4 (F-04): UI-role Inbox.SaveCalendarAvailabilityAccount must reject LocalJson provider',
+            );
+            Assert(
+                (uiLocalJsonRes.Output?.ErrorMessage ?? '').includes("Provider 'LocalJson' requires administrator privileges."),
+                `USB4 (F-04): expected LocalJson administrator privilege error, got '${uiLocalJsonRes.Output?.ErrorMessage ?? ''}'`,
             );
 
             // UI-role user CAN save an external calendar account backed by their own verified Connected Account

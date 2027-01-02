@@ -448,15 +448,42 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
             Assert(await pol.Save(), `updating policy to Autonomous failed: ${pol.LatestResult?.CompleteMessage}`);
 
             // P0-4: Open Agent Channel requires target colleagues to have an active policy accepting inter-agent channels
-            const existingPolB = await new RunView().RunView<{ ID: string }>({
+            const existingPolB = await new RunView().RunView<MJAIAgentUserPolicyEntity>({
                 EntityName: 'MJ: AI Agent User Policies',
                 ExtraFilter: `AgentID='${EscapeSQLString(fx().AgentID)}' AND UserID='${EscapeSQLString(other.ID)}'`,
-                Fields: ['ID'],
-                ResultType: 'simple',
+                ResultType: 'entity_object',
                 BypassCache: true,
             }, ctx.User);
+            Assert(
+                existingPolB.Success,
+                `querying User B policy for COS11 failed: ${existingPolB.ErrorMessage ?? ''}`,
+            );
             let createdPolBId: string | null = null;
-            if (!(existingPolB.Success && existingPolB.Results.length > 0)) {
+            let priorPolBSnapshot: {
+                ID: string;
+                Status: MJAIAgentUserPolicyEntity['Status'];
+                CoordinationMode: MJAIAgentUserPolicyEntity['CoordinationMode'];
+                AllowInterAgentCoordination: boolean;
+                Settings: string | null;
+            } | null = null;
+            if (existingPolB.Results.length > 0) {
+                const polB = existingPolB.Results[0];
+                priorPolBSnapshot = {
+                    ID: polB.ID,
+                    Status: polB.Status,
+                    CoordinationMode: polB.CoordinationMode,
+                    AllowInterAgentCoordination: polB.AllowInterAgentCoordination,
+                    Settings: polB.Settings,
+                };
+                polB.Status = 'Active';
+                polB.CoordinationMode = 'Autonomous';
+                polB.AllowInterAgentCoordination = true;
+                polB.Settings = null;
+                Assert(
+                    await polB.Save(),
+                    `activating existing User B policy for COS11 failed: ${polB.LatestResult?.CompleteMessage ?? ''}`,
+                );
+            } else {
                 const polB = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
                 polB.NewRecord();
                 polB.AgentID = fx().AgentID;
@@ -527,6 +554,17 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                         const e = await prov(ctx).GetEntityObject<BaseEntity>('MJ: AI Agent User Policies', ctx.User);
                         if (await e.InnerLoad(CompositeKey.FromID(createdPolBId))) {
                             await e.Delete();
+                        }
+                    } catch { /* best-effort teardown */ }
+                } else if (priorPolBSnapshot) {
+                    try {
+                        const e = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
+                        if (await e.InnerLoad(CompositeKey.FromID(priorPolBSnapshot.ID))) {
+                            e.Status = priorPolBSnapshot.Status;
+                            e.CoordinationMode = priorPolBSnapshot.CoordinationMode;
+                            e.AllowInterAgentCoordination = priorPolBSnapshot.AllowInterAgentCoordination;
+                            e.Settings = priorPolBSnapshot.Settings;
+                            await e.Save();
                         }
                     } catch { /* best-effort teardown */ }
                 }
