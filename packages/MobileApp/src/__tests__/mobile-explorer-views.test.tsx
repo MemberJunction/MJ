@@ -42,6 +42,7 @@ type MockRunViewParams = {
     Fields?: string[];
     ResultType?: string;
     MaxRows?: number;
+    StartRow?: number;
     ViewID?: string;
 };
 type MockRunViewResult = { Success: boolean; Results?: unknown[]; TotalRowCount?: number; ErrorMessage?: string };
@@ -177,15 +178,18 @@ const SHARED_CARDS_VIEW: Partial<MJUserViewEntityExtended> = {
 
 const mockState = vi.hoisted(() => ({
     calls: [] as MockRunViewParams[],
-    route: (_params: MockRunViewParams): MockRunViewResult => ({ Success: true, Results: [] }),
+    route: (_params: MockRunViewParams): MockRunViewResult | Promise<MockRunViewResult> => ({
+        Success: true,
+        Results: [],
+    }),
     allViews: [] as MJUserViewEntityExtended[],
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    const respond = (params: MockRunViewParams): MockRunViewResult => {
+    const respond = (params: MockRunViewParams): Promise<MockRunViewResult> => {
         mockState.calls.push(params);
-        return mockState.route(params);
+        return Promise.resolve(mockState.route(params));
     };
     class Metadata {
         CurrentUser = { ID: 'user-1' };
@@ -199,7 +203,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             return respond(params);
         }
         async RunViews(params: MockRunViewParams[]): Promise<MockRunViewResult[]> {
-            return params.map(respond);
+            return Promise.all(params.map(respond));
         }
     }
     return { ...actual, Metadata, RunView };
@@ -260,7 +264,7 @@ import {
     type LoadedSavedViewExecution,
 } from '@/data/services/views';
 import { ViewsListBody } from '@/explorer/ViewsList';
-import { MobileUserViewViewerBody } from '@/explorer/MobileUserViewViewer';
+import { MobileUserViewViewer, MobileUserViewViewerBody } from '@/explorer/MobileUserViewViewer';
 
 function collectText(node: TestRendererNode | TestRendererNode[] | string | null | undefined): string {
     if (!node) return '';
@@ -704,14 +708,37 @@ describe('Mobile View Viewer — L0 MJ#8653 narrow-field Chart projection & mode
             ),
         ).toBeNull();
 
-        // Bonus cleanup: blank string category matches BOTH NULL and '' on string fields
+        // Blank string category matches NULL, '', AND literal '(Blank)' (matching ChartSeriesEngine bucket)
         expect(
             BuildChartCategoryDrilldownFilter(
                 { ChartType: 'bar', CategoryField: 'Region', Op: 'count' },
                 '(Blank)',
                 { Entity: CUSTOMERS_ENTITY },
             ),
-        ).toBe("([Region] IS NULL OR [Region] = '')");
+        ).toBe("([Region] IS NULL OR [Region] = '' OR [Region] = '(Blank)')");
+
+        // Whitespace preservation: distinct categories " A", "A", and "   " produce distinct predicates
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', Op: 'count' },
+                ' A',
+                { Entity: CUSTOMERS_ENTITY },
+            ),
+        ).toBe("[Region] = ' A'");
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', Op: 'count' },
+                'A',
+                { Entity: CUSTOMERS_ENTITY },
+            ),
+        ).toBe("[Region] = 'A'");
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', Op: 'count' },
+                '   ',
+                { Entity: CUSTOMERS_ENTITY },
+            ),
+        ).toBe("[Region] = '   '");
     });
 
     it('Blocker 5: preserves all 15 months in time-series views without silently discarding recent periods and surfaces TruncatedCategoryCount when explicitly capped', async () => {
@@ -859,6 +886,174 @@ describe('Mobile View Viewer — L0 MJ#8653 narrow-field Chart projection & mode
             hitZones[1]();
         });
         expect(() => renderer.root.findByProps({ testID: 'view-chart-drilldown-btn' })).toThrow();
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('P2 #7: resets loadingMore when clearing a chart drill-down mid-pagination so future Load More presses remain enabled', async () => {
+        const makeRows = (prefix: string, start: number, count: number) =>
+            Array.from({ length: count }, (_, idx) => ({
+                ID: `${prefix}-${start + idx}`,
+                Name: `${prefix} Customer ${start + idx}`,
+                Region: prefix === 'DRILL' ? 'West' : 'East',
+            }));
+
+        const chartView: Partial<MJUserViewEntityExtended> = {
+            ID: 'V-DRILL-PAGINATION',
+            Name: 'Customers by Region',
+            EntityID: CUSTOMERS_ENTITY_ID,
+            Entity: 'Customers',
+            UserID: 'user-1',
+            IsShared: false,
+            UserCanView: true,
+            ViewTypeID: CHART_VIEW_TYPE_ID,
+            DisplayState: JSON.stringify({
+                defaultMode: 'chart',
+                viewTypeConfigs: [
+                    {
+                        viewTypeId: CHART_VIEW_TYPE_ID,
+                        config: {
+                            chartType: 'bar',
+                            categoryField: 'Region',
+                            op: 'count',
+                        },
+                    },
+                ],
+            }),
+        };
+        mockState.allViews = [chartView as MJUserViewEntityExtended];
+
+        let releaseStalePage!: () => void;
+        let stalePageRequested = false;
+        let postClearPage2Calls = 0;
+
+        mockState.route = (params) => {
+            if (params.EntityName === 'MJ: View Types') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: CHART_VIEW_TYPE_ID,
+                            Name: 'Chart',
+                            DisplayName: 'Chart',
+                            DriverClass: 'ChartViewType',
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'Customers') {
+                const isDrilled = (params.ExtraFilter ?? '').includes("[Region] = 'East'");
+                const startRow = params.StartRow ?? 0;
+                if (isDrilled && startRow > 0 && !stalePageRequested) {
+                    stalePageRequested = true;
+                    return new Promise<MockRunViewResult>((resolve) => {
+                        releaseStalePage = () =>
+                            resolve({
+                                Success: true,
+                                Results: makeRows('DRILL', 50, 50),
+                                TotalRowCount: 120,
+                            });
+                    });
+                }
+                if (!isDrilled && startRow > 0) {
+                    postClearPage2Calls += 1;
+                    return {
+                        Success: true,
+                        Results: makeRows('ALL', 50, 50),
+                        TotalRowCount: 120,
+                    };
+                }
+                if (isDrilled) {
+                    return {
+                        Success: true,
+                        Results: makeRows('DRILL', 0, 50),
+                        TotalRowCount: 120,
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: makeRows('ALL', 0, 50),
+                    TotalRowCount: 120,
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MobileUserViewViewer Target={{ ViewID: 'V-DRILL-PAGINATION' }} />,
+            );
+        });
+
+        // 1. Drill into a chart category
+        const findHitZone = (
+            node: TestRendererNode | TestRendererNode[] | string | null | undefined,
+        ): (() => void) | null => {
+            if (!node || typeof node === 'string') return null;
+            if (Array.isArray(node)) {
+                for (const c of node) {
+                    const hit = findHitZone(c);
+                    if (hit) return hit;
+                }
+                return null;
+            }
+            if (
+                node.type === 'Rect' &&
+                node.props?.fill === 'transparent' &&
+                typeof node.props?.onPress === 'function'
+            ) {
+                return node.props.onPress as () => void;
+            }
+            for (const c of node.children ?? []) {
+                const hit = findHitZone(c);
+                if (hit) return hit;
+            }
+            return null;
+        };
+
+        const hitBar = findHitZone(renderer.toJSON());
+        expect(hitBar).not.toBeNull();
+        await TestRenderer.act(async () => {
+            hitBar!();
+        });
+        const drillBtn = renderer.root.findByProps({ testID: 'view-chart-drilldown-btn' });
+        await TestRenderer.act(async () => {
+            (drillBtn.props['onPress'] as () => void)();
+        });
+
+        // 2. Start loading next Cards page (held pending via deferred promise)
+        const loadMoreBtn = renderer.root.findByProps({ testID: 'view-load-more-btn' });
+        expect(loadMoreBtn.props['disabled']).toBe(false);
+        await TestRenderer.act(async () => {
+            (loadMoreBtn.props['onPress'] as () => void)();
+        });
+        expect(stalePageRequested).toBe(true);
+        expect(renderer.root.findByProps({ testID: 'view-load-more-btn' }).props['disabled']).toBe(
+            true,
+        );
+
+        // 3. Clear the drill-down BEFORE the in-flight page request completes
+        const clearBtn = renderer.root.findByProps({ testID: 'view-drilldown-clear-btn' });
+        await TestRenderer.act(async () => {
+            (clearBtn.props['onPress'] as () => void)();
+        });
+
+        // 4. Allow the stale page request to complete
+        await TestRenderer.act(async () => {
+            releaseStalePage();
+        });
+
+        // Pagination button MUST be enabled again (`loadingMore === false`) and work when tapped
+        const refreshedLoadMore = renderer.root.findByProps({ testID: 'view-load-more-btn' });
+        expect(refreshedLoadMore.props['disabled']).toBe(false);
+
+        await TestRenderer.act(async () => {
+            (refreshedLoadMore.props['onPress'] as () => void)();
+        });
+        expect(postClearPage2Calls).toBe(1);
 
         await TestRenderer.act(async () => {
             renderer.unmount();

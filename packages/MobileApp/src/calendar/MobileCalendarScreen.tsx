@@ -705,26 +705,50 @@ export function MobileCalendarScreen({
                 </View>
             </View>
 
-            <View style={styles.weekStrip} testID="calendar-workweek-strip">
-                {stripDayKeys.map((dayKey) => {
-                    const d = ParseCalendarDateKey(dayKey);
-                    const selected = dayKey === anchorDateKey;
-                    return (
-                        <Pressable
-                            key={dayKey}
-                            testID={`calendar-day-pill-${dayKey}`}
-                            onPress={() => handleSetAnchor(dayKey)}
-                            style={[styles.dayPill, selected && styles.dayPillActive]}
-                        >
-                            <Text style={[styles.dayDow, selected && styles.dayDowActive]}>
-                                {d.toLocaleDateString('en-US', { weekday: 'short' })}
-                            </Text>
-                            <Text style={[styles.dayNum, selected && styles.dayNumActive]}>
-                                {d.getDate()}
-                            </Text>
-                        </Pressable>
-                    );
-                })}
+            <View
+                style={[styles.weekStrip, viewMode === 'week' && styles.weekStripAligned]}
+                testID="calendar-workweek-strip"
+            >
+                {viewMode === 'week' ? (
+                    <View
+                        style={styles.weekStripLeftGutter}
+                        testID="calendar-week-header-left-gutter"
+                    />
+                ) : null}
+                <View
+                    style={
+                        viewMode === 'week'
+                            ? styles.weekStripColumnsRow
+                            : styles.weekStripPlainRow
+                    }
+                    testID="calendar-week-header-columns"
+                >
+                    {stripDayKeys.map((dayKey) => {
+                        const d = ParseCalendarDateKey(dayKey);
+                        const selected = dayKey === anchorDateKey;
+                        return (
+                            <Pressable
+                                key={dayKey}
+                                testID={`calendar-day-pill-${dayKey}`}
+                                onPress={() => handleSetAnchor(dayKey)}
+                                style={[styles.dayPill, selected && styles.dayPillActive]}
+                            >
+                                <Text style={[styles.dayDow, selected && styles.dayDowActive]}>
+                                    {d.toLocaleDateString('en-US', { weekday: 'short' })}
+                                </Text>
+                                <Text style={[styles.dayNum, selected && styles.dayNumActive]}>
+                                    {d.getDate()}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+                {viewMode === 'week' ? (
+                    <View
+                        style={styles.weekStripRightGutter}
+                        testID="calendar-week-header-right-gutter"
+                    />
+                ) : null}
             </View>
 
             {sources.length > 0 ? (

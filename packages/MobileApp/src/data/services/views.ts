@@ -737,7 +737,6 @@ export function BuildChartCategoryDrilldownFilter(
     if (options?.IsOverflow === true) return null;
     const fieldName = config.CategoryField?.trim();
     if (!fieldName) return null;
-    const trimmedLabel = categoryLabel.trim();
 
     const categoryFieldMeta = options?.Entity?.Fields.find(
         (f) => f.Name.toLowerCase() === fieldName.toLowerCase(),
@@ -746,21 +745,25 @@ export function BuildChartCategoryDrilldownFilter(
 
     if (config.DateBucket) {
         const isDateOnly = sqlType ? IsDateOnlySQLType(sqlType) : false;
-        return BuildDateBucketSqlPredicate(fieldName, trimmedLabel, config.DateBucket, {
+        return BuildDateBucketSqlPredicate(fieldName, categoryLabel.trim(), config.DateBucket, {
             DateOnly: isDateOnly,
         });
     }
 
     const safeField = fieldName.replace(/\]/g, ']]');
-    if (!trimmedLabel || trimmedLabel === '(Blank)') {
+    if (categoryLabel === '' || categoryLabel === '(Blank)') {
         const lowerSql = (sqlType ?? '').trim().toLowerCase();
         const isUuid = lowerSql === 'uniqueidentifier' || lowerSql === 'uuid';
         const isStringField = (!categoryFieldMeta || categoryFieldMeta.TSType === 'string') && !isUuid;
-        return isStringField
-            ? `([${safeField}] IS NULL OR [${safeField}] = '')`
-            : `[${safeField}] IS NULL`;
+        if (!isStringField) {
+            return `[${safeField}] IS NULL`;
+        }
+        if (categoryLabel === '(Blank)') {
+            return `([${safeField}] IS NULL OR [${safeField}] = '' OR [${safeField}] = '(Blank)')`;
+        }
+        return `([${safeField}] IS NULL OR [${safeField}] = '')`;
     }
-    return `[${safeField}] = '${EscapeSQLString(trimmedLabel)}'`;
+    return `[${safeField}] = '${EscapeSQLString(categoryLabel)}'`;
 }
 
 export async function LoadAccessibleViews(

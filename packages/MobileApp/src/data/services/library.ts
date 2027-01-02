@@ -27,9 +27,6 @@ import { LoadRecentArtifacts, type RecentArtifactRow } from '@/data/services/art
 /** Maximum projects loaded into the mobile Library tree in one query. */
 const MAX_LIBRARY_PROJECTS = 200; // Keeps mobile project list responsive without unbounded full-table hydration
 
-/** Maximum collections loaded in the mobile Library collections section. */
-const MAX_LIBRARY_COLLECTIONS = 150; // Keeps mobile collections list fast while covering active user workspaces
-
 /** Maximum uploaded files loaded in the mobile Library files section. */
 const MAX_LIBRARY_FILES = 100; // Bounds mobile file browser list payload size
 
@@ -156,6 +153,7 @@ interface RawCollectionRow {
     readonly Description?: string | null;
     readonly Color?: string | null;
     readonly Icon?: string | null;
+    readonly Sequence?: number | null;
     readonly __mj_UpdatedAt?: Date | string | null;
 }
 
@@ -310,10 +308,61 @@ async function loadSharedCollectionIds(
 }
 
 /**
+ * Returns true when an entity field holds a GUID/UUID value (SQL Server `uniqueidentifier`
+ * or PostgreSQL `uuid`). Checks `Type` first so runtime/test mutations to `field.Type` are
+ * reflected immediately without stale cached flags.
+ */
+function isUuidFieldType(
+    field: { readonly Type?: string | null; readonly IsUniqueIdentifier?: boolean } | undefined,
+): boolean {
+    if (!field) return false;
+    if (typeof field.Type === 'string' && field.Type.trim().length > 0) {
+        const lower = field.Type.trim().toLowerCase();
+        return lower === 'uniqueidentifier' || lower === 'uuid';
+    }
+    return field.IsUniqueIdentifier === true;
+}
+
+/**
+ * Normalizes a primary key component value: UUID components are trimmed and lowercased so
+ * SQL Server uppercase and PostgreSQL lowercase GUIDs match, while non-UUID textual values
+ * preserve their exact case and characters.
+ */
+function normalizePrimaryKeyComponent(
+    value: unknown,
+    field: { readonly Type?: string | null; readonly IsUniqueIdentifier?: boolean } | undefined,
+): string {
+    if (value === undefined || value === null) return '';
+    const str = String(value);
+    return isUuidFieldType(field) ? str.trim().toLowerCase() : str;
+}
+
+/**
+ * Builds a canonical lookup/deduplication key for a {@link CompositeKey} that normalizes
+ * ONLY UUID-typed key components while preserving exact case for case-sensitive textual PKs.
+ */
+function canonicalizeCompositeKey(entityInfo: EntityInfo, ck: CompositeKey): string {
+    const pkFields = entityInfo.PrimaryKeys ?? [];
+    if (ck.KeyValuePairs.length === 0) return '';
+    if (pkFields.length === 1 && ck.KeyValuePairs.length === 1) {
+        return normalizePrimaryKeyComponent(ck.KeyValuePairs[0]?.Value, pkFields[0]);
+    }
+    const pkByLowerName = new Map(pkFields.map((f) => [f.Name.toLowerCase(), f]));
+    return ck.KeyValuePairs.map((kv) => {
+        const field = pkByLowerName.get(kv.FieldName.toLowerCase());
+        const canonicalName = field?.Name ?? kv.FieldName;
+        const canonicalVal = normalizePrimaryKeyComponent(kv.Value, field);
+        return `${canonicalName}|${canonicalVal}`;
+    }).join('||');
+}
+
+/**
  * Batched, caller-scoped target-record visibility verification matching
  * `ProjectHubEngine.verifyReadableTargetTitles()` semantics. Queries the target entity
- * as `currentUser` and returns a map of normalized compact primary keys -> resolved titles
- * ONLY for records that `currentUser` is actually authorized to read.
+ * as `currentUser` and returns a map of canonical primary keys -> resolved titles ONLY
+ * for records that `currentUser` is actually authorized to read.
+ *
+ * Propagates target `RunView` failures as errors rather than returning empty maps.
  */
 async function verifyReadableTargetTitles(
     rv: RunView,
@@ -343,18 +392,21 @@ async function verifyReadableTargetTitles(
             currentUser,
         );
         if (!res.Success) {
-            continue;
+            throw new Error(
+                res.ErrorMessage?.trim() ||
+                    `Could not verify readable "${entityInfo.Name}" records.`,
+            );
         }
         for (const row of res.Results ?? []) {
             const ck = CompositeKey.FromEntityRecord(entityInfo, row);
-            const compactKey = ck.ToCompactURLSegment().toLowerCase();
-            if (!compactKey) continue;
+            const canonicalKey = canonicalizeCompositeKey(entityInfo, ck);
+            if (!canonicalKey) continue;
             const rawTitle = nameField ? row[nameField] : undefined;
             const title =
                 rawTitle != null && String(rawTitle).trim().length > 0
                     ? String(rawTitle).trim()
                     : ck.ToCompactURLSegment();
-            readable.set(compactKey, title);
+            readable.set(canonicalKey, title);
         }
     }
     return readable;
@@ -366,16 +418,20 @@ function buildTargetVerificationFilters(
     recordIds: ReadonlyArray<string>,
 ): string[] {
     if (pkFields.length === 1) {
-        const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: guarded by pkFields.length === 1
+        const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: guarded by pkFields.length === 1
+        const pkName = pkField.Name;
+        const isUuid = isUuidFieldType(pkField);
         const uniqueValues: string[] = [];
-        const seenLower = new Set<string>();
+        const seenKeys = new Set<string>();
         for (const id of recordIds) {
             const rawVal = CompositeKey.FromURLSegment(entityInfo, id).KeyValuePairs[0]?.Value;
-            const val = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
-            if (!val) continue;
-            const lower = val.toLowerCase();
-            if (seenLower.has(lower)) continue;
-            seenLower.add(lower);
+            if (rawVal === undefined || rawVal === null) continue;
+            const rawStr = String(rawVal);
+            const val = isUuid ? rawStr.trim() : rawStr;
+            if (val.length === 0) continue;
+            const dedupeKey = isUuid ? val.toLowerCase() : val;
+            if (seenKeys.has(dedupeKey)) continue;
+            seenKeys.add(dedupeKey);
             uniqueValues.push(val);
         }
         return chunkItems(uniqueValues, IN_FILTER_CHUNK_SIZE).map(
@@ -388,9 +444,9 @@ function buildTargetVerificationFilters(
     for (const id of recordIds) {
         const ck = CompositeKey.FromURLSegment(entityInfo, id);
         if (!ck.HasValue) continue;
-        const normalized = ck.ToCompactURLSegment().toLowerCase();
-        if (seenKeys.has(normalized)) continue;
-        seenKeys.add(normalized);
+        const canonical = canonicalizeCompositeKey(entityInfo, ck);
+        if (!canonical || seenKeys.has(canonical)) continue;
+        seenKeys.add(canonical);
         clauses.push(`(${ck.ToWhereClause()})`);
     }
     return chunkItems(clauses, COMPOSITE_PK_CHUNK_SIZE).map((chunk) => chunk.join(' OR '));
@@ -426,9 +482,8 @@ async function verifyReadableLinksBatch<T extends RawProjectLinkRow>(
     for (const link of validLinks) {
         const entry = readableByEntityId.Get(link.EntityID);
         if (!entry) continue;
-        const normalizedKey = CompositeKey.FromURLSegment(entry.Entity, link.RecordID)
-            .ToCompactURLSegment()
-            .toLowerCase();
+        const ck = CompositeKey.FromURLSegment(entry.Entity, link.RecordID);
+        const normalizedKey = canonicalizeCompositeKey(entry.Entity, ck);
         const resolvedTitle = entry.Titles.get(normalizedKey);
         if (resolvedTitle === undefined) continue;
         verified.push({
@@ -706,6 +761,26 @@ export async function LoadLibraryCollections(
     }));
 }
 
+function compareCollectionRows(a: RawCollectionRow, b: RawCollectionRow): number {
+    const seqA = typeof a.Sequence === 'number' ? a.Sequence : Number.MAX_SAFE_INTEGER;
+    const seqB = typeof b.Sequence === 'number' ? b.Sequence : Number.MAX_SAFE_INTEGER;
+    if (seqA !== seqB) return seqA - seqB;
+    return (a.Name?.trim() || 'Untitled Collection').localeCompare(
+        b.Name?.trim() || 'Untitled Collection',
+    );
+}
+
+const COLLECTION_SELECT_FIELDS = [
+    'ID',
+    'ParentID',
+    'Name',
+    'Description',
+    'Color',
+    'Icon',
+    'Sequence',
+    '__mj_UpdatedAt',
+];
+
 async function fetchVisibleCollectionRows(
     rv: RunView,
     userId: string,
@@ -721,9 +796,9 @@ async function fetchVisibleCollectionRows(
             {
                 EntityName: 'MJ: Collections',
                 ExtraFilter: baseFilter,
-                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                Fields: COLLECTION_SELECT_FIELDS,
                 OrderBy: 'Sequence ASC, Name ASC',
-                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
@@ -742,9 +817,9 @@ async function fetchVisibleCollectionRows(
             {
                 EntityName: 'MJ: Collections',
                 ExtraFilter: combinedFilter,
-                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                Fields: COLLECTION_SELECT_FIELDS,
                 OrderBy: 'Sequence ASC, Name ASC',
-                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
@@ -755,15 +830,16 @@ async function fetchVisibleCollectionRows(
         return res.Results ?? [];
     }
 
-    // Large shared-collection list: fetch owned/ownerless plus chunked shared IDs and merge uniquely.
+    // Large shared-collection list: fetch owned/ownerless plus all chunked shared IDs, merge uniquely,
+    // and sort deterministically without silently truncating shared collections.
     const mergedById = new UUIDMap<RawCollectionRow>();
     const baseRes = await rv.RunView<RawCollectionRow>(
         {
             EntityName: 'MJ: Collections',
             ExtraFilter: baseFilter,
-            Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+            Fields: COLLECTION_SELECT_FIELDS,
             OrderBy: 'Sequence ASC, Name ASC',
-            MaxRows: MAX_LIBRARY_COLLECTIONS,
+            IgnoreMaxRows: true,
             ResultType: 'simple',
         },
         currentUser,
@@ -779,9 +855,9 @@ async function fetchVisibleCollectionRows(
             {
                 EntityName: 'MJ: Collections',
                 ExtraFilter: `ID IN (${quotedIds(chunk)})`,
-                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                Fields: COLLECTION_SELECT_FIELDS,
                 OrderBy: 'Sequence ASC, Name ASC',
-                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
@@ -793,7 +869,96 @@ async function fetchVisibleCollectionRows(
             if (row.ID && !mergedById.Has(row.ID)) mergedById.Set(row.ID, row);
         }
     }
-    return [...mergedById.Values()].slice(0, MAX_LIBRARY_COLLECTIONS);
+    return [...mergedById.Values()].sort(compareCollectionRows);
+}
+
+function canReadCollectionArtifactEntities(
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+): boolean {
+    return (
+        canReadEntity(md.EntityByName('MJ: Collection Artifacts'), currentUser) &&
+        canReadEntity(md.EntityByName('MJ: Artifact Versions'), currentUser) &&
+        canReadEntity(md.EntityByName('MJ: Artifacts'), currentUser)
+    );
+}
+
+interface ResolvedCollectionArtifactsLookup {
+    readonly VersionById: UUIDMap<RawCollectionArtifactVersionRow>;
+    readonly ArtifactById: UUIDMap<RawCollectionArtifactRow>;
+}
+
+/**
+ * Shared eligibility resolver used by BOTH {@link countArtifactsPerCollection} (badge counts)
+ * and {@link LoadCollectionArtifacts} (collection detail list) so counts ALWAYS match displayed items.
+ */
+async function resolveEligibleCollectionVersions(
+    rv: RunView,
+    versionIds: readonly string[],
+    currentUser: UserInfo | undefined,
+    includeDetailFields: boolean,
+): Promise<ResolvedCollectionArtifactsLookup> {
+    const versionById = new UUIDMap<RawCollectionArtifactVersionRow>();
+    const artifactById = new UUIDMap<RawCollectionArtifactRow>();
+    if (versionIds.length === 0) {
+        return { VersionById: versionById, ArtifactById: artifactById };
+    }
+
+    const artifactIds = new UUIDSet();
+    const versionFields = includeDetailFields
+        ? ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_UpdatedAt']
+        : ['ID', 'ArtifactID'];
+
+    for (const chunk of chunkItems(versionIds)) {
+        const verRes = await rv.RunView<RawCollectionArtifactVersionRow>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ID IN (${quotedIds(chunk)})`,
+                Fields: versionFields,
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!verRes.Success) {
+            throw new Error(verRes.ErrorMessage?.trim() || 'Could not load collection artifact versions.');
+        }
+        for (const v of verRes.Results ?? []) {
+            if (!v.ID || !v.ArtifactID) continue;
+            versionById.Set(v.ID, v);
+            artifactIds.Add(v.ArtifactID);
+        }
+    }
+
+    const ids = [...artifactIds];
+    if (ids.length === 0) {
+        return { VersionById: versionById, ArtifactById: artifactById };
+    }
+
+    const artifactFields = includeDetailFields
+        ? ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt']
+        : ['ID'];
+
+    for (const chunk of chunkItems(ids)) {
+        const artRes = await rv.RunView<RawCollectionArtifactRow>(
+            {
+                EntityName: 'MJ: Artifacts',
+                ExtraFilter: `ID IN (${quotedIds(chunk)}) AND (Visibility IS NULL OR Visibility='Always')`,
+                Fields: artifactFields,
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!artRes.Success) {
+            throw new Error(artRes.ErrorMessage?.trim() || 'Could not load collection artifacts.');
+        }
+        for (const a of artRes.Results ?? []) {
+            if (a.ID) artifactById.Set(a.ID, a);
+        }
+    }
+
+    return { VersionById: versionById, ArtifactById: artifactById };
 }
 
 async function countArtifactsPerCollection(
@@ -803,11 +968,13 @@ async function countArtifactsPerCollection(
     currentUser: UserInfo | undefined,
 ): Promise<UUIDMap<number>> {
     const counts = new UUIDMap<number>();
-    if (!canReadEntity(md.EntityByName('MJ: Collection Artifacts'), currentUser)) {
+    if (!canReadCollectionArtifactEntities(md, currentUser)) {
         return counts;
     }
     const collectionIds = rawCollections.map((c) => c.ID).filter(Boolean);
-    const seenVersionsByCollection = new UUIDMap<UUIDSet>();
+    const versionIdsByCollection = new UUIDMap<UUIDSet>();
+    const allVersionIds = new UUIDSet();
+
     for (const chunk of chunkItems(collectionIds)) {
         const linkRes = await rv.RunView<{ CollectionID: string; ArtifactVersionID?: string | null }>(
             {
@@ -823,18 +990,39 @@ async function countArtifactsPerCollection(
             throw new Error(linkRes.ErrorMessage?.trim() || 'Could not load collection artifact counts.');
         }
         for (const row of linkRes.Results ?? []) {
-            if (!row.CollectionID) continue;
-            if (row.ArtifactVersionID) {
-                let seen = seenVersionsByCollection.Get(row.CollectionID);
-                if (!seen) {
-                    seen = new UUIDSet();
-                    seenVersionsByCollection.Set(row.CollectionID, seen);
-                }
-                if (seen.Has(row.ArtifactVersionID)) continue;
-                seen.Add(row.ArtifactVersionID);
+            const colId = row.CollectionID?.trim() ?? '';
+            const verId = row.ArtifactVersionID?.trim() ?? '';
+            if (!colId || !verId) continue;
+            let seen = versionIdsByCollection.Get(colId);
+            if (!seen) {
+                seen = new UUIDSet();
+                versionIdsByCollection.Set(colId, seen);
             }
-            counts.Set(row.CollectionID, (counts.Get(row.CollectionID) ?? 0) + 1);
+            seen.Add(verId);
+            allVersionIds.Add(verId);
         }
+    }
+
+    if (allVersionIds.Size === 0) {
+        return counts;
+    }
+
+    const { VersionById, ArtifactById } = await resolveEligibleCollectionVersions(
+        rv,
+        [...allVersionIds],
+        currentUser,
+        false,
+    );
+
+    for (const [colId, verIds] of versionIdsByCollection) {
+        let eligibleCount = 0;
+        for (const versionId of verIds) {
+            const ver = VersionById.Get(versionId);
+            if (!ver) continue;
+            if (!ArtifactById.Has(ver.ArtifactID)) continue;
+            eligibleCount += 1;
+        }
+        counts.Set(colId, eligibleCount);
     }
     return counts;
 }
@@ -921,11 +1109,7 @@ export async function LoadCollectionArtifacts(
 ): Promise<MobileLibraryCollectionArtifactItem[]> {
     const md = new Metadata(); // global-provider-ok: single-provider mobile client
     const currentUser = options.ContextUser ?? md.CurrentUser;
-    if (
-        !canReadEntity(md.EntityByName('MJ: Collection Artifacts'), currentUser) ||
-        !canReadEntity(md.EntityByName('MJ: Artifact Versions'), currentUser) ||
-        !canReadEntity(md.EntityByName('MJ: Artifacts'), currentUser)
-    ) {
+    if (!canReadCollectionArtifactEntities(md, currentUser)) {
         return [];
     }
 
@@ -955,51 +1139,8 @@ export async function LoadCollectionArtifacts(
     }
     if (orderedVersionIds.length === 0) return [];
 
-    const versionById = new UUIDMap<RawCollectionArtifactVersionRow>();
-    const artifactIds = new UUIDSet();
-    for (const chunk of chunkItems(orderedVersionIds)) {
-        const verRes = await rv.RunView<RawCollectionArtifactVersionRow>(
-            {
-                EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: `ID IN (${quotedIds(chunk)})`,
-                Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_UpdatedAt'],
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-            },
-            currentUser,
-        );
-        if (!verRes.Success) {
-            throw new Error(verRes.ErrorMessage?.trim() || 'Could not load collection artifact versions.');
-        }
-        for (const v of verRes.Results ?? []) {
-            if (!v.ID || !v.ArtifactID) continue;
-            versionById.Set(v.ID, v);
-            artifactIds.Add(v.ArtifactID);
-        }
-    }
-
-    const ids = [...artifactIds];
-    if (ids.length === 0) return [];
-
-    const artifactById = new UUIDMap<RawCollectionArtifactRow>();
-    for (const chunk of chunkItems(ids)) {
-        const artRes = await rv.RunView<RawCollectionArtifactRow>(
-            {
-                EntityName: 'MJ: Artifacts',
-                ExtraFilter: `ID IN (${quotedIds(chunk)}) AND (Visibility IS NULL OR Visibility='Always')`,
-                Fields: ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt'],
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-            },
-            currentUser,
-        );
-        if (!artRes.Success) {
-            throw new Error(artRes.ErrorMessage?.trim() || 'Could not load collection artifacts.');
-        }
-        for (const a of artRes.Results ?? []) {
-            if (a.ID) artifactById.Set(a.ID, a);
-        }
-    }
+    const { VersionById: versionById, ArtifactById: artifactById } =
+        await resolveEligibleCollectionVersions(rv, orderedVersionIds, currentUser, true);
 
     const items: MobileLibraryCollectionArtifactItem[] = [];
     for (const versionId of orderedVersionIds) {

@@ -13,8 +13,8 @@
  *   email threads read cleanly like a native iOS mail client.
  */
 
-/** Invisible preheader padding characters injected by marketing mailers (explicitly excludes `\u200d` ZWJ so emojis stay intact). */
-const INVISIBLE_SPACER_RE = /[\u034f\u200b\u200c\u2060\ufeff\u00ad]+/g;
+/** Invisible preheader padding characters injected by marketing mailers (explicitly excludes `\u200d` ZWJ and `\u200c` ZWNJ so emojis and Persian/Indic scripts stay intact). */
+const INVISIBLE_SPACER_RE = /[\u034f\u200b\u2060\ufeff\u00ad]+/g;
 
 /** Bracketed URLs (including multiline-wrapped tokens inside `[https://...]`). */
 const BRACKETED_URL_RE = /\[\s*(https?:\/\/[^\]]+)\]/gi;
@@ -42,14 +42,15 @@ const BARE_URL_RE = /https?:\/\/[^\s<>)\]]+/gi;
 const TRACKING_PIXEL_OR_BEACON_URL_RE =
     /(?:^https?:\/\/[^/]*substackcdn\.com\/o\/|\/wf\/open(?:\?|$)|list-manage\.com\/track\/open(?:\.php)?(?:[?#]|$)|mailchimp\.com\/[^?\s]*\/open(?:[/?#]|$)|(?:^|\/)(?:p|pixel|open|track|tracking|beacon|spacer|blank|1x1|t|o)\.gif(?:[?#]|$)|^https?:\/\/(?:open|track|pixel|beacon)\.[^/]+\/(?:o|open|pixel|track|beacon|p\.gif)(?:[/?#]|$)|\.(?:gif|png)\?[^#\s]*(?:pixel|beacon|open_id|track_id)=)/i;
 
-/** CSS declarations that genuinely hide preheader/tracking blocks (never matches `opacity:0.9` or `max-height:0.5em`). */
-const HIDDEN_STYLE_DECL =
-    '(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|mso-hide\\s*:\\s*all|max-height\\s*:\\s*0(?:\\.0+)?(?:px|em|rem|%)?|opacity\\s*:\\s*0(?:\\.0+)?)(?=\\s*(?:;|!important|["\']|$))';
+/** Matches block-like HTML elements carrying an inline `style` attribute for CSS cascade evaluation. */
+const STYLED_BLOCK_TAG_RE =
+    /<(div|span|p|td)\b[^>]*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/\1>/gi;
 
-const HIDDEN_BLOCK_TAG_RE = new RegExp(
-    `<(div|span|p|td)\\b[^>]*style\\s*=\\s*(?:"[^"]*${HIDDEN_STYLE_DECL}[^"]*"|'[^']*${HIDDEN_STYLE_DECL}[^']*')[^>]*>[\\s\\S]*?<\\/\\1>`,
-    'gi',
-);
+/** Matches HTML anchor tags so non-tracking destination URLs can be preserved in plain text. */
+const HTML_ANCHOR_RE = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+
+/** Extracts `href` from an anchor element's attribute string. */
+const HREF_ATTR_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 
 /** 1x1 hidden tracking tags (e.g., `<img width="1" height="1" ...>` or `<iframe width="1" height="1">`). */
 const ONE_BY_ONE_TRACKING_TAG_RE =
@@ -62,7 +63,7 @@ const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
     gt: '>',
     quot: '"',
     apos: "'",
-    zwnj: '',
+    zwnj: '\u200c',
     zwj: '\u200d',
     shy: '',
     mdash: '—',
@@ -108,27 +109,107 @@ function looksLikeHtmlDocument(text: string): boolean {
     );
 }
 
-function containsEmailExportTrackingArtifacts(text: string): boolean {
-    return (
-        /\[\s*cid:|\bcid:[a-z0-9._@+-]+/i.test(text) ||
-        TRACKING_PIXEL_OR_BEACON_URL_RE.test(text.replace(/\s+/g, ''))
+function stripInvisibleSpacers(text: string): string {
+    // Strip ZWNJ (\u200c) ONLY when used as email preheader spacer padding (repeated runs,
+    // adjacent to other invisible spacers, adjacent to whitespace/NBSP, or at string edges).
+    // Preserves legitimate single ZWNJ inside words (e.g. Persian "می‌خواهم").
+    return text
+        .replace(/\u200c{2,}/g, '')
+        .replace(
+            /(?:^|[\s\u00a0\u034f\u200b\u2060\ufeff\u00ad])\u200c+|\u200c+(?=$|[\s\u00a0\u034f\u200b\u2060\ufeff\u00ad])/g,
+            (match) => match.replace(/\u200c/g, ''),
+        )
+        .replace(INVISIBLE_SPACER_RE, '');
+}
+
+function parseCssDeclarations(
+    styleAttr: string,
+): Map<string, { readonly Value: string; readonly Important: boolean }> {
+    const resolved = new Map<string, { readonly Value: string; readonly Important: boolean }>();
+    for (const rawDecl of styleAttr.split(';')) {
+        const colonIdx = rawDecl.indexOf(':');
+        if (colonIdx <= 0) continue;
+        const prop = rawDecl.slice(0, colonIdx).trim().toLowerCase();
+        let rawVal = rawDecl.slice(colonIdx + 1).trim();
+        if (!prop || !rawVal) continue;
+        const important = /\s*!important\s*$/i.test(rawVal);
+        if (important) {
+            rawVal = rawVal.replace(/\s*!important\s*$/i, '').trim();
+        }
+        const value = rawVal.toLowerCase();
+        const existing = resolved.get(prop);
+        // Standard inline CSS cascade: later declaration wins unless earlier was !important and later is not.
+        if (!existing || important || !existing.Important) {
+            resolved.set(prop, { Value: value, Important: important });
+        }
+    }
+    return resolved;
+}
+
+function isInlineStyleHidden(styleAttr: string): boolean {
+    const decls = parseCssDeclarations(styleAttr);
+    if (decls.get('display')?.Value === 'none') return true;
+    if (decls.get('visibility')?.Value === 'hidden') return true;
+    if (decls.get('mso-hide')?.Value === 'all') return true;
+    const maxHeight = decls.get('max-height')?.Value;
+    if (maxHeight !== undefined && /^0(?:\.0+)?(?:px|em|rem|%|pt|cm|mm|in|vh|vw)?$/.test(maxHeight)) {
+        return true;
+    }
+    const opacity = decls.get('opacity')?.Value;
+    if (opacity !== undefined && /^0(?:\.0+)?$/.test(opacity)) return true;
+    return false;
+}
+
+function stripHiddenHtmlBlocks(html: string): string {
+    return html.replace(
+        STYLED_BLOCK_TAG_RE,
+        (full, _tag: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
+            const styleAttr = doubleQuoted ?? singleQuoted ?? '';
+            return isInlineStyleHidden(styleAttr) ? ' ' : full;
+        },
     );
+}
+
+function preserveHtmlAnchorDestinations(html: string): string {
+    return html.replace(HTML_ANCHOR_RE, (_full, attrs: string, innerHtml: string) => {
+        const hrefMatch = HREF_ATTR_RE.exec(attrs);
+        const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
+        const href = decodeHtmlEntities(rawHref).trim();
+        const label = decodeHtmlEntities(innerHtml.replace(/<[^>]+>/g, ' '))
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        if (!/^https?:\/\//i.test(href) || isTrackingPixelOrBeaconUrl(href)) {
+            return innerHtml;
+        }
+        if (!label) {
+            return '';
+        }
+        if (label.includes(href)) {
+            return innerHtml;
+        }
+        return `${innerHtml} (${href})`;
+    });
 }
 
 /**
  * Converts HTML email content into clean, readable plain text while stripping
  * `<head>`, `<style>`, `<script>`, `<img>`, 1x1 hidden tracking tags, and truly
- * hidden preheader blocks (preserving visible elements such as `opacity:0.9` and ZWJ emojis).
+ * hidden preheader blocks (evaluating CSS cascade order so `display:none;display:block`
+ * and `opacity:0.9` remain visible, while preserving non-tracking anchor destinations,
+ * ZWJ emojis, and intra-word ZWNJ).
  */
 export function StripHtmlToCleanPlainText(html: string | null | undefined): string {
     if (!html) return '';
-    const cleaned = html
+    const withoutBoilerplate = html
         .replace(/<!--[\s\S]*?-->/g, ' ')
         .replace(/<head[\s\S]*?<\/head>/gi, ' ')
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(HIDDEN_BLOCK_TAG_RE, ' ')
-        .replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ');
+    const withoutHidden = stripHiddenHtmlBlocks(withoutBoilerplate)
+        .replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ');
+    const withAnchorUrls = preserveHtmlAnchorDestinations(withoutHidden);
+    const cleaned = withAnchorUrls
         .replace(/<img\b[^>]*>/gi, ' ')
         .replace(/<\s*br\s*\/?>/gi, '\n')
         .replace(/<\s*hr\b[^>]*\/?>/gi, '\n')
@@ -137,8 +218,7 @@ export function StripHtmlToCleanPlainText(html: string | null | undefined): stri
         .replace(/<\/(p|div|li|tr|h[1-6]|section|article|blockquote|header|footer)>/gi, '\n')
         .replace(/<[^>]+>/g, ' ');
 
-    return decodeHtmlEntities(cleaned)
-        .replace(INVISIBLE_SPACER_RE, '')
+    return stripInvisibleSpacers(decodeHtmlEntities(cleaned))
         .replace(/\u00a0/g, ' ')
         .replace(/\r\n?/g, '\n')
         .replace(/[ \t]+\n/g, '\n')
@@ -149,8 +229,7 @@ export function StripHtmlToCleanPlainText(html: string | null | undefined): stri
 }
 
 function stripTrackingArtifactsOnly(text: string, allowTruncatedTrailingUrl: boolean): string {
-    let out = text
-        .replace(INVISIBLE_SPACER_RE, '')
+    let out = stripInvisibleSpacers(text)
         .replace(/\u00a0/g, ' ')
         .replace(BRACKETED_CID_RE, ' ')
         .replace(BARE_CID_RE, ' ')
@@ -184,9 +263,20 @@ function isAllCapsFragment(line: string): boolean {
     return letters.length >= 2 && letters === letters.toUpperCase();
 }
 
+function looksLikeCodeLine(line: string): boolean {
+    return (
+        /[{}[\];=<>]/.test(line) ||
+        /\b[A-Za-z_$][\w$]*\([^)]*\)/.test(line) ||
+        /^(?:const|let|var|function|class|import|export|async|def|fn)\s+[A-Za-z_$]/.test(line) ||
+        /^(?:if|for|while|switch|catch)\s*\(/.test(line) ||
+        (/[)\]}]$/.test(line) && !/\s/.test(line))
+    );
+}
+
 function shouldJoinWrappedLine(prev: string, next: string, separatedByBlankLine: boolean): boolean {
     if (!prev || !next) return false;
     if (isStructuredLine(prev) || isStructuredLine(next)) return false;
+    if (looksLikeCodeLine(prev) || looksLikeCodeLine(next)) return false;
     if (/[.!?:;…]["')\]]*$/.test(prev)) return false;
 
     const nextStartsLower = /^[a-z]/.test(next);
@@ -270,21 +360,9 @@ export function SanitizeInboxMessageBody(
     const plainCandidate = (rawPlainText ?? '').trim();
     const htmlCandidate = (rawHtml ?? '').trim();
 
-    // When an inbound multipart newsletter carries both full HTML and an auto-generated
-    // plain-text export containing tracking/CID artifacts, render clean text from the HTML
-    // body so wrapped redirect/image placeholders don't fracture paragraphs.
-    if (
-        htmlCandidate &&
-        looksLikeHtmlDocument(htmlCandidate) &&
-        plainCandidate &&
-        containsEmailExportTrackingArtifacts(plainCandidate)
-    ) {
-        const cleanFromHtml = formatCleanBody(StripHtmlToCleanPlainText(htmlCandidate));
-        if (cleanFromHtml.length > 0) {
-            return cleanFromHtml;
-        }
-    }
-
+    // Always sanitize plain text first (stripping only [cid:...] / tracking beacons) so
+    // actionable plain-text URLs and content are never discarded in favor of HTML.
+    // Only fall back to sanitized HTML when plain text is absent or contained ONLY tracking tokens.
     if (plainCandidate) {
         const cleanFromPlain = formatCleanBody(plainCandidate);
         if (cleanFromPlain.length > 0) {

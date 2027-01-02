@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
+    FlatList,
     Pressable,
     RefreshControl,
     ScrollView,
@@ -18,6 +19,7 @@ import {
     Text,
     TextInput,
     View,
+    type ListRenderItemInfo,
 } from 'react-native';
 import { router } from 'expo-router';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -88,6 +90,36 @@ export interface MobileLibraryBodyProps {
     readonly OnOpenFile: (file: MobileLibraryFileItem) => void;
     readonly OnRefresh: () => void;
 }
+
+type ProjectDetailRow =
+    | { readonly Kind: 'section-header'; readonly Key: string; readonly Label: string }
+    | { readonly Kind: 'subproject'; readonly Key: string; readonly Project: MobileLibraryProject }
+    | { readonly Kind: 'link'; readonly Key: string; readonly Link: MobileLibraryProjectLink }
+    | { readonly Kind: 'status'; readonly Key: string; readonly Status: 'loading' | 'error' | 'empty' };
+
+type LibraryMainRow =
+    | { readonly Kind: 'loading'; readonly Key: string }
+    | { readonly Kind: 'global-error'; readonly Key: string; readonly Message: string }
+    | { readonly Kind: 'section-header'; readonly Key: string; readonly Label: string }
+    | {
+          readonly Kind: 'section-error';
+          readonly Key: string;
+          readonly TestId: string;
+          readonly RetryTestId: string;
+          readonly Title: string;
+          readonly Message: string;
+      }
+    | {
+          readonly Kind: 'empty';
+          readonly Key: string;
+          readonly Icon: 'folder' | 'book' | 'layers' | 'file';
+          readonly Title: string;
+          readonly Subtitle: string;
+      }
+    | { readonly Kind: 'project'; readonly Key: string; readonly Project: MobileLibraryProject }
+    | { readonly Kind: 'artifact'; readonly Key: string; readonly Artifact: RecentArtifactRow }
+    | { readonly Kind: 'collection'; readonly Key: string; readonly Collection: MobileLibraryCollection }
+    | { readonly Kind: 'file'; readonly Key: string; readonly File: MobileLibraryFileItem };
 
 function linkIconForKind(
     kind: MobileLibraryProjectLink['NavigationKind'],
@@ -185,8 +217,607 @@ export function MobileLibraryBody({
         );
     }, [files, SearchQuery]);
 
+    const projectDetailRows = useMemo<ProjectDetailRow[]>(() => {
+        if (!SelectedProject) return [];
+        const rows: ProjectDetailRow[] = [];
+        if (selectedSubprojects.length > 0) {
+            rows.push({ Kind: 'section-header', Key: 'hdr-subprojects', Label: 'SUBPROJECTS' });
+            for (const sub of selectedSubprojects) {
+                rows.push({ Kind: 'subproject', Key: `sub-${sub.ID}`, Project: sub });
+            }
+        }
+        rows.push({ Kind: 'section-header', Key: 'hdr-links', Label: 'LINKED ITEMS' });
+        if (LoadingProjectLinks) {
+            rows.push({ Kind: 'status', Key: 'status-loading', Status: 'loading' });
+        } else if (ProjectLinksError) {
+            rows.push({ Kind: 'status', Key: 'status-error', Status: 'error' });
+        } else if (SelectedProjectLinks.length === 0) {
+            rows.push({ Kind: 'status', Key: 'status-empty', Status: 'empty' });
+        } else {
+            for (const link of SelectedProjectLinks) {
+                rows.push({ Kind: 'link', Key: `link-${link.ID}`, Link: link });
+            }
+        }
+        return rows;
+    }, [SelectedProject, selectedSubprojects, LoadingProjectLinks, ProjectLinksError, SelectedProjectLinks]);
+
+    const mainListRows = useMemo<LibraryMainRow[]>(() => {
+        if (Loading && Snapshot === null) {
+            return [{ Kind: 'loading', Key: 'main-loading' }];
+        }
+        if (ErrorMessage) {
+            return [{ Kind: 'global-error', Key: 'main-error', Message: ErrorMessage }];
+        }
+        if (ActiveTab === 'projects') {
+            if (sectionErrors?.Projects && projects.length === 0) {
+                return [
+                    {
+                        Kind: 'section-error',
+                        Key: 'err-projects',
+                        TestId: 'library-projects-error',
+                        RetryTestId: 'library-projects-retry',
+                        Title: 'Unable to load projects',
+                        Message: sectionErrors.Projects,
+                    },
+                ];
+            }
+            if (visibleProjects.length === 0) {
+                return [
+                    {
+                        Kind: 'empty',
+                        Key: 'empty-projects',
+                        Icon: 'folder',
+                        Title: projects.length === 0 ? 'No projects yet' : 'No matching projects',
+                        Subtitle:
+                            projects.length === 0
+                                ? 'Projects and shared folders you have access to will appear here.'
+                                : 'Try clearing your search filter.',
+                    },
+                ];
+            }
+            return visibleProjects.map((proj) => ({
+                Kind: 'project' as const,
+                Key: `proj-${proj.ID}`,
+                Project: proj,
+            }));
+        }
+        if (ActiveTab === 'artifacts') {
+            if (sectionErrors?.Artifacts && artifacts.length === 0) {
+                return [
+                    {
+                        Kind: 'section-error',
+                        Key: 'err-artifacts',
+                        TestId: 'library-artifacts-error',
+                        RetryTestId: 'library-artifacts-retry',
+                        Title: 'Unable to load documents',
+                        Message: sectionErrors.Artifacts,
+                    },
+                ];
+            }
+            if (visibleArtifacts.length === 0) {
+                return [
+                    {
+                        Kind: 'empty',
+                        Key: 'empty-artifacts',
+                        Icon: 'book',
+                        Title:
+                            artifacts.length === 0
+                                ? 'No documents or artifacts yet'
+                                : 'No matching artifacts',
+                        Subtitle:
+                            artifacts.length === 0
+                                ? 'Documents, reports, charts, and data artifacts appear here.'
+                                : 'Try adjusting your search or type filter.',
+                    },
+                ];
+            }
+            return visibleArtifacts.map((art) => ({
+                Kind: 'artifact' as const,
+                Key: `art-${art.ID}`,
+                Artifact: art,
+            }));
+        }
+
+        const rows: LibraryMainRow[] = [
+            { Kind: 'section-header', Key: 'hdr-collections', Label: 'COLLECTIONS' },
+        ];
+        if (sectionErrors?.Collections && collections.length === 0) {
+            rows.push({
+                Kind: 'section-error',
+                Key: 'err-collections',
+                TestId: 'library-collections-error',
+                RetryTestId: 'library-collections-retry',
+                Title: 'Unable to load collections',
+                Message: sectionErrors.Collections,
+            });
+        } else if (visibleCollections.length === 0) {
+            rows.push({
+                Kind: 'empty',
+                Key: 'empty-collections',
+                Icon: 'layers',
+                Title: 'No collections',
+                Subtitle: 'Curated artifact collections appear here.',
+            });
+        } else {
+            for (const col of visibleCollections) {
+                rows.push({ Kind: 'collection', Key: `col-${col.ID}`, Collection: col });
+            }
+        }
+        rows.push({ Kind: 'section-header', Key: 'hdr-files', Label: 'FILES' });
+        if (sectionErrors?.Files && files.length === 0) {
+            rows.push({
+                Kind: 'section-error',
+                Key: 'err-files',
+                TestId: 'library-files-error',
+                RetryTestId: 'library-files-retry',
+                Title: 'Unable to load files',
+                Message: sectionErrors.Files,
+            });
+        } else if (visibleFiles.length === 0) {
+            rows.push({
+                Kind: 'empty',
+                Key: 'empty-files',
+                Icon: 'file',
+                Title: 'No uploaded files',
+                Subtitle: 'Workspace files uploaded to MJ Storage appear here.',
+            });
+        } else {
+            for (const file of visibleFiles) {
+                rows.push({ Kind: 'file', Key: `file-${file.ID}`, File: file });
+            }
+        }
+        return rows;
+    }, [
+        Loading,
+        Snapshot,
+        ErrorMessage,
+        ActiveTab,
+        sectionErrors,
+        projects.length,
+        visibleProjects,
+        artifacts.length,
+        visibleArtifacts,
+        collections.length,
+        visibleCollections,
+        files.length,
+        visibleFiles,
+    ]);
+
+    const renderProjectDetailItem = useCallback(
+        ({ item }: ListRenderItemInfo<ProjectDetailRow>) => {
+            if (item.Kind === 'section-header') {
+                return <Text style={styles.sectionLabel}>{item.Label}</Text>;
+            }
+            if (item.Kind === 'subproject') {
+                const sub = item.Project;
+                return (
+                    <Pressable
+                        testID={`library-subproject-${sub.ID}`}
+                        accessibilityRole="button"
+                        onPress={() => OnOpenProject(sub)}
+                        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                    >
+                        <View
+                            style={[
+                                styles.rowTile,
+                                { backgroundColor: sub.Color || Colors.brandSoft },
+                            ]}
+                        >
+                            <Icons.Folder
+                                size={16}
+                                color={sub.Color ? Colors.inverse : Colors.brand}
+                            />
+                        </View>
+                        <View style={styles.cardBody}>
+                            <Text style={styles.cardTitle} numberOfLines={1}>
+                                {sub.Name}
+                            </Text>
+                            {sub.Description ? (
+                                <Text style={styles.cardSub} numberOfLines={1}>
+                                    {sub.Description}
+                                </Text>
+                            ) : null}
+                        </View>
+                        <Icons.ChevronRight size={16} color={Colors.ink3} />
+                    </Pressable>
+                );
+            }
+            if (item.Kind === 'status') {
+                if (item.Status === 'loading') {
+                    return (
+                        <View style={styles.centerBox}>
+                            <ActivityIndicator color={Colors.brand} />
+                            <Text style={styles.muted}>Loading project items…</Text>
+                        </View>
+                    );
+                }
+                if (item.Status === 'error') {
+                    return (
+                        <View
+                            style={styles.errorCard}
+                            testID="library-project-links-error"
+                            accessibilityRole="alert"
+                        >
+                            <Text style={styles.errorTitle}>Unable to load project items</Text>
+                            <Text style={styles.errorText}>{ProjectLinksError}</Text>
+                            {OnRetryProjectLinks ? (
+                                <Pressable
+                                    testID="library-project-links-retry"
+                                    accessibilityRole="button"
+                                    onPress={OnRetryProjectLinks}
+                                    style={styles.retryBtn}
+                                >
+                                    <Text style={styles.retryBtnText}>Retry</Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
+                    );
+                }
+                return (
+                    <View style={styles.emptyCard}>
+                        <Text style={styles.emptyTitle}>No linked items yet</Text>
+                        <Text style={styles.muted}>
+                            Docs, saved views, conversations, and records linked to this project appear here.
+                        </Text>
+                    </View>
+                );
+            }
+            const link = item.Link;
+            return (
+                <Pressable
+                    testID={`library-project-link-${link.ID}`}
+                    accessibilityRole="button"
+                    onPress={() => OnOpenProjectLink(link)}
+                    style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                >
+                    <View style={styles.rowIconSoft}>
+                        {linkIconForKind(link.NavigationKind, Colors)}
+                    </View>
+                    <View style={styles.cardBody}>
+                        <Text style={styles.cardTitle} numberOfLines={1}>
+                            {link.DisplayLabel}
+                        </Text>
+                        <View style={styles.pillRow}>
+                            <View style={styles.pill}>
+                                <Text style={styles.pillText}>{link.EntityDisplayName}</Text>
+                            </View>
+                            {link.IsPinned ? (
+                                <View style={styles.pinnedPill}>
+                                    <Text style={styles.pinnedPillText}>Pinned</Text>
+                                </View>
+                            ) : null}
+                        </View>
+                        {link.Notes ? (
+                            <Text style={styles.cardSub} numberOfLines={2}>
+                                {link.Notes}
+                            </Text>
+                        ) : null}
+                    </View>
+                    <Icons.ChevronRight size={16} color={Colors.ink3} />
+                </Pressable>
+            );
+        },
+        [styles, Colors, OnOpenProject, ProjectLinksError, OnRetryProjectLinks, OnOpenProjectLink],
+    );
+
+    const renderCollectionArtifactItem = useCallback(
+        ({ item: art }: ListRenderItemInfo<MobileLibraryCollectionArtifactItem>) => (
+            <Pressable
+                testID={`library-collection-artifact-${art.ArtifactVersionID}`}
+                accessibilityRole="button"
+                onPress={() => OnOpenArtifact(art)}
+                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+            >
+                <View style={styles.rowIconSoft}>
+                    <Icons.FileText size={16} color={Colors.brand} />
+                </View>
+                <View style={styles.cardBody}>
+                    <Text style={styles.cardTitle} numberOfLines={1}>
+                        {art.Name}
+                    </Text>
+                    {art.Description ? (
+                        <Text style={styles.cardSub} numberOfLines={2}>
+                            {art.Description}
+                        </Text>
+                    ) : null}
+                    {art.ArtifactType || art.VersionNumber !== null ? (
+                        <View style={styles.pillRow}>
+                            {art.VersionNumber !== null ? (
+                                <View style={styles.pillBrand}>
+                                    <Text style={styles.pillBrandText}>v{art.VersionNumber}</Text>
+                                </View>
+                            ) : null}
+                            {art.ArtifactType ? (
+                                <View style={styles.pill}>
+                                    <Text style={styles.pillText}>{art.ArtifactType}</Text>
+                                </View>
+                            ) : null}
+                        </View>
+                    ) : null}
+                </View>
+                <Icons.ChevronRight size={16} color={Colors.ink3} />
+            </Pressable>
+        ),
+        [styles, Colors, OnOpenArtifact],
+    );
+
+    const renderMainItem = useCallback(
+        ({ item }: ListRenderItemInfo<LibraryMainRow>) => {
+            switch (item.Kind) {
+                case 'loading':
+                    return (
+                        <View style={styles.centerBox}>
+                            <ActivityIndicator color={Colors.brand} />
+                            <Text style={styles.muted}>Loading Library…</Text>
+                        </View>
+                    );
+                case 'global-error':
+                    return (
+                        <View
+                            style={styles.errorCard}
+                            testID="library-error-state"
+                            accessibilityRole="alert"
+                        >
+                            <Text style={styles.errorTitle}>Unable to load Library</Text>
+                            <Text style={styles.errorText}>{item.Message}</Text>
+                            <Pressable
+                                testID="library-retry-btn"
+                                accessibilityRole="button"
+                                onPress={OnRefresh}
+                                style={styles.retryBtn}
+                            >
+                                <Text style={styles.retryBtnText}>Retry</Text>
+                            </Pressable>
+                        </View>
+                    );
+                case 'section-header':
+                    return <Text style={styles.sectionLabel}>{item.Label}</Text>;
+                case 'section-error':
+                    return (
+                        <View
+                            style={styles.errorCard}
+                            testID={item.TestId}
+                            accessibilityRole="alert"
+                        >
+                            <Text style={styles.errorTitle}>{item.Title}</Text>
+                            <Text style={styles.errorText}>{item.Message}</Text>
+                            <Pressable
+                                testID={item.RetryTestId}
+                                accessibilityRole="button"
+                                onPress={OnRefresh}
+                                style={styles.retryBtn}
+                            >
+                                <Text style={styles.retryBtnText}>Retry</Text>
+                            </Pressable>
+                        </View>
+                    );
+                case 'empty':
+                    return (
+                        <View style={styles.emptyCard}>
+                            {item.Icon === 'folder' ? (
+                                <Icons.Folder size={24} color={Colors.ink3} />
+                            ) : item.Icon === 'book' ? (
+                                <Icons.BookOpen size={24} color={Colors.ink3} />
+                            ) : item.Icon === 'layers' ? (
+                                <Icons.Layers size={22} color={Colors.ink3} />
+                            ) : (
+                                <Icons.FileText size={22} color={Colors.ink3} />
+                            )}
+                            <Text style={styles.emptyTitle}>{item.Title}</Text>
+                            <Text style={styles.muted}>{item.Subtitle}</Text>
+                        </View>
+                    );
+                case 'project': {
+                    const proj = item.Project;
+                    return (
+                        <Pressable
+                            testID={`library-project-${proj.ID}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open project ${proj.Name}`}
+                            onPress={() => OnOpenProject(proj)}
+                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        >
+                            <View
+                                style={[
+                                    styles.rowTile,
+                                    { backgroundColor: proj.Color || Colors.brandSoft },
+                                ]}
+                            >
+                                <Icons.Folder
+                                    size={17}
+                                    color={proj.Color ? Colors.inverse : Colors.brand}
+                                />
+                            </View>
+                            <View style={styles.cardBody}>
+                                <Text style={styles.cardTitle} numberOfLines={1}>
+                                    {proj.Name}
+                                </Text>
+                                {proj.Description ? (
+                                    <Text style={styles.cardSub} numberOfLines={2}>
+                                        {proj.Description}
+                                    </Text>
+                                ) : null}
+                                <View style={styles.pillRow}>
+                                    <View style={styles.pill}>
+                                        <Text style={styles.pillText}>
+                                            {proj.IsPersonal ? 'Personal' : 'Shared'}
+                                        </Text>
+                                    </View>
+                                    {proj.SubprojectCount > 0 ? (
+                                        <View style={styles.pill}>
+                                            <Text style={styles.pillText}>
+                                                {proj.SubprojectCount} subproject
+                                                {proj.SubprojectCount === 1 ? '' : 's'}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {proj.LinkedItemCount > 0 ? (
+                                        <View style={styles.pillBrand}>
+                                            <Text style={styles.pillBrandText}>
+                                                {proj.LinkedItemCount} item
+                                                {proj.LinkedItemCount === 1 ? '' : 's'}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                </View>
+                            </View>
+                            <Icons.ChevronRight size={16} color={Colors.ink3} />
+                        </Pressable>
+                    );
+                }
+                case 'artifact': {
+                    const art = item.Artifact;
+                    return (
+                        <Pressable
+                            testID={`library-artifact-${art.ID}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open artifact ${art.Name}`}
+                            onPress={() => OnOpenArtifact(art)}
+                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        >
+                            <View style={styles.rowIconSoft}>
+                                <Icons.FileText size={17} color={Colors.brand} />
+                            </View>
+                            <View style={styles.cardBody}>
+                                <Text style={styles.cardTitle} numberOfLines={1}>
+                                    {art.Name || 'Untitled Artifact'}
+                                </Text>
+                                {art.Description ? (
+                                    <Text style={styles.cardSub} numberOfLines={2}>
+                                        {art.Description}
+                                    </Text>
+                                ) : null}
+                                {art.ArtifactType ? (
+                                    <View style={styles.pillRow}>
+                                        <View style={styles.pillBrand}>
+                                            <Text style={styles.pillBrandText}>
+                                                {art.ArtifactType}
+                                            </Text>
+                                        </View>
+                                    </View>
+                                ) : null}
+                            </View>
+                            <Icons.ChevronRight size={16} color={Colors.ink3} />
+                        </Pressable>
+                    );
+                }
+                case 'collection': {
+                    const col = item.Collection;
+                    return (
+                        <Pressable
+                            testID={`library-collection-${col.ID}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open collection ${col.Name}`}
+                            onPress={() => OnOpenCollection(col)}
+                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        >
+                            <View
+                                style={[
+                                    styles.rowTile,
+                                    { backgroundColor: col.Color || Colors.brandSoft },
+                                ]}
+                            >
+                                <Icons.Layers
+                                    size={16}
+                                    color={col.Color ? Colors.inverse : Colors.brand}
+                                />
+                            </View>
+                            <View style={styles.cardBody}>
+                                <Text style={styles.cardTitle} numberOfLines={1}>
+                                    {col.Name}
+                                </Text>
+                                {col.Description ? (
+                                    <Text style={styles.cardSub} numberOfLines={1}>
+                                        {col.Description}
+                                    </Text>
+                                ) : null}
+                                <View style={styles.pillRow}>
+                                    <View style={styles.pill}>
+                                        <Text style={styles.pillText}>
+                                            {col.ArtifactCount} item
+                                            {col.ArtifactCount === 1 ? '' : 's'}
+                                        </Text>
+                                    </View>
+                                </View>
+                            </View>
+                            <Icons.ChevronRight size={16} color={Colors.ink3} />
+                        </Pressable>
+                    );
+                }
+                case 'file': {
+                    const file = item.File;
+                    return (
+                        <Pressable
+                            testID={`library-file-${file.ID}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open file ${file.Name}`}
+                            onPress={() => OnOpenFile(file)}
+                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        >
+                            <View style={styles.rowIconSoft}>
+                                <Icons.FileText size={16} color={Colors.ink2} />
+                            </View>
+                            <View style={styles.cardBody}>
+                                <Text style={styles.cardTitle} numberOfLines={1}>
+                                    {file.Name}
+                                </Text>
+                                <View style={styles.pillRow}>
+                                    {file.ContentType ? (
+                                        <View style={styles.pill}>
+                                            <Text style={styles.pillText} numberOfLines={1}>
+                                                {file.ContentType}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {file.Category ? (
+                                        <View style={styles.pillBrand}>
+                                            <Text style={styles.pillBrandText} numberOfLines={1}>
+                                                {file.Category}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                </View>
+                            </View>
+                            <Icons.ChevronRight size={16} color={Colors.ink3} />
+                        </Pressable>
+                    );
+                }
+            }
+        },
+        [styles, Colors, OnRefresh, OnOpenProject, OnOpenArtifact, OnOpenCollection, OnOpenFile],
+    );
+
     // Project Drill-Down View
     if (SelectedProject) {
+        const projectHeader = (
+            <View style={styles.detailHeaderCard}>
+                <View style={styles.detailHeaderTop}>
+                    <View
+                        style={[
+                            styles.projectTile,
+                            { backgroundColor: SelectedProject.Color || Colors.brand },
+                        ]}
+                    >
+                        <Icons.Folder size={18} color={Colors.inverse} />
+                    </View>
+                    <View style={styles.detailHeaderText}>
+                        <Text style={styles.detailTitle} testID="library-project-detail-title">
+                            {SelectedProject.Name}
+                        </Text>
+                        <Text style={styles.detailMeta}>
+                            {SelectedProject.IsPersonal ? 'Personal project' : 'Shared project'} ·{' '}
+                            {selectedSubprojects.length} subproject
+                            {selectedSubprojects.length === 1 ? '' : 's'} · {SelectedProjectLinks.length}{' '}
+                            linked item{SelectedProjectLinks.length === 1 ? '' : 's'}
+                        </Text>
+                    </View>
+                </View>
+                {SelectedProject.Description ? (
+                    <Text style={styles.detailDescription}>{SelectedProject.Description}</Text>
+                ) : null}
+            </View>
+        );
+
         return (
             <View style={styles.root} testID="library-project-detail">
                 <View style={styles.breadcrumbBar}>
@@ -202,145 +833,81 @@ export function MobileLibraryBody({
                     </Pressable>
                 </View>
 
-                <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
-                    <View style={styles.detailHeaderCard}>
-                        <View style={styles.detailHeaderTop}>
-                            <View
-                                style={[
-                                    styles.projectTile,
-                                    { backgroundColor: SelectedProject.Color || Colors.brand },
-                                ]}
-                            >
-                                <Icons.Folder size={18} color={Colors.inverse} />
-                            </View>
-                            <View style={styles.detailHeaderText}>
-                                <Text style={styles.detailTitle} testID="library-project-detail-title">
-                                    {SelectedProject.Name}
-                                </Text>
-                                <Text style={styles.detailMeta}>
-                                    {SelectedProject.IsPersonal ? 'Personal project' : 'Shared project'} ·{' '}
-                                    {selectedSubprojects.length} subproject
-                                    {selectedSubprojects.length === 1 ? '' : 's'} · {SelectedProjectLinks.length}{' '}
-                                    linked item{SelectedProjectLinks.length === 1 ? '' : 's'}
-                                </Text>
-                            </View>
-                        </View>
-                        {SelectedProject.Description ? (
-                            <Text style={styles.detailDescription}>{SelectedProject.Description}</Text>
-                        ) : null}
-                    </View>
-
-                    {selectedSubprojects.length > 0 ? (
-                        <View style={styles.section}>
-                            <Text style={styles.sectionLabel}>SUBPROJECTS</Text>
-                            {selectedSubprojects.map((sub) => (
-                                <Pressable
-                                    key={sub.ID}
-                                    testID={`library-subproject-${sub.ID}`}
-                                    accessibilityRole="button"
-                                    onPress={() => OnOpenProject(sub)}
-                                    style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                                >
-                                    <View
-                                        style={[
-                                            styles.rowTile,
-                                            { backgroundColor: sub.Color || Colors.brandSoft },
-                                        ]}
-                                    >
-                                        <Icons.Folder
-                                            size={16}
-                                            color={sub.Color ? Colors.inverse : Colors.brand}
-                                        />
-                                    </View>
-                                    <View style={styles.cardBody}>
-                                        <Text style={styles.cardTitle} numberOfLines={1}>
-                                            {sub.Name}
-                                        </Text>
-                                        {sub.Description ? (
-                                            <Text style={styles.cardSub} numberOfLines={1}>
-                                                {sub.Description}
-                                            </Text>
-                                        ) : null}
-                                    </View>
-                                    <Icons.ChevronRight size={16} color={Colors.ink3} />
-                                </Pressable>
-                            ))}
-                        </View>
-                    ) : null}
-
-                    <View style={styles.section}>
-                        <Text style={styles.sectionLabel}>LINKED ITEMS</Text>
-                        {LoadingProjectLinks ? (
-                            <View style={styles.centerBox}>
-                                <ActivityIndicator color={Colors.brand} />
-                                <Text style={styles.muted}>Loading project items…</Text>
-                            </View>
-                        ) : ProjectLinksError ? (
-                            <View style={styles.errorCard} testID="library-project-links-error" accessibilityRole="alert">
-                                <Text style={styles.errorTitle}>Unable to load project items</Text>
-                                <Text style={styles.errorText}>{ProjectLinksError}</Text>
-                                {OnRetryProjectLinks ? (
-                                    <Pressable
-                                        testID="library-project-links-retry"
-                                        accessibilityRole="button"
-                                        onPress={OnRetryProjectLinks}
-                                        style={styles.retryBtn}
-                                    >
-                                        <Text style={styles.retryBtnText}>Retry</Text>
-                                    </Pressable>
-                                ) : null}
-                            </View>
-                        ) : SelectedProjectLinks.length === 0 ? (
-                            <View style={styles.emptyCard}>
-                                <Text style={styles.emptyTitle}>No linked items yet</Text>
-                                <Text style={styles.muted}>
-                                    Docs, saved views, conversations, and records linked to this project appear here.
-                                </Text>
-                            </View>
-                        ) : (
-                            SelectedProjectLinks.map((link) => (
-                                <Pressable
-                                    key={link.ID}
-                                    testID={`library-project-link-${link.ID}`}
-                                    accessibilityRole="button"
-                                    onPress={() => OnOpenProjectLink(link)}
-                                    style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                                >
-                                    <View style={styles.rowIconSoft}>
-                                        {linkIconForKind(link.NavigationKind, Colors)}
-                                    </View>
-                                    <View style={styles.cardBody}>
-                                        <Text style={styles.cardTitle} numberOfLines={1}>
-                                            {link.DisplayLabel}
-                                        </Text>
-                                        <View style={styles.pillRow}>
-                                            <View style={styles.pill}>
-                                                <Text style={styles.pillText}>{link.EntityDisplayName}</Text>
-                                            </View>
-                                            {link.IsPinned ? (
-                                                <View style={styles.pinnedPill}>
-                                                    <Text style={styles.pinnedPillText}>Pinned</Text>
-                                                </View>
-                                            ) : null}
-                                        </View>
-                                        {link.Notes ? (
-                                            <Text style={styles.cardSub} numberOfLines={2}>
-                                                {link.Notes}
-                                            </Text>
-                                        ) : null}
-                                    </View>
-                                    <Icons.ChevronRight size={16} color={Colors.ink3} />
-                                </Pressable>
-                            ))
-                        )}
-                    </View>
-                </ScrollView>
+                <FlatList
+                    testID="library-project-detail-list"
+                    data={projectDetailRows}
+                    keyExtractor={(item) => item.Key}
+                    renderItem={renderProjectDetailItem}
+                    ListHeaderComponent={projectHeader}
+                    contentContainerStyle={styles.list}
+                    showsVerticalScrollIndicator={false}
+                />
             </View>
         );
     }
 
     // Collection Drill-Down View
     if (SelectedCollection) {
+        const collectionHeader = (
+            <View style={styles.detailHeaderCard}>
+                <View style={styles.detailHeaderTop}>
+                    <View
+                        style={[
+                            styles.projectTile,
+                            { backgroundColor: SelectedCollection.Color || Colors.brand },
+                        ]}
+                    >
+                        <Icons.Layers size={18} color={Colors.inverse} />
+                    </View>
+                    <View style={styles.detailHeaderText}>
+                        <Text style={styles.detailTitle} testID="library-collection-detail-title">
+                            {SelectedCollection.Name}
+                        </Text>
+                        <Text style={styles.detailMeta}>
+                            {SelectedCollectionArtifacts.length} document
+                            {SelectedCollectionArtifacts.length === 1 ? '' : 's'}
+                        </Text>
+                    </View>
+                </View>
+                {SelectedCollection.Description ? (
+                    <Text style={styles.detailDescription}>{SelectedCollection.Description}</Text>
+                ) : null}
+            </View>
+        );
+
+        const collectionEmpty = LoadingCollectionArtifacts ? (
+            <View style={styles.centerBox}>
+                <ActivityIndicator color={Colors.brand} />
+                <Text style={styles.muted}>Loading collection items…</Text>
+            </View>
+        ) : CollectionArtifactsError ? (
+            <View
+                style={styles.errorCard}
+                testID="library-collection-artifacts-error"
+                accessibilityRole="alert"
+            >
+                <Text style={styles.errorTitle}>Unable to load collection items</Text>
+                <Text style={styles.errorText}>{CollectionArtifactsError}</Text>
+                {OnRetryCollectionArtifacts ? (
+                    <Pressable
+                        testID="library-collection-artifacts-retry"
+                        accessibilityRole="button"
+                        onPress={OnRetryCollectionArtifacts}
+                        style={styles.retryBtn}
+                    >
+                        <Text style={styles.retryBtnText}>Retry</Text>
+                    </Pressable>
+                ) : null}
+            </View>
+        ) : (
+            <View style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>This collection is empty</Text>
+                <Text style={styles.muted}>
+                    Artifacts saved into this collection appear here.
+                </Text>
+            </View>
+        );
+
         return (
             <View style={styles.root} testID="library-collection-detail">
                 <View style={styles.breadcrumbBar}>
@@ -356,106 +923,20 @@ export function MobileLibraryBody({
                     </Pressable>
                 </View>
 
-                <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
-                    <View style={styles.detailHeaderCard}>
-                        <View style={styles.detailHeaderTop}>
-                            <View
-                                style={[
-                                    styles.projectTile,
-                                    { backgroundColor: SelectedCollection.Color || Colors.brand },
-                                ]}
-                            >
-                                <Icons.Layers size={18} color={Colors.inverse} />
-                            </View>
-                            <View style={styles.detailHeaderText}>
-                                <Text style={styles.detailTitle} testID="library-collection-detail-title">
-                                    {SelectedCollection.Name}
-                                </Text>
-                                <Text style={styles.detailMeta}>
-                                    {SelectedCollectionArtifacts.length} document
-                                    {SelectedCollectionArtifacts.length === 1 ? '' : 's'}
-                                </Text>
-                            </View>
-                        </View>
-                        {SelectedCollection.Description ? (
-                            <Text style={styles.detailDescription}>{SelectedCollection.Description}</Text>
-                        ) : null}
-                    </View>
-
-                    {LoadingCollectionArtifacts ? (
-                        <View style={styles.centerBox}>
-                            <ActivityIndicator color={Colors.brand} />
-                            <Text style={styles.muted}>Loading collection items…</Text>
-                        </View>
-                    ) : CollectionArtifactsError ? (
-                        <View
-                            style={styles.errorCard}
-                            testID="library-collection-artifacts-error"
-                            accessibilityRole="alert"
-                        >
-                            <Text style={styles.errorTitle}>Unable to load collection items</Text>
-                            <Text style={styles.errorText}>{CollectionArtifactsError}</Text>
-                            {OnRetryCollectionArtifacts ? (
-                                <Pressable
-                                    testID="library-collection-artifacts-retry"
-                                    accessibilityRole="button"
-                                    onPress={OnRetryCollectionArtifacts}
-                                    style={styles.retryBtn}
-                                >
-                                    <Text style={styles.retryBtnText}>Retry</Text>
-                                </Pressable>
-                            ) : null}
-                        </View>
-                    ) : SelectedCollectionArtifacts.length === 0 ? (
-                        <View style={styles.emptyCard}>
-                            <Text style={styles.emptyTitle}>This collection is empty</Text>
-                            <Text style={styles.muted}>
-                                Artifacts saved into this collection appear here.
-                            </Text>
-                        </View>
-                    ) : (
-                        SelectedCollectionArtifacts.map((art) => (
-                            <Pressable
-                                key={art.ArtifactVersionID}
-                                testID={`library-collection-artifact-${art.ArtifactVersionID}`}
-                                accessibilityRole="button"
-                                onPress={() => OnOpenArtifact(art)}
-                                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                            >
-                                <View style={styles.rowIconSoft}>
-                                    <Icons.FileText size={16} color={Colors.brand} />
-                                </View>
-                                <View style={styles.cardBody}>
-                                    <Text style={styles.cardTitle} numberOfLines={1}>
-                                        {art.Name}
-                                    </Text>
-                                    {art.Description ? (
-                                        <Text style={styles.cardSub} numberOfLines={2}>
-                                            {art.Description}
-                                        </Text>
-                                    ) : null}
-                                    {(art.ArtifactType || art.VersionNumber !== null) ? (
-                                        <View style={styles.pillRow}>
-                                            {art.VersionNumber !== null ? (
-                                                <View style={styles.pillBrand}>
-                                                    <Text style={styles.pillBrandText}>
-                                                        v{art.VersionNumber}
-                                                    </Text>
-                                                </View>
-                                            ) : null}
-                                            {art.ArtifactType ? (
-                                                <View style={styles.pill}>
-                                                    <Text style={styles.pillText}>{art.ArtifactType}</Text>
-                                                </View>
-                                            ) : null}
-                                        </View>
-                                    ) : null}
-                                </View>
-                                <Icons.ChevronRight size={16} color={Colors.ink3} />
-                            </Pressable>
-                        ))
-                    )}
-                </ScrollView>
+                <FlatList
+                    testID="library-collection-detail-list"
+                    data={
+                        LoadingCollectionArtifacts || CollectionArtifactsError
+                            ? []
+                            : SelectedCollectionArtifacts
+                    }
+                    keyExtractor={(art) => art.ArtifactVersionID}
+                    renderItem={renderCollectionArtifactItem}
+                    ListHeaderComponent={collectionHeader}
+                    ListEmptyComponent={collectionEmpty}
+                    contentContainerStyle={styles.list}
+                    showsVerticalScrollIndicator={false}
+                />
             </View>
         );
     }
@@ -575,319 +1056,18 @@ export function MobileLibraryBody({
                 </ScrollView>
             ) : null}
 
-            {/* Main content list */}
-            <ScrollView
+            {/* Main virtualized content list */}
+            <FlatList
+                testID="library-main-list"
+                data={mainListRows}
+                keyExtractor={(item) => item.Key}
+                renderItem={renderMainItem}
                 contentContainerStyle={styles.list}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl refreshing={Loading} onRefresh={OnRefresh} tintColor={Colors.brand} />
                 }
-            >
-                {Loading && Snapshot === null ? (
-                    <View style={styles.centerBox}>
-                        <ActivityIndicator color={Colors.brand} />
-                        <Text style={styles.muted}>Loading Library…</Text>
-                    </View>
-                ) : ErrorMessage ? (
-                    <View style={styles.errorCard} testID="library-error-state" accessibilityRole="alert">
-                        <Text style={styles.errorTitle}>Unable to load Library</Text>
-                        <Text style={styles.errorText}>{ErrorMessage}</Text>
-                        <Pressable
-                            testID="library-retry-btn"
-                            accessibilityRole="button"
-                            onPress={OnRefresh}
-                            style={styles.retryBtn}
-                        >
-                            <Text style={styles.retryBtnText}>Retry</Text>
-                        </Pressable>
-                    </View>
-                ) : ActiveTab === 'projects' ? (
-                    sectionErrors?.Projects && projects.length === 0 ? (
-                        <View style={styles.errorCard} testID="library-projects-error" accessibilityRole="alert">
-                            <Text style={styles.errorTitle}>Unable to load projects</Text>
-                            <Text style={styles.errorText}>{sectionErrors.Projects}</Text>
-                            <Pressable
-                                testID="library-projects-retry"
-                                accessibilityRole="button"
-                                onPress={OnRefresh}
-                                style={styles.retryBtn}
-                            >
-                                <Text style={styles.retryBtnText}>Retry</Text>
-                            </Pressable>
-                        </View>
-                    ) : visibleProjects.length === 0 ? (
-                        <View style={styles.emptyCard}>
-                            <Icons.Folder size={24} color={Colors.ink3} />
-                            <Text style={styles.emptyTitle}>
-                                {projects.length === 0 ? 'No projects yet' : 'No matching projects'}
-                            </Text>
-                            <Text style={styles.muted}>
-                                {projects.length === 0
-                                    ? 'Projects and shared folders you have access to will appear here.'
-                                    : 'Try clearing your search filter.'}
-                            </Text>
-                        </View>
-                    ) : (
-                        visibleProjects.map((proj) => (
-                            <Pressable
-                                key={proj.ID}
-                                testID={`library-project-${proj.ID}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Open project ${proj.Name}`}
-                                onPress={() => OnOpenProject(proj)}
-                                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                            >
-                                <View
-                                    style={[
-                                        styles.rowTile,
-                                        { backgroundColor: proj.Color || Colors.brandSoft },
-                                    ]}
-                                >
-                                    <Icons.Folder
-                                        size={17}
-                                        color={proj.Color ? Colors.inverse : Colors.brand}
-                                    />
-                                </View>
-                                <View style={styles.cardBody}>
-                                    <Text style={styles.cardTitle} numberOfLines={1}>
-                                        {proj.Name}
-                                    </Text>
-                                    {proj.Description ? (
-                                        <Text style={styles.cardSub} numberOfLines={2}>
-                                            {proj.Description}
-                                        </Text>
-                                    ) : null}
-                                    <View style={styles.pillRow}>
-                                        <View style={styles.pill}>
-                                            <Text style={styles.pillText}>
-                                                {proj.IsPersonal ? 'Personal' : 'Shared'}
-                                            </Text>
-                                        </View>
-                                        {proj.SubprojectCount > 0 ? (
-                                            <View style={styles.pill}>
-                                                <Text style={styles.pillText}>
-                                                    {proj.SubprojectCount} subproject
-                                                    {proj.SubprojectCount === 1 ? '' : 's'}
-                                                </Text>
-                                            </View>
-                                        ) : null}
-                                        {proj.LinkedItemCount > 0 ? (
-                                            <View style={styles.pillBrand}>
-                                                <Text style={styles.pillBrandText}>
-                                                    {proj.LinkedItemCount} item
-                                                    {proj.LinkedItemCount === 1 ? '' : 's'}
-                                                </Text>
-                                            </View>
-                                        ) : null}
-                                    </View>
-                                </View>
-                                <Icons.ChevronRight size={16} color={Colors.ink3} />
-                            </Pressable>
-                        ))
-                    )
-                ) : ActiveTab === 'artifacts' ? (
-                    sectionErrors?.Artifacts && artifacts.length === 0 ? (
-                        <View style={styles.errorCard} testID="library-artifacts-error" accessibilityRole="alert">
-                            <Text style={styles.errorTitle}>Unable to load documents</Text>
-                            <Text style={styles.errorText}>{sectionErrors.Artifacts}</Text>
-                            <Pressable
-                                testID="library-artifacts-retry"
-                                accessibilityRole="button"
-                                onPress={OnRefresh}
-                                style={styles.retryBtn}
-                            >
-                                <Text style={styles.retryBtnText}>Retry</Text>
-                            </Pressable>
-                        </View>
-                    ) : visibleArtifacts.length === 0 ? (
-                        <View style={styles.emptyCard}>
-                            <Icons.BookOpen size={24} color={Colors.ink3} />
-                            <Text style={styles.emptyTitle}>
-                                {artifacts.length === 0 ? 'No documents or artifacts yet' : 'No matching artifacts'}
-                            </Text>
-                            <Text style={styles.muted}>
-                                {artifacts.length === 0
-                                    ? 'Documents, reports, charts, and data artifacts appear here.'
-                                    : 'Try adjusting your search or type filter.'}
-                            </Text>
-                        </View>
-                    ) : (
-                        visibleArtifacts.map((art) => (
-                            <Pressable
-                                key={art.ID}
-                                testID={`library-artifact-${art.ID}`}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Open artifact ${art.Name}`}
-                                onPress={() => OnOpenArtifact(art)}
-                                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                            >
-                                <View style={styles.rowIconSoft}>
-                                    <Icons.FileText size={17} color={Colors.brand} />
-                                </View>
-                                <View style={styles.cardBody}>
-                                    <Text style={styles.cardTitle} numberOfLines={1}>
-                                        {art.Name || 'Untitled Artifact'}
-                                    </Text>
-                                    {art.Description ? (
-                                        <Text style={styles.cardSub} numberOfLines={2}>
-                                            {art.Description}
-                                        </Text>
-                                    ) : null}
-                                    {art.ArtifactType ? (
-                                        <View style={styles.pillRow}>
-                                            <View style={styles.pillBrand}>
-                                                <Text style={styles.pillBrandText}>{art.ArtifactType}</Text>
-                                            </View>
-                                        </View>
-                                    ) : null}
-                                </View>
-                                <Icons.ChevronRight size={16} color={Colors.ink3} />
-                            </Pressable>
-                        ))
-                    )
-                ) : (
-                    <>
-                        <View style={styles.section}>
-                            <Text style={styles.sectionLabel}>COLLECTIONS</Text>
-                            {sectionErrors?.Collections && collections.length === 0 ? (
-                                <View
-                                    style={styles.errorCard}
-                                    testID="library-collections-error"
-                                    accessibilityRole="alert"
-                                >
-                                    <Text style={styles.errorTitle}>Unable to load collections</Text>
-                                    <Text style={styles.errorText}>{sectionErrors.Collections}</Text>
-                                    <Pressable
-                                        testID="library-collections-retry"
-                                        accessibilityRole="button"
-                                        onPress={OnRefresh}
-                                        style={styles.retryBtn}
-                                    >
-                                        <Text style={styles.retryBtnText}>Retry</Text>
-                                    </Pressable>
-                                </View>
-                            ) : visibleCollections.length === 0 ? (
-                                <View style={styles.emptyCard}>
-                                    <Icons.Layers size={22} color={Colors.ink3} />
-                                    <Text style={styles.emptyTitle}>No collections</Text>
-                                    <Text style={styles.muted}>
-                                        Curated artifact collections appear here.
-                                    </Text>
-                                </View>
-                            ) : (
-                                visibleCollections.map((col) => (
-                                    <Pressable
-                                        key={col.ID}
-                                        testID={`library-collection-${col.ID}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`Open collection ${col.Name}`}
-                                        onPress={() => OnOpenCollection(col)}
-                                        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                                    >
-                                        <View
-                                            style={[
-                                                styles.rowTile,
-                                                { backgroundColor: col.Color || Colors.brandSoft },
-                                            ]}
-                                        >
-                                            <Icons.Layers
-                                                size={16}
-                                                color={col.Color ? Colors.inverse : Colors.brand}
-                                            />
-                                        </View>
-                                        <View style={styles.cardBody}>
-                                            <Text style={styles.cardTitle} numberOfLines={1}>
-                                                {col.Name}
-                                            </Text>
-                                            {col.Description ? (
-                                                <Text style={styles.cardSub} numberOfLines={1}>
-                                                    {col.Description}
-                                                </Text>
-                                            ) : null}
-                                            <View style={styles.pillRow}>
-                                                <View style={styles.pill}>
-                                                    <Text style={styles.pillText}>
-                                                        {col.ArtifactCount} item
-                                                        {col.ArtifactCount === 1 ? '' : 's'}
-                                                    </Text>
-                                                </View>
-                                            </View>
-                                        </View>
-                                        <Icons.ChevronRight size={16} color={Colors.ink3} />
-                                    </Pressable>
-                                ))
-                            )}
-                        </View>
-
-                        <View style={styles.section}>
-                            <Text style={styles.sectionLabel}>FILES</Text>
-                            {sectionErrors?.Files && files.length === 0 ? (
-                                <View
-                                    style={styles.errorCard}
-                                    testID="library-files-error"
-                                    accessibilityRole="alert"
-                                >
-                                    <Text style={styles.errorTitle}>Unable to load files</Text>
-                                    <Text style={styles.errorText}>{sectionErrors.Files}</Text>
-                                    <Pressable
-                                        testID="library-files-retry"
-                                        accessibilityRole="button"
-                                        onPress={OnRefresh}
-                                        style={styles.retryBtn}
-                                    >
-                                        <Text style={styles.retryBtnText}>Retry</Text>
-                                    </Pressable>
-                                </View>
-                            ) : visibleFiles.length === 0 ? (
-                                <View style={styles.emptyCard}>
-                                    <Icons.FileText size={22} color={Colors.ink3} />
-                                    <Text style={styles.emptyTitle}>No uploaded files</Text>
-                                    <Text style={styles.muted}>
-                                        Workspace files uploaded to MJ Storage appear here.
-                                    </Text>
-                                </View>
-                            ) : (
-                                visibleFiles.map((file) => (
-                                    <Pressable
-                                        key={file.ID}
-                                        testID={`library-file-${file.ID}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={`Open file ${file.Name}`}
-                                        onPress={() => OnOpenFile(file)}
-                                        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                                    >
-                                        <View style={styles.rowIconSoft}>
-                                            <Icons.FileText size={16} color={Colors.ink2} />
-                                        </View>
-                                        <View style={styles.cardBody}>
-                                            <Text style={styles.cardTitle} numberOfLines={1}>
-                                                {file.Name}
-                                            </Text>
-                                            <View style={styles.pillRow}>
-                                                {file.ContentType ? (
-                                                    <View style={styles.pill}>
-                                                        <Text style={styles.pillText} numberOfLines={1}>
-                                                            {file.ContentType}
-                                                        </Text>
-                                                    </View>
-                                                ) : null}
-                                                {file.Category ? (
-                                                    <View style={styles.pillBrand}>
-                                                        <Text style={styles.pillBrandText} numberOfLines={1}>
-                                                            {file.Category}
-                                                        </Text>
-                                                    </View>
-                                                ) : null}
-                                            </View>
-                                        </View>
-                                        <Icons.ChevronRight size={16} color={Colors.ink3} />
-                                    </Pressable>
-                                ))
-                            )}
-                        </View>
-                    </>
-                )}
-            </ScrollView>
+            />
         </View>
     );
 }

@@ -146,7 +146,9 @@ export function MobileArtifactViewerBody({
                             ? `${activeArtifact.TypeName} · v${activeArtifact.Version}${
                                   activeArtifact.VersionCount > 1 ? ` of ${activeArtifact.VersionCount}` : ''
                               }`
-                            : 'Loading…'}
+                            : ErrorMessage
+                              ? 'Unavailable'
+                              : 'Loading…'}
                     </Text>
                 </View>
 

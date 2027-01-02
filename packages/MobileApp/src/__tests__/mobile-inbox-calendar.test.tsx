@@ -75,6 +75,11 @@ import {
     type CalendarSourceSummary,
 } from '@memberjunction/inbox-core/calendar';
 import { ComputeMobileVisibleWeekDateKeys, MobileCalendarStore } from '@/calendar/calendar-store';
+import {
+    WEEK_TIMELINE_COLUMN_GAP_PX,
+    WEEK_TIMELINE_LEFT_GUTTER_PX,
+    WEEK_TIMELINE_RIGHT_GUTTER_PX,
+} from '@/calendar/mobile-calendar-screen.styles';
 import { MobileCalendarScreen } from '@/calendar/MobileCalendarScreen';
 import { MobileCreateEventModal } from '@/calendar/MobileCreateEventModal';
 import { SetAppearance } from '@/data/preferences';
@@ -1905,6 +1910,20 @@ describe('PR 3 Astra R5 Final H7 Proofs (ResolveEventByKey & confirmed Accept vs
         // Saturday's event renders inside Saturday's own column (`calendar-week-col-2027-01-02`)
         const satCol = renderer.root.findByProps({ testID: 'calendar-week-col-2027-01-02' });
         expect(satCol.findByProps({ testID: 'calendar-week-event-ext-sat-aligned' })).toBeDefined();
+
+        // P2 #8: Week-mode date header strip shares exact 52px left gutter, 6px right gutter, and 2px column gap with timeline event grid
+        const leftGutter = renderer.root.findByProps({ testID: 'calendar-week-header-left-gutter' });
+        const rightGutter = renderer.root.findByProps({ testID: 'calendar-week-header-right-gutter' });
+        const headerCols = renderer.root.findByProps({ testID: 'calendar-week-header-columns' });
+        expect((leftGutter.props['style'] as { width?: number })?.width).toBe(
+            WEEK_TIMELINE_LEFT_GUTTER_PX,
+        );
+        expect((rightGutter.props['style'] as { width?: number })?.width).toBe(
+            WEEK_TIMELINE_RIGHT_GUTTER_PX,
+        );
+        expect((headerCols.props['style'] as { gap?: number })?.gap).toBe(
+            WEEK_TIMELINE_COLUMN_GAP_PX,
+        );
 
         await TestRenderer.act(async () => {
             renderer.unmount();

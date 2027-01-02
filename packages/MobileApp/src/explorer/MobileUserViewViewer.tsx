@@ -360,6 +360,7 @@ export function MobileUserViewViewerBody({
             {/* Pagination footer for Cards / Table */}
             {ActiveMode !== 'chart' && Result.HasMore && OnLoadMore ? (
                 <Pressable
+                    testID="view-load-more-btn"
                     style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
                     disabled={LoadingMore}
                     accessibilityRole="button"
@@ -419,6 +420,7 @@ export function MobileUserViewViewer({
             if (status !== 'ready') return;
             const epoch = ++requestEpochRef.current;
             setLoading(true);
+            setLoadingMore(false);
             try {
                 const res = await LoadSavedViewExecution(
                     {

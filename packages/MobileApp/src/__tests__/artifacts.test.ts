@@ -744,4 +744,62 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
             LoadArtifact('ERR00001-1CF0-4D0C-A001-000000000003', undefined, 'artifact'),
         ).rejects.toThrow('Permission denied reading MJ: Artifact Versions');
     });
+
+    it('rejects an unavailable explicitly requested version', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = () => ({
+            Success: true,
+            Results: [{ ID: 'v2', VersionNumber: 2, Content: 'Draft' }],
+        });
+
+        await expect(LoadArtifact('a1', undefined, 'artifact', 'v1')).rejects.toThrow(/version/i);
+    });
+
+    it('opens the exact requested version when present and defaults to latest only when versionId is omitted', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = () => ({
+            Success: true,
+            Results: [
+                { ID: 'v2', VersionNumber: 2, Content: 'Draft v2' },
+                { ID: 'v1', VersionNumber: 1, Content: 'Approved v1' },
+            ],
+        });
+
+        const pinned = await LoadArtifact('a1', undefined, 'artifact', 'v1');
+        expect(pinned?.VersionID).toBe('v1');
+        expect(pinned?.Version).toBe(1);
+        expect(pinned?.content).toBe('Approved v1');
+
+        const latest = await LoadArtifact('a1', undefined, 'artifact');
+        expect(latest?.VersionID).toBe('v2');
+        expect(latest?.Version).toBe(2);
+    });
+
+    it('rejects an unavailable explicitly requested version on legacy MJ: Conversation Artifacts too', async () => {
+        state.entityObject = artifactEntity({});
+        state.runView = (params) =>
+            noLinks(params) ?? {
+                Success: true,
+                Results: [{ ID: 'v2', Version: 2, Content: 'Draft' }],
+            };
+
+        await expect(LoadArtifact('a1', undefined, undefined, 'v1')).rejects.toThrow(/version/i);
+    });
+
+    it('P2 #4: propagates failed standalone MJ: Artifacts query in LoadRecentArtifacts even when MJ: Conversation Artifacts succeeds with zero rows', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return { Success: false, Results: [], ErrorMessage: 'Standalone artifacts store unavailable' };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifacts') {
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(/Standalone artifacts store unavailable/i);
+    });
 });

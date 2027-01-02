@@ -361,9 +361,18 @@ export async function LoadArtifact(
             ContentSizeBytes: null,
             CreatedAt: v.__mj_CreatedAt ? new Date(v.__mj_CreatedAt) : null,
         }));
-        const active =
-            (versionId ? versionItems.find((v) => UUIDsEqual(v.ID, versionId)) : undefined) ??
-            versionItems[0];
+        const requestedVersionId = versionId?.trim() || null;
+        let active: ArtifactVersionItem | undefined;
+        if (requestedVersionId) {
+            active = versionItems.find((v) => UUIDsEqual(v.ID, requestedVersionId));
+            if (!active) {
+                throw new Error(
+                    `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${artifact.Name || artifactId}".`,
+                );
+            }
+        } else {
+            active = versionItems[0];
+        }
         const content = active?.Content ?? '';
         const { kind, userViewRef, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
 
@@ -518,10 +527,17 @@ async function loadStandaloneArtifact(
         };
     });
 
-    const activeIdx = versionId
-        ? versionItems.findIndex((v) => UUIDsEqual(v.ID, versionId))
-        : 0;
-    const resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
+    const requestedVersionId = versionId?.trim() || null;
+    let resolvedIdx = 0;
+    if (requestedVersionId) {
+        const activeIdx = versionItems.findIndex((v) => UUIDsEqual(v.ID, requestedVersionId));
+        if (activeIdx < 0) {
+            throw new Error(
+                `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${standalone.Name || artifactId}".`,
+            );
+        }
+        resolvedIdx = activeIdx;
+    }
     let active = versionItems[resolvedIdx];
 
     if (active && active.ContentMode !== 'File' && !active.ContentLoaded) {
@@ -1336,11 +1352,20 @@ export async function LoadRecentArtifacts(
     const results = await rv.RunViews(queries, currentUser);
     const standaloneResult = results[0];
     const conversationResult = results[1];
-    if (!standaloneResult.Success && (!conversationResult || !conversationResult.Success)) {
+    if (!standaloneResult.Success) {
         throw new Error(
             standaloneResult.ErrorMessage ||
                 conversationResult?.ErrorMessage ||
                 'Could not load artifacts.',
+        );
+    }
+    if (
+        conversationResult &&
+        !conversationResult.Success &&
+        (standaloneResult.Results?.length ?? 0) === 0
+    ) {
+        throw new Error(
+            conversationResult.ErrorMessage || 'Could not load conversation artifacts.',
         );
     }
 

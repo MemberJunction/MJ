@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { createRequire } from 'node:module';
+import { FlatList } from 'react-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, UserInfo } from '@memberjunction/core';
 import { PROJECTS_RESOURCE_TYPE_ID } from '@memberjunction/core-entities';
@@ -13,7 +14,10 @@ interface TestRendererNode {
 interface TestRendererInstance {
     readonly toJSON: () => TestRendererNode | TestRendererNode[] | null;
     readonly root: {
-        findByProps: (props: Record<string, unknown>) => { props: Record<string, unknown> };
+        findByProps: (props: Record<string, unknown>) => {
+            type: unknown;
+            props: Record<string, unknown>;
+        };
     };
     readonly unmount: () => void;
 }
@@ -219,6 +223,7 @@ import {
     FilterLibraryArtifacts,
     FilterLibraryProjects,
     LoadCollectionArtifacts,
+    LoadLibraryCollections,
     LoadLibraryCollectionsAndFiles,
     LoadLibraryProjects,
     LoadMobileLibrarySnapshot,
@@ -659,6 +664,24 @@ describe('Mobile Library service & host registration', () => {
                     ],
                 };
             }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'AV-1', ArtifactID: 'ART-1', VersionNumber: 1 },
+                        { ID: 'AV-2', ArtifactID: 'ART-2', VersionNumber: 1 },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'ART-1', Name: 'Q1 Brief', Type: 'Document' },
+                        { ID: 'ART-2', Name: 'Orders Chart', Type: 'Data' },
+                    ],
+                };
+            }
             if (params.EntityName === 'MJ: Files') {
                 return {
                     Success: true,
@@ -813,6 +836,254 @@ describe('Mobile Library service & host registration', () => {
             (retryDetail.props['onPress'] as () => void)();
         });
         expect(onRetryCollection).toHaveBeenCalledTimes(1);
+        expect(renderer.root.findByProps({ testID: 'library-collection-detail-list' }).type).toBe(
+            FlatList,
+        );
+        renderer.unmount();
+    });
+
+    it('preserves case-sensitive target record identity', async () => {
+        const entity = makeEntity('E', 'Codes', 'Codes');
+        entity.PrimaryKeys[0].Type = 'nvarchar';
+        mockState.entities.push(entity);
+
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Projects') {
+                return { Success: true, Results: [{ ID: 'P', ParentID: null, Name: 'Codes Hub' }] };
+            }
+            if (EntityName === 'MJ: Project Record Links') {
+                return {
+                    Success: true,
+                    Results: ['abc', 'ABC'].map((RecordID) => ({
+                        ID: RecordID,
+                        ProjectID: 'P',
+                        EntityID: 'E',
+                        RecordID,
+                    })),
+                };
+            }
+            if (EntityName === 'Codes') {
+                return { Success: true, Results: [{ ID: 'abc', Name: 'Lowercase Code' }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        expect((await LoadProjectLinks('P')).map((l) => l.RecordID)).toEqual(['abc']);
+        const projects = await LoadLibraryProjects();
+        expect(projects[0]?.LinkedItemCount).toBe(1);
+    });
+
+    it('P2 #4: propagates failed target RunView verification queries instead of returning empty links or zero badge counts', async () => {
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Projects') {
+                return { Success: true, Results: [{ ID: 'P-1', ParentID: null, Name: 'Revenue' }] };
+            }
+            if (EntityName === 'MJ: Project Record Links') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'L-1',
+                            ProjectID: 'P-1',
+                            EntityID: USER_VIEWS_ENTITY_ID,
+                            RecordID: 'VIEW-1',
+                            DisplayLabel: 'Revenue Chart',
+                        },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: User Views') {
+                return { Success: false, ErrorMessage: 'Target RunView timeout' };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadProjectLinks('P-1')).rejects.toThrow(/Target RunView timeout/i);
+        await expect(LoadLibraryProjects()).rejects.toThrow(/Target RunView timeout/i);
+
+        const snapshot = await LoadMobileLibrarySnapshot();
+        expect(snapshot.Errors?.Projects).toContain('Target RunView timeout');
+    });
+
+    it('P2 #5: returns all combined owned and shared collections without truncating shared collections at 150', async () => {
+        const ownedRows = Array.from({ length: 150 }, (_, idx) => ({
+            ID: `10000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+            Name: `Owned ${String(idx + 1).padStart(3, '0')}`,
+            Sequence: idx + 1,
+        }));
+        const sharedRows = Array.from({ length: 151 }, (_, idx) => ({
+            ID: `20000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+            Name: `Shared ${String(idx + 1).padStart(3, '0')}`,
+            Sequence: 1000 + idx + 1,
+        }));
+
+        mockState.route = ({ EntityName, ExtraFilter }) => {
+            if (EntityName === 'MJ: Collection Permissions') {
+                return {
+                    Success: true,
+                    Results: sharedRows.map((r) => ({ CollectionID: r.ID })),
+                };
+            }
+            if (EntityName === 'MJ: Collections') {
+                const filter = ExtraFilter ?? '';
+                if (filter.includes('OwnerID=')) {
+                    return { Success: true, Results: ownedRows };
+                }
+                const matched = sharedRows.filter((r) => filter.includes(r.ID));
+                return { Success: true, Results: matched };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const collections = await LoadLibraryCollections();
+        expect(collections).toHaveLength(301);
+        const returnedIds = new Set(collections.map((c) => c.ID));
+        for (const shared of sharedRows) {
+            expect(returnedIds.has(shared.ID)).toBe(true);
+        }
+    });
+
+    it('P2 #6: computes collection badge counts using the exact same resolved-version and visible-artifact eligibility as LoadCollectionArtifacts', async () => {
+        const COL_ID = 'C2000001-0000-0000-0000-000000000001';
+        const V1 = 'AV200001-0000-0000-0000-000000000001';
+        const V2 = 'AV200002-0000-0000-0000-000000000002';
+        const V3_EXCLUDED = 'AV200003-0000-0000-0000-000000000003';
+        const A1 = 'A2000001-0000-0000-0000-000000000001';
+        const A2_HIDDEN = 'A2000002-0000-0000-0000-000000000002';
+
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Collections') {
+                return { Success: true, Results: [{ ID: COL_ID, Name: 'Curated Reports' }] };
+            }
+            if (EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { CollectionID: COL_ID, ArtifactVersionID: V1 },
+                        { CollectionID: COL_ID, ArtifactVersionID: V2 },
+                        { CollectionID: COL_ID, ArtifactVersionID: V3_EXCLUDED },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: V1, ArtifactID: A1, VersionNumber: 1, Name: 'Visible v1' },
+                        { ID: V2, ArtifactID: A1, VersionNumber: 2, Name: 'Visible v2' },
+                        { ID: V3_EXCLUDED, ArtifactID: A2_HIDDEN, VersionNumber: 1, Name: 'System Only v1' },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Artifacts') {
+                // Only A1 passes (Visibility IS NULL OR Visibility='Always'); A2_HIDDEN is excluded.
+                return {
+                    Success: true,
+                    Results: [{ ID: A1, Name: 'Visible Report', Type: 'Document' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const collections = await LoadLibraryCollections();
+        const detailItems = await LoadCollectionArtifacts(COL_ID);
+        expect(detailItems).toHaveLength(2);
+        expect(collections[0]?.ArtifactCount).toBe(detailItems.length);
+    });
+
+    it('renders virtualized FlatList containers for main tabs and Project detail instead of eager vertical ScrollViews', async () => {
+        const project: MobileLibraryProject = {
+            ID: 'P-FLAT',
+            ParentID: null,
+            Name: 'Virtualized Hub',
+            Description: null,
+            Color: null,
+            Icon: null,
+            IsPersonal: true,
+            SubprojectCount: 0,
+            LinkedItemCount: 0,
+            UpdatedAt: null,
+        };
+        const snapshot: MobileLibrarySnapshot = {
+            Projects: [project],
+            Artifacts: [],
+            Collections: [],
+            Files: [],
+        };
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileLibraryBody, {
+                        Snapshot: snapshot,
+                        Loading: false,
+                        ErrorMessage: null,
+                        ActiveTab: 'projects',
+                        SearchQuery: '',
+                        ArtifactTypeFilter: null,
+                        SelectedProject: null,
+                        SelectedProjectLinks: [],
+                        LoadingProjectLinks: false,
+                        SelectedCollection: null,
+                        SelectedCollectionArtifacts: [],
+                        LoadingCollectionArtifacts: false,
+                        OnSelectTab: vi.fn(),
+                        OnSearchChange: vi.fn(),
+                        OnSelectArtifactType: vi.fn(),
+                        OnOpenProject: vi.fn(),
+                        OnCloseProject: vi.fn(),
+                        OnOpenCollection: vi.fn(),
+                        OnCloseCollection: vi.fn(),
+                        OnOpenArtifact: vi.fn(),
+                        OnOpenProjectLink: vi.fn(),
+                        OnOpenFile: vi.fn(),
+                        OnRefresh: vi.fn(),
+                    }),
+                ),
+            );
+        });
+        expect(renderer.root.findByProps({ testID: 'library-main-list' }).type).toBe(FlatList);
+        renderer.unmount();
+
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileLibraryBody, {
+                        Snapshot: snapshot,
+                        Loading: false,
+                        ErrorMessage: null,
+                        ActiveTab: 'projects',
+                        SearchQuery: '',
+                        ArtifactTypeFilter: null,
+                        SelectedProject: project,
+                        SelectedProjectLinks: [],
+                        LoadingProjectLinks: false,
+                        SelectedCollection: null,
+                        SelectedCollectionArtifacts: [],
+                        LoadingCollectionArtifacts: false,
+                        OnSelectTab: vi.fn(),
+                        OnSearchChange: vi.fn(),
+                        OnSelectArtifactType: vi.fn(),
+                        OnOpenProject: vi.fn(),
+                        OnCloseProject: vi.fn(),
+                        OnOpenCollection: vi.fn(),
+                        OnCloseCollection: vi.fn(),
+                        OnOpenArtifact: vi.fn(),
+                        OnOpenProjectLink: vi.fn(),
+                        OnOpenFile: vi.fn(),
+                        OnRefresh: vi.fn(),
+                    }),
+                ),
+            );
+        });
+        expect(renderer.root.findByProps({ testID: 'library-project-detail-list' }).type).toBe(
+            FlatList,
+        );
         renderer.unmount();
     });
 });

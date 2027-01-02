@@ -1,3 +1,10 @@
+import {
+    createElement,
+    isValidElement,
+    type ComponentType,
+    type ReactElement,
+    type ReactNode,
+} from 'react';
 import { vi } from 'vitest';
 
 /**
@@ -14,6 +21,67 @@ export const View = 'View';
 export const Text = 'Text';
 export const TextInput = 'TextInput';
 export const ScrollView = 'ScrollView';
+
+interface StubFlatListProps<ItemT> {
+    readonly data: readonly ItemT[] | null | undefined;
+    readonly renderItem: (info: {
+        readonly item: ItemT;
+        readonly index: number;
+        readonly separators: {
+            readonly highlight: () => void;
+            readonly unhighlight: () => void;
+            readonly updateProps: (
+                select: 'leading' | 'trailing',
+                newProps: Record<string, unknown>,
+            ) => void;
+        };
+    }) => ReactNode;
+    readonly keyExtractor?: (item: ItemT, index: number) => string;
+    readonly ListHeaderComponent?: ComponentType | ReactElement | null;
+    readonly ListFooterComponent?: ComponentType | ReactElement | null;
+    readonly ListEmptyComponent?: ComponentType | ReactElement | null;
+    readonly [key: string]: unknown;
+}
+
+function renderListSlot(slot: ComponentType | ReactElement | null | undefined): ReactNode {
+    if (!slot) return null;
+    if (isValidElement(slot)) return slot;
+    if (typeof slot === 'function') return createElement(slot);
+    return null;
+}
+
+export function FlatList<ItemT>(props: StubFlatListProps<ItemT>): ReactElement {
+    const {
+        data,
+        renderItem,
+        keyExtractor,
+        ListHeaderComponent,
+        ListFooterComponent,
+        ListEmptyComponent,
+        ...rest
+    } = props;
+    const noopSeparators = {
+        highlight: () => undefined,
+        unhighlight: () => undefined,
+        updateProps: () => undefined,
+    };
+    const items = data ?? [];
+    const body =
+        items.length === 0
+            ? renderListSlot(ListEmptyComponent)
+            : items.map((item, index) => {
+                  const node = renderItem({ item, index, separators: noopSeparators });
+                  const key = keyExtractor ? keyExtractor(item, index) : String(index);
+                  return createElement('FlatListItem', { key }, node);
+              });
+    return createElement(
+        'FlatList',
+        rest,
+        renderListSlot(ListHeaderComponent),
+        body,
+        renderListSlot(ListFooterComponent),
+    );
+}
 export const Pressable = 'Pressable';
 export const RefreshControl = 'RefreshControl';
 export const Image = 'Image';

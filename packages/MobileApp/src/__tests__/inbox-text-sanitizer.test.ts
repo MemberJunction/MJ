@@ -152,5 +152,53 @@ describe('inbox-text-sanitizer', () => {
             });
             expect(mapped.BodyText).toBe(outboundBody);
         });
+
+        it('preserves verification URLs in multipart email', () => {
+            const url = 'https://example.org/verify?token=abc';
+
+            expect(
+                SanitizeInboxMessageBody(
+                    `Confirm ${url} [cid:logo@example.org]`,
+                    `<p><a href="${url}">Confirm</a></p>`,
+                ),
+            ).toContain(url);
+
+            const mapped = MapUnifiedInboxMessageRow({
+                ID: 'M-IN-CID-1',
+                ThreadID: 'T-1',
+                Direction: 'Inbound',
+                BodyPlainText: `Confirm ${url} [cid:logo@example.org]`,
+                BodyHTML: `<p><a href="${url}">Confirm</a></p>`,
+            });
+            expect(mapped.BodyText).toContain(url);
+            expect(mapped.BodyText).not.toContain('cid:');
+        });
+
+        it('preserves non-tracking HTML anchor destination URLs when rendering HTML-only messages', () => {
+            const url = 'https://example.org/verify?token=abc';
+            const clean = SanitizeInboxMessageBody('', `<p><a href="${url}">Confirm</a></p>`);
+            expect(clean).toContain('Confirm');
+            expect(clean).toContain(url);
+        });
+
+        it('preserves intra-word Unicode ZWNJ (e.g. Persian می‌خواهم) across body, snippet, and HTML cleanup', () => {
+            const persian = 'می\u200cخواهم';
+            expect(SanitizeInboxMessageBody(persian)).toBe(persian);
+            expect(SanitizeInboxSnippet(persian)).toBe(persian);
+            expect(StripHtmlToCleanPlainText(`<p>${persian}</p>`)).toBe(persian);
+        });
+
+        it('does not join adjacent code-like lines such as first()\\nsecond()', () => {
+            expect(SanitizeInboxMessageBody('first()\nsecond()')).toBe('first()\nsecond()');
+        });
+
+        it('evaluates inline CSS cascade order so display:none;display:block remains visible while display:none !important;display:block is hidden', () => {
+            expect(
+                SanitizeInboxMessageBody('<p style="display:none;display:block">Visible</p>'),
+            ).toBe('Visible');
+            expect(
+                SanitizeInboxMessageBody('<p style="display:none !important;display:block">Hidden</p>'),
+            ).toBe('');
+        });
     });
 });
