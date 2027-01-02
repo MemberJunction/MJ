@@ -176,6 +176,11 @@ export interface DesktopCompanionRecentItem {
   readonly EntityName?: string;
   readonly RecordKey?: string;
   readonly ConversationId?: string;
+  readonly MessageId?: string;
+  readonly DashboardId?: string;
+  readonly ApprovalId?: string;
+  readonly AppSlug?: string;
+  readonly InboxThreadKey?: string;
   readonly DeepLinkUrl?: string;
   readonly NotificationId?: string;
   readonly NeedsAction?: boolean;
@@ -183,6 +188,16 @@ export interface DesktopCompanionRecentItem {
   readonly IsUnread?: boolean;
   readonly CreatedAt?: string;
   readonly InboxPath?: string;
+  readonly TargetWebPath?: string;
+  readonly IconClass?: string;
+  readonly AccentColor?: string;
+  readonly CategoryLabel?: string;
+  readonly SourceLabel?: string;
+  readonly ChannelLabel?: string;
+  readonly ResourceTypeId?: string;
+  readonly ResourceTypeName?: string;
+  readonly ResourceRecordId?: string;
+  readonly ResourceConfiguration?: string;
 }
 
 /** Brand logo URLs mirrored into Electron companion overlays. */

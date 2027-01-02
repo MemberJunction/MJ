@@ -693,7 +693,7 @@ async function runSuite() {
                         (e) =>
                             e.Route === 'explorer' &&
                             e.AppSlug === 'inbox' &&
-                            e.WebPath === '/app/inbox/thread-42' &&
+                            e.WebPath === '/app/inbox?thread=thread-42' &&
                             e.InboxThreadKey === 'thread-42'
                     );
                     assert(hasRecordNav, `Expected record navigation intent, got ${JSON.stringify(received.navigateEvents)}`);
@@ -864,7 +864,7 @@ async function runSuite() {
                                 Id: 'notif-1',
                                 Kind: 'approval',
                                 Title: 'Approve Enterprise Discount',
-                                EntityName: 'MJ: Approvals',
+                                EntityName: 'MJ: AI Agent Requests',
                                 RecordKey: 'APPR-77',
                             },
                         ],

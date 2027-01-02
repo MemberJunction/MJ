@@ -16,6 +16,14 @@ import type {
 } from '../../src/contracts/electron-host';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
 import {
+  FormatTrayNotificationPreview,
+  ResolveTrayNotificationBadges,
+  ResolveTrayNotificationIcon,
+  ResolveTrayNotificationNavigation,
+  SanitizeTrayAccentColor,
+  type TrayNotificationBadge,
+} from '../../src/main/tray-notification-helpers';
+import {
   DesktopCompanionBridgeService,
   type DesktopMediaPermissionsView,
   type DesktopResidentSettingsView,
@@ -187,6 +195,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                     class="mj-tray-item-row is-needs-action"
                     [class.is-unread]="IsItemUnread(item)"
                     [class.is-read]="item.IsUnread === false"
+                    data-testid="tray-notification-row"
                   >
                     <button
                       type="button"
@@ -199,8 +208,15 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                         [class.is-visible]="IsItemUnread(item)"
                         aria-hidden="true"
                       ></span>
-                      <span class="mj-tray-item-icon is-needs-action" aria-hidden="true">
-                        <i [class]="item.Kind === 'approval' ? 'fa-solid fa-check-double' : 'fa-solid fa-circle-exclamation'"></i>
+                      <span
+                        class="mj-tray-item-icon is-needs-action"
+                        [attr.data-priority]="GetItemPriorityAttr(item)"
+                        [attr.data-has-type-color]="GetAccentColor(item) ? 'true' : null"
+                        [style.--mj-notif-type-color]="GetAccentColor(item)"
+                        data-testid="tray-item-icon"
+                        aria-hidden="true"
+                      >
+                        <i [class]="GetItemIcon(item)"></i>
                       </span>
                       <span class="mj-tray-item-text">
                         <span class="mj-tray-item-head">
@@ -209,8 +225,22 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                             <span class="mj-tray-item-time" data-testid="tray-item-time">{{ relTime }}</span>
                           }
                         </span>
-                        @if (item.Subtitle) {
-                          <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
+                        @if (GetItemBadges(item); as badges) {
+                          @if (badges.length > 0) {
+                            <span class="mj-tray-item-badges" data-testid="tray-item-badges">
+                              @for (badge of badges; track badge.Label) {
+                                <span class="mj-tray-item-badge" [attr.data-tone]="badge.Tone">
+                                  @if (badge.IconClass) {
+                                    <i [class]="badge.IconClass" aria-hidden="true"></i>
+                                  }
+                                  <span>{{ badge.Label }}</span>
+                                </span>
+                              }
+                            </span>
+                          }
+                        }
+                        @if (FormatPreview(item.Subtitle); as preview) {
+                          <span class="mj-tray-item-sub" data-testid="tray-item-preview">{{ preview }}</span>
                         }
                       </span>
                     </button>
@@ -238,6 +268,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                     class="mj-tray-item-row"
                     [class.is-unread]="IsItemUnread(item)"
                     [class.is-read]="item.IsUnread === false"
+                    data-testid="tray-notification-row"
                   >
                     <button
                       type="button"
@@ -250,8 +281,15 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                         [class.is-visible]="IsItemUnread(item)"
                         aria-hidden="true"
                       ></span>
-                      <span class="mj-tray-item-icon" aria-hidden="true">
-                        <i class="fa-solid fa-bell"></i>
+                      <span
+                        class="mj-tray-item-icon"
+                        [attr.data-priority]="GetItemPriorityAttr(item)"
+                        [attr.data-has-type-color]="GetAccentColor(item) ? 'true' : null"
+                        [style.--mj-notif-type-color]="GetAccentColor(item)"
+                        data-testid="tray-item-icon"
+                        aria-hidden="true"
+                      >
+                        <i [class]="GetItemIcon(item)"></i>
                       </span>
                       <span class="mj-tray-item-text">
                         <span class="mj-tray-item-head">
@@ -260,8 +298,22 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                             <span class="mj-tray-item-time" data-testid="tray-item-time">{{ relTime }}</span>
                           }
                         </span>
-                        @if (item.Subtitle) {
-                          <span class="mj-tray-item-sub">{{ item.Subtitle }}</span>
+                        @if (GetItemBadges(item); as badges) {
+                          @if (badges.length > 0) {
+                            <span class="mj-tray-item-badges" data-testid="tray-item-badges">
+                              @for (badge of badges; track badge.Label) {
+                                <span class="mj-tray-item-badge" [attr.data-tone]="badge.Tone">
+                                  @if (badge.IconClass) {
+                                    <i [class]="badge.IconClass" aria-hidden="true"></i>
+                                  }
+                                  <span>{{ badge.Label }}</span>
+                                </span>
+                              }
+                            </span>
+                          }
+                        }
+                        @if (FormatPreview(item.Subtitle); as preview) {
+                          <span class="mj-tray-item-sub" data-testid="tray-item-preview">{{ preview }}</span>
                         }
                       </span>
                     </button>
@@ -335,12 +387,12 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
                 <button
                   type="button"
                   class="mj-tray-footer-secondary"
-                  title="Open Unified Inbox"
+                  title="View all notifications in Unified Inbox"
                   data-testid="tray-inbox-btn"
                   (click)="OnOpenInbox()"
                 >
                   <i class="fa-solid fa-inbox" aria-hidden="true"></i>
-                  <span>Inbox</span>
+                  <span>Open Inbox</span>
                 </button>
               }
             </div>
@@ -765,7 +817,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       background: transparent;
       color: var(--mj-text-primary);
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: 8px;
       text-align: left;
       cursor: pointer;
@@ -778,6 +830,7 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     .mj-tray-unread-dot {
       width: 7px;
       height: 7px;
+      margin-top: 10px;
       border-radius: 50%;
       background: transparent;
       flex-shrink: 0;
@@ -788,21 +841,16 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
     }
 
     .mj-tray-item-icon {
-      width: 26px;
-      height: 26px;
-      border-radius: 7px;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
       background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
       color: var(--mj-brand-primary);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 11px;
+      font-size: 12px;
       flex-shrink: 0;
-    }
-
-    .mj-tray-item-row.is-read .mj-tray-item-icon {
-      background: var(--mj-bg-surface-sunken);
-      color: var(--mj-text-muted);
     }
 
     .mj-tray-item-row.is-needs-action .mj-tray-item-icon {
@@ -810,12 +858,36 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       color: var(--mj-status-warning-text);
     }
 
+    .mj-tray-item-icon[data-priority='high'] {
+      background: var(--mj-status-error-bg);
+      color: var(--mj-status-error-text);
+    }
+
+    .mj-tray-item-icon[data-has-type-color='true'] {
+      background: color-mix(in srgb, var(--mj-notif-type-color) 14%, var(--mj-bg-surface));
+      color: var(--mj-notif-type-color);
+    }
+
+    :host-context([data-theme='dark']) .mj-tray-item-icon[data-has-type-color='true'] {
+      background: color-mix(in srgb, var(--mj-notif-type-color) 22%, var(--mj-bg-surface));
+      color: color-mix(in srgb, var(--mj-notif-type-color) 62%, var(--mj-text-primary));
+    }
+
+    .mj-tray-item-row.is-read .mj-tray-item-icon:not([data-has-type-color='true']) {
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-muted);
+    }
+
+    .mj-tray-item-row.is-read .mj-tray-item-icon[data-has-type-color='true'] {
+      opacity: 0.72;
+    }
+
     .mj-tray-item-text {
       flex: 1;
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 1px;
+      gap: 3px;
     }
 
     .mj-tray-item-head {
@@ -850,12 +922,71 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
       flex-shrink: 0;
     }
 
-    .mj-tray-item-sub {
-      font-size: 11px;
-      color: var(--mj-text-muted);
+    .mj-tray-item-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .mj-tray-item-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      max-width: 130px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 500;
+      line-height: 1.4;
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-secondary);
+      border: 1px solid var(--mj-border-subtle);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .mj-tray-item-badge span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mj-tray-item-badge[data-tone='info'] {
+      background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+      border-color: color-mix(in srgb, var(--mj-brand-primary) 24%, transparent);
+    }
+
+    .mj-tray-item-badge[data-tone='danger'] {
+      background: var(--mj-status-error-bg);
+      color: var(--mj-status-error-text);
+      border-color: var(--mj-status-error-border);
+    }
+
+    .mj-tray-item-badge[data-tone='warning'] {
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+      border-color: var(--mj-status-warning-border);
+    }
+
+    .mj-tray-item-badge[data-tone='success'] {
+      background: var(--mj-status-success-bg);
+      color: var(--mj-status-success-text);
+      border-color: var(--mj-status-success-border);
+    }
+
+    .mj-tray-item-sub {
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--mj-text-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
     }
 
     .mj-tray-mark-read-btn {
@@ -1069,13 +1200,36 @@ export class DesktopTrayPopoverComponent implements OnInit, AfterViewInit, OnDes
     return item.IsUnread === true;
   }
 
+  public GetItemIcon(item: CompanionRecentItem): string {
+    return ResolveTrayNotificationIcon(item);
+  }
+
+  public GetAccentColor(item: CompanionRecentItem): string | null {
+    return SanitizeTrayAccentColor(item.AccentColor);
+  }
+
+  public GetItemPriorityAttr(item: CompanionRecentItem): string {
+    return (item.Priority ?? 'Normal').toLowerCase();
+  }
+
+  public GetItemBadges(item: CompanionRecentItem): readonly TrayNotificationBadge[] {
+    return ResolveTrayNotificationBadges(item);
+  }
+
+  public FormatPreview(subtitle?: string): string {
+    return FormatTrayNotificationPreview(subtitle);
+  }
+
   public GetNotificationAriaLabel(item: CompanionRecentItem, nowMs: number = this.NowMs): string {
     const statePrefix =
       item.IsUnread === true ? 'Unread: ' : item.IsUnread === false ? 'Read: ' : '';
     const relTime = this.FormatRelativeTime(item.CreatedAt, nowMs);
+    const source = item.SourceLabel || item.ChannelLabel || item.CategoryLabel;
+    const preview = this.FormatPreview(item.Subtitle);
     const parts = [
       `${statePrefix}${item.Title}`,
-      ...(item.Subtitle ? [item.Subtitle] : []),
+      ...(source ? [source] : []),
+      ...(preview ? [preview] : []),
       ...(relTime ? [relTime] : []),
     ];
     return parts.join(' — ');
@@ -1172,29 +1326,11 @@ export class DesktopTrayPopoverComponent implements OnInit, AfterViewInit, OnDes
     this.blurActiveElement();
     void this.companion.HideTrayPopover();
     const notificationId = item.NotificationId ?? (item.Kind === 'notification' ? item.Id : undefined);
-    if (item.InboxPath) {
-      void this.companion.SubmitQuickSummon({
-        Route: 'explorer',
-        AppSlug: 'inbox',
-        WebPath: item.InboxPath,
-        ...(notificationId ? { NotificationId: notificationId } : {}),
-      });
-      return;
+    if (this.IsItemUnread(item) && notificationId) {
+      void this.companion.MarkNotificationRead(notificationId);
     }
-    if (notificationId) {
-      void this.companion.SubmitQuickSummon({
-        Route: 'explorer',
-        AppSlug: 'inbox',
-        NotificationId: notificationId,
-        WebPath: `/app/inbox?channel=notifications&notification=${encodeURIComponent(notificationId)}`,
-      });
-      return;
-    }
-    void this.companion.SubmitQuickSummon({
-      ...(item.ConversationId ? { ConversationId: item.ConversationId, Route: 'chat' } : {}),
-      ...(item.EntityName ? { EntityName: item.EntityName, Route: 'explorer' } : {}),
-      ...(item.RecordKey ? { RecordKey: item.RecordKey } : {}),
-    });
+    const navPayload = ResolveTrayNotificationNavigation(item);
+    void this.companion.SubmitQuickSummon({ ...navPayload });
   }
 
   public OnHangUp(): void {

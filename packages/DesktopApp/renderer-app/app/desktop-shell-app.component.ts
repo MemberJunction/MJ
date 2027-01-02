@@ -4,6 +4,7 @@ import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import type { SupportPermissionLevel } from '@memberjunction/ai-control-security-core';
 import { HasInboxApplication } from '../../src/main/desktop-quick-summon-presets';
+import { ProjectCompanionRecentNotification } from '../../src/main/tray-notification-helpers';
 import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
@@ -983,22 +984,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
         Title: c.Name || 'Untitled Conversation',
         ConversationId: c.ID,
       })),
-      RecentNotifications: state.RecentNotifications.map((n) => ({
-        Id: n.Id,
-        Kind: n.Kind,
-        Title: n.Title,
-        ...(n.Subtitle ? { Subtitle: n.Subtitle } : {}),
-        ...(n.EntityName ? { EntityName: n.EntityName } : {}),
-        ...(n.RecordKey ? { RecordKey: n.RecordKey } : {}),
-        ...(n.ConversationId ? { ConversationId: n.ConversationId } : {}),
-        ...(n.DeepLinkUrl ? { DeepLinkUrl: n.DeepLinkUrl } : {}),
-        ...(n.NotificationId ? { NotificationId: n.NotificationId } : {}),
-        ...(typeof n.NeedsAction === 'boolean' ? { NeedsAction: n.NeedsAction } : {}),
-        ...(n.Priority ? { Priority: n.Priority } : {}),
-        ...(typeof n.IsUnread === 'boolean' ? { IsUnread: n.IsUnread } : {}),
-        ...(n.CreatedAt ? { CreatedAt: n.CreatedAt } : {}),
-        ...(n.InboxPath ? { InboxPath: n.InboxPath } : {}),
-      })),
+      RecentNotifications: state.RecentNotifications.map((n) => ProjectCompanionRecentNotification(n)),
       UnreadNotificationCount: state.UnreadNotificationCount,
       ...(hasAppCatalog ? { InboxAvailable: HasInboxApplication(state.Applications) } : {}),
     });

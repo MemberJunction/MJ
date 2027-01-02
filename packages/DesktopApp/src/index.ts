@@ -14,6 +14,7 @@ export * from './main/local-asset-protocol.js';
 export * from './main/desktop-brand-config.js';
 export * from './main/desktop-runtime-policy.js';
 export * from './main/notifications-and-deeplinks.js';
+export * from './main/tray-notification-helpers.js';
 export * from './main/tray-and-pinned-widgets.js';
 export * from './main/notetaker-capture-controller.js';
 export * from './main/desktop-media-permissions.js';
