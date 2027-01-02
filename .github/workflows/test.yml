@@ -1200,7 +1200,13 @@ jobs:
           contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/code-execution:') ||
           contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/core-actions,') ||
           contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/core-actions:')
-        run: pnpm rebuild isolated-vm
+        run: pnpm --filter @memberjunction/code-execution rebuild isolated-vm
+
+      - name: Rebuild @zoom/rtms for Zoom bridge tests
+        if: >-
+          contains(format(',{0},{1},', matrix.shard.packages, matrix.shard.splitPackages), ',@memberjunction/ai-bridge-zoom,') ||
+          contains(format(',{0},', matrix.shard.splitPackages), ',@memberjunction/ai-bridge-zoom:')
+        run: pnpm --filter @memberjunction/ai-bridge-zoom rebuild @zoom/rtms
 
       - name: Restore the build job's turbo cache
         id: shard_cache
@@ -1968,8 +1974,10 @@ jobs:
         with:
           ignore-scripts: 'true'
 
-      - name: Rebuild isolated-vm for code-execution coverage
-        run: pnpm rebuild isolated-vm
+      - name: Rebuild native test addons for coverage
+        run: |
+          pnpm --filter @memberjunction/code-execution rebuild isolated-vm
+          pnpm --filter @memberjunction/ai-bridge-zoom rebuild @zoom/rtms
 
       # Restore-only: this job never writes cache entries (the backstop's save is the
       # canonical writer). A warm restore makes the build below a near-total cache replay.

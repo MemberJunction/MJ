@@ -1695,7 +1695,6 @@ jobs:
           done
 
       - name: Boot MJAPI (client-transport members)
-        if: matrix.worker == 'client'
         env:
           DB_USERNAME: mj_api_svc
           DB_PASSWORD: MjApiSvc!Str0ngP@ss1
