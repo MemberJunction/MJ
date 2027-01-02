@@ -1,6 +1,6 @@
 # Duplicate Detection — Walkthrough Recording Script (~13–14 min)
 
-Audience: Amith, Robert, Hilton. Goal: show the **end-to-end** process — set up dupe
+Audience: Alex, Robert, Hilton. Goal: show the **end-to-end** process — set up dupe
 detection per entity, run it, review the AI verdicts, and merge — briefly but completely.
 Keep it under 15 min. After approve/merge to `next`, post the recording and **@-tag Matt**,
 requesting he review the duplicate-process UX end-to-end.
@@ -26,7 +26,7 @@ test Contacts entity so the merge step is live.
   Service Provider), vector index, and the **template** (the identifying fields we compare).
 - Walk the two **vector thresholds**: `PotentialMatchThreshold` (~0.70 — candidate floor),
   `AbsoluteMatchThreshold` (~0.95 — "certain").
-- Then the **LLM knobs** — emphasize these, this is Amith's design:
+- Then the **LLM knobs** — emphasize these, this is Alex's design:
   - `EnableLLMReasoning` = on (off = classic vector-only, unchanged).
   - **`ReasoningThreshold` = 0.80** — "this is the key lever: the LLM only runs for matches
     already ≥80% likely. Per entity, easily changed — set 0.90 to spend even less, 0.70 to

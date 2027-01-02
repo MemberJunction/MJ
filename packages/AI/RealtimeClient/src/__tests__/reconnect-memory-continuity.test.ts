@@ -201,7 +201,7 @@ describe('Multi-reconnect call memory continuity simulations', () => {
         vi.useRealTimers();
     });
 
-    it('Simulation 1 (Explorer + Gemini Live 60-min / 6-reconnect call): preserves opening AIDP turn, replaces 50 screen notes, and drops 30 progress notes across all 6 reconnects', async () => {
+    it('Simulation 1 (Explorer + Gemini Live 60-min / 6-reconnect call): preserves opening Platform turn, replaces 50 screen notes, and drops 30 progress notes across all 6 reconnects', async () => {
         const client = new LongCallGeminiClient();
         const { errors } = collect(client);
         let tokenCounter = 0;
@@ -239,9 +239,9 @@ describe('Multi-reconnect call memory continuity simulations', () => {
         arbiter.RegisterSource({ SourceID: 'wb', Label: 'Whiteboard', ChannelKey: 'Whiteboard' });
         arbiter.RegisterSource({ SourceID: 'rb', Label: 'Remote Browser', ChannelKey: 'RemoteBrowser' });
 
-        // Opening turn at t = 0: user establishes the call's core objective ("AIDP").
-        client.EmitOn(0, HEARD("Remember I'm working on AIDP — the AI Data Platform rollout."));
-        client.EmitOn(0, SAID("Got it! You're working on AIDP, the AI Data Platform rollout. I'll keep that in mind."));
+        // Opening turn at t = 0: user establishes the call's core objective ("Platform").
+        client.EmitOn(0, HEARD("Remember I'm working on Platform — the AI Data Platform rollout."));
+        client.EmitOn(0, SAID("Got it! You're working on Platform, the AI Data Platform rollout. I'll keep that in mind."));
         client.EmitOn(0, TURN_COMPLETE);
 
         // Durable one-off security event early in the call
@@ -311,10 +311,10 @@ describe('Multi-reconnect call memory continuity simulations', () => {
                 .map((part) => part.text ?? '')
                 .join('\n');
 
-            // 1. Continuity preamble + pinned opening AIDP turn MUST survive all 6 reconnects!
+            // 1. Continuity preamble + pinned opening Platform turn MUST survive all 6 reconnects!
             expect(seededText).toContain(REALTIME_MEMORY_CONTINUITY_PREAMBLE);
-            expect(seededText).toContain("Remember I'm working on AIDP — the AI Data Platform rollout.");
-            expect(seededText).toContain("Got it! You're working on AIDP, the AI Data Platform rollout.");
+            expect(seededText).toContain("Remember I'm working on Platform — the AI Data Platform rollout.");
+            expect(seededText).toContain("Got it! You're working on Platform, the AI Data Platform rollout.");
 
             // 2. Latest conversation turn from the leg that just finished MUST be present!
             expect(seededText).toContain(`Turn ${turnCounter} question: how should table_${turnCounter} be partitioned?`);
@@ -343,7 +343,7 @@ describe('Multi-reconnect call memory continuity simulations', () => {
 
         expect(errors).toEqual([]);
         expect(client.Connections.length).toBeGreaterThanOrEqual(7);
-        expect(flattenGeminiSeedText(client.Connections.at(-1)!.Session)).toContain("working on AIDP");
+        expect(flattenGeminiSeedText(client.Connections.at(-1)!.Session)).toContain("working on Platform");
         await client.Disconnect();
     });
 

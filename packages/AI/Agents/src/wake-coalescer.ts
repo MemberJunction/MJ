@@ -1,5 +1,5 @@
 /**
- * @fileoverview Per-(UserID, ApplicationID) event wake coalescing and AIDP startup/deployment guard.
+ * @fileoverview Per-(UserID, ApplicationID) event wake coalescing and deployment/startup guard.
  *
  * - S2-AC-2 (`EventWakeCoalescer`): Coalesces event wakes keyed by `${UserID}:${ApplicationID}` within
  *   a configurable window (default 60 seconds) so bursts such as 20 rapid task assignments produce a
@@ -7,7 +7,7 @@
  *   state (`NextRunAt`, `LastRunAt`, `WakeConfiguration`) so coalescing survives restarts and spans
  *   multiple MJAPI / worker instances sharing the database.
  * - S2-AC-3 (`WakeStartupGuard`): Tracks server deployment / initialization phase (`'idle' | 'initializing' | 'ready'`)
- *   and baseline deployment watermark so AIDP startup, metadata sync, and scheduler initialization never
+ *   and baseline deployment watermark so deployment, metadata sync, and scheduler initialization never
  *   emit spurious or retroactive wakes while still permitting recovery of legitimate pre-existing pending
  *   coalesced routines once initialization completes.
  *
@@ -532,7 +532,7 @@ function maxNullableTimestamp(a: number | null, b: number | null): number | null
 }
 
 /**
- * Singleton guard preventing spurious or retroactive wakes during AIDP deployment and server startup.
+ * Singleton guard preventing spurious or retroactive wakes during deployment and server startup.
  */
 export class WakeStartupGuard extends BaseSingleton<WakeStartupGuard> {
     private phase: StartupWakePhase = 'idle';
@@ -569,7 +569,7 @@ export class WakeStartupGuard extends BaseSingleton<WakeStartupGuard> {
     }
 
     /**
-     * Arms the startup guard at the start of AIDP deployment or MJServer boot (`initializing`).
+     * Arms the startup guard at the start of deployment or MJServer boot (`initializing`).
      * Event-driven and scheduler-driven wake generation is suppressed until `CompleteStartupInitialization`.
      */
     public BeginStartupInitialization(reason: string = 'Server startup initialization', now: Date = new Date()): void {
@@ -590,7 +590,7 @@ export class WakeStartupGuard extends BaseSingleton<WakeStartupGuard> {
     }
 
     /**
-     * Returns true when server startup or an AIDP deployment window is actively in progress.
+     * Returns true when server startup or a deployment window is actively in progress.
      */
     public IsStartupInProgress(): boolean {
         return this.phase === 'initializing' || this.isDeploymentEnvFlagActive();
@@ -613,7 +613,7 @@ export class WakeStartupGuard extends BaseSingleton<WakeStartupGuard> {
             return {
                 Allowed: false,
                 Phase: this.phase,
-                Reason: `Wake suppressed during AIDP deployment/startup initialization (${this.initializationReason ?? 'initializing'}).`,
+                Reason: `Wake suppressed during deployment/startup initialization (${this.initializationReason ?? 'initializing'}).`,
             };
         }
 
@@ -656,8 +656,8 @@ export class WakeStartupGuard extends BaseSingleton<WakeStartupGuard> {
     }
 
     private isDeploymentEnvFlagActive(): boolean {
-        const aidpDeploy = process.env.AIDP_DEPLOYMENT_IN_PROGRESS?.trim().toLowerCase();
-        if (aidpDeploy === 'true' || aidpDeploy === '1') {
+        const deployInProgress = process.env.MJ_DEPLOYMENT_IN_PROGRESS?.trim().toLowerCase();
+        if (deployInProgress === 'true' || deployInProgress === '1') {
             return true;
         }
         const skipStartup = process.env.MJ_SKIP_STARTUP_WAKES?.trim().toLowerCase();

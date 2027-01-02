@@ -534,7 +534,7 @@ export class IntegrationCustomColumnPromoter {
             if (parsed) for (const k of Object.keys(parsed)) liveOverflowKeys.add(k);
         }
 
-        // U3 note (rkihm-BC review, #3061): this in-repo promotion path passes no `LockUntilFullSync`, so it
+        // U3 note (PR #3061 review): this in-repo promotion path passes no `LockUntilFullSync`, so it
         // does NOT yet enforce "hold promotion until a full sync since the last schema change." The lever
         // exists on `PromotionPlanOptions`, but pulling it here requires this caller to know whether a full
         // sync has completed post-rediscovery — DEFERRED and tracked as a follow-up. The engine ships the

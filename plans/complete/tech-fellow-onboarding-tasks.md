@@ -1160,7 +1160,7 @@ When stuck:
 1. Search existing code for similar patterns
 2. Check CLAUDE.md guidelines
 3. Ask Claude Code for help
-4. Escalate to Amith if blocked
+4. Escalate to Alex if blocked
 
 ---
 

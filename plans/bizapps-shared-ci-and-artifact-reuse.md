@@ -1,7 +1,7 @@
 # Tier 2 Plan: Shared BizApps CI Workflows, Compatibility Matrix & Downstream Compiled Artifact / Turbo Cache Reuse
 
-**Status:** Plan only — revised to incorporate `@cadam11` and `@rkihm-BC` round-1 and round-2 review feedback; awaiting re-review before implementation  
-**Reviewers:** `@cadam11`, `@rkihm-BC`  
+**Status:** Plan only — revised to incorporate `@mj-core` and `@mj-maintainer` round-1 and round-2 review feedback; awaiting re-review before implementation  
+**Reviewers:** `@mj-core`, `@mj-maintainer`  
 **Scope:** `MemberJunction/MJ` CI/release infrastructure, shared reusable workflows & composite actions in `MemberJunction/mj-ci` for the 23-repository `bizapps-*` Open App estate (16 public + 7 non-public; per-repository specifics for non-public repos are tracked separately in an internal companion document), cross-repo compiled artifact & Turborepo cache reuse, `mj-app.json` version alignment, multi-app clean-DB composition smoke testing, and a zero-boilerplate Playwright UI smoke harness.  
 **Related Docs:** [`guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md`](../guides/OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) · [`guides/BIZAPPS_GUIDE.md`](../guides/BIZAPPS_GUIDE.md) · [`guides/DEV_WORKSPACE_QUICKSTART.md`](../guides/DEV_WORKSPACE_QUICKSTART.md) · [`guides/TURBO_REMOTE_CACHE_GUIDE.md`](../guides/TURBO_REMOTE_CACHE_GUIDE.md) · [`guides/DEPENDENCY_SECURITY_GUIDE.md`](../guides/DEPENDENCY_SECURITY_GUIDE.md) · [`plans/lts-process.md`](./lts-process.md) · [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) · [`plans/mj-health-signals-and-openapp-live-probes.md`](./mj-health-signals-and-openapp-live-probes.md)
 
@@ -284,7 +284,7 @@ MJ's own CI already implements a mature, security-hardened caching and artifact 
 4. **Content-Addressed pnpm Store Cache (`.github/actions/mj-setup/action.yml` + `store-key.mjs`).**
 5. **Dynamic LPT Test Shard Planner (`.github/scripts/plan-test-shards.mjs`):** `PER_TASK_OVERHEAD_SECONDS=3`, `HEAVY_SUITE_SECONDS=200`, `--split-above=240`.
 
-### 3.2 Empirical Findings from Multi-Repo Workspace Experiments (`@cadam11`)
+### 3.2 Empirical Findings from Multi-Repo Workspace Experiments (`@mj-core`)
 
 Before adopting Turbo inside joined multi-repo workspaces, experiments were run against real checkouts (`MJ@c3c718db8e`, `bizapps-common@e2cbbfc788`, `bizapps-tasks@e0164f9336`, `bizapps-accounting@5a0c570d7b`; Linux, Node `24.24.0`, pnpm `10.33.0`, Turbo `2.8.3` and `2.10.11`). Three concrete findings directly shape the architecture and Phase 0 exit gates:
 
@@ -581,7 +581,7 @@ Instead of inventing a second server auth bypass switch or distributing expiring
 | **PostgreSQL parity gate blocks feature PRs in repos with historical gaps** | High (if strict on Day 1) | High | Ship `enable_pg_parity: ratchet` first (dynamically paired filenames + `check-pg-migration-content.mjs` non-empty check) and burn down historical gaps separately with named owners/dates. |
 | **Playwright smoke flakiness or long Explorer build times** | Medium | Medium | Run nightly + non-blocking on PRs in Phases 1–2; reuse existing loopback-only `MJ_DEV_AUTH_ENABLED` (`LocalDevProvider`); benchmark shell build + smoke duration in Phase 1; promote to required only after ≥14 consecutive green nights. |
 
-### 7.4 Architecture Decisions & Open Status (`@cadam11` & `@rkihm-BC`)
+### 7.4 Architecture Decisions & Open Status (`@mj-core` & `@mj-maintainer`)
 
 Six of seven decisions — plus the minor-bounded MJ range half of Decision #4 — have reviewer consensus under the guardrails below. **The app-major policy half of Decision #4 remains OPEN** pending explicit LTS process owner sign-off and timing alignment (pre-Phase-1 policy PR vs Phase 3).
 

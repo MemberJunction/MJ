@@ -72,9 +72,7 @@ flowchart LR
 
 ### A. Clean Home & User Avatar Menu (`Tours`)
 
-Opening the **User Avatar Menu** in the top-right shell header reveals **Tours** (`core.shell.tours-launcher`) directly beneath **My Profile**, keeping the Home workspace focused on pinned items and applications:
-
-![Clean Home Workspace and User Menu Tours Entry](assets/guided-tours/01-clean-home-and-user-menu.png)
+Opening the **User Avatar Menu** in the top-right shell header reveals **Tours** (`core.shell.tours-launcher`) directly beneath **My Profile**, keeping the Home workspace focused on pinned items and applications.
 
 Clicking **Tours** opens the **Tours & Learning Paths** three-tab launcher popover:
 

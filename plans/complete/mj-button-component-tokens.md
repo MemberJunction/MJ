@@ -1,6 +1,6 @@
 # Give `mjButton` Component Tokens, Fix Focus/Motion/Link-Disabled Bugs, and Add `[FullWidth]`: Implementation Plan
 
-**Status:** IMPLEMENTED on PR #6791 (2026-11-20), naming decisions settled with Colin Brockman and reviewed by Robert Kihm.
+**Status:** IMPLEMENTED on PR #6791 (2026-11-20), naming decisions settled with Core Engineer and reviewed by Core Maintainer.
 **Related:** [UNIFIED_PLAN.md](../ui-foundation/UNIFIED_PLAN.md), [NAMING.md](../ui-foundation/NAMING.md), Issue #4845 ([4845-remove-legacy-mj-btn-block.md](../4845-remove-legacy-mj-btn-block.md)).
 
 ## Goal

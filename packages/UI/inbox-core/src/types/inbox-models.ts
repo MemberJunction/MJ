@@ -1986,7 +1986,7 @@ export interface InboxThreadModel extends InboxRecordSources {
   Capabilities?: InboxChannelCapabilitiesModel | null;
   /** Optional provider-supplied chat/channel icon URL (e.g. Teams channel or group icon). */
   ChannelIconUrl?: string | null;
-  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Blue Cypress"`). */
+  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Northstar Industrial"`). */
   ContainerName?: string | null;
   /** Structured sub-container / channel / room name without leading `#` (e.g. `"General"`). */
   SubContainerName?: string | null;

@@ -1739,7 +1739,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * `persistUserDefaultGridState()` both assign `aggregates` unconditionally, so `undefined` does not mean
    * "no opinion", it means "this view has no aggregates". A single column resize would then erase
    * the loaded view's real aggregates. Refusing the wrong numbers only to delete the right ones is
-   * not an improvement (raised by @rkihm-BC reviewing #4656).
+   * not an improvement (raised during PR #4656 review).
    *
    * So on refusal — and ONLY on refusal, so that nothing about a non-refused state changes — fall
    * back to what the loaded view record legitimately holds.
@@ -3301,7 +3301,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // The refusal is otherwise silent — the cards simply do not appear — so say so, once per
         // grid-state change, to make a "my aggregates vanished" report traceable. Deliberately
         // here and NOT in `gridStateDescribesCurrentEntity()`, which runs on every aggregates read
-        // and would flood the console (suggested by @rkihm-BC reviewing #4656).
+        // and would flood the console (suggested during PR #4656 review).
         const refusedCount = this._gridState.aggregates.expressions?.length ?? 0;
         LogStatus(
           `[entity-data-grid] Ignored ${refusedCount} aggregate(s) from a grid state that names none of ` +

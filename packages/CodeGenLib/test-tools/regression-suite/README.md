@@ -16,7 +16,7 @@ This folder is currently a **placeholder** and a **record of one passing run**. 
 
 The runnable suite source lives in a **separate, standalone repo** for now:
 
-- https://github.com/pranavrao-BC/mj-codegen-regression
+- https://github.com/MemberJunction/MJ (CodeGen regression suite)
 
 That repo has the bash entry point, the bash helpers, the diff classifier, the perf reporter, the fixtures, and a README covering prereqs, flags, and how the noise filter works.
 

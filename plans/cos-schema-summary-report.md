@@ -1,7 +1,7 @@
 # Chief of Staff Home Thread, Meeting Notes & Work Surfaces — End-of-Project Schema Summary Report (Waves 1–11)
 
 **Date:** 2026-12-05  
-**Sponsor:** Amith Nagarajan (`AN-BC`)  
+**Sponsor:** Alex Morgan (`@mj-maintainer`)  
 **Master Plan:** [`plans/complete/chief-of-staff-home-thread/README.md`](complete/chief-of-staff-home-thread/README.md) (`MemberJunction/MJ#7139`, `MemberJunction/bizapps-tasks#263`)  
 **Status:** Complete across Waves 1–11 (all `MJ` Waves 1–10 merged onto `next` with 100% green dual-DB CI, `bizapps-tasks` Wave 6 `#264`/`#265` and Final Docs `#268` merged, and downstream Open App PRs `bizapps-tasks#266`, `bizapps-tasks#267`, and `bizapps-collaboration#76` Local Fable 5.2 CLEAN and open awaiting `6.3.0-edge.4` publish).
 

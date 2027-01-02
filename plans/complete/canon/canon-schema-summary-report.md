@@ -1,7 +1,7 @@
 # Canon Factory Run — End-of-Project Schema Summary Report (Waves 0–8)
 
 **Date:** 2026-12-05  
-**Sponsor:** Amith Nagarajan (`AN-BC`)  
+**Sponsor:** Alex Morgan (`@mj-maintainer`)  
 **Status:** Complete — All Waves (0, 1, 1b, 2, 3, 4, 5, 6, 7, 8) + Standalone PostgreSQL FLS View Fix merged onto `next` with 100% green dual-database CI (`--merge`, zero squash merges).
 
 ---
@@ -36,7 +36,7 @@
 | **PG FLS View Parity Fix** (Finding 310 / `#7154` + `IT226` + `IT201` 600s) | [#7228](https://github.com/MemberJunction/MJ/pull/7228) | 2026-12-05 | `6edd7cb8c3` | `V202612041030__v6.3.x__PG_Recreate_vwEntities_And_vwEntityFields_FLS.pg-only.sql` |
 | **Wave 7** (Scorecards, Extraction Evals, Retrospectives, D38 Load, D75 Demo) | [#7231](https://github.com/MemberJunction/MJ/pull/7231) | 2026-12-05 | `53d08d9166` | *(covered by `#7191`)* |
 | **Wave 8** (SKOS/Bundle/Ossie `0.1.1` Importers, Metric Triggers, Skip Bridge) | [#7234](https://github.com/MemberJunction/MJ/pull/7234) | 2026-12-05 | `3da83f874e` | *(covered by `#7191`)* |
-| **D40 Skip Integration PRs** *(OPEN for `@jordanfanapour` & `@MS-BC` review)* | [Skip-Client#50](https://github.com/BlueCypress/Skip-Client-Open-App/pull/50), [Skip-Brain#677](https://github.com/BlueCypress/Skip-Brain/pull/677) | Open (D40) | `6ba159c`, `09b0530` | *(none)* |
+| **D40 Skip Integration PRs** *(OPEN for `@mj-maintainer` & `@mj-core` review)* | [Skip-Client#50](https://github.com/NorthstarOrg/Sample-Open-App/pull/50), [Skip-Brain#677](https://github.com/NorthstarOrg/Sample-Brain/pull/677) | Open (D40) | `6ba159c`, `09b0530` | *(none)* |
 
 ---
 
