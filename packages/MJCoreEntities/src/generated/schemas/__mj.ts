@@ -10826,7 +10826,7 @@ export const MJAIVendorAgreementTermSchema = /* @__PURE__ */ deferredEntitySchem
         * * Display Name: Applies On All Platforms
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: When true on a Model Developer's Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.`),
+        * * Description: When true on a Model Developer's Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption.`),
     MaxRetentionDays: z.number().nullable().describe(`
         * * Field Name: MaxRetentionDays
         * * Display Name: Max Retention Days
@@ -10944,7 +10944,7 @@ export const MJAIVendorAgreementSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Field Name: Name
         * * Display Name: Name
         * * SQL Data Type: nvarchar(255)
-        * * Description: Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").`),
+        * * Description: Human-readable name of the vendor agreement (e.g., "Standard API Terms" or "Enterprise ZDR Addendum 2027").`),
     Description: z.string().nullable().describe(`
         * * Field Name: Description
         * * Display Name: Description
