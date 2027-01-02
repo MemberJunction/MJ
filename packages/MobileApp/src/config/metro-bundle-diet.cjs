@@ -39,16 +39,37 @@ const HERMES_BUILTIN_SHIM = path.join(STUBS_DIR, 'hermes-builtin-shim.cjs');
 /**
  * `@memberjunction/viewing-core` files the mobile Data Explorer actually executes.
  * `explorer.ts` imports `FieldFormatterCore` and `ViewerQueryPlanner`. The planner
- * pulls the filter-pill adapter and record-util. Everything else under `dist/` is
- * reached only because `dist/index.js` is `export *`, and is replaced with
- * {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
+ * pulls the filter-pill adapter, record-util, and view-type-required-fields util.
+ * Everything else under `dist/` is reached only because `dist/index.js` is `export *`,
+ * and is replaced with {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
  */
 const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
   'filters/filter-pill.adapter.js',
   'query/viewer-query-planner.js',
+  'query/view-type-required-fields.util.js',
   'utils/field-formatter.core.js',
   'utils/record.util.js',
+]);
+
+/**
+ * `@memberjunction/display-core` pure-L0 helper files transitively executed by
+ * `@memberjunction/viewing-core` on mobile (`FieldFormatterEngine`, `SafeCssColor`,
+ * `CollectDisplayConfigRequiredFields`, `NormalizeBuiltInViewTypeName`). Everything
+ * else under `dist/` (desktop projection/layout engines pulling `@memberjunction/diagram-core`,
+ * `d3`, `ag-grid-community`, etc.) is reached only via `dist/index.js` `export *` and
+ * is replaced with {@link VIEWING_CORE_UNUSED_STUB}.
+ */
+const DISPLAY_CORE_MOBILE_KEEP_FILES = new Set([
+  'index.js',
+  'events/index.js',
+  'engines/master-detail.engine.js',
+  'types/display-config.js',
+  'types/view-type-config-schemas.js',
+  'utils/date-utils.js',
+  'utils/field-formatter.engine.js',
+  'utils/field-name-tokens.util.js',
+  'utils/id-compare.util.js',
 ]);
 
 /**
@@ -108,6 +129,18 @@ function IsUnusedViewingCoreDistFile(normalized) {
     return false;
   }
   return !VIEWING_CORE_MOBILE_KEEP_FILES.has(match[1]);
+}
+
+/**
+ * @param {string} normalized Posix absolute path.
+ * @returns {boolean} True when the file is an unused desktop-only display-core dist module.
+ */
+function IsUnusedDisplayCoreDistFile(normalized) {
+  const match = normalized.match(/\/packages\/UI\/display-core\/dist\/(.+\.js)$/);
+  if (!match) {
+    return false;
+  }
+  return !DISPLAY_CORE_MOBILE_KEEP_FILES.has(match[1]);
 }
 
 /**
@@ -320,7 +353,17 @@ const STUB_MANIFEST = Object.freeze([
     matchKind: 'custom',
     predicate: IsUnusedViewingCoreDistFile,
     rationale:
-      'Keeps only the 5 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+      'Keeps only the 6 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+  }),
+  createManifestEntry({
+    id: 'display-core-unused-desktop-exports',
+    stubFile: 'viewing-core-unused.mjs',
+    ownerPackage: '@memberjunction/display-core',
+    category: 'bundle-size-shim',
+    matchKind: 'custom',
+    predicate: IsUnusedDisplayCoreDistFile,
+    rationale:
+      'Keeps only the pure-L0 display-core formatter, master-detail field collector, and view-type schema helpers used by viewing-core while collapsing unused desktop projection/diagram engines to empty ESM.',
   }),
   createManifestEntry({
     id: 'inbox-core-unused-desktop-exports',
@@ -425,6 +468,7 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/engines\/SearchEngineBase\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/UserRoutineEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/interactive-forms\.js$/,
+      /\/packages\/MJCoreEntities\/dist\/engines\/projects\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/tours\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
       /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,
