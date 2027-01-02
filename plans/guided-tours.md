@@ -4,7 +4,7 @@
 - **Status**: Approved — Phases 0–3 in active implementation
 - **Created**: 2026-11-04
 - **Updated**: 2026-11-24
-- **Author**: Amith Nagarajan + Claude (with review synthesis from `@cmbrock-BC` & `@MattC-BC`)
+- **Author**: Alex Morgan + Claude (with review synthesis from `mj-core` & `@mj-core`)
 - **Branch**: `claude/guided-tours`
 - **Companion doc**: [MJ Guided Tours — Design Proposal](https://claude.ai/artifact/R2s29bJUkhy2iboGB2qmxQ). That doc is the narrative version; **this file is the plan of record** and supersedes it where they differ. The main additions here are hosts beyond Explorer (§4.2), the extension model (§5), agent integration (§10), the two-stage Light DOM embed architecture (§4.1), and the default tour catalogs (§16–§17).
 

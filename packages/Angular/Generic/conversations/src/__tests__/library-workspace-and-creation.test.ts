@@ -64,8 +64,8 @@ interface MockPersistableRecord {
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith Nagarajan',
-  Email: 'amith@example.com',
+  Name: 'Alex Morgan',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 const ARTIFACT_TYPES: MJArtifactTypeEntity[] = [

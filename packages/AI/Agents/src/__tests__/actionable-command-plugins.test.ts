@@ -233,7 +233,7 @@ describe('Pluggable Actionable Commands & Loop Agent request:binding Protocol', 
         const headless = await HandleActionableCommandHeadless(
             customCmd,
             { approved: true },
-            { ContextUser: { ID: 'u-1', Email: 'amith@bluecypress.io' } as UserInfo }
+            { ContextUser: { ID: 'u-1', Email: 'alex.morgan@northstar.example' } as UserInfo }
         );
         expect(headless.Success).toBe(true);
         expect(headless.Data).toEqual({ approved: true, scenarioId: 'scen-99' });

@@ -1,8 +1,7 @@
 # Always-On Agent Harness & Core Framework Primitives — Implementation Plan
 
-> **Assigned To**: Caitlin Tuttle (`@ct-bc`)
-> **Architecture & Memory Reviewers**: Paul Christmann (`@paul-christmann-rasa`), Ryan Kihm (`@rkihm-BC`), Jordan Fanapour (`@jordanfanapour`), Arie Glazier (`@arie-glazier-bcc`)
-> **Companion PR (Chief of Staff Phase 2)**: [MJ #5843](https://github.com/MemberJunction/MJ/pull/5843) (`@paul-christmann-rasa`)
+> **Scope**: Core Agent Harness & Framework Primitives
+> **Companion PR (Chief of Staff Phase 2)**: [MJ #5843](https://github.com/MemberJunction/MJ/pull/5843)
 
 ---
 
@@ -12,7 +11,7 @@ This plan captures the empirical codebase audit and architectural specification 
 
 ### Why This Runs in Parallel with [MJ #5843](https://github.com/MemberJunction/MJ/pull/5843)
 - **Clean Engine Boundary**: Every item in this plan lives in the core agent execution engine, prompt runner, action engine, scheduling dispatcher, and messaging adapters.
-- **Zero-Rework Inheritance for Chief of Staff (`#5843`)**: While `@paul-christmann-rasa` tests and builds out the `Chief of Staff` scenarios and enterprise email/calendar workflows in `#5843`, `@ct-bc` can land these core engine improvements independently. As soon as this PR merges to `next`, `Chief of Staff` (and every other MJ agent, including `Sage`, `Codesmith`, `Research Agent`, and all `BizApps` agents) **automatically inherits**:
+- **Zero-Rework Inheritance for Chief of Staff (`#5843`)**: While the `Chief of Staff` scenarios and enterprise email/calendar workflows progress in `#5843`, these core engine improvements can land independently. As soon as this PR merges to `next`, `Chief of Staff` (and every other MJ agent, including `Sage`, `Codesmith`, `Research Agent`, and all `BizApps` agents) **automatically inherits**:
   - **90%+ multi-turn KV cache stability** (fixing 9 remaining prefix-invalidation vectors),
   - **75–90% cheaper Warm-Cache Idle Compaction** + cross-turn Scratchpad & timestamp preservation,
   - **61%–83% tool-schema token reduction** via the frozen-prefix Action Discovery Multiplexer (`> 10` actions auto-enabled with per-agent opt-out),

@@ -1,13 +1,13 @@
 # Next-Gen AI, Agents, Semantic Graph Retrieval & Durable Workflow Orchestration
 
 ## Status
-- **Status**: **Approved Design Plan — Ready for Implementation Assignment (`@cmbrock-BC`).**
+- **Status**: **Approved Design Plan — Ready for Implementation Assignment (`mj-core`).**
 - **Created**: 2026-10-29 (Updated 2026-11-02 post-merge of PR #6279)
 - **Reviewed against**: `next` @ `4da222e6aa` (includes merged PR #6279 Semantic Graph schema, Content Pipeline `GraphStage`, `ai-core-plus` DAG similarity/telemetry, and Knowledge Hub `Graphs & Canon` UI)
 - **Related plans**:
   - [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md) — Semantic Graph substrate (`@memberjunction/core-entities` `GraphEngine`) & MJ Canon
   - [`plans/complete/canon/canon-first-onboarding-and-ambient-health.md`](complete/canon/canon-first-onboarding-and-ambient-health.md) — Shipped in PR #6279 (9 `Graph*` tables, `ContentSource.GraphID`, `GraphStage`, `ai-core-plus` workflow canon)
-  - [`plans/complete/canon/agent-memory-sleep-and-canon.md`](complete/canon/agent-memory-sleep-and-canon.md) — Companion v6.3 plan (PR #6213, `@arie-glazier-bcc`) for SLEEP memory consolidation, REM dreaming, and *Harness²* recursive improvement
+  - [`plans/complete/canon/agent-memory-sleep-and-canon.md`](complete/canon/agent-memory-sleep-and-canon.md) — Companion v6.3 plan (PR #6213, `@mj-maintainer`) for SLEEP memory consolidation, REM dreaming, and *Harness²* recursive improvement
   - [`plans/embeddinggemma-2-local-embeddings.md`](embeddinggemma-2-local-embeddings.md) — Local vector embeddings & Knowledge Hub search pipeline
   - [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) — Additive-only schema and contract evolution rules
 

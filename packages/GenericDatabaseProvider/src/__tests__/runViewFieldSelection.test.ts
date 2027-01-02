@@ -356,7 +356,7 @@ describe('GenericDatabaseProvider — getRunTimeViewFieldArray narrow→SELECT p
         it('Cacheable-entity scenario simulation: override-applied wide Fields → wide SELECT', () => {
             // Simulates ProviderBase's gate firing — params.Fields was rewritten to all
             // entity fields. SELECT must include all of them so the cache entry stores
-            // a universal superset (Amith's invariant).
+            // a universal superset (the superset invariant).
             const sql = provider.testGetRunTimeViewFieldString({
                 EntityName: 'Cacheable',
                 Fields: FULL_FIELDS,

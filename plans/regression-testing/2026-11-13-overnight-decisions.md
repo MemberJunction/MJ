@@ -275,7 +275,7 @@ draft PR #6630.
 
 | Question | Choice | Other options and why not |
 |---|---|---|
-| How the test user record matches a user an app install made first | `primaryKey` = `@lookup:MJ: Users.Email=computeruse@bluecypress.io?create&Name=…&Type=User`. An existing user is updated; a missing one is created. Shipped metadata uses the same form. | A fixed UUID: still fails `UQ_User_Email`. Run `setup-test-user.cjs` before the push: a bigger reorder. **Gap:** the user's User Applications rows have no key, so `MJ_INSTALL_USER_EMAIL` stays off until a live check. |
+| How the test user record matches a user an app install made first | `primaryKey` = `@lookup:MJ: Users.Email=automation-user@northstar.example?create&Name=…&Type=User`. An existing user is updated; a missing one is created. Shipped metadata uses the same form. | A fixed UUID: still fails `UQ_User_Email`. Run `setup-test-user.cjs` before the push: a bigger reorder. **Gap:** the user's User Applications rows have no key, so `MJ_INSTALL_USER_EMAIL` stays off until a live check. |
 | form-gen | Keep it, with no demo data (core-only CodeGen) | Remove the flow: the images would then compile against whatever each host has in its generated folders. Cost: a host with an old `.docker-generated/` must run `mj test regression gen-forms` once. |
 | How seeds find app tables | Read schema and table from `__mj.Entity` by entity name | Hard-code `__mj_BizAppsCommon` etc.: breaks if an app renames its schema. |
 | Which people the seeded lists hold | MoreCheese "hero" people, found by email (pinned across monthly refreshes) | The first N by ID: T109's union of 8 and intersection of 3 would depend on ID order. |

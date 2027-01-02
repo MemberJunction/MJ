@@ -8,7 +8,7 @@ import { resolve } from 'path';
  * Everything BEHAVIOURAL lives in `../lib/components/message/skills-button-toggle.dom.test.ts`,
  * deliberately. This file used to assert the toggle, the event pair and the trigger call as source
  * text, and all of it passed while the toggle was dead code in a real browser: the shape was right
- * and only the integration was broken (@MattC-BC on #3731). Source-text assertions are kept here
+ * and only the integration was broken (PR #3731 review). Source-text assertions are kept here
  * only where there is nothing to render — a stylesheet rule, and a comment-free structural claim.
  */
 describe('message-input-box — Skills button, non-observable facts', () => {

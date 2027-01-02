@@ -1193,7 +1193,7 @@ describe('AgentRunner — Shared conversation artifact vetting & read visibility
         expect(gathered[0].name).toBe('Shared Strategy.md');
     });
 
-    it('paginates MJ: Conversation Details beyond 200 and 500 messages so participants at index 250 and index 505 receive CanRead grants (AN-BC)', async () => {
+    it('paginates MJ: Conversation Details beyond 200 and 500 messages so participants at index 250 and index 505 receive CanRead grants', async () => {
         const participant250 = createUser(
             '25000000-2500-4250-8250-250000000250',
             'Participant 250',

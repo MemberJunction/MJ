@@ -3,8 +3,8 @@
 **Status:** design note. Nothing here is built. Written 2026-08-06 while reviewing PR #2985
 (pluggable auth providers), to answer two questions raised on that PR:
 
-- @AN-BC, 2026-08-05: *"maybe the Theme Builder work already does that?"*
-- @MattC-BC: *"any reason we can't extend the theme to be before auth? any reason for that?"*
+- @mj-maintainer, 2026-08-05: *"maybe the Theme Builder work already does that?"*
+- @mj-core: *"any reason we can't extend the theme to be before auth? any reason for that?"*
 
 **Verdict up front:** Theme Studio does **not** cover pre-auth branding today, and nothing
 architectural prevents extending it. The work is additive. But pre-auth is not the hard part:

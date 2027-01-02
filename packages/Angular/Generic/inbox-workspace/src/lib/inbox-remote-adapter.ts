@@ -1865,8 +1865,9 @@ export class InboxRemoteDataAdapter {
 
     const summaryByThreadId = this.indexThreadSummaries(threadsRes.Output.ThreadSummariesJSON);
     const rawThreads = safeParseArray<InboxThreadRow>(threadsRes.Output.ThreadsJSON);
+    const fallbackNowIso = new Date().toISOString();
     const threads = rawThreads.map((row) =>
-      this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+      this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID), fallbackNowIso),
     );
 
     const rawRules = safeParseArray<InboxRuleRow>(rulesRes.Output?.RulesJSON);
@@ -2013,9 +2014,10 @@ export class InboxRemoteDataAdapter {
     const rawThreads = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
     const viewCountsJson =
       'ViewCountsJSON' in res.Output ? (res.Output as { ViewCountsJSON?: string }).ViewCountsJSON : undefined;
+    const fallbackNowIso = new Date().toISOString();
     return {
       Threads: rawThreads.map((row) =>
-        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID), fallbackNowIso),
       ),
       TotalCount: res.Output.TotalCount ?? rawThreads.length,
       ...(includeViewCounts ? { ViewCounts: this.parseViewCountsJson(viewCountsJson) } : {}),
@@ -2212,9 +2214,10 @@ export class InboxRemoteDataAdapter {
     const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
     const summaryByThreadId = this.indexThreadSummaries(res.Output.ThreadSummariesJSON);
     const rawThreads = safeParseArray<InboxThreadRow>(res.Output.ThreadsJSON);
+    const fallbackNowIso = new Date().toISOString();
     return {
       Threads: rawThreads.map((row) =>
-        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+        this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID), fallbackNowIso),
       ),
       TotalCount: res.Output.TotalCount ?? rawThreads.length,
     };
@@ -5677,6 +5680,7 @@ export class InboxRemoteDataAdapter {
     accountById: UUIDMap<InboxAccountModel>,
     channelById: UUIDMap<InboxChannelTypeModel>,
     summary: InboxThreadSummaryRow | undefined,
+    fallbackNowIso?: string,
   ): InboxThreadModel {
     const acct = accountById.Get(row.AccountID);
     const channelTypeID = acct?.ChannelTypeID || summary?.ChannelTypeID || '';
@@ -5757,7 +5761,7 @@ export class InboxRemoteDataAdapter {
       LastMessageIsCurrentUser:
         typeof summary?.LastMessageIsCurrentUser === 'boolean' ? summary.LastMessageIsCurrentUser : null,
       Participants: participants,
-      LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
+      LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, fallbackNowIso ?? new Date().toISOString()),
       Status: MapThreadStatus(row.Status),
       IsRead: Boolean(row.IsRead),
       UnreadCount: typeof row.UnreadCount === 'number' ? row.UnreadCount : (row.IsRead ? 0 : 1),
