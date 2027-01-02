@@ -7,6 +7,7 @@ import {
     RecordDigestGetHistoryOperation,
     RecordDigestGetOperation,
     RecordDigestGetOrBuildOperation,
+    RecordDigestRefreshOperation,
 } from '@memberjunction/core-entities';
 import { DEFAULT_PINNED_TOOLBAR_ACTIONS } from '@memberjunction/ng-base-forms';
 import {
@@ -693,5 +694,123 @@ describe('Wave 3 Record Digest Drawer & Panel invariants (H6, H7, H8, H9, H21)',
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('M4: surfaces BuildSkippedNotice when GetOrBuild returns BuildSkippedReason on stale cache', async () => {
+        const provider = createMockProvider('user-a', [{ ID: usersEntityId, Name: 'MJ: Users' }]);
+        vi.spyOn(RecordDigestGetOrBuildOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                RecordDigestID: 'rd-stale-1',
+                DocumentID: 'doc-1',
+                ArtifactVersionID: 'av-1',
+                ArtifactID: 'art-1',
+                VersionNumber: 2,
+                Status: 'Ready',
+                ReusedExisting: true,
+                ActualCostUSD: 0,
+                CitationCount: 1,
+                PendingDisambiguationCount: 0,
+                BuildSkippedReason: 'InsufficientBuilderAuthorization',
+            },
+        } as never);
+        vi.spyOn(RecordDigestGetOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: {
+                Authorized: true,
+                RecordDigestID: 'rd-stale-1',
+                DocumentID: 'doc-1',
+                ArtifactID: 'art-1',
+                ArtifactVersionID: 'av-1',
+                VersionNumber: 2,
+                Status: 'Ready',
+                MarkdownContent: '# Cached digest',
+                Citations: [],
+                PendingDisambiguations: [],
+                AvailableVersions: [],
+            },
+        } as never);
+        vi.spyOn(RecordDigestGetHistoryOperation.prototype, 'Execute').mockResolvedValue({
+            Success: true,
+            Output: { Versions: [] },
+        } as never);
+
+        const drawer = Object.create(RecordDigestDrawerComponent.prototype) as RecordDigestDrawerComponent;
+        Object.assign(drawer, {
+            cdr: { markForCheck: vi.fn() },
+            navigationService: null,
+            Provider: provider,
+            EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' },
+            Record: { IsSaved: true, EntityInfo: { ID: usersEntityId, Name: 'MJ: Users' }, PrimaryKey: { ToCompactURLSegment: () => recordId }, ProviderToUse: provider },
+            SelectedTypeKey: 'common.person.professional',
+            ViewMode: 'dossier',
+            IsGenerating: false,
+            ErrorMessage: null,
+            BuildSkippedNotice: null,
+            ActiveDigest: null,
+            activeBuildRequestKey: null,
+            activeBuildDigestId: null,
+            activeSelectionGen: 1,
+            dossierLoadSeq: 1,
+            buildSeq: 1,
+            cancelRequestedForBuildSeq: null,
+            destroyed: false,
+            pollTimer: null,
+            cancelRetryTimer: null,
+            DigestUpdated: { emit: vi.fn() },
+        });
+
+        await drawer.GenerateSelectedDigest();
+        expect(drawer.BuildSkippedNotice).toContain('do not have permission to generate a new version');
+        expect(drawer.IsGenerating).toBe(false);
+
+        // Verify the drawer template actually renders <mj-alert ... data-testid="rdd-build-skipped-alert">
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const drawerSrc = fs.readFileSync(
+            path.resolve(__dirname, '../record-digest-drawer.component.ts'),
+            'utf8',
+        );
+        expect(drawerSrc).toContain('<mj-alert');
+        expect(drawerSrc).toContain('data-testid="rdd-build-skipped-alert"');
+        expect(drawerSrc).toContain('{{ BuildSkippedNotice }}');
+
+        // Verify FORBIDDEN on forced Refresh shows plain permission message (not raw server error)
+        vi.spyOn(RecordDigestRefreshOperation.prototype, 'Execute').mockResolvedValueOnce({
+            Success: false,
+            ResultCode: 'FORBIDDEN',
+            ErrorMessage: 'Permission denied: raw internal detail',
+        } as never);
+        await drawer.OnRefreshDigest('common.person.professional');
+        expect(drawer.ErrorMessage).toBe('You do not have permission to generate or refresh this digest.');
+        expect(drawer.ErrorMessage).not.toContain('raw internal detail');
+
+        // Verify deferred-cancel branch does NOT say "build completed" when server returns stale BuildSkippedReason
+        let resolveStale!: (value: unknown) => void;
+        vi.spyOn(RecordDigestGetOrBuildOperation.prototype, 'Execute').mockImplementationOnce(
+            () => new Promise((r) => { resolveStale = r; }) as never,
+        );
+        const genPromise = drawer.GenerateSelectedDigest();
+        (drawer as unknown as { cancelRequestedForBuildSeq: number | null; buildSeq: number }).cancelRequestedForBuildSeq =
+            (drawer as unknown as { buildSeq: number }).buildSeq;
+        resolveStale({
+            Success: true,
+            Output: {
+                RecordDigestID: 'rd-stale-1',
+                DocumentID: 'doc-1',
+                ArtifactVersionID: 'av-1',
+                ArtifactID: 'art-1',
+                VersionNumber: 2,
+                Status: 'Ready',
+                ReusedExisting: true,
+                ActualCostUSD: 0,
+                CitationCount: 1,
+                PendingDisambiguationCount: 0,
+                BuildSkippedReason: 'InsufficientBuilderAuthorization',
+            },
+        });
+        await genPromise;
+        expect(drawer.ErrorMessage).toBeNull();
+        expect(drawer.BuildSkippedNotice).toContain('do not have permission to generate a new version');
     });
 });

@@ -76,12 +76,16 @@ export class MJRecordDossierPanelComponent implements OnChanges {
         if (res.Success && res.Output) {
             await this.loadDigest();
         } else {
+            const stageText =
+                res.ResultCode === 'FORBIDDEN'
+                    ? 'You do not have permission to refresh this digest.'
+                    : `Refresh failed: ${res.ErrorMessage ?? 'Unknown error'}`;
             this.State = {
                 ...this.State,
                 Dossier: {
                     ...this.State.Dossier,
                     RefreshProgressPct: 100,
-                    RefreshStageText: `Refresh failed: ${res.ErrorMessage ?? 'Unknown error'}`,
+                    RefreshStageText: stageText,
                 },
             };
             this.cdr.markForCheck();

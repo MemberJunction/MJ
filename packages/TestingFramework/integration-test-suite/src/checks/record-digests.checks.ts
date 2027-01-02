@@ -8,9 +8,9 @@ import 'reflect-metadata';
  * and deterministic evenly-spread / LastDay scheduling using synthetic ICF fixtures.
  */
 import crypto from 'node:crypto';
-import { UUIDSet } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { RunView } from '@memberjunction/core';
+import { PermissionDeniedError, RunView, UserInfo as UserInfoClass } from '@memberjunction/core';
 import {
     MJArtifactEntity,
     MJArtifactVersionEntity,
@@ -567,6 +567,140 @@ async function checkNoIndexAllowlistEntailmentAndSpreadScheduling(): Promise<voi
     AssertEqual(ComputeLastDayOfMonth(2026, 2), 28, 'Non-leap-year February LastDay must be 28');
 }
 
+/**
+ * RD3 — Live BuilderRoleID enforcement against SQL Server + PostgreSQL:
+ * role set / held (builds), role missing + stale cache (returns cached digest at $0 with
+ * BuildSkippedReason: 'InsufficientBuilderAuthorization'), and role missing + forced (throws PermissionDeniedError).
+ */
+async function checkLiveBuilderRoleAuthorization(ctx: IntegrationCheckContext): Promise<void> {
+    const suffix = `m4-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+    const fixture = await createDigestTypeFixture(ctx, suffix);
+    let syntheticProviderRegistered = false;
+    try {
+        RecordDigestSourceProviderRegistry.Instance.Register({
+            ProviderKey: TEST_PROVIDER_KEY,
+            ProviderVersion: '1.0.0',
+            SupportedKinds: ['Plugin'],
+            ValidateConfiguration: () => ({ Valid: true, Errors: [] }),
+            Collect: async (c: RecordDigestCollectionContext): Promise<RecordDigestCollectionResult> => ({
+                Evidence: [
+                    {
+                        EvidenceID: `m4-ev-${suffix}`,
+                        SourceKey: c.Source.SourceKey,
+                        SourceKind: 'Plugin',
+                        OwnerApp: 'ICF',
+                        EvidenceLocator: `ICF/m4/${suffix}`,
+                        Title: 'Builder Auth Live Fixture',
+                        TrustTier: 'High',
+                        IdentityStatus: 'Internal',
+                        ConfidenceScore: 1,
+                        ExcerptText: `Live builder authorization test evidence for ${suffix}.`,
+                        ObservedAtISO: new Date().toISOString(),
+                        AccessRuleLabel: 'Live Fixture',
+                        ContentFingerprint: `fp-${suffix}`,
+                    },
+                ],
+                HeldCandidates: [],
+                CostUSD: 0,
+                RecordsExamined: 1,
+                LimitHit: null,
+            }),
+        });
+        syntheticProviderRegistered = true;
+
+        const dtype = await ctx.Provider.GetEntityObject<MJRecordDigestTypeEntity>('MJ: Record Digest Types', ctx.User);
+        Assert(await dtype.Load(fixture.DigestTypeID), 'RD3 must load digest type fixture');
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const rolesRes = await rv.RunView<{ ID: string; Name: string }>(
+            { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ResultType: 'simple' },
+            ctx.User,
+        );
+        const otherRole = (rolesRes.Results ?? []).find((r) => !UUIDsEqual(r.ID, fixture.ReaderRoleID));
+        Assert(Boolean(otherRole?.ID), 'RD3 requires a second MJ: Roles row distinct from ReaderRoleID');
+        dtype.BuilderRoleID = otherRole!.ID;
+        Assert(await dtype.Save(), `RD3 failed setting BuilderRoleID: ${dtype.LatestResult?.CompleteMessage ?? 'unknown'}`);
+
+        const engine = RecordDigestEngine.Instance;
+
+        // 1. Non-owner caller holding BOTH ReaderRoleID and BuilderRoleID builds cleanly
+        const builderRoleHolder = new UserInfoClass(undefined, {
+            ID: ctx.User.ID,
+            Name: ctx.User.Name,
+            Email: ctx.User.Email,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [
+                { UserID: ctx.User.ID, RoleID: fixture.ReaderRoleID, Role: 'Reader' },
+                { UserID: ctx.User.ID, RoleID: otherRole!.ID, Role: otherRole!.Name },
+            ],
+        });
+        const built = await engine.GetOrBuild(
+            {
+                EntityName: fixture.TargetEntityName,
+                RecordID: fixture.TargetRecordID,
+                DigestTypeKey: fixture.DigestTypeKey,
+                ForceRefresh: true,
+            },
+            builderRoleHolder,
+            ctx.Provider,
+        );
+        fixture.DocumentID = built.DocumentID;
+        fixture.ArtifactID = built.ArtifactID ?? undefined;
+        fixture.DigestIDs.push(built.RecordDigestID);
+        AssertEqual(built.Status, 'Ready', 'RD3 builder caller must publish Ready digest');
+        Assert(!built.BuildSkippedReason, 'RD3 builder caller must not set BuildSkippedReason');
+
+        // 2. Non-owner caller holding ReaderRoleID only (missing BuilderRoleID)
+        const readerOnlyUser = new UserInfoClass(undefined, {
+            ID: ctx.User.ID,
+            Name: ctx.User.Name,
+            Email: ctx.User.Email,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: ctx.User.ID, RoleID: fixture.ReaderRoleID, Role: 'Reader' }],
+        });
+        const stale = await engine.GetOrBuild(
+            {
+                EntityName: fixture.TargetEntityName,
+                RecordID: fixture.TargetRecordID,
+                DigestTypeKey: fixture.DigestTypeKey,
+                MaxAgeSeconds: 0,
+            },
+            readerOnlyUser,
+            ctx.Provider,
+        );
+        AssertEqual(stale.ReusedExisting, true, 'RD3 reader-only non-forced call must reuse stored digest');
+        AssertEqual(stale.ActualCostUSD, 0, 'RD3 reader-only stale fallback must cost $0');
+        AssertEqual(
+            stale.BuildSkippedReason,
+            'InsufficientBuilderAuthorization',
+            'RD3 reader-only stale fallback must set BuildSkippedReason',
+        );
+
+        let threwDenied = false;
+        try {
+            await engine.GetOrBuild(
+                {
+                    EntityName: fixture.TargetEntityName,
+                    RecordID: fixture.TargetRecordID,
+                    DigestTypeKey: fixture.DigestTypeKey,
+                    ForceRefresh: true,
+                },
+                readerOnlyUser,
+                ctx.Provider,
+            );
+        } catch (err) {
+            threwDenied = err instanceof PermissionDeniedError;
+        }
+        Assert(threwDenied, 'RD3 reader-only forced refresh must throw PermissionDeniedError');
+    } finally {
+        if (syntheticProviderRegistered) {
+            RecordDigestSourceProviderRegistry.Instance.Unregister(TEST_PROVIDER_KEY);
+        }
+        await cleanupFixture(ctx, fixture);
+    }
+}
+
 export const RecordDigestsChecks: NamedCheck[] = [
     {
         Id: 'record-digests.RD1',
@@ -578,6 +712,12 @@ export const RecordDigestsChecks: NamedCheck[] = [
         Id: 'record-digests.RD2',
         Name: 'ArtifactGraphIndexer no-index exclusion, explicit FK allowlist denial, claim entailment guard, and deterministic spread scheduling',
         Fn: checkNoIndexAllowlistEntailmentAndSpreadScheduling,
+    },
+    {
+        Id: 'record-digests.RD3',
+        Name: 'Live BuilderRoleID enforcement: builder builds, reader-only gets stale fallback with BuildSkippedReason, forced throws PermissionDeniedError',
+        RequiresMutation: true,
+        Fn: checkLiveBuilderRoleAuthorization,
     },
 ];
 
