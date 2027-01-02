@@ -170,6 +170,7 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
     return {
         CheckActionRunAuthorization: async () => null,
         ActionEngineBase: MockActionEngineBase,
+        ActionPromptRun: actual.ActionPromptRun,
         // The real schema and builder token: RunRuntimeAction validates the configuration before building handlers.
         RuntimeActionConfigurationSchema: actual.RuntimeActionConfigurationSchema,
         RuntimeActionBridgeBuilder: actual.RuntimeActionBridgeBuilder,
@@ -226,7 +227,8 @@ import { GetCurrentObjectiveProgressPolicy, RegisterObjectiveProgressAction, Run
 import { BaseAction } from '../generic/BaseAction';
 import { Metadata, LogError, LogErrorEx, type UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
-import { ActionEngineBase, RunActionParams } from '@memberjunction/actions-base';
+import { ActionEngineBase, ActionPromptRun, RunActionParams } from '@memberjunction/actions-base';
+import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 
 // ============================================================================
 // Create a concrete subclass of BaseAction for testing
@@ -767,6 +769,24 @@ describe('ActionEngineServer', () => {
     });
 
     describe('InternalRunAction', () => {
+        it('preserves prompt references from compiled drivers without exposing the private log or trusting deferred claims', async () => {
+            const action = new TestAction();
+            const prompt = new ActionPromptRun({ ID: 'run-1', Messages: 'private' } as MJAIPromptRunEntity);
+            const result = { ...action.mockResult, PromptRuns: [prompt] };
+            action.mockResult = result;
+            mockClassFactory.CreateInstance.mockReturnValue(action);
+            const params = new RunActionParams();
+            params.Action = { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom', Status: 'Active' } as RunActionParams['Action'];
+            params.ContextUser = { ID: 'user-1', Name: 'Test' } as UserInfo;
+            params.SkipActionLog = true;
+            const completed = await engine.RunAction(params);
+            expect(completed.PromptRuns?.[0]).toBe(prompt);
+            expect(JSON.stringify(completed.PromptRuns)).toBe('[{"ID":"run-1"}]');
+
+            params.DeferExecution = async () => result;
+            expect((await engine.RunAction(params)).PromptRuns).toBeUndefined();
+        });
+
         it('should create action via ClassFactory and run it', async () => {
             const testAction = new TestAction();
             mockClassFactory.CreateInstance.mockReturnValue(testAction);

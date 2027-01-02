@@ -20,6 +20,23 @@ Covers the non-Chief-of-Staff capabilities under `src/custom/ai/`: prompt & agen
 
 ## 2. Prompt, Agent, Decision & Clustering Execution
 
+### Linking prompts to the calling agent
+
+A class-based action can return `PromptRuns` on its `ActionResultSimple`. Import `ActionPromptRun` from `@memberjunction/actions-base` and wrap each top-level prompt the action ran, including failures that produced a log.
+
+```ts
+const result = await runner.ExecutePrompt(promptParams);
+return {
+    Success: result.success,
+    ResultCode: result.success ? 'SUCCESS' : 'PROMPT_EXECUTION_FAILED',
+    PromptRuns: result.promptRun ? [new ActionPromptRun(result.promptRun)] : undefined,
+};
+```
+
+The agent records each run as a **Prompt** child of the **Actions** step. Open the child in the run timeline to inspect its prompt log. The parent still opens the action execution log. Return only logs from the runner for the acting user. Linking a prompt grants its agent run owner access, so a `PromptRunID` output parameter alone cannot establish this relationship.
+
+### Built-in actions
+
 - **`Execute AI Prompt` (`execute-ai-prompt.action.ts`):** Runs an active `MJ: AI Prompts` entry via `AIPromptRunner` with `Variables`, `ModelOverride`, `TemperatureOverride`, `MaxTokensOverride`, `SystemPromptOverride`, and `IncludeMetadata`.
 - **`Execute Agent` (`execute-agent.action.ts`):** Invokes an active, exposed top-level agent by `AgentID` or `AgentName` with `ConversationMessages`, `Data`, `ConversationDetailID`, `LastRunID`, and `MaxExecutionTimeMs`. Refuses inactive agents (`AGENT_NOT_ACTIVE`), sub-agents (`AGENT_IS_SUB_AGENT`), and non-exposed agents (`AGENT_NOT_EXPOSED`).
 - **`Run Decision` (`run-decision.action.ts`):** Evaluates structured `Questions` against a `State` object using a named decision prompt (`DecisionPromptName`), outputting `Answers`, `ModelName`, `ResolvedModel`, and `PromptRunID`.

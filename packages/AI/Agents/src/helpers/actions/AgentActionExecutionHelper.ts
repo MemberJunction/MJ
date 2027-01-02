@@ -24,11 +24,9 @@ import {
 import type { ActionOutputTrustLevel, ActionResult, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { IsVerboseLoggingEnabled, LogError, LogStatus, type UserInfo } from '@memberjunction/core';
+import { RecordActionPrompts } from './RecordActionPrompts';
 import { IsRuntimeAddedAction } from './runtime-action-changes';
-import {
-    ActionLifecycleResolver,
-    type ResolvedActionExpirationConfig,
-} from '../../ActionLifecycleResolver';
+import { ActionLifecycleResolver, type ResolvedActionExpirationConfig } from '../../ActionLifecycleResolver';
 import type { ActionResultSpilloverManager } from '../../ActionResultSpilloverManager';
 import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
@@ -406,6 +404,7 @@ export class AgentActionExecutionHelper {
             });
 
             const actionResults = await Promise.all(actionPromises);
+            await RecordActionPrompts(ctx, params, actionResults);
 
             const postActionBudgetCheck = ctx.Hooks.CheckTreeBudgetLimit(params);
             if (postActionBudgetCheck.exceeded) {
