@@ -66,6 +66,39 @@ export interface MobileArtifactViewerBodyProps {
     readonly BottomBarBackLabel?: string;
 }
 
+function hasPlainObjectItem(arr: unknown): boolean {
+    return (
+        Array.isArray(arr) &&
+        arr.some(
+            (item) =>
+                typeof item === 'object' &&
+                item !== null &&
+                !Array.isArray(item) &&
+                Object.keys(item as Record<string, unknown>).length > 0,
+        )
+    );
+}
+
+/** O(1) short-circuit eligibility check on already-parsed Data JSON without building TSV during render. */
+function hasCopyableStructuredData(parsed: unknown): boolean {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.interpretation === 'string' && obj.interpretation.trim().length > 0) return true;
+    if (typeof obj.Query === 'string' && obj.Query.trim().length > 0) return true;
+    if (hasPlainObjectItem(obj.Results)) return true;
+    if (hasPlainObjectItem(obj.rows)) return true;
+    if (Array.isArray(obj.tables)) {
+        return obj.tables.some(
+            (t) =>
+                typeof t === 'object' &&
+                t !== null &&
+                !Array.isArray(t) &&
+                hasPlainObjectItem((t as Record<string, unknown>).rows),
+        );
+    }
+    return false;
+}
+
 /**
  * Pure presentational body for the Mobile Artifact Viewer (header, version switcher,
  * copy & share actions, retryable error states, and content area). Exported for unit testing.
@@ -149,12 +182,7 @@ export function MobileArtifactViewerBody({
             );
         }
         if (activeArtifact.kind === 'data') {
-            return ExtractCopyableArtifactText({
-                Name: activeArtifact.name,
-                TypeName: activeArtifact.TypeName,
-                Kind: activeArtifact.kind,
-                Content: activeArtifact.content,
-            }).length > 0;
+            return hasCopyableStructuredData(activeArtifact.Json);
         }
         return activeArtifact.content.trim().length > 0;
     }, [activeArtifact, activeSheetIndex]);
