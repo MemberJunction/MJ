@@ -1,4 +1,4 @@
-import { DatabaseProviderBase, IMetadataProvider, IsOwnerOrSystemUser, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, IsOwnerOrSystemUser, LogError, UserInfo } from '@memberjunction/core';
 import { AgentRequestNotificationEvent, DispatchAgentRequestNotification, MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 
@@ -70,10 +70,20 @@ export function DispatchAgentRequestLifecycleNotificationIfNeeded(
         ResponseSchema: req.ResponseSchema ?? null,
         IsCanonGovernance: params.IsNonWakingCanon,
     };
-    if (md instanceof DatabaseProviderBase) {
-        // Started, not awaited: the committer waits for its post-commit tasks, and a notification can send email.
-        md.RunAfterCommit(async () => void DispatchAgentRequestNotification(event), `Agent request '${kind}' notification (${req.ID})`);
+    // Started, not awaited: the committer waits for its post-commit tasks, and a notification can send email.
+    const send = (): void => {
+        void DispatchAgentRequestNotification(event).catch((error: unknown) => {
+            LogError(`Failed to dispatch agent request '${kind}' notification for ${req.ID}: ${error instanceof Error ? error.message : String(error)}`);
+        });
+    };
+    if (hasPostCommitQueue(md)) {
+        md.RunAfterCommit(async () => send(), `Agent request '${kind}' notification (${req.ID})`);
     } else {
-        void DispatchAgentRequestNotification(event);
+        send();
     }
+}
+
+/** True when `provider` can defer work until its transaction commits. Checked by shape, so a wrapped provider counts too. */
+function hasPostCommitQueue(provider: IMetadataProvider): provider is IMetadataProvider & Pick<DatabaseProviderBase, 'RunAfterCommit'> {
+    return 'RunAfterCommit' in provider && typeof provider.RunAfterCommit === 'function';
 }

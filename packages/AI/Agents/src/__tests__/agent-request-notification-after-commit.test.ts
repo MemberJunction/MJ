@@ -21,12 +21,12 @@ const REQUEST = {
 } as unknown as MJAIAgentRequestEntity;
 
 /** A database provider whose commit the test controls. */
-function transactionalProvider(): { Provider: IMetadataProvider; Commit: () => Promise<void>; Rollback: () => void } {
+function transactionalProvider(): { Provider: DatabaseProviderBase; Commit: () => Promise<void>; Rollback: () => void } {
     let pending: PostCommitTask[] = [];
     const provider = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
     provider.RunAfterCommit = (task: PostCommitTask): void => void pending.push(task);
     return {
-        Provider: provider as unknown as IMetadataProvider,
+        Provider: provider,
         Commit: async () => {
             for (const task of pending) await task();
             pending = [];
@@ -81,6 +81,16 @@ describe('agent request notifications and the caller\'s transaction', () => {
         handler.mockReturnValue(new Promise<boolean>(() => undefined));
         const tx = transactionalProvider();
         dispatchCreated(tx.Provider);
+        await tx.Commit();
+        expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for the commit when the provider is a wrapper, not a DatabaseProviderBase', async () => {
+        const tx = transactionalProvider();
+        const wrapper = { RunAfterCommit: (task: PostCommitTask) => tx.Provider.RunAfterCommit(task) };
+        dispatchCreated(wrapper as unknown as IMetadataProvider);
+        expect(handler).not.toHaveBeenCalled();
+
         await tx.Commit();
         expect(handler).toHaveBeenCalledTimes(1);
     });
