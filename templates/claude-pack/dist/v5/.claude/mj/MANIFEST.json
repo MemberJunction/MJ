@@ -40,8 +40,8 @@
     },
     {
       "path": ".claude/commands/save-plan-new-pr.md",
-      "bytes": 8238,
-      "sha256": "eff7106a02908e26944f9ed1f993ccb4588a0bd56087c059a78be86980c6cb92"
+      "bytes": 8226,
+      "sha256": "62be6203fd2b5968435c69cec187c4cf26ac7af92503eae1b49437aac98de253"
     },
     {
       "path": ".claude/commands/speckit.analyze.md",

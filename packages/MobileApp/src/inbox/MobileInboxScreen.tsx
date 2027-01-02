@@ -51,6 +51,12 @@ import { MobileInboxSwipeRow, type SwipeTrayMode } from '@/inbox/MobileInboxSwip
 import { MobileInboxThreadDetail } from '@/inbox/MobileInboxThreadDetail';
 import { MobileInboxTodayStrip } from '@/inbox/MobileInboxTodayStrip';
 import { MobileSchedulingScreen } from '@/scheduling/MobileSchedulingScreen';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { CreateMobileInboxStyles } from '@/inbox/mobile-inbox-screen.styles';
 
@@ -172,6 +178,12 @@ export function MobileInboxScreen({
 }: MobileInboxScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(CreateMobileInboxStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+    const horizMargin = {
+        marginLeft: horizPad.paddingLeft,
+        marginRight: horizPad.paddingRight,
+    };
     const storeSnapshot = UseMobileInboxStore();
     const calendarSnapshot = UseMobileCalendarStore();
     const isFixtureMode = InitialThreads !== undefined;
@@ -552,7 +564,11 @@ export function MobileInboxScreen({
 
     const surfaceSwitcherBar = (
         <View
-            style={styles.surfaceSwitcherWrap}
+            style={[
+                styles.surfaceSwitcherWrap,
+                viewport.IsLandscape && styles.surfaceSwitcherLandscape,
+                horizMargin,
+            ]}
             testID="inbox-surface-switcher"
             accessibilityRole="tablist"
         >
@@ -568,6 +584,7 @@ export function MobileInboxScreen({
                         onPress={() => handleSelectSurfaceMode(tab.Key)}
                         style={[
                             styles.segmentedBtn,
+                            viewport.IsLandscape && styles.segmentedBtnCompact,
                             active && styles.segmentedBtnActive,
                         ]}
                     >
@@ -690,72 +707,165 @@ export function MobileInboxScreen({
               : `${filterCounts.unread} unread notifications`
           : 'All caught up';
 
+    const inlineSourceToggleNode = showSourceToggle ? (
+        <View style={styles.inlineSourceToggle} testID="inbox-source-toggle">
+            <Pressable
+                testID="inbox-source-inbox"
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activeSource === 'inbox' }}
+                onPress={() => handleSelectSource('inbox')}
+                style={[
+                    styles.inlineSourceBtn,
+                    activeSource === 'inbox' && styles.inlineSourceBtnActive,
+                ]}
+            >
+                <Text
+                    style={[
+                        styles.inlineSourceLabel,
+                        activeSource === 'inbox' && styles.inlineSourceLabelActive,
+                    ]}
+                >
+                    Inbox
+                </Text>
+                {storeSnapshot.UnifiedInboxUnreadCount > 0 ? (
+                    <Text style={styles.inlineSourceCount}>
+                        {storeSnapshot.UnifiedInboxUnreadCount}
+                    </Text>
+                ) : null}
+            </Pressable>
+            <Pressable
+                testID="inbox-source-notifications"
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activeSource === 'notifications' }}
+                onPress={() => handleSelectSource('notifications')}
+                style={[
+                    styles.inlineSourceBtn,
+                    activeSource === 'notifications' &&
+                        styles.inlineSourceBtnActive,
+                ]}
+            >
+                <Text
+                    style={[
+                        styles.inlineSourceLabel,
+                        activeSource === 'notifications' &&
+                            styles.inlineSourceLabelActive,
+                    ]}
+                >
+                    Alerts
+                </Text>
+                {storeSnapshot.NotificationsUnreadCount > 0 ? (
+                    <Text style={styles.inlineSourceCount}>
+                        {storeSnapshot.NotificationsUnreadCount}
+                    </Text>
+                ) : null}
+            </Pressable>
+        </View>
+    ) : null;
+
     return (
         <View style={styles.container} testID="mobile-inbox-screen">
-            {surfaceSwitcherBar}
-
-            {ShowHeader || showSourceToggle ? (
-                <View style={styles.header}>
-                    <View style={styles.headerTextCol}>
-                        {ShowHeader ? <Text style={styles.title}>{headerTitle}</Text> : null}
-                        <Text style={styles.subtitle}>{subtitleCopy}</Text>
-                    </View>
-                    {showSourceToggle ? (
-                        <View style={styles.inlineSourceToggle} testID="inbox-source-toggle">
-                            <Pressable
-                                testID="inbox-source-inbox"
-                                accessibilityRole="tab"
-                                accessibilityState={{ selected: activeSource === 'inbox' }}
-                                onPress={() => handleSelectSource('inbox')}
-                                style={[
-                                    styles.inlineSourceBtn,
-                                    activeSource === 'inbox' && styles.inlineSourceBtnActive,
-                                ]}
-                            >
-                                <Text
-                                    style={[
-                                        styles.inlineSourceLabel,
-                                        activeSource === 'inbox' && styles.inlineSourceLabelActive,
-                                    ]}
-                                >
-                                    Inbox
-                                </Text>
-                                {storeSnapshot.UnifiedInboxUnreadCount > 0 ? (
-                                    <Text style={styles.inlineSourceCount}>
-                                        {storeSnapshot.UnifiedInboxUnreadCount}
-                                    </Text>
-                                ) : null}
-                            </Pressable>
-                            <Pressable
-                                testID="inbox-source-notifications"
-                                accessibilityRole="tab"
-                                accessibilityState={{ selected: activeSource === 'notifications' }}
-                                onPress={() => handleSelectSource('notifications')}
-                                style={[
-                                    styles.inlineSourceBtn,
-                                    activeSource === 'notifications' &&
-                                        styles.inlineSourceBtnActive,
-                                ]}
-                            >
-                                <Text
-                                    style={[
-                                        styles.inlineSourceLabel,
-                                        activeSource === 'notifications' &&
-                                            styles.inlineSourceLabelActive,
-                                    ]}
-                                >
-                                    Alerts
-                                </Text>
-                                {storeSnapshot.NotificationsUnreadCount > 0 ? (
-                                    <Text style={styles.inlineSourceCount}>
-                                        {storeSnapshot.NotificationsUnreadCount}
-                                    </Text>
-                                ) : null}
-                            </Pressable>
+            {viewport.IsLandscape ? (
+                <View
+                    testID="inbox-landscape-topbar"
+                    style={[
+                        styles.landscapeTopBar,
+                        { minHeight: COMPACT_HEADER_HEIGHT_PX },
+                        horizPad,
+                    ]}
+                >
+                    {ShowHeader ? (
+                        <View style={styles.landscapeTitleGroup}>
+                            <Text style={styles.landscapeTitle} numberOfLines={1}>
+                                {headerTitle}
+                            </Text>
+                            <Text style={styles.landscapeSubtitle} numberOfLines={1}>
+                                {subtitleCopy}
+                            </Text>
                         </View>
                     ) : null}
+                    <View
+                        style={[styles.surfaceSwitcherWrap, styles.surfaceSwitcherInRow]}
+                        testID="inbox-surface-switcher"
+                        accessibilityRole="tablist"
+                    >
+                        {SURFACE_TABS.map((tab) => {
+                            const active = activeMode === tab.Key;
+                            const badgeCount = tab.Key === 'inbox' ? filterCounts.unread : 0;
+                            return (
+                                <Pressable
+                                    key={tab.Key}
+                                    testID={`inbox-surface-tab-${tab.Key}`}
+                                    accessibilityRole="tab"
+                                    accessibilityState={{ selected: active }}
+                                    onPress={() => handleSelectSurfaceMode(tab.Key)}
+                                    style={[
+                                        styles.segmentedBtn,
+                                        styles.segmentedBtnCompact,
+                                        active && styles.segmentedBtnActive,
+                                    ]}
+                                >
+                                    {tab.Key === 'inbox' ? (
+                                        <Icons.Inbox
+                                            size={13}
+                                            color={active ? Colors.brand : Colors.ink3}
+                                        />
+                                    ) : tab.Key === 'calendar' ? (
+                                        <Icons.Calendar
+                                            size={13}
+                                            color={active ? Colors.brand : Colors.ink3}
+                                        />
+                                    ) : (
+                                        <Icons.Clock
+                                            size={13}
+                                            color={active ? Colors.brand : Colors.ink3}
+                                        />
+                                    )}
+                                    <Text
+                                        style={[
+                                            styles.segmentedLabel,
+                                            active && styles.segmentedLabelActive,
+                                        ]}
+                                    >
+                                        {tab.Label}
+                                    </Text>
+                                    {badgeCount > 0 ? (
+                                        <View
+                                            style={[
+                                                styles.segmentedBadge,
+                                                active && styles.segmentedBadgeActive,
+                                            ]}
+                                        >
+                                            <Text
+                                                style={[
+                                                    styles.segmentedBadgeText,
+                                                    active && styles.segmentedBadgeTextActive,
+                                                ]}
+                                            >
+                                                {badgeCount}
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+                    {inlineSourceToggleNode}
                 </View>
-            ) : null}
+            ) : (
+                <>
+                    {surfaceSwitcherBar}
+
+                    {ShowHeader || showSourceToggle ? (
+                        <View style={[styles.header, horizPad]}>
+                            <View style={styles.headerTextCol}>
+                                {ShowHeader ? <Text style={styles.title}>{headerTitle}</Text> : null}
+                                <Text style={styles.subtitle}>{subtitleCopy}</Text>
+                            </View>
+                            {inlineSourceToggleNode}
+                        </View>
+                    ) : null}
+                </>
+            )}
 
             {effectiveCalendarEvents.length > 0 && hasCalendarCapability ? (
                 <MobileInboxTodayStrip
@@ -766,7 +876,7 @@ export function MobileInboxScreen({
                 />
             ) : null}
 
-            <View style={styles.searchWrap}>
+            <View style={[styles.searchWrap, horizMargin]}>
                 <Icons.Search size={14} color={Colors.ink3} />
                 <TextInput
                     testID="inbox-search-input"
@@ -793,7 +903,7 @@ export function MobileInboxScreen({
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={styles.filterRail}
-                contentContainerStyle={styles.filterContent}
+                contentContainerStyle={[styles.filterContent, horizPad]}
             >
                 {FILTER_CHIPS.map((chip) => {
                     const active = state.ActiveFilter === chip.Key;
@@ -856,20 +966,20 @@ export function MobileInboxScreen({
 
             {/* Zero-Agent-Coupling rule: 0px AI chrome rendered unless optional AI extension is enabled. */}
             {showAiChrome ? (
-                <View style={styles.aiSlot} testID="inbox-ai-extension-slot">
+                <View style={[styles.aiSlot, horizMargin]} testID="inbox-ai-extension-slot">
                     <Icons.Sparkle size={14} color={Colors.brand} />
                     <Text style={styles.aiSlotText}>Inbox Assistant active</Text>
                 </View>
             ) : null}
 
             {errorBannerText ? (
-                <View style={styles.errorBanner} testID="inbox-error-banner">
+                <View style={[styles.errorBanner, horizMargin]} testID="inbox-error-banner">
                     <Text style={styles.errorBannerText}>{errorBannerText}</Text>
                 </View>
             ) : null}
 
             {missingThreadNotice ? (
-                <View style={styles.missingNoticeBanner} testID="inbox-missing-thread-banner">
+                <View style={[styles.missingNoticeBanner, horizMargin]} testID="inbox-missing-thread-banner">
                     <Text style={styles.missingNoticeText}>{missingThreadNotice.Message}</Text>
                     <Pressable
                         testID="inbox-missing-thread-dismiss"
@@ -883,7 +993,7 @@ export function MobileInboxScreen({
             ) : null}
 
             <ScrollView
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[styles.list, horizPad]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     !isFixtureMode ? (
@@ -895,6 +1005,7 @@ export function MobileInboxScreen({
                     ) : undefined
                 }
             >
+                <View style={viewport.IsLandscape ? { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center', gap: 8 } : { gap: 8 }}>
                 {isUnavailable ? (
                     <View style={styles.empty} testID="inbox-unavailable-state">
                         <Icons.Inbox size={26} color={Colors.ink3} />
@@ -952,10 +1063,17 @@ export function MobileInboxScreen({
                         );
                     })
                 )}
+                </View>
             </ScrollView>
 
             {state.PendingUndo ? (
-                <View style={styles.undoBanner} testID="inbox-undo-banner">
+                <View
+                    style={[
+                        styles.undoBanner,
+                        { left: horizPad.paddingLeft, right: horizPad.paddingRight },
+                    ]}
+                    testID="inbox-undo-banner"
+                >
                     <Text style={styles.undoCopy} numberOfLines={1}>
                         {state.PendingUndo.Kind === 'archive'
                             ? 'Archived'

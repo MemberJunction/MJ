@@ -33,6 +33,11 @@ import {
     UseMobileSchedulingStore,
 } from '@/scheduling/scheduling-store';
 import { CreateMobileSchedulingStyles } from '@/scheduling/mobile-scheduling-screen.styles';
+import {
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import type { MobileColorPalette } from '@/theme/tokens';
 
@@ -74,6 +79,8 @@ export function MobileSchedulingScreen({
 }: MobileSchedulingScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(CreateMobileSchedulingStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const store = UseMobileSchedulingStore();
 
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -147,7 +154,11 @@ export function MobileSchedulingScreen({
         <View style={styles.container} testID="mobile-scheduling-screen">
             <ScrollView
                 style={styles.scroll}
-                contentContainerStyle={styles.scrollContent}
+                contentContainerStyle={[
+                    styles.scrollContent,
+                    horizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 24, 48) },
+                ]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
@@ -157,6 +168,7 @@ export function MobileSchedulingScreen({
                     />
                 }
             >
+                <View style={viewport.IsLandscape ? { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center', gap: 12 } : undefined}>
                 <View style={styles.controlsCard} testID="scheduling-controls-card">
                     <View style={styles.dateRow}>
                         <View style={styles.dateLabelCol}>
@@ -494,6 +506,7 @@ export function MobileSchedulingScreen({
                         </View>
                     </>
                 )}
+                </View>
             </ScrollView>
         </View>
     );

@@ -215,6 +215,16 @@ import { BaseProjectItemCard, ResolveCustomProjectItemCard } from './base-projec
     .mj-pih-icon-btn--active {
       color: var(--mj-brand-primary);
     }
+
+    @media (max-width: 640px) {
+      .mj-pih-card {
+        padding: 12px;
+      }
+      .mj-pih-icon-btn {
+        min-width: 34px;
+        min-height: 34px;
+      }
+    }
   `],
 })
 export class ProjectItemCardHostComponent implements OnChanges, OnDestroy {

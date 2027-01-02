@@ -24,6 +24,7 @@ import {
     type InboxThreadItem,
     type InboxThreadParticipant,
 } from '@/inbox/inbox-triage-state';
+import { MapUnifiedInboxMessageRow, MapUnifiedInboxThreadRow } from '@/data/services/unified-inbox';
 import { MobileInboxStore } from '@/inbox/inbox-store';
 import { LoadUnifiedInboxThreadContextFromMJ } from '@/data/services/mobile-inbox-context';
 import { MobileInboxSwipeRow } from '@/inbox/MobileInboxSwipeRow';
@@ -313,6 +314,58 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
         const overflowTrigger = tree.root.findByProps({ testID: 'inbox-detail-connected-sheet-trigger' });
         expect(collectText(overflowTrigger)).toBe('+10 · Connected (12)');
         tree.unmount();
+    });
+
+    const simon = { Name: 'Simon', Address: 'simon@example.com' };
+    const claire = { Name: 'Claire', Address: 'claire@example.com' };
+    const me = { Name: 'Amith', Address: 'amith@example.com' };
+    const markedSelf = { ...me, IsSelf: true };
+    it.each([
+        ['SendGrid', [simon], false, 'thread'],
+        ['Outlook', [simon, markedSelf], false, 'thread'],
+        ['Gmail', [simon, me], false, 'message'],
+        ['Email', [simon, me], false, 'thread'],
+        ['Outlook', [simon, markedSelf, claire], true, 'thread'],
+        ['Gmail', [simon, me, claire], true, 'thread'],
+        ['Email', [simon, claire], true, 'thread'],
+        ['Other', [simon, claire], true, 'message'],
+        ['Collaboration', [simon, claire], true, 'thread'],
+        ['Slack', [simon, claire], true, 'thread'],
+        ['Other', [simon, me], true, 'message'],
+        ['Collaboration', [simon, me], true, 'thread'],
+        ['Calendar', [simon, me], true, 'thread'],
+        ['Community', [simon, me], true, 'thread'],
+        ['Portal', [simon, me], true, 'thread'],
+        ['Ticket', [simon, me], true, 'thread'],
+        ['Teams', [simon, markedSelf, claire], true, 'thread'],
+        ['Slack', [simon, markedSelf, claire], true, 'thread'],
+        ['Email', [simon, me], true, 'pending'],
+    ] as const)('%s with %j shows the participant bar: %s (raw source: %s)', async (source, participants, visible, origin) => {
+        const thread = MapUnifiedInboxThreadRow({
+            ID: 'thread-1',
+            ChannelDisplayName: source === 'Other' ? 'Google Chat' : source,
+            SourceChannelKind: origin === 'thread' ? source : null,
+            IsExternalAudience: true,
+        }, { Participants: participants });
+        const messages = origin === 'message' ? [MapUnifiedInboxMessageRow({
+            ID: 'message-1', ThreadID: thread.ThreadKey, SourceChannelKind: source,
+        })] : [];
+        let tree!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            tree = TestRenderer.create(
+                createElement(ThemeProvider, null, createElement(MobileInboxThreadDetail, {
+                    Thread: thread,
+                    InitialMessages: messages,
+                    CurrentUserEmail: ' AMITH@example.com ',
+                    OnBack: vi.fn(),
+                    OnToggleRead: vi.fn(),
+                    OnArchive: vi.fn(),
+                })),
+            );
+        });
+        expect(tree.root.findAllByProps({ testID: 'inbox-detail-participants-trigger' }).length > 0).toBe(visible);
+        expect(tree.root.findByProps({ testID: 'inbox-detail-external-pill' })).toBeTruthy();
+        await TestRenderer.act(() => tree.unmount());
     });
 
     it('MobileInboxThreadDetail renders compact participant summary ("Matt, Caitlin + 25"), opens Participants sheet on tap, and renders custom Teams icon', async () => {

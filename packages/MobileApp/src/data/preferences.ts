@@ -23,6 +23,7 @@ export const PrefKeys = {
   defaultAgentId: 'pref.defaultAgentId',
   defaultAgentName: 'pref.defaultAgentName',
   voiceResponses: 'pref.voiceResponses',
+  showChatThreadSwitcher: 'pref.showChatThreadSwitcher',
   pushNotifications: 'pref.pushNotifications',
   faceIdLock: 'pref.faceIdLock',
   ownerUserId: 'pref.ownerUserId',
@@ -36,6 +37,7 @@ export const USER_SETTING_KEYS = {
   defaultAgentId: DefaultAgentResolver.SETTING_NAME,
   appearance: 'mobile.appearance',
   voiceResponses: 'mobile.voiceResponses',
+  showChatThreadSwitcher: 'mj.mobile.chat.showQuickThreadSwitcher',
 } as const;
 
 /** Order the appearance toggle advances through: System → Light → Dark → (wrap). */
@@ -76,6 +78,7 @@ export function ClearUserScopedPreferences(): void {
   PrefsStorage.delete(PrefKeys.defaultAgentName);
   PrefsStorage.delete(PrefKeys.appearance);
   PrefsStorage.delete(PrefKeys.voiceResponses);
+  PrefsStorage.delete(PrefKeys.showChatThreadSwitcher);
   PrefsStorage.delete(PrefKeys.ownerUserId);
 }
 
@@ -152,6 +155,13 @@ export async function HydratePreferencesFromUserSettings(
       PrefsStorage.delete(PrefKeys.voiceResponses);
     }
 
+    const serverThreadSwitcher = UserInfoEngine.Instance.GetSetting(USER_SETTING_KEYS.showChatThreadSwitcher)?.trim().toLowerCase();
+    if (serverThreadSwitcher === 'true' || serverThreadSwitcher === 'false') {
+      PrefsStorage.set(PrefKeys.showChatThreadSwitcher, serverThreadSwitcher === 'true');
+    } else if (isDifferentUser) {
+      PrefsStorage.delete(PrefKeys.showChatThreadSwitcher);
+    }
+
     PrefsStorage.set(PrefKeys.ownerUserId, user.ID);
   } catch (error) {
     console.warn('[preferences] failed to hydrate preferences from MJ: User Settings:', error);
@@ -186,6 +196,45 @@ export function GetVoiceResponses(): boolean {
 export function SetVoiceResponses(enabled: boolean, contextUser?: UserInfo): void {
   PrefsStorage.set(PrefKeys.voiceResponses, enabled);
   void SyncPreferenceToUserSettings(USER_SETTING_KEYS.voiceResponses, String(enabled), contextUser);
+}
+
+/**
+ * Read whether the quick recent-threads switcher strip should appear in Chat (portrait only).
+ * Defaults to `false` when unset. Reads cached preference or `UserInfoEngine.Instance`.
+ */
+export function GetShowChatThreadSwitcher(): boolean {
+  const cached = PrefsStorage.getBoolean(PrefKeys.showChatThreadSwitcher);
+  if (cached !== undefined) return cached;
+  try {
+    const raw = UserInfoEngine.Instance.GetSetting(USER_SETTING_KEYS.showChatThreadSwitcher)?.trim().toLowerCase();
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // UserInfoEngine not initialized yet — default to false
+  }
+  return false;
+}
+
+/**
+ * Persist `"Show quick thread switcher in Chat"` to `MJ: User Settings` via `UserInfoEngine.Instance`
+ * (and update the local synchronous MMKV mirror for immediate UI reactivity).
+ */
+export function SetShowChatThreadSwitcher(enabled: boolean, contextUser?: UserInfo): void {
+  PrefsStorage.set(PrefKeys.showChatThreadSwitcher, enabled);
+  void SyncPreferenceToUserSettings(USER_SETTING_KEYS.showChatThreadSwitcher, String(enabled), contextUser);
+}
+
+/**
+ * Pure visibility predicate for the horizontal recent-threads strip in Chat:
+ * hidden by default, shown only when the user opts in via `UserInfoEngine`, AND always
+ * auto-hidden in landscape orientation so vertical height goes to messages.
+ */
+export function ShouldShowChatQuickThreadSwitcher(params: {
+  readonly PreferenceEnabled: boolean;
+  readonly IsLandscape: boolean;
+  readonly ChipCount: number;
+}): boolean {
+  return params.PreferenceEnabled && !params.IsLandscape && params.ChipCount > 0;
 }
 
 /**

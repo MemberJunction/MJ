@@ -7,6 +7,11 @@ import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileResource';
 import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -38,6 +43,8 @@ function extractResourceRouteParams(
 export default function PluginSurfaceRouteScreen() {
     const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.md);
     const router = useRouter();
     const rawParams = useLocalSearchParams();
     const rawSlug = readSingleParam(rawParams['slug']);
@@ -111,7 +118,13 @@ export default function PluginSurfaceRouteScreen() {
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
                 <Pressable
                     onPress={handleBack}
                     accessibilityRole="button"

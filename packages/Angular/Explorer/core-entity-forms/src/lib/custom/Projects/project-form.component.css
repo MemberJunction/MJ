@@ -185,7 +185,7 @@
 
 .mj-pf-items-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 12px;
 }
 
@@ -302,4 +302,55 @@
   font-size: 12.5px;
   padding-bottom: 8px;
   cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .mj-pf-hero {
+    padding: 14px 16px;
+  }
+
+  .mj-pf-hero-stats {
+    flex-wrap: wrap;
+  }
+
+  .mj-pf-field-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .mj-pf-card-head,
+  .mj-pf-section-bar {
+    flex-wrap: wrap;
+  }
+
+  .mj-pf-filter {
+    max-width: none;
+    flex: 1 1 200px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mj-pf-hero {
+    padding: 12px;
+  }
+
+  .mj-pf-hero-title {
+    font-size: 17px;
+  }
+
+  .mj-pf-card {
+    padding: 12px 14px;
+  }
+
+  .mj-pf-items-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mj-pf-modal-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mj-pf-search-row {
+    flex-wrap: wrap;
+  }
 }

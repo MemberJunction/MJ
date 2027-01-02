@@ -67,8 +67,7 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
   template: `
     <mj-dialog
       [Title]="isEditMode ? 'Edit Project' : 'Create Project'"
-      [Width]="580"
-      [MinWidth]="400"
+      Width="min(94vw, 560px)"
       [Visible]="true"
       (Close)="onCancel()">
 
@@ -1197,15 +1196,42 @@ const DEFAULT_PROJECT_ICONS = [...PROJECT_CURATED_ICONS];
       color: var(--mj-text-primary);
     }
 
-    @media (max-width: 600px) {
+    @media (max-width: 640px) {
+      .pm-preview-bar {
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .form-label-row {
+        flex-wrap: wrap;
+      }
       .icon-grid {
         grid-template-columns: repeat(6, 1fr);
+      }
+      .icon-choice {
+        height: 36px;
+      }
+      .segmented-control {
+        grid-template-columns: 1fr;
       }
       .folder-acl-add {
         flex-wrap: wrap;
       }
       .folder-acl-level {
         width: 100%;
+      }
+      .folder-acl-row {
+        flex-wrap: wrap;
+      }
+      .folder-acl-actions {
+        width: 100%;
+        justify-content: flex-end;
+      }
+      .pm-footer {
+        flex-wrap: wrap;
+      }
+      .pm-footer-right {
+        width: 100%;
+        justify-content: flex-end;
       }
       .inline-delete-confirm {
         flex-direction: column;
