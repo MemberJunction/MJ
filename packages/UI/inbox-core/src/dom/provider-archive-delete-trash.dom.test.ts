@@ -14,8 +14,8 @@ import {
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxWorkspaceData,
-} from '../../index.js';
-import { MJInboxWorkspaceController } from '../workspace.controller.js';
+} from '../index.js';
+import { MJInboxWorkspaceController } from './workspace.controller.js';
 
 function createGovernance(): InboxEffectiveGovernanceState {
   return {
