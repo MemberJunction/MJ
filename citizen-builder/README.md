@@ -11,7 +11,9 @@
 1. **Docker Desktop** installed and running ([Download Docker Desktop](https://www.docker.com/products/docker-desktop)):
    - Allocate at least **8–12 GB of RAM** to Docker Desktop in **Settings → Resources** for a single workspace (or **16+ GB** if running multiple workspaces simultaneously; stop unused workspaces with `docker compose stop` to free memory).
 2. **Node.js 20+** installed on your machine ([Download Node.js](https://nodejs.org/)) — required only if you run `npx @memberjunction/cli@edge agent init` directly on your host machine.
-3. **One LLM API Key** (OpenAI, Anthropic, Google Gemini, Groq, or Mistral).
+3. **Access to an AI model, one of:**
+   - **A subscription you already have (recommended, no API key needed)**: Claude Pro, Max, Team or Enterprise through Claude Code, a ChatGPT plan through Codex, or Google Antigravity (experimental here). See [Use your AI subscription](#use-your-ai-subscription-instead-of-an-api-key).
+   - **An API key** from OpenAI, Anthropic, Google Gemini, Groq, or Mistral.
 4. **GitHub Token (Recommended for Multi-App Bundles, Required for Private OpenApps)**:
    - Anonymous GitHub API requests are capped at **60/hour**. Installing or rebuilding multi-app bundles like **More Cheese** repeatedly can hit that cap and return `403 API rate limit exceeded`.
    - Adding any fine-grained or classic read-only `GITHUB_TOKEN` (even with zero private repo scopes) to `.env` raises the GitHub API limit to **5,000/hour** — and is required if your organization hosts private enterprise OpenApps.
@@ -30,11 +32,12 @@ https://github.com/MemberJunction/MJ/tree/next/citizen-builder
 
 Follow the instructions in that guide:
 1. Initialize a new MemberJunction agent builder workspace here using `npx @memberjunction/cli@edge agent init .`
-2. Start the local Docker environment and verify services are running.
-3. Review available entities and actions in CAPABILITIES.md.
-4. Build me an AI agent that:
+2. Ask me whether to run the agents on my Claude, ChatGPT or Antigravity subscription (no API key needed) or on an API key, and set that up in .env. Tell me what to type and where. Don't ask me to paste a key, token or login code into this chat.
+3. Start the local Docker environment, have me log in if I chose a subscription, and verify services are running.
+4. Review available entities and actions in CAPABILITIES.md.
+5. Build me an AI agent that:
    [Describe your business goal here — e.g. "analyzes customer order frequency and overdue invoices, flags accounts at risk of churning, and drafts personalized retention outreach emails."]
-5. Push the metadata, run test executions, verify the run traces in the database, and package the final distributable bundle for promotion.
+6. Push the metadata, run test executions, verify the run traces in the database, and package the final distributable bundle for promotion.
 ```
 
 Your coding agent will read the guide, scaffold the workspace, start the local database and API, author the declarative agent metadata, test it against local data, and hand you a packaged distribution `.zip` file with an `AGENT_MANIFEST.md` report.
@@ -49,21 +52,51 @@ If you prefer to initialize the workspace and start the Docker environment yours
    npx @memberjunction/cli@edge agent init ./my-agents
    cd ./my-agents
    ```
-2. **Add your LLM API Key**:
-   Open `.env` and add your OpenAI, Anthropic, Gemini, or Groq API key:
+2. **Choose your AI access**: open `.env` and set one of these:
    ```bash
-   OPENAI_API_KEY=sk-...
+   AI_CLI_SUBSCRIPTIONS=claude   # your subscription: claude, codex or agy
+   # or
+   OPENAI_API_KEY=sk-...         # an OpenAI, Anthropic, Gemini, Groq or Mistral API key
    ```
 3. **Start the local Docker stack**:
    ```bash
    docker compose up -d
    ```
+   If you chose a subscription, [log in once](#use-your-ai-subscription-instead-of-an-api-key).
 4. **Launch your coding agent**:
    Open your coding agent in `./my-agents` and tell it what you want to build:
    ```
    "Build me an agent that monitors accounts receivable aging and drafts payment follow-ups."
    ```
    The coding agent will detect `AGENTS.md`, adhere to the 3-tier safety boundaries, and build the agent for you.
+
+---
+
+## Use your AI subscription instead of an API key
+
+MemberJunction can run agents through Claude Code, Codex or the Antigravity CLI, on the plan you already pay for. The builder runs in a container, so it has its own copy of the CLI and **needs its own login, even if you're already logged in on your computer**. You do this once per workspace.
+
+1. In `.env`, set `AI_CLI_SUBSCRIPTIONS` and leave the API keys blank:
+
+   | You have | Set | Log in with (in your own terminal) | Check with |
+   |---|---|---|---|
+   | Claude Pro, Max, Team or Enterprise | `AI_CLI_SUBSCRIPTIONS=claude` | `docker compose exec mj claude auth login` | `docker compose exec mj claude auth status` |
+   | A ChatGPT plan that includes Codex | `AI_CLI_SUBSCRIPTIONS=codex` | `docker compose exec mj codex login --device-auth` | `docker compose exec mj codex login status` |
+   | Google Antigravity (experimental) | `AI_CLI_SUBSCRIPTIONS=agy` | `docker compose exec mj agy` | Run a test agent |
+
+   To use more than one, separate them with commas: `AI_CLI_SUBSCRIPTIONS=claude,codex`.
+2. Run `docker compose up -d`. If the stack was already running, this recreates the `mj` container with the new setting.
+3. Wait for `docker compose logs mj` to say the CLI is installed, then run the log-in command. It prints a link: open it in your browser, approve, and follow what the terminal asks for. You can do this while the first-time setup is still running.
+
+Good to know:
+
+- **Claude, without logging in to the container:** run `claude setup-token` on your own computer and put the token it prints in `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. Treat it like a password.
+- **Codex:** if ChatGPT refuses the device code, turn on device code login in your ChatGPT security settings (on a work plan, an admin may have to).
+- **Antigravity is experimental here.** Its CLI prefers to keep its login in the system keychain, which a container doesn't have, so the login may not stick. If it doesn't, use one of the others or a `GEMINI_API_KEY`.
+- **An API key usually wins.** If you set a key as well, MemberJunction generally uses it first and the subscription only as a fallback.
+- **Usage counts against your plan's limits,** and your plan's terms apply. Use your own login, not a shared one.
+- **Your login stays in this workspace's Docker volume.** `docker compose down -v` deletes it along with the database.
+- **This covers your local workspace only.** Wherever the finished agent is installed, that environment supplies its own models.
 
 ---
 
@@ -91,6 +124,7 @@ Every tool and command in this workspace supports machine-readable output (`--fo
 | `./scripts/generate-capabilities.sh` | Re-scans the live database and regenerates `CAPABILITIES.md` with current entities and actions. |
 | `docker compose exec -T mj mj doctor --format json` | Runs system diagnostics returning structured checks, failures, and auto-remediations. |
 | `docker compose exec -T mj mj doctor --format json --scope [ai\|runtime\|install]` | Filters diagnostics by specific subsystem (e.g. AI provider credentials or encryption keys). |
+| `docker compose exec -T mj claude auth status` or `docker compose exec -T mj codex login status` | Checks that a subscription login is in place (when `AI_CLI_SUBSCRIPTIONS` is set). |
 | `docker compose exec -T mj mj ai actions list --format json` | Lists all available system and business actions with parameter schemas. |
 | `docker compose exec -T mj mj ai agents list --format json` | Lists all existing agents, agent types, and categories in the instance. |
 | `docker compose exec -T mj mj ai agents run -a "<Name>" -p "<Input>" --format json` | Executes an agent headlessly and emits structured execution results. |
@@ -133,7 +167,11 @@ If you have access to the repository (or view them on GitHub at `https://github.
    ```bash
    cp .env.example .env
    ```
-   Ask the user to supply their LLM API key (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`) and set it in `.env`.
+   Ask the user how the agents should reach an AI model, and suggest the subscription they already have (most likely the one you are running on):
+   * **Subscription**: set `AI_CLI_SUBSCRIPTIONS` in `.env` to `claude`, `codex` or `agy`, and leave the API keys blank. After the stack starts, give the user the log-in command from [Use your AI subscription](#use-your-ai-subscription-instead-of-an-api-key) to run **in their own terminal**: it needs a browser and an interactive prompt, so you can't run it for them. Your own login on their computer does not carry over into the container.
+   * **API key**: tell the user which line of `.env` to put it on (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` or `MISTRAL_API_KEY`) and wait.
+
+   Never ask the user to paste a key, token or login code into the chat.
 
 3. **Start the Stack**:
    Run:

@@ -1294,6 +1294,21 @@ export class InstallerEngine {
         Scope: 'ai',
         Evidence: { ConfiguredProviders: configuredProviders },
       });
+    } else if (/^(1|true)$/i.test(getVar('MJ_ENABLE_CLI_HARNESS_LLMS'))) {
+      // Not a pass: the switch says the subscription CLIs may be used, not that one is logged in.
+      const message =
+        'No AI API key is set. Agents run on an AI subscription through its CLI (MJ_ENABLE_CLI_HARNESS_LLMS is on). ' +
+        'This check does not test the login.';
+      const suggestedFix = 'Confirm the login with `claude auth status` or `codex login status`.';
+      this.emitDiagnostic('AI provider credentials', 'info', message, suggestedFix);
+      diagnostics.AddCheck({
+        Name: 'AI provider credentials',
+        Status: 'info',
+        Message: message,
+        SuggestedFix: suggestedFix,
+        Code: 'AI_CLI_SUBSCRIPTION_ENABLED',
+        Scope: 'ai',
+      });
     } else {
       this.emitDiagnostic(
         'AI provider credentials',

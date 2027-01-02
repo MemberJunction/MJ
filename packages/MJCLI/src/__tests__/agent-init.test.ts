@@ -26,7 +26,8 @@ const envLines = (target: string, key: string): string[] =>
     .split('\n')
     .filter((line) => line.startsWith(`${key}=`));
 
-const LLM_KEY_NAMES = [
+const AI_ACCESS_NAMES = [
+  'AI_CLI_SUBSCRIPTIONS',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'GEMINI_API_KEY',
@@ -36,12 +37,12 @@ const LLM_KEY_NAMES = [
 
 describe('AgentInit Command', () => {
   let tempDir: string;
-  const savedEnv: Partial<Record<(typeof LLM_KEY_NAMES)[number], string | undefined>> = {};
+  const savedEnv: Partial<Record<(typeof AI_ACCESS_NAMES)[number], string | undefined>> = {};
 
   beforeEach(() => {
     tempDir = mkdtempSync(path.join(os.tmpdir(), 'mj-agent-init-test-'));
     execSyncMock.mockReset();
-    for (const key of LLM_KEY_NAMES) {
+    for (const key of AI_ACCESS_NAMES) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
     }
@@ -49,7 +50,7 @@ describe('AgentInit Command', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    for (const key of LLM_KEY_NAMES) {
+    for (const key of AI_ACCESS_NAMES) {
       const prev = savedEnv[key];
       if (prev === undefined) {
         delete process.env[key];
@@ -219,7 +220,7 @@ describe('AgentInit Command', () => {
 
     expect(execSyncMock).not.toHaveBeenCalledWith('docker compose up -d', expect.anything());
     const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(output).toContain('no LLM API key is configured');
+    expect(output).toContain('no LLM API key or AI subscription is configured');
     expect(output).toContain('http://localhost:4202');
     expect(output).toContain('http://localhost:4000');
   });
@@ -234,6 +235,34 @@ describe('AgentInit Command', () => {
     expect(execSyncMock).toHaveBeenCalledWith('docker compose up -d', expect.objectContaining({ cwd: target }));
     const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
     expect(output).toContain('Your MemberJunction local instance is running');
+  });
+
+  it('starts Docker automatically when an AI subscription is chosen in .env instead of an API key', async () => {
+    const target = path.join(tempDir, 'subscription-workspace');
+    await AgentInit.run([target, '--skip-docker-check', '--no-start']);
+    expect(envLines(target, 'AI_CLI_SUBSCRIPTIONS')).toEqual(['AI_CLI_SUBSCRIPTIONS=']);
+    expect(execSyncMock).not.toHaveBeenCalledWith('docker compose up -d', expect.anything());
+
+    const envPath = path.join(target, '.env');
+    const env = readFileSync(envPath, 'utf8').replace(/^AI_CLI_SUBSCRIPTIONS=.*$/m, 'AI_CLI_SUBSCRIPTIONS=claude');
+    writeFileSync(envPath, env, 'utf8');
+    await AgentInit.run([target, '--skip-docker-check', '--force']);
+
+    expect(envLines(target, 'AI_CLI_SUBSCRIPTIONS')).toEqual(['AI_CLI_SUBSCRIPTIONS=claude']);
+    expect(execSyncMock).toHaveBeenCalledWith('docker compose up -d', expect.objectContaining({ cwd: target }));
+  });
+
+  it('turns on the CLI model drivers only when a subscription is chosen, and keeps logins on the volume', async () => {
+    const target = path.join(tempDir, 'subscription-compose');
+    await AgentInit.run([target, '--skip-docker-check', '--no-start']);
+
+    const compose = readFileSync(path.join(target, 'docker-compose.yml'), 'utf8');
+    expect(compose).toContain('MJ_ENABLE_CLI_HARNESS_LLMS: "${AI_CLI_SUBSCRIPTIONS:+1}"');
+    expect(compose).toContain('CLAUDE_CONFIG_DIR: "/workspace/');
+    expect(compose).toContain('CODEX_HOME: "/workspace/');
+    const script = path.join(target, 'scripts', 'install-ai-clis.sh');
+    expect(statSync(script).mode & 0o111).not.toBe(0);
+    expect(readFileSync(path.join(target, 'scripts', 'docker-entrypoint.sh'), 'utf8')).toContain('install-ai-clis.sh');
   });
 
   it('starts Docker when --start is explicitly passed even without an LLM API key', async () => {

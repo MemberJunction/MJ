@@ -66,3 +66,12 @@ Shipped declarative metadata (`metadata/ai-configurations/.cli-harness-configura
    - Models such as `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`, and `Claude Opus 5.5` route first to `Antigravity CLI` (and `Claude Opus 5.5` cascades next to `Claude Code CLI`).
    - If a CLI hits quota (`cli_quota_exhausted`) or is not logged in (`cli_not_authenticated`), `BaseModelRunner` skips that CLI vendor immediately and fails over to the next ranked vendor (`Google` / `Vertex AI` / `Anthropic`).
 4. **Optional environment opt-in** without switching configurations: set `MJ_ENABLE_CLI_HARNESS_LLMS=1` in `packages/MJAPI/.env` when testing explicit CLI vendor routing.
+
+## Using a subscription with no API keys
+
+`MJ_ENABLE_CLI_HARNESS_LLMS=1` is enough on its own when no cloud key is configured. A prompt whose rows pin cloud vendors (the Loop agent type's system prompt does) finds no credentials for them and falls back to the other active models closest in `PowerRank`, which now include the CLI vendors. Unless the prompt sets `RequireSpecificModels`, no configuration needs to be activated.
+
+- A CLI that isn't installed or logged in is skipped as a whole vendor, without spending a failover attempt.
+- When a pinned cloud vendor does have a key, it runs first. To put a subscription ahead of a key, use the `Local Dev (CLI Subscriptions)` configuration above.
+
+**In a container**, the CLI must be installed and logged in inside it, by the user MJAPI runs as. Keep the login on a volume: set `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to a persisted path. The [Citizen Agent Builder](../../../../citizen-builder/README.md#use-your-ai-subscription-instead-of-an-api-key) does this from one `.env` setting, `AI_CLI_SUBSCRIPTIONS`.

@@ -36,6 +36,8 @@ Check `EXPLORER_PORT` in `.env` (defaults to `4202`, or `4203+` if `4202` was bu
 
 ## Diagnosing Failures: Execution Trace Auditing
 
+If a run reports that no model or credentials are available, or `cli_not_authenticated` / `cli_not_installed`, it is the AI access, not the agent: check `AI_CLI_SUBSCRIPTIONS` and the API keys in `.env`, then the subscription login (`AGENTS.md`, Step 3).
+
 When an execution fails, stalls, or behaves unexpectedly, **do not ask the user for console logs**. Audit the run trace via CLI:
 
 ```bash

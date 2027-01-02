@@ -268,7 +268,7 @@ mj agent init --app https://github.com/acme/sample-data --force
 |------------|-------|-------------|
 | `[dir]` | | Target directory for the agent builder environment (default: `.`) |
 | `--force` | `-f` | Overwrite existing files in target directory |
-| `--[no-]start` | `-s` | Start Docker containers and run bootstrap after init (default: `true`) |
+| `--[no-]start` | `-s` | Start Docker containers and run bootstrap after init. Without the flag, it starts only when `.env` or your shell sets an LLM API key or `AI_CLI_SUBSCRIPTIONS` (`claude`, `codex` or `agy`, to run agents on that subscription instead of a key) |
 | `--app <url>` | | Open App Git URL to install for business context (default: More Cheese) |
 | `--skip-docker-check` | | Skip the Docker availability check and assume Docker is running |
 
