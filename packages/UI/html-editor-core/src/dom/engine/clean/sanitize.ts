@@ -61,7 +61,10 @@ export function SanitizeToFragment(
     if (options.Override) {
         return options.Override(source);
     }
-    return DOMPurify.sanitize(source, buildConfig(source, options));
+    // DOMPurify 3.5+ types `sanitize(..., { RETURN_DOM_FRAGMENT: true })` as `DocumentFragment | null`
+    // (returning `null` if sanitization is unsupported); coalesce to an empty fragment for both 3.3 and 3.5+.
+    const fragment: DocumentFragment | null = DOMPurify.sanitize(source, buildConfig(source, options));
+    return fragment ?? document.createDocumentFragment();
 }
 
 /** Assemble the DOMPurify config for a profile/source pair. */
