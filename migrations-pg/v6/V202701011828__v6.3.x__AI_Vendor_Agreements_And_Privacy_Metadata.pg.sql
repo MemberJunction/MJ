@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202701011828__v6.4.x__AI_Vendor_Agreements_And_Privacy_Metadata.sql
+-- MemberJunction PostgreSQL Migration — V202701011828__v6.3.x__AI_Vendor_Agreements_And_Privacy_Metadata.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
