@@ -83,9 +83,12 @@ import {
   NormalizeChannelSubContainerName,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
+  NormalizePersonLookupKey,
   ParseChannelSubscriptionFromSyncPolicy,
   ResolveThreadDisplaySenderName,
   ValidateSafeHttpsUrl,
+  type InboxPersonIdentitySeed,
+  type InboxPersonProfileModel,
   type ChannelSubscriptionConfig,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
@@ -1436,6 +1439,26 @@ class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
   }
 > {
   public readonly OperationKey = 'Inbox.GetParticipantAvatar';
+}
+
+class InboxGetPersonProfileClientOperation extends BaseRemotableOperation<
+  {
+    Email?: string | null;
+    DisplayName?: string | null;
+    ExternalUserID?: string | null;
+    AccountID?: string | null;
+    ProviderType?: string | null;
+    BypassCache?: boolean;
+  },
+  {
+    Success: boolean;
+    ProfileJSON?: string;
+    Cached?: boolean;
+    Cacheable?: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.GetPersonProfile';
 }
 
 class InboxListMessageActionsClientOperation extends BaseRemotableOperation<
@@ -2903,6 +2926,47 @@ export class InboxRemoteDataAdapter {
           ? res.Output.DataUrl.trim()
           : null;
       return { Ok: ok, DataUrl: dataUrl };
+    });
+  }
+
+  /**
+   * Resolve a provider-enriched person profile + caller-visible MJ linked records via
+   * `Inbox.GetPersonProfile`, backed by user-scoped `InboxEngine` caching and in-flight deduplication.
+   */
+  public async GetPersonProfile(
+    seed: InboxPersonIdentitySeed,
+  ): Promise<InboxPersonProfileModel | null> {
+    const key = NormalizePersonLookupKey(seed);
+    return InboxEngine.GetOrFetchPersonProfile(this.provider, key, async (bypassServerCache) => {
+      const res = await new InboxGetPersonProfileClientOperation().Execute(
+        {
+          Email: seed.Email ?? null,
+          DisplayName: seed.DisplayName ?? null,
+          ExternalUserID: seed.ExternalUserID ?? null,
+          AccountID: seed.AccountID ?? null,
+          ProviderType: seed.ProviderType ?? null,
+          ...(bypassServerCache ? { BypassCache: true } : {}),
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output?.Success || !res.Output.ProfileJSON) {
+        return { Ok: false, Profile: null, Cacheable: false };
+      }
+      const parsed = JSON.parse(res.Output.ProfileJSON) as InboxPersonProfileModel;
+      if (!parsed || typeof parsed !== 'object') {
+        return { Ok: false, Profile: null, Cacheable: false };
+      }
+      return {
+        Ok: true,
+        Cacheable: res.Output.Cacheable !== false,
+        Profile: {
+          ...parsed,
+          BusinessPhones: Array.isArray(parsed.BusinessPhones) ? [...parsed.BusinessPhones] : [],
+          LinkedRecords: Array.isArray(parsed.LinkedRecords)
+            ? parsed.LinkedRecords.map((r) => ({ ...r }))
+            : [],
+        },
+      };
     });
   }
 
