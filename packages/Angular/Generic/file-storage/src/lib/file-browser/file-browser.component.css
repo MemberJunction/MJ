@@ -255,7 +255,7 @@
     z-index: calc(var(--mj-z-drawer, 1000) + 1);
     box-shadow: var(--mj-shadow-lg, 0 10px 25px rgba(0, 0, 0, 0.2));
     background-color: var(--mj-bg-surface);
-    transform: translateX(0);
+    transform: none;
     visibility: visible;
     transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, visibility 0.24s ease;
   }

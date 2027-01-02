@@ -1,5 +1,7 @@
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit, Optional, ViewChild } from '@angular/core';
 import { FolderTreeComponent } from './folder-tree.component';
+import { StorageProvidersListComponent } from './storage-providers-list.component';
+import { StorageAdminTab } from '../admin/storage-admin-dialog.component';
 import { StorageAccountWithProvider } from '@memberjunction/core-entities';
 
 /**
@@ -28,6 +30,7 @@ export class FileBrowserComponent implements OnInit, OnDestroy {
    * Reference to the folder tree component for programmatic navigation
    */
   @ViewChild(FolderTreeComponent) FolderTree!: FolderTreeComponent;
+  @ViewChild(StorageProvidersListComponent) StorageProvidersList?: StorageProvidersListComponent;
   @ViewChild('sidebarDrawer') private sidebarDrawer?: ElementRef<HTMLElement>;
   @ViewChild('sidebarToggleBtn') private sidebarToggleBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('sidebarCloseBtn') private sidebarCloseBtn?: ElementRef<HTMLButtonElement>;
@@ -78,6 +81,16 @@ export class FileBrowserComponent implements OnInit, OnDestroy {
    * Currently selected folder path in the tree.
    */
   public SelectedFolderPath: string = '/';
+
+  /**
+   * Controls visibility of the top-level Storage Administration dialog hosted outside the sidebar drawer.
+   */
+  public IsAdminDialogOpen: boolean = false;
+
+  /**
+   * Initial tab shown when opening the top-level Storage Administration dialog.
+   */
+  public AdminDialogTab: StorageAdminTab = 'accounts';
 
   /** @deprecated Use {@link SelectedFolderPath}. */
   public get selectedFolderPath(): string {
@@ -291,5 +304,33 @@ export class FileBrowserComponent implements OnInit, OnDestroy {
   /** @deprecated Use {@link OnFolderStructureChanged}. */
   public onFolderStructureChanged(): void {
     return this.OnFolderStructureChanged();
+  }
+
+  /**
+   * Opens the Storage Administration dialog outside the sidebar drawer so responsive
+   * drawer transforms or collapse/inert states never clip or trap the dialog.
+   */
+  public OpenAdminDialog(tab: StorageAdminTab = 'accounts'): void {
+    if (this.IsDrawerOpen) {
+      this.CloseSidebarDrawer(false);
+    }
+    this.AdminDialogTab = tab;
+    this.IsAdminDialogOpen = true;
+    this.cdr?.markForCheck();
+  }
+
+  /**
+   * Closes the Storage Administration dialog.
+   */
+  public CloseAdminDialog(): void {
+    this.IsAdminDialogOpen = false;
+    this.cdr?.markForCheck();
+  }
+
+  /**
+   * Refreshes the sidebar storage accounts list when accounts are updated in the admin dialog.
+   */
+  public OnAdminAccountsChanged(): void {
+    this.StorageProvidersList?.Refresh();
   }
 }

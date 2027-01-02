@@ -59,7 +59,9 @@
         </div>
         <div class="section-content">
           <mj-storage-providers-list
+            [ExternalAdminDialog]="true"
             (accountSelected)="onAccountSelected($event)"
+            (AdminDialogRequested)="OpenAdminDialog($event)"
           ></mj-storage-providers-list>
         </div>
       </div>
@@ -88,4 +90,15 @@
       ></mj-file-grid>
     </div>
   </div>
+
+  <!-- Hosted outside the sidebar drawer so drawer transforms/inert never clip or hide the modal -->
+  @if (IsAdminDialogOpen) {
+    <mj-storage-admin-dialog
+      [Visible]="IsAdminDialogOpen"
+      [ActiveTab]="AdminDialogTab"
+      (Close)="CloseAdminDialog()"
+      (AccountsChanged)="OnAdminAccountsChanged()"
+      data-testid="file-browser-admin-dialog">
+    </mj-storage-admin-dialog>
+  }
 </div>

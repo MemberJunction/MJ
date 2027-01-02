@@ -105,4 +105,35 @@ describe('FileBrowserComponent (DOM)', () => {
     expect(sidebar!.hasAttribute('inert')).toBe(false);
     expect(sidebar!.getAttribute('aria-hidden')).toBeNull();
   });
+
+  it('hosts Storage Administration dialog outside the sidebar drawer so drawer collapse/inert never traps it', () => {
+    setViewportWidth(1280);
+    const fixture = renderComponentFixture(FileBrowserComponent, {
+      imports: [FileStorageModule],
+    });
+    const comp = fixture.componentInstance;
+    const sidebar = query(fixture, '[data-testid="file-browser-sidebar"]') as HTMLElement | null;
+    expect(sidebar).not.toBeNull();
+
+    // Open admin dialog via sidebar providers list delegation
+    expect(comp.StorageProvidersList).toBeDefined();
+    comp.StorageProvidersList!.OpenAdminDialog('providers');
+    fixture.detectChanges();
+
+    expect(comp.IsAdminDialogOpen).toBe(true);
+    expect(comp.AdminDialogTab).toBe('providers');
+    const adminDialog = query(fixture, '[data-testid="file-browser-admin-dialog"]');
+    expect(adminDialog).not.toBeNull();
+    // Critical: dialog must NOT be nested inside the transformed/inert sidebar drawer
+    expect(sidebar!.contains(adminDialog)).toBe(false);
+
+    // Resizing from desktop to <=960px collapses & inerts the sidebar drawer while keeping the admin dialog outside it
+    setViewportWidth(768);
+    fixture.detectChanges();
+    expect(comp.IsDrawerViewport).toBe(true);
+    expect(sidebar!.hasAttribute('inert')).toBe(true);
+    const adminDialogAfterResize = query(fixture, '[data-testid="file-browser-admin-dialog"]');
+    expect(adminDialogAfterResize).not.toBeNull();
+    expect(sidebar!.contains(adminDialogAfterResize)).toBe(false);
+  });
 });
