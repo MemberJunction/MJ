@@ -8,10 +8,14 @@
  */
 
 /** Type names the query builder's output is written under. */
-const DATA_TYPE_NAMES = new Set(['data', 'data snapshot']);
+const DATA_TYPE_NAMES = new Set(['data', 'data snapshot', 'search result set']);
 
 /** MIME types MJ stamps on that output. */
-const DATA_CONTENT_TYPES = new Set(['application/vnd.mj.data', 'application/vnd.mj.data-snapshot']);
+const DATA_CONTENT_TYPES = new Set([
+    'application/vnd.mj.data',
+    'application/vnd.mj.data-snapshot',
+    'application/vnd.mj.search-result-set',
+]);
 
 /**
  * Whether an artifact is query-builder output.
