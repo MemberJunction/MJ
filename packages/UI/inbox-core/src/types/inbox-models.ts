@@ -1580,7 +1580,10 @@ export type InboxMeetingMessageType = 'Request' | 'Response' | 'Cancellation' | 
 /** Action verb sent when responding to a meeting invite. */
 export type InboxMeetingRsvpAction = 'Accept' | 'TentativelyAccept' | 'Decline';
 
-/** Organizer descriptor on a normalized meeting invite. */
+/** Specific RSVP decision carried on a Meeting Response notice (`Accepted` / `Tentative` / `Declined`). */
+export type InboxMeetingResponseVerb = 'Accepted' | 'Tentative' | 'Declined';
+
+/** Organizer or responder descriptor on a normalized meeting invite/response. */
 export interface InboxMeetingOrganizerModel {
   Name?: string;
   Email: string;
@@ -1621,8 +1624,12 @@ export interface InboxMeetingInviteModel {
   JoinUrl?: string;
   /** Recognized conferencing provider for {@link JoinUrl}. */
   JoinProvider?: InboxMeetingJoinProvider;
-  /** Meeting organizer (name + email). */
+  /** Meeting organizer (name + email). Never populated with the responder on `Response` messages. */
   Organizer?: InboxMeetingOrganizerModel;
+  /** Attendee who sent a `MeetingMessageType === 'Response'` notice (strictly separate from `Organizer`). */
+  Responder?: InboxMeetingOrganizerModel;
+  /** Specific decision sent by {@link Responder} on a `Response` message (`Accepted` / `Tentative` / `Declined`). */
+  ResponseVerb?: InboxMeetingResponseVerb;
   /** Attendee list with role and current RSVP status. */
   Attendees: InboxMeetingAttendeeModel[];
   /** Current user's RSVP status. */
@@ -2045,6 +2052,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   Capabilities?: InboxChannelCapabilitiesModel | null;
   /** Optional provider-supplied chat/channel icon URL (e.g. Teams channel or group icon). */
   ChannelIconUrl?: string | null;
+  /** Canonical alias for custom thread/channel/group-chat avatar icon URL when assigned in the source provider. */
+  ThreadAvatarUrl?: string | null;
   /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Northstar Industrial"`). */
   ContainerName?: string | null;
   /** Structured sub-container / channel / room name without leading `#` (e.g. `"General"`). */

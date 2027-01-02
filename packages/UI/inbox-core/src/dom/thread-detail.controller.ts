@@ -68,6 +68,7 @@ import {
 import {
   ApplyOptimisticMeetingRsvp,
   MapRsvpActionToResponseStatus,
+  ShouldCheckMeetingInviteConflicts,
 } from '../engines/meeting-invite.engine.js';
 import { RenderChannelThreadView } from './channel-thread-renderer.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
@@ -153,6 +154,7 @@ import {
   IsDocumentDarkTheme,
   IsEditableDomTarget,
   ResolveAvatarToneIndex,
+  ResolveSafeThreadIconUrl,
   ResolveVendorIconKind,
   SanitizeEmailHtml,
   SplitPlainTextBodySegments,
@@ -2168,6 +2170,7 @@ export class MJInboxThreadDetailController {
     breadcrumb.dataset['testid'] = 'inbox-channel-breadcrumb';
     breadcrumb.dataset['vendor'] = vendorKind;
 
+    const customChannelIconUrl = ResolveSafeThreadIconUrl(thread);
     breadcrumb.appendChild(CreateVendorChannelIcon(doc, vendorKind, 14));
 
     if (channelCtx.ContainerName) {
@@ -2226,9 +2229,19 @@ export class MJInboxThreadDetailController {
     topBar.append(breadcrumb, actions);
     header.appendChild(topBar);
 
-    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + inline status/tag chips
+    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + custom channel logo + inline status/tag chips
     const titleRow = CreateEl(doc, 'div', 'mj-inbox-channel-header-title-row');
     const titleGroup = CreateEl(doc, 'div', 'mj-inbox-reader-header-title-group');
+    if (customChannelIconUrl) {
+      const headerChannelAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+        CurrentUserAddresses: [this.options.CurrentUserAddress, this.options.AccountAddress].filter(
+          (a): a is string => Boolean(a && a.trim()),
+        ),
+        ChannelTypes: this.options.ChannelTypes,
+        Size: 'header',
+      });
+      titleGroup.appendChild(headerChannelAvatar);
+    }
     const cleanTitleText =
       channelCtx.CleanSubject ||
       channelCtx.ChannelHashtagLabel ||
@@ -4924,12 +4937,18 @@ export class MJInboxThreadDetailController {
     const calVer = this.options.CalendarDataVersion ?? 0;
     const conflictCacheKey = `${msgKey}|${calVer}|${invite.StartISO ?? ''}|${invite.EndISO ?? ''}`;
     const activeThreadIdAtStart = this.options.Thread?.ID ?? null;
-    const cachedConflict = this.inviteConflictByMsgId.get(conflictCacheKey);
+    const msgCtx = {
+      Subject: message.Subject,
+      SenderName: message.SenderName,
+      SenderAddress: message.SenderAddress,
+    };
+    const canCheckConflicts = ShouldCheckMeetingInviteConflicts(invite, msgCtx);
+    const cachedConflict = canCheckConflicts ? this.inviteConflictByMsgId.get(conflictCacheKey) : undefined;
     if (
+      canCheckConflicts &&
       !cachedConflict &&
       this.options.OnCheckInviteConflicts &&
-      !this.inFlightInviteConflictChecks.has(conflictCacheKey) &&
-      invite.MeetingMessageType !== 'Cancellation'
+      !this.inFlightInviteConflictChecks.has(conflictCacheKey)
     ) {
       this.inFlightInviteConflictChecks.add(conflictCacheKey);
       void Promise.resolve(this.options.OnCheckInviteConflicts(message.ID))
@@ -4955,11 +4974,12 @@ export class MJInboxThreadDetailController {
       PendingRsvpAction: this.pendingMeetingRsvpByMsgId.get(msgKey) ?? null,
       InlineErrorMessage: this.meetingRsvpErrorByMsgId.get(msgKey) ?? null,
       StatusAnnouncement: this.meetingRsvpAnnouncementByMsgId.get(msgKey) ?? null,
-      ConflictCheck: cachedConflict?.Result ?? null,
-      CheckedSourceCount: cachedConflict?.CheckedSourceCount ?? 0,
-      OnProposeNewTime: this.options.OnProposeNewTime
-        ? (slots) => this.options.OnProposeNewTime?.(message, slots)
-        : undefined,
+      ConflictCheck: canCheckConflicts ? (cachedConflict?.Result ?? null) : null,
+      CheckedSourceCount: canCheckConflicts ? (cachedConflict?.CheckedSourceCount ?? 0) : 0,
+      OnProposeNewTime:
+        canCheckConflicts && this.options.OnProposeNewTime
+          ? (slots) => this.options.OnProposeNewTime?.(message, slots)
+          : undefined,
       OnRespond: this.options.OnRespondToMeetingInvite
         ? (msg, action) => {
             void this.handleMeetingRsvp(msg, action);
@@ -4988,7 +5008,15 @@ export class MJInboxThreadDetailController {
     const msgKey = message.ID.toLowerCase();
     if (this.pendingMeetingRsvpByMsgId.has(msgKey)) return;
     const prevInvite = this.getEffectiveMeetingInvite(message);
-    if (!prevInvite || !prevInvite.CanRespond || prevInvite.MeetingMessageType === 'Cancellation') {
+    if (
+      !prevInvite ||
+      !prevInvite.CanRespond ||
+      !ShouldCheckMeetingInviteConflicts(prevInvite, {
+        Subject: message.Subject,
+        SenderName: message.SenderName,
+        SenderAddress: message.SenderAddress,
+      })
+    ) {
       return;
     }
 

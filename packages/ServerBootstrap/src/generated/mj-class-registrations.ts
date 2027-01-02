@@ -5103,11 +5103,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EngagementIngestWorkHandler,
     EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
-    GCPPubSubBroadcastProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
     GraphConfirmRelatedContextServerOperation,
     GraphDismissRelatedContextServerOperation,

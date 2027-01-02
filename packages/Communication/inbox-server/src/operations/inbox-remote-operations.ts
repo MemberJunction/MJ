@@ -341,11 +341,13 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
   }
 }
 
-/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context and authoritative caller-visible audience recipients (R5-L2). */
+/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context, authoritative caller-visible audience recipients (R5-L2), and resolved custom channel/chat icon URLs. */
 export interface InboxGetThreadOutputWithAudience extends InboxGetThreadOutput {
   FrontDoorContextJSON?: string;
   AudienceRecipientsJSON?: string;
   ReactionCapabilitiesJSON?: string;
+  ChannelIconUrl?: string | null;
+  ThreadAvatarUrl?: string | null;
 }
 
 /** Typed extension of {@link InboxPreviewAudienceInput} carrying an optional caller-owned draft ID (R5-L2). */
@@ -406,6 +408,8 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
         ? { AudienceRecipientsJSON: JSON.stringify(res.AudienceRecipients) }
         : {}),
       ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
+      ...(res.ChannelIconUrl ? { ChannelIconUrl: res.ChannelIconUrl } : {}),
+      ...(res.ThreadAvatarUrl ? { ThreadAvatarUrl: res.ThreadAvatarUrl } : {}),
     };
   }
 }
