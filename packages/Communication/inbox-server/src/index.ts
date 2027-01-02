@@ -20,6 +20,7 @@ export * from './registries/collaboration-scope-guard.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
+export * from './registries/google-chat-channel-provider.js';
 export * from './registries/slack-channel-provider.js';
 export * from './registries/teams-channels-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
@@ -77,6 +78,7 @@ import {
   RescheduleOrCancelBookingAction,
   ScheduleCalendarInviteAction,
 } from './scheduling/index.js';
+import { GoogleChatInboxProvider } from './registries/google-chat-channel-provider.js';
 import { TeamsDelegatedChannelsInboxProvider } from './registries/teams-channels-provider.js';
 import {
   GetSharedInboxService,
@@ -201,6 +203,7 @@ export function LoadInboxServer(): void {
   void InboxSearchRecipientsServerOperation;
   void InboxGetPersonProfileServerOperation;
   void TeamsDelegatedChannelsInboxProvider;
+  void GoogleChatInboxProvider;
   void InboxServiceBackgroundSyncExecutor;
   void GetInboxBriefingSummaryAction;
   void SearchInboxMessagesAction;

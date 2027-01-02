@@ -92,6 +92,9 @@ import {
   type InboxRecipientCandidate,
 } from '@memberjunction/inbox-core';
 import {
+  IsInboxChannelDriverEnabledForOrg,
+} from '../registries/google-chat-channel-provider.js';
+import {
   ClearInboxRecipientSearchCache,
   SearchInboxRecipients,
 } from './inbox-recipient-search.js';
@@ -345,6 +348,8 @@ import {
   IsCustomTriagePromptID,
   MAX_USER_TRIAGE_STEERING_CHARS,
   NormalizePlainTextField,
+  ResolveDraftSenderIdentity,
+  SanitizeDraftSenderPlaceholders,
   SanitizeSuggestedTags,
   type InboxExecutedAutomationSummary,
   type InboxSmartOverrideOptions,
@@ -1487,6 +1492,14 @@ function normalizeApprovalComposeTarget(
     }
     return { Source: 'TeamsChannel', TeamID: teamId, ChannelID: channelId };
   }
+  if (target.Source === 'GoogleChat') {
+    const spaceId = target.SpaceID.trim();
+    if (!spaceId) {
+      return null;
+    }
+    const threadId = typeof target.ThreadID === 'string' && target.ThreadID.trim() ? target.ThreadID.trim() : null;
+    return { Source: 'GoogleChat', SpaceID: spaceId, ThreadID: threadId };
+  }
   return null;
 }
 
@@ -2212,6 +2225,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { CreatedCount: 0, Accounts: accRes.Success ? accRes.Results : [], Errors: errors };
     }
 
+    const eligibleChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of chRes.Results) {
+      if (await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass)) {
+        eligibleChannelTypes.push(ct);
+      }
+    }
+
     const existingAccounts = [...accRes.Results];
     const existingPairs = new Set<string>(
       existingAccounts
@@ -2219,10 +2239,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         .map((a) => `${a.UserConnectedAccountID!.toLowerCase()}:${a.ChannelTypeID.toLowerCase()}`),
     );
     const channelTypesByUcaType = GroupByUUID(
-      chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
+      eligibleChannelTypes.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
-    const teamsChannelTypes = chRes.Results.filter(
+    const teamsChannelTypes = eligibleChannelTypes.filter(
       (ct) => ct.DriverClass === 'TeamsDelegatedChat' || ct.DriverClass === 'TeamsDelegatedChannels',
     );
     const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
@@ -2256,13 +2276,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             ? `${baseLabel} — Teams`
             : ct.DriverClass === 'TeamsDelegatedChannels'
               ? `${baseLabel} — Teams Channels`
-              : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
+              : ct.DriverClass === 'GoogleChat'
+                ? `${baseLabel} — Google Chat`
+                : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
         if (ct.DriverClass === 'OutlookGraph') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
         } else if (ct.DriverClass === 'GmailOAuth') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
-        } else if (ct.DriverClass === 'TeamsDelegatedChannels' || ct.DriverClass === 'Slack') {
+        } else if (
+          ct.DriverClass === 'TeamsDelegatedChannels' ||
+          ct.DriverClass === 'Slack' ||
+          ct.DriverClass === 'GoogleChat'
+        ) {
           // Opt-in default: newly auto-provisioned channel accounts start in 'none' mode so
           // org-wide channels are never ingested silently until the user selects a subscription mode.
           acct.SyncPolicyJSON = MergeChannelSubscriptionIntoSyncPolicy(null, {
@@ -2807,6 +2833,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'Slack',
       'Collaboration',
       'Calendar',
+      'Other',
     ];
     const byChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
     for (const kind of probeChannels) {
@@ -9138,9 +9165,27 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         : ucaRes.Success
           ? ucaRes.Results
           : [];
+    const rawChannelTypes = chRes.Success ? chRes.Results : [];
+    const orgDisabledChannelTypeIds = new UUIDSet();
+    const effectiveChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of rawChannelTypes) {
+      const enabledForOrg = await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass);
+      if (!enabledForOrg) {
+        orgDisabledChannelTypeIds.Add(ct.ID);
+        if (!includeInactive) {
+          continue;
+        }
+      }
+      effectiveChannelTypes.push(ct);
+    }
+
+    const filteredAccounts = includeInactive
+      ? scopedAccounts
+      : scopedAccounts.filter((a) => !orgDisabledChannelTypeIds.Has(a.ChannelTypeID));
+
     return {
-      ChannelTypes: chRes.Success ? chRes.Results : [],
-      Accounts: scopedAccounts,
+      ChannelTypes: effectiveChannelTypes,
+      Accounts: filteredAccounts,
       ConnectedAccounts: scopedConnectedAccounts,
     };
   }
@@ -14092,6 +14137,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Persisting drafts is disabled for NoCache channels to prevent storing uncached message content.',
       };
     }
+    const senderIdentity = ResolveDraftSenderIdentity({
+      User: user,
+      AccountDisplayName: account?.DisplayLabel,
+      AccountEmail: account?.AddressOrHandle,
+      AccountScope: account?.AccountScope,
+    });
     const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
     let draft: {
       Success: boolean;
@@ -14140,8 +14191,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       draft = {
         Success: true,
-        Subject: input.Subject?.trim() || defaultReplySubject,
-        BodyPlainText: directBody,
+        Subject: SanitizeDraftSenderPlaceholders(input.Subject?.trim() || defaultReplySubject, senderIdentity),
+        BodyPlainText: SanitizeDraftSenderPlaceholders(directBody, senderIdentity),
         Cautions: directCautions,
       };
     } else {
@@ -14165,6 +14216,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
         Discrepancies: grounding.Discrepancies,
         UserStylePreferences: userStylePrefs,
+        AccountDisplayName: account?.DisplayLabel ?? null,
+        AccountEmail: account?.AddressOrHandle ?? null,
+        AccountScope: account?.AccountScope ?? null,
+        SenderName: senderIdentity.SenderName,
+        SenderFirstName: senderIdentity.SenderFirstName,
+        SenderEmail: senderIdentity.SenderEmail,
+        SenderTitle: senderIdentity.SenderTitle,
       });
     }
     if (!draft.Success) {
@@ -15699,7 +15757,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           draftComposeTarget &&
             (draftComposeTarget.Source === 'Slack' ||
               draftComposeTarget.Source === 'Teams' ||
-              draftComposeTarget.Source === 'TeamsChannel'),
+              draftComposeTarget.Source === 'TeamsChannel' ||
+              draftComposeTarget.Source === 'GoogleChat'),
         );
         const structuralErr = this.prevalidateCallerRecipientsStructure(
           patch.Recipients,
@@ -22758,7 +22817,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`),
           DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
         );
-        draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
+        const extSenderIdentity = ResolveDraftSenderIdentity({
+          User: user,
+          AccountDisplayName: account?.DisplayLabel,
+          AccountEmail: account?.AddressOrHandle,
+          AccountScope: account?.AccountScope,
+        });
+        draft.BodyPlainText = NormalizeCanonicalText(
+          SanitizeDraftSenderPlaceholders(bodyPlainText, extSenderIdentity),
+        );
         draft.SentAt = null;
         draft.ReceivedAt = new Date();
         draft.IsDraft = true;
@@ -28783,7 +28850,10 @@ function isConversationTargetForDriver(
   }
   if (
     composeTarget &&
-    (composeTarget.Source === 'Slack' || composeTarget.Source === 'Teams' || composeTarget.Source === 'TeamsChannel')
+    (composeTarget.Source === 'Slack' ||
+      composeTarget.Source === 'Teams' ||
+      composeTarget.Source === 'TeamsChannel' ||
+      composeTarget.Source === 'GoogleChat')
   ) {
     return true;
   }
@@ -28973,6 +29043,13 @@ function parseComposeTargetFromMetadata(metadataJson: string | null | undefined)
       Source: 'TeamsChannel',
       TeamID: candidate.TeamID.trim(),
       ChannelID: candidate.ChannelID.trim(),
+    };
+  }
+  if (candidate.Source === 'GoogleChat' && typeof candidate.SpaceID === 'string' && candidate.SpaceID.trim()) {
+    return {
+      Source: 'GoogleChat',
+      SpaceID: candidate.SpaceID.trim(),
+      ThreadID: typeof candidate.ThreadID === 'string' && candidate.ThreadID.trim() ? candidate.ThreadID.trim() : null,
     };
   }
   return null;

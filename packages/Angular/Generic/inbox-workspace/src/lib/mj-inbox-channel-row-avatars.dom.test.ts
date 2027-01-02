@@ -102,7 +102,6 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             Status: 'Open',
             IsRead: false,
             MessageCount: 2,
-            LastMessageAt: '2027-01-01T12:00:00.000Z',
           },
           {
             ID: THR_RILEY_ID,
@@ -113,7 +112,6 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             Status: 'Open',
             IsRead: true,
             MessageCount: 1,
-            LastMessageAt: '2027-01-01T11:00:00.000Z',
           },
         ]),
         ThreadSummariesJSON: JSON.stringify([

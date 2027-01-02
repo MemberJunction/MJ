@@ -122,20 +122,29 @@ export function useConversation(conversationId: string | undefined): UseConversa
  *   in-flight flag, and last error. No manual refresh handler (re-fetches when
  *   `artifactId` or provider status changes).
  */
-export function UseArtifact(artifactId: string | undefined, source?: ArtifactSource) {
+export function UseArtifact(
+    artifactId: string | undefined,
+    source?: ArtifactSource,
+    versionId?: string | null,
+) {
     const { status } = useMJ();
     const [artifact, setArtifact] = useState<LoadedArtifact | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<Error | null>(null);
 
     useEffect(() => {
-        if (status !== 'ready' || !artifactId) return;
+        if (status !== 'ready' || !artifactId) {
+            setArtifact(null);
+            setLoading(false);
+            return;
+        }
         let cancelled = false;
+        setArtifact(null);
         setLoading(true);
         setError(null);
         (async () => {
             try {
-                const a = await LoadArtifact(artifactId, undefined, source);
+                const a = await LoadArtifact(artifactId, undefined, source, versionId);
                 if (!cancelled) setArtifact(a);
             } catch (e) {
                 if (!cancelled) setError(e instanceof Error ? e : new Error(String(e)));
@@ -144,14 +153,18 @@ export function UseArtifact(artifactId: string | undefined, source?: ArtifactSou
             }
         })();
         return () => { cancelled = true; };
-    }, [status, artifactId, source]);
+    }, [status, artifactId, source, versionId]);
 
     return { artifact, loading, error };
 }
 
 /** @deprecated Use {@link UseArtifact}. */
-export function useArtifact(artifactId: string | undefined, source?: ArtifactSource) {
-    return UseArtifact(artifactId, source);
+export function useArtifact(
+    artifactId: string | undefined,
+    source?: ArtifactSource,
+    versionId?: string | null,
+) {
+    return UseArtifact(artifactId, source, versionId);
 }
 
 /**

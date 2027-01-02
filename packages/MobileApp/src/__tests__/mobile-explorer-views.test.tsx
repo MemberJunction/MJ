@@ -1,0 +1,626 @@
+/**
+ * @fileoverview Unit and render tests for the Mobile Data Explorer `Views` surface:
+ * - `LoadAccessibleViews` (batched `MJ: User Views`, `MJ: View Types`, `MJ: Project Record Links`, `MJ: Projects`)
+ * - `FilterMobileSavedViews` & `ViewsListBody` (search, All/Mine/Shared scope, Entity filter, Project pills)
+ * - `LoadSavedViewExecution` narrow-field `Fields` projection (`MJ#8653` via `ResolveViewTypeRequiredFields`)
+ *   and dual-axis combo chart aggregation via L0 `ChartSeriesEngine`
+ * - `MobileUserViewViewerBody` mode switching (`Chart | Cards | Table`), `ViewChart` rendering,
+ *   Refresh, and tap-to-open record detail
+ */
+
+import { createRequire } from 'node:module';
+import type React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EntityInfo } from '@memberjunction/core';
+import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+
+interface TestRendererNode {
+    readonly type: string;
+    readonly props?: Record<string, unknown>;
+    readonly children?: readonly (TestRendererNode | string)[];
+}
+interface TestRendererInstance {
+    readonly toJSON: () => TestRendererNode | TestRendererNode[] | null;
+    readonly root: {
+        findByProps: (props: Record<string, unknown>) => { props: Record<string, unknown> };
+    };
+    readonly unmount: () => void;
+}
+interface TestRendererModule {
+    readonly create: (element: React.ReactElement) => TestRendererInstance;
+    readonly act: (cb: () => void | Promise<void>) => Promise<void>;
+}
+
+const localReq = createRequire(import.meta.url);
+const expoRouterReq = createRequire(localReq.resolve('expo-router/package.json'));
+const tlrnReq = createRequire(expoRouterReq.resolve('@testing-library/react-native/package.json'));
+const TestRenderer = tlrnReq('react-test-renderer') as TestRendererModule;
+
+type MockRunViewParams = {
+    EntityName: string;
+    ExtraFilter?: string;
+    Fields?: string[];
+    ResultType?: string;
+    MaxRows?: number;
+    ViewID?: string;
+};
+type MockRunViewResult = { Success: boolean; Results?: unknown[]; TotalRowCount?: number; ErrorMessage?: string };
+
+const ORDERS_ENTITY_ID = 'E0000001-0000-0000-0000-000000000001';
+const CUSTOMERS_ENTITY_ID = 'E0000002-0000-0000-0000-000000000002';
+const USER_VIEWS_ENTITY_ID = 'E0000099-0000-0000-0000-000000000099';
+const CHART_VIEW_TYPE_ID = 'VT000001-0000-0000-0000-000000000001';
+const CARDS_VIEW_TYPE_ID = 'VT000002-0000-0000-0000-000000000002';
+const COMBO_VIEW_ID = 'V0000001-0000-0000-0000-000000000001';
+const SHARED_CARDS_VIEW_ID = 'V0000002-0000-0000-0000-000000000002';
+const PROJECT_ID = 'P0000001-0000-0000-0000-000000000001';
+
+function buildMockEntity(opts: {
+    ID: string;
+    Name: string;
+    DisplayName: string;
+    Fields: Array<{
+        Name: string;
+        DisplayName?: string;
+        Type: string;
+        TSType: string;
+        IsPrimaryKey?: boolean;
+        IsNameField?: boolean;
+        DefaultInView?: boolean;
+        IsBinaryFieldType?: boolean;
+    }>;
+}): EntityInfo {
+    const fields = opts.Fields.map((f) => ({
+        ...f,
+        DisplayName: f.DisplayName ?? f.Name,
+        IsPrimaryKey: Boolean(f.IsPrimaryKey),
+        IsNameField: Boolean(f.IsNameField),
+        DefaultInView: f.DefaultInView !== false,
+        IsBinaryFieldType: Boolean(f.IsBinaryFieldType),
+        ValueListType: 'None',
+    }));
+    const pks = fields.filter((f) => f.IsPrimaryKey);
+    const nameField = fields.find((f) => f.IsNameField);
+    return {
+        ID: opts.ID,
+        Name: opts.Name,
+        DisplayName: opts.DisplayName,
+        DisplayNameOrName: opts.DisplayName,
+        Fields: fields,
+        PrimaryKeys: pks,
+        FirstPrimaryKey: pks[0],
+        NameField: nameField,
+        GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
+    } as unknown as EntityInfo;
+}
+
+const ORDERS_ENTITY = buildMockEntity({
+    ID: ORDERS_ENTITY_ID,
+    Name: 'Orders',
+    DisplayName: 'Orders',
+    Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', TSType: 'string', IsPrimaryKey: true },
+        { Name: 'OrderNumber', DisplayName: 'Order #', Type: 'nvarchar', TSType: 'string', IsNameField: true },
+        { Name: 'OrderDate', DisplayName: 'Order Date', Type: 'date', TSType: 'Date' },
+        { Name: 'TotalAmount', DisplayName: 'Total Revenue', Type: 'money', TSType: 'number' },
+        { Name: 'OrderCount', DisplayName: 'Order Count', Type: 'int', TSType: 'number' },
+        { Name: 'HugeNotesBlob', DisplayName: 'Notes', Type: 'nvarchar', TSType: 'string', DefaultInView: false },
+        { Name: 'RawPayloadJson', DisplayName: 'Payload', Type: 'nvarchar', TSType: 'string', DefaultInView: false },
+    ],
+});
+
+const CUSTOMERS_ENTITY = buildMockEntity({
+    ID: CUSTOMERS_ENTITY_ID,
+    Name: 'Customers',
+    DisplayName: 'Customers',
+    Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', TSType: 'string', IsPrimaryKey: true },
+        { Name: 'Name', Type: 'nvarchar', TSType: 'string', IsNameField: true },
+        { Name: 'Region', Type: 'nvarchar', TSType: 'string' },
+    ],
+});
+
+const USER_VIEWS_ENTITY = buildMockEntity({
+    ID: USER_VIEWS_ENTITY_ID,
+    Name: 'MJ: User Views',
+    DisplayName: 'User Views',
+    Fields: [{ Name: 'ID', Type: 'uniqueidentifier', TSType: 'string', IsPrimaryKey: true }],
+});
+
+const COMBO_VIEW: Partial<MJUserViewEntityExtended> = {
+    ID: COMBO_VIEW_ID,
+    Name: 'Turbo Cheese-Powered Order Rollercoaster 🚀🧀',
+    Description: 'Dual-axis monthly revenue & order volume across 15,431 orders',
+    EntityID: ORDERS_ENTITY_ID,
+    Entity: 'Orders',
+    UserID: 'user-1',
+    IsShared: false,
+    UserCanView: true,
+    ViewTypeID: CHART_VIEW_TYPE_ID,
+    DisplayState: JSON.stringify({
+        defaultMode: 'chart',
+        viewTypeConfigs: [
+            {
+                viewTypeId: CHART_VIEW_TYPE_ID,
+                config: {
+                    chartType: 'combo',
+                    categoryField: 'OrderDate',
+                    dateBucket: 'month',
+                    valueField: 'TotalAmount',
+                    op: 'sum',
+                    secondaryValueField: 'OrderCount',
+                    secondaryOp: 'sum',
+                    secondarySeriesLabel: 'Order Volume',
+                    showDataLabels: true,
+                    showLegend: true,
+                },
+            },
+        ],
+    }),
+    WhereClause: '',
+    OrderByClause: '',
+};
+
+const SHARED_CARDS_VIEW: Partial<MJUserViewEntityExtended> = {
+    ID: SHARED_CARDS_VIEW_ID,
+    Name: 'VIP Customers Directory',
+    Description: 'Shared regional customer cards',
+    EntityID: CUSTOMERS_ENTITY_ID,
+    Entity: 'Customers',
+    UserID: 'user-2',
+    IsShared: true,
+    UserCanView: true,
+    ViewTypeID: CARDS_VIEW_TYPE_ID,
+    DisplayState: JSON.stringify({ defaultMode: 'cards' }),
+};
+
+const mockState = vi.hoisted(() => ({
+    calls: [] as MockRunViewParams[],
+    route: (_params: MockRunViewParams): MockRunViewResult => ({ Success: true, Results: [] }),
+    allViews: [] as MJUserViewEntityExtended[],
+}));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    const respond = (params: MockRunViewParams): MockRunViewResult => {
+        mockState.calls.push(params);
+        return mockState.route(params);
+    };
+    class Metadata {
+        CurrentUser = { ID: 'user-1' };
+        Entities = [ORDERS_ENTITY, CUSTOMERS_ENTITY, USER_VIEWS_ENTITY];
+        EntityByName(name: string) {
+            return this.Entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+        }
+    }
+    class RunView {
+        async RunView(params: MockRunViewParams): Promise<MockRunViewResult> {
+            return respond(params);
+        }
+        async RunViews(params: MockRunViewParams[]): Promise<MockRunViewResult[]> {
+            return params.map(respond);
+        }
+    }
+    return { ...actual, Metadata, RunView };
+});
+
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...actual,
+        UserViewEngine: {
+            Instance: {
+                Config: vi.fn(async () => undefined),
+                get AllViews() {
+                    return mockState.allViews;
+                },
+                GetViewById: (id: string) =>
+                    mockState.allViews.find((v) => v.ID.toLowerCase() === id.toLowerCase()),
+            },
+        },
+    };
+});
+
+vi.mock('react-native-svg', () => ({
+    default: 'Svg',
+    Svg: 'Svg',
+    Circle: 'Circle',
+    G: 'G',
+    Line: 'Line',
+    Path: 'Path',
+    Polyline: 'Polyline',
+    Rect: 'Rect',
+    Text: 'SvgText',
+}));
+
+vi.mock('expo-router', () => ({
+    router: { push: vi.fn(), back: vi.fn(), replace: vi.fn() },
+}));
+
+vi.mock('@/providers/mj-provider', () => ({
+    useMJ: () => ({ status: 'ready' }),
+    UseMJ: () => ({ status: 'ready' }),
+}));
+
+import { ViewChart } from '@/components/charts/ViewChart';
+import {
+    FilterMobileSavedViews,
+    LoadAccessibleViews,
+    LoadSavedViewExecution,
+    type LoadedSavedViewExecution,
+} from '@/data/services/views';
+import { ViewsListBody } from '@/explorer/ViewsList';
+import { MobileUserViewViewerBody } from '@/explorer/MobileUserViewViewer';
+
+function collectText(node: TestRendererNode | TestRendererNode[] | string | null | undefined): string {
+    if (!node) return '';
+    if (typeof node === 'string') return node;
+    if (Array.isArray(node)) return node.map((n) => collectText(n)).join(' ');
+    const sep = node.type === 'Text' ? '' : ' ';
+    return (node.children ?? []).map((c) => collectText(c)).join(sep);
+}
+
+beforeEach(() => {
+    mockState.calls = [];
+    mockState.allViews = [
+        COMBO_VIEW as MJUserViewEntityExtended,
+        SHARED_CARDS_VIEW as MJUserViewEntityExtended,
+    ];
+    mockState.route = (params) => {
+        if (params.EntityName === 'MJ: View Types') {
+            return {
+                Success: true,
+                Results: [
+                    { ID: CHART_VIEW_TYPE_ID, Name: 'Chart', DisplayName: 'Chart', DriverClass: 'ChartViewType', Icon: null },
+                    { ID: CARDS_VIEW_TYPE_ID, Name: 'Cards', DisplayName: 'Cards', DriverClass: 'CardsViewType', Icon: null },
+                ],
+            };
+        }
+        if (params.EntityName === 'MJ: Project Record Links') {
+            return {
+                Success: true,
+                Results: [{ ProjectID: PROJECT_ID, RecordID: COMBO_VIEW_ID }],
+            };
+        }
+        if (params.EntityName === 'MJ: Projects') {
+            return {
+                Success: true,
+                Results: [{ ID: PROJECT_ID, Name: 'Artisan Cheese Ops', Color: '#f59e0b' }],
+            };
+        }
+        if (params.EntityName === 'Orders') {
+            return {
+                Success: true,
+                TotalRowCount: 15431,
+                Results: [
+                    { ID: 'o1', OrderNumber: 'ORD-1001', OrderDate: '2026-01-15', TotalAmount: 1200, OrderCount: 4 },
+                    { ID: 'o2', OrderNumber: 'ORD-1002', OrderDate: '2026-01-22', TotalAmount: 800, OrderCount: 2 },
+                    { ID: 'o3', OrderNumber: 'ORD-1003', OrderDate: '2026-02-10', TotalAmount: 2500, OrderCount: 7 },
+                ],
+            };
+        }
+        return { Success: true, Results: [] };
+    };
+});
+
+describe('Mobile Data Explorer — LoadAccessibleViews & filtering', () => {
+    it('loads owned + shared MJ: User Views with ViewType badges, Chart subtype, and linked Project pills', async () => {
+        const views = await LoadAccessibleViews();
+        expect(views).toHaveLength(2);
+
+        const combo = views.find((v) => v.ID === COMBO_VIEW_ID)!;
+        expect(combo.ViewTypeKind).toBe('chart');
+        expect(combo.ChartSubtype).toBe('combo');
+        expect(combo.IsOwnedByCurrentUser).toBe(true);
+        expect(combo.Projects).toEqual([
+            { ID: PROJECT_ID, Name: 'Artisan Cheese Ops', Color: '#f59e0b' },
+        ]);
+
+        const shared = views.find((v) => v.ID === SHARED_CARDS_VIEW_ID)!;
+        expect(shared.ViewTypeKind).toBe('cards');
+        expect(shared.IsOwnedByCurrentUser).toBe(false);
+        expect(shared.IsShared).toBe(true);
+
+        // Filtering by Scope, Entity, Project, and Search (including Project name)
+        expect(FilterMobileSavedViews(views, { Scope: 'mine', EntityID: null, SearchText: '' })).toHaveLength(1);
+        expect(FilterMobileSavedViews(views, { Scope: 'shared', EntityID: null, SearchText: '' })).toHaveLength(1);
+        expect(
+            FilterMobileSavedViews(views, { Scope: 'all', EntityID: ORDERS_ENTITY_ID, SearchText: '' }),
+        ).toHaveLength(1);
+        expect(
+            FilterMobileSavedViews(views, { Scope: 'all', EntityID: null, ProjectID: PROJECT_ID, SearchText: '' }),
+        ).toHaveLength(1);
+        expect(
+            FilterMobileSavedViews(views, { Scope: 'all', EntityID: null, SearchText: 'cheese ops' }),
+        ).toHaveLength(1);
+    });
+
+    it('renders ViewsListBody with search, scope chips, entity chips, project pills, and tap selection', async () => {
+        const views = await LoadAccessibleViews();
+        const onSelectView = vi.fn();
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <ViewsListBody
+                    Views={views}
+                    Loading={false}
+                    ErrorMessage={null}
+                    Search=""
+                    Scope="all"
+                    SelectedEntityID={null}
+                    OnSearchChange={vi.fn()}
+                    OnScopeChange={vi.fn()}
+                    OnEntityChange={vi.fn()}
+                    OnRefresh={vi.fn()}
+                    OnSelectView={onSelectView}
+                />,
+            );
+        });
+
+        const text = collectText(renderer.toJSON());
+        expect(text).toContain('Turbo Cheese-Powered Order Rollercoaster 🚀🧀');
+        expect(text).toContain('Artisan Cheese Ops');
+        expect(text).toContain('Chart · combo');
+        expect(text).toContain('All (2)');
+        expect(text).toContain('Mine (1)');
+        expect(text).toContain('Shared (1)');
+
+        const row = renderer.root.findByProps({ testID: `view-row-${COMBO_VIEW_ID}` });
+        await TestRenderer.act(async () => {
+            (row.props.onPress as () => void)();
+        });
+        expect(onSelectView).toHaveBeenCalledWith(expect.objectContaining({ ID: COMBO_VIEW_ID }));
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+});
+
+describe('Mobile View Viewer — L0 MJ#8653 narrow-field Chart projection & mode switching', () => {
+    it('projects ONLY narrow required Chart fields (MJ#8653) and aggregates dual-axis combo series via ChartSeriesEngine', async () => {
+        const result = await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID });
+        expect(result.Status).toBe('ok');
+        const loaded = result as LoadedSavedViewExecution;
+
+        expect(loaded.ActiveMode).toBe('chart');
+        expect(loaded.DefaultMode).toBe('chart');
+        expect(loaded.TotalRowCount).toBe(15431);
+
+        // Verify narrow-field projection sent to RunView: ONLY PK + OrderDate + TotalAmount + OrderCount!
+        const ordersCall = mockState.calls.find((c) => c.EntityName === 'Orders');
+        expect(ordersCall).toBeDefined();
+        expect(ordersCall?.ResultType).toBe('simple');
+        expect(ordersCall?.Fields).toEqual(expect.arrayContaining(['ID', 'OrderDate', 'TotalAmount', 'OrderCount']));
+        expect(ordersCall?.Fields).not.toContain('HugeNotesBlob');
+        expect(ordersCall?.Fields).not.toContain('RawPayloadJson');
+
+        // Verify dual-axis combo projection built by L0 ChartSeriesEngine
+        expect(loaded.ChartProjection).not.toBeNull();
+        expect(loaded.ChartProjection?.Categories).toEqual(['2026-01', '2026-02']);
+        expect(loaded.ChartProjection?.Series).toHaveLength(2);
+        expect(loaded.ChartProjection?.Series[0].AxisIndex).toBe(0);
+        expect(loaded.ChartProjection?.Series[0].SeriesRenderType).toBe('bar');
+        expect(loaded.ChartProjection?.Series[0].Data).toEqual([2000, 2500]);
+        expect(loaded.ChartProjection?.Series[1].AxisIndex).toBe(1);
+        expect(loaded.ChartProjection?.Series[1].SeriesRenderType).toBe('line');
+        expect(loaded.ChartProjection?.Series[1].Data).toEqual([6, 7]);
+    });
+
+    it('supports switching a Chart view to Cards and Table modes with formatted rows and record IDs', async () => {
+        const cardsRes = await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID }, { ModeOverride: 'cards' });
+        expect(cardsRes.Status).toBe('ok');
+        const cardsLoaded = cardsRes as LoadedSavedViewExecution;
+        expect(cardsLoaded.ActiveMode).toBe('cards');
+        expect(cardsLoaded.Rows).toHaveLength(3);
+        expect(cardsLoaded.Rows[0].RecordId).toBe('o1');
+        expect(cardsLoaded.Rows[0].Title).toBe('ORD-1001');
+
+        const tableRes = await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID }, { ModeOverride: 'table' });
+        expect(tableRes.Status).toBe('ok');
+        const tableLoaded = tableRes as LoadedSavedViewExecution;
+        expect(tableLoaded.ActiveMode).toBe('table');
+        expect(tableLoaded.Columns.length).toBeGreaterThan(0);
+        expect(tableLoaded.Rows[0].RecordId).toBe('o1');
+    });
+
+    it('renders MobileUserViewViewerBody across Chart, Cards, and Table modes with mode switcher, Refresh, and tap-to-open record', async () => {
+        const chartLoaded = (await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID })) as LoadedSavedViewExecution;
+        const onSwitchMode = vi.fn();
+        const onRefresh = vi.fn();
+        const onOpenRecord = vi.fn();
+        const onOpenInExplorer = vi.fn();
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MobileUserViewViewerBody
+                    Result={chartLoaded}
+                    Loading={false}
+                    LoadingMore={false}
+                    ActiveMode="chart"
+                    ShowOpenInExplorer
+                    OnSwitchMode={onSwitchMode}
+                    OnRefresh={onRefresh}
+                    OnOpenRecord={onOpenRecord}
+                    OnOpenInExplorer={onOpenInExplorer}
+                />,
+            );
+        });
+
+        const text = collectText(renderer.toJSON());
+        expect(text).toContain('15,431 records');
+        expect(text).toContain('COMBO');
+        expect(text).toContain('Open in Data Explorer');
+        expect(renderer.root.findByProps({ testID: 'view-chart-combo' })).toBeDefined();
+
+        // Switch mode to Cards
+        const cardsTab = renderer.root.findByProps({ testID: 'view-mode-cards' });
+        await TestRenderer.act(async () => {
+            (cardsTab.props.onPress as () => void)();
+        });
+        expect(onSwitchMode).toHaveBeenCalledWith('cards');
+
+        // Tap Open in Data Explorer
+        const openBtn = renderer.root.findByProps({ testID: 'open-in-data-explorer-btn' });
+        await TestRenderer.act(async () => {
+            (openBtn.props.onPress as () => void)();
+        });
+        expect(onOpenInExplorer).toHaveBeenCalledWith(chartLoaded);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+
+        // Render Cards mode and tap a row -> OnOpenRecord
+        const cardsLoaded = (await LoadSavedViewExecution(
+            { ViewID: COMBO_VIEW_ID },
+            { ModeOverride: 'cards' },
+        )) as LoadedSavedViewExecution;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MobileUserViewViewerBody
+                    Result={cardsLoaded}
+                    Loading={false}
+                    LoadingMore={false}
+                    ActiveMode="cards"
+                    OnSwitchMode={onSwitchMode}
+                    OnRefresh={onRefresh}
+                    OnOpenRecord={onOpenRecord}
+                />,
+            );
+        });
+
+        const firstCard = renderer.root.findByProps({ testID: 'view-card-row-0' });
+        await TestRenderer.act(async () => {
+            (firstCard.props.onPress as () => void)();
+        });
+        expect(onOpenRecord).toHaveBeenCalledWith('Orders', 'o1');
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('denies opening another user private view directly by ViewID', async () => {
+        const privateOtherView: Partial<MJUserViewEntityExtended> = {
+            ID: 'V9999999-0000-0000-0000-000000000099',
+            Name: 'Private Executive Draft',
+            EntityID: ORDERS_ENTITY_ID,
+            Entity: 'Orders',
+            UserID: 'other-user-99',
+            IsShared: false,
+            UserCanView: true,
+        };
+        mockState.allViews.push(privateOtherView as MJUserViewEntityExtended);
+
+        const res = await LoadSavedViewExecution({ ViewID: privateOtherView.ID });
+        expect(res.Status).toBe('permission-denied');
+    });
+
+    it('flags Truncated when chart TotalRowCount exceeds loaded rows and renders warning banner', async () => {
+        const chartLoaded = (await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID })) as LoadedSavedViewExecution;
+        // TotalRowCount is 15,431 while mock returned 3 rows -> Truncated must be true
+        expect(chartLoaded.Truncated).toBe(true);
+        expect(chartLoaded.LoadedRowCount).toBe(3);
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MobileUserViewViewerBody
+                    Result={chartLoaded}
+                    Loading={false}
+                    LoadingMore={false}
+                    ActiveMode="chart"
+                    OnSwitchMode={vi.fn()}
+                    OnRefresh={vi.fn()}
+                    OnOpenRecord={vi.fn()}
+                />,
+            );
+        });
+
+        const banner = renderer.root.findByProps({ testID: 'view-chart-truncated-banner' });
+        expect(banner).toBeDefined();
+        const text = collectText(renderer.toJSON());
+        expect(text).toContain('Showing first 3 of 15,431 matching records');
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('renders negative bars at full magnitude (not 2px slivers) and shows empty state for all-zero pie charts', async () => {
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <ViewChart
+                    Projection={{
+                        Categories: ['Profit', 'Loss'],
+                        CategoryIsOverflow: [false, false],
+                        OverflowCategoryIndex: -1,
+                        AllSeriesNames: ['Net'],
+                        GrandTotal: 0,
+                        TruncatedCategoryCount: 0,
+                        Series: [{ Name: 'Net', Data: [100, -100], AxisIndex: 0, SeriesRenderType: 'bar' }],
+                        TotalRecords: 2,
+                        RestrictedByFls: false,
+                    }}
+                    Config={{ ChartType: 'bar', CategoryField: 'Label', ValueField: 'Net', Op: 'sum' }}
+                    Width={320}
+                />,
+            );
+        });
+
+        const tree = renderer.toJSON();
+        const findRects = (node: TestRendererNode | TestRendererNode[] | string | null | undefined, out: number[] = []): number[] => {
+            if (!node || typeof node === 'string') return out;
+            if (Array.isArray(node)) {
+                for (const c of node) findRects(c, out);
+                return out;
+            }
+            if (node.type === 'Rect' && node.props?.fill !== 'transparent' && typeof node.props?.height === 'number') {
+                out.push(node.props.height);
+            }
+            for (const c of node.children ?? []) findRects(c, out);
+            return out;
+        };
+        const barHeights = findRects(tree);
+        expect(barHeights).toHaveLength(2);
+        // Both +100 and -100 bars must have identical full height (~75px), never 2px slivers!
+        expect(barHeights[0]).toBeGreaterThan(40);
+        expect(barHeights[1]).toBeGreaterThan(40);
+        expect(Math.abs(barHeights[0] - barHeights[1])).toBeLessThan(1);
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+
+        // All-zero pie chart shows explicit empty message
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <ViewChart
+                    Projection={{
+                        Categories: ['A', 'B'],
+                        CategoryIsOverflow: [false, false],
+                        OverflowCategoryIndex: -1,
+                        AllSeriesNames: ['Total'],
+                        GrandTotal: -5,
+                        TruncatedCategoryCount: 0,
+                        Series: [{ Name: 'Total', Data: [0, -5], AxisIndex: 0 }],
+                        TotalRecords: 2,
+                        RestrictedByFls: false,
+                    }}
+                    Config={{ ChartType: 'pie', CategoryField: 'Label', ValueField: 'Total', Op: 'sum' }}
+                    Width={320}
+                />,
+            );
+        });
+        expect(collectText(renderer.toJSON())).toContain('No positive values to chart');
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+});

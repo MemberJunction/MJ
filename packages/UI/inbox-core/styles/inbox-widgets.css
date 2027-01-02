@@ -3654,6 +3654,7 @@
   .mj-inbox-vendor-icon--outlook { color: var(--mj-inbox-channel-outlook); }
   .mj-inbox-vendor-icon--teams { color: var(--mj-inbox-channel-teams); }
   .mj-inbox-vendor-icon--slack { color: var(--mj-inbox-channel-slack); }
+  .mj-inbox-vendor-icon--google-chat { color: var(--mj-inbox-channel-google-chat); }
   .mj-inbox-vendor-icon--calendar { color: var(--mj-inbox-channel-portal); }
   .mj-inbox-vendor-icon--collab { color: var(--mj-inbox-channel-collab); }
   .mj-inbox-vendor-icon--shared { color: var(--mj-inbox-channel-shared); }
@@ -3861,9 +3862,252 @@
     color: var(--mj-inbox-accent);
     font-weight: 600;
   }
+  .mj-inbox-reaction-add-pill {
+    padding: 2px 7px;
+    min-width: 26px;
+    justify-content: center;
+    color: var(--mj-inbox-text-muted);
+    background: transparent;
+    border-style: dashed;
+  }
+  .mj-inbox-reaction-add-pill:hover,
+  .mj-inbox-reaction-add-pill[aria-expanded='true'] {
+    color: var(--mj-inbox-accent);
+    border-style: solid;
+    border-color: var(--mj-inbox-accent-border);
+    background: var(--mj-inbox-accent-soft);
+  }
+  .mj-inbox-reaction-add-pill i {
+    font-size: 10.5px;
+  }
   .mj-inbox-reaction-count {
     font-variant-numeric: tabular-nums;
     font-size: 11.5px;
+  }
+
+  /* Rich Provider-Aware Emoji Picker Popover (100% semantic design tokens, Light & Dark) */
+  .mj-inbox-emoji-picker {
+    position: fixed;
+    z-index: var(--mj-z-popover);
+    width: 328px;
+    max-width: calc(100vw - 16px);
+    max-height: min(392px, calc(100vh - 16px));
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-elevated);
+    color: var(--mj-inbox-text-primary);
+    box-shadow: var(--mj-inbox-shadow-lg);
+    overflow: hidden;
+    font-family: var(--mj-inbox-font-sans);
+  }
+  .mj-inbox-emoji-picker-inline {
+    position: relative;
+    z-index: auto;
+    max-height: 392px;
+  }
+  .mj-inbox-emoji-picker[data-busy='true'] .mj-inbox-emoji-picker-body {
+    opacity: 0.6;
+    pointer-events: none;
+  }
+  .mj-inbox-emoji-picker-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 8px 10px 6px;
+    border-bottom: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-elevated);
+  }
+  .mj-inbox-emoji-picker-search-icon {
+    position: absolute;
+    left: 19px;
+    font-size: 12px;
+    color: var(--mj-inbox-text-muted);
+    pointer-events: none;
+  }
+  .mj-inbox-emoji-picker-search {
+    width: 100%;
+    height: 30px;
+    padding: 0 28px 0 28px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-input);
+    color: var(--mj-inbox-text-primary);
+    font-size: 12.5px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color var(--mj-inbox-transition-ms) ease, box-shadow var(--mj-inbox-transition-ms) ease;
+  }
+  .mj-inbox-emoji-picker-search::placeholder {
+    color: var(--mj-inbox-text-muted);
+  }
+  .mj-inbox-emoji-picker-search:focus {
+    border-color: var(--mj-inbox-border-focus);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+  }
+  .mj-inbox-emoji-picker-search-clear {
+    position: absolute;
+    right: 14px;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--mj-inbox-text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    font-size: 11px;
+  }
+  .mj-inbox-emoji-picker-search-clear[hidden] {
+    display: none;
+  }
+  .mj-inbox-emoji-picker-search-clear:hover {
+    background: var(--mj-inbox-bg-hover);
+    color: var(--mj-inbox-text-primary);
+  }
+  .mj-inbox-emoji-picker-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-subtle);
+  }
+  .mj-inbox-emoji-picker-tabs[hidden] {
+    display: none;
+  }
+  .mj-inbox-emoji-picker-tab {
+    flex: 1 1 0;
+    height: 28px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--mj-inbox-radius-sm) var(--mj-inbox-radius-sm) 0 0;
+    background: transparent;
+    color: var(--mj-inbox-text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    cursor: pointer;
+    padding: 0;
+    transition: color var(--mj-inbox-transition-ms) ease, background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+  }
+  .mj-inbox-emoji-picker-tab:hover {
+    background: var(--mj-inbox-bg-hover);
+    color: var(--mj-inbox-text-primary);
+  }
+  .mj-inbox-emoji-picker-tab[data-selected='true'] {
+    color: var(--mj-inbox-accent);
+    border-bottom-color: var(--mj-inbox-accent);
+    background: var(--mj-inbox-bg-elevated);
+  }
+  .mj-inbox-emoji-picker-body {
+    flex: 1 1 auto;
+    min-height: 120px;
+    max-height: 256px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mj-inbox-emoji-picker-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mj-inbox-emoji-picker-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--mj-inbox-text-muted);
+    padding: 0 2px;
+  }
+  .mj-inbox-emoji-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .mj-inbox-emoji-picker-btn {
+    border: 1px solid transparent;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: transparent;
+    color: var(--mj-inbox-text-primary);
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+    transition: background var(--mj-inbox-transition-ms) ease, transform var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+  }
+  .mj-inbox-emoji-picker-btn:hover:not(:disabled),
+  .mj-inbox-emoji-picker-btn:focus-visible:not(:disabled) {
+    background: var(--mj-inbox-bg-hover);
+    transform: scale(1.14);
+    outline: none;
+  }
+  .mj-inbox-emoji-picker-btn:focus-visible {
+    border-color: var(--mj-inbox-border-focus);
+  }
+  .mj-inbox-emoji-picker-btn[data-reacted='true'] {
+    background: var(--mj-inbox-accent-soft);
+    border-color: var(--mj-inbox-accent-border);
+  }
+  .mj-inbox-emoji-picker-btn:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+  .mj-inbox-emoji-picker-empty {
+    padding: 24px 12px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--mj-inbox-text-muted);
+  }
+  .mj-inbox-emoji-picker-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-subtle);
+    min-height: 34px;
+  }
+  .mj-inbox-emoji-picker-preview-emoji {
+    font-size: 18px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .mj-inbox-emoji-picker-preview-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mj-inbox-emoji-picker-preview-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-inbox-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mj-inbox-emoji-picker-preview-code {
+    font-size: 11px;
+    font-family: var(--mj-inbox-font-mono);
+    color: var(--mj-inbox-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .mj-inbox-quick-react-picker {
     display: inline-flex;
@@ -7186,7 +7430,8 @@
   }
 
   .mj-inbox-msg-card:hover .mj-inbox-card-hover-pill,
-  .mj-inbox-msg-card:focus-within .mj-inbox-card-hover-pill {
+  .mj-inbox-msg-card:focus-within .mj-inbox-card-hover-pill,
+  .mj-inbox-msg-card[data-actions-open='true'] .mj-inbox-card-hover-pill {
     opacity: 1;
     pointer-events: auto;
   }
@@ -10923,6 +11168,11 @@
 .mj-inbox-ca-icon--gmail {
   background: color-mix(in srgb, var(--mj-inbox-channel-gmail) 16%, var(--mj-bg-surface));
   color: var(--mj-inbox-channel-gmail);
+}
+
+.mj-inbox-ca-icon--google-chat {
+  background: color-mix(in srgb, var(--mj-inbox-channel-google-chat) 16%, var(--mj-bg-surface));
+  color: var(--mj-inbox-channel-google-chat);
 }
 
 .mj-inbox-ca-icon--collab,
