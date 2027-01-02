@@ -167,6 +167,12 @@ import {
   INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
   INBOX_SQL_IN_CHUNK_SIZE,
 } from '../registries/collaboration-scope-guard.js';
+import {
+  ClearInboxPersonProfileCache,
+  ResolveInboxPersonProfile,
+  type InboxPersonProfileRequest,
+  type InboxPersonProfileResult,
+} from './inbox-person-profile.js';
 
 /** Shared account + channel provenance metadata used for summary rendering and live driver access enforcement. */
 interface InboxAccountChannelProvenance {
@@ -2711,6 +2717,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     this.avatarInFlight.set(inFlightKey, fetchPromise);
     return fetchPromise;
+  }
+
+  /**
+   * Resolve a provider-enriched person profile (Microsoft Graph, Google People, Slack)
+   * plus caller-visible MemberJunction linked records (`MJ: Users` and dynamically discovered
+   * readable email-bearing entities) with per-user TTL caching and strict FLS/RLS enforcement.
+   */
+  public async GetPersonProfile(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    request: InboxPersonProfileRequest,
+  ): Promise<InboxPersonProfileResult> {
+    return ResolveInboxPersonProfile(provider, user, request, {
+      LoadAccount: (p, u, id) => this.loadAccount(p, u, id),
+      LoadChannelType: (p, u, id) => this.loadChannelType(p, u, id),
+      GetParticipantAvatar: (p, u, input) => this.GetParticipantAvatar(p, u, input),
+    });
   }
 
   /**
@@ -13675,6 +13698,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Errors?: string[];
   }> {
     ClearInboxRecipientSearchCache();
+    ClearInboxPersonProfileCache(input.RevokedRoleID ? undefined : user.ID);
     const errors: string[] = [];
     const semanticService = GetInboxSemanticVectorService();
     semanticService.InvalidateUserRevocationCaches(user.ID);

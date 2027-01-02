@@ -139,6 +139,7 @@ import {
   type InboxMessageActionOfferModel,
   type InboxMessageModel,
   type InboxOutboxTicketModel,
+  type InboxParticipantModel,
   type InboxPromotionTargetModel,
   type InboxRecipientCandidate,
   type InboxReplySubmission,
@@ -169,6 +170,10 @@ import {
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
+import type {
+  InboxPersonIdentitySeed,
+  InboxPersonProfileModel,
+} from '../engines/person-hovercard.engine.js';
 import type {
   InboxListDiscoverableChannelsResult,
   InboxUpdateChannelSubscriptionRequest,
@@ -405,6 +410,7 @@ export interface InboxWorkspaceControllerCallbacks {
     request: InboxRespondToMeetingInviteRequest,
   ) => Promise<InboxRespondToMeetingInviteResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  OnResolvePersonProfile?: (seed: InboxPersonIdentitySeed) => Promise<InboxPersonProfileModel | null>;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnLayoutChange?: (prefs: InboxWorkspaceLayoutPrefs) => void;
   OnRemoteSearch?: (query: string) => Promise<InboxSearchResultItem[]>;
@@ -1524,8 +1530,8 @@ export class MJInboxWorkspaceController {
     return list.filter((t) => idKeys.has(t.ID.trim().toLowerCase()));
   }
 
-  public OpenComposeModal(): void {
-    this.composeModalCtrl?.Open();
+  public OpenComposeModal(prefill?: { To?: InboxParticipantModel[] }): boolean {
+    return this.composeModalCtrl?.Open(prefill) ?? false;
   }
 
   /** Cancel an active queued Server Undo Outbox message by ID (same path as inline `[Undo]` button). */
@@ -2803,6 +2809,25 @@ export class MJInboxWorkspaceController {
         this.pushToast('Proposed alternative times added to your reply draft.', 'info');
       },
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      OnResolvePersonProfile: this.callbacks.OnResolvePersonProfile,
+      OnComposeToPerson: (email, displayName) => {
+        const applied = this.OpenComposeModal({
+          To: [
+            {
+              Address: email,
+              Name: displayName?.trim() || email,
+              Role: 'To',
+              IsExternal: false,
+            },
+          ],
+        });
+        if (!applied) {
+          this.pushToast(
+            `You already have a draft open — finish or close it to compose to ${displayName?.trim() || email}.`,
+            'info',
+          );
+        }
+      },
       OnConfirmSenderCandidate: this.callbacks.OnConfirmSenderCandidate
         ? (req) => this.handleConfirmSenderCandidate(req)
         : undefined,

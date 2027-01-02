@@ -12,6 +12,11 @@ import {
   type InboxChatStreamItemModel,
   type InboxChatStreamPlanModel,
 } from '../engines/chat-stream.engine.js';
+import {
+  BuildInboxPersonSeed,
+  HasActionablePersonIdentity,
+  type InboxPersonIdentitySeed,
+} from '../engines/person-hovercard.engine.js';
 import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
 import type {
@@ -82,6 +87,13 @@ export interface ChatStreamRenderContext {
     message: InboxMessageModel,
     reaction: InboxMessageReactionModel,
     allReactions: ReadonlyArray<InboxMessageReactionModel>,
+  ) => void;
+  OnBindPersonHover?: (
+    anchorEl: HTMLElement,
+    hoverTargetEl: HTMLElement,
+    seed: InboxPersonIdentitySeed,
+    key: string,
+    pinOnClick?: boolean,
   ) => void;
   BindEntityTrigger: (btn: HTMLButtonElement, link: InboxEntityLinkModel) => void;
   ResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
@@ -209,7 +221,7 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
 
   const stack = CreateEl(doc, 'div', 'mj-inbox-chat-stack');
   if (!item.IsGroupedWithPrevious) {
-    stack.appendChild(buildBubbleMetaRow(doc, item));
+    stack.appendChild(buildBubbleMetaRow(ctx, item));
   }
 
   let sanitized: ReturnType<typeof ParseAndSanitizeChatMessage>;
@@ -274,11 +286,28 @@ function buildParticipantAvatarSlot(
     message.SenderExternalUserID ??
     null;
   AttachLazyAvatarPhoto(avatar, ctx.Thread.AccountID, lookupId, ctx.ResolveParticipantAvatar, displayName);
+  if (ctx.OnBindPersonHover && !message.IsDraft) {
+    const seed = BuildInboxPersonSeed({
+      Address: message.SenderAddress,
+      DisplayName: displayName,
+      ExternalUserID: message.SenderExternalUserID,
+      AccountID: ctx.Thread.AccountID,
+      ProviderType: ctx.Thread.ChannelDriverClass,
+      IsUuidAddress: Boolean(message.SenderAddress && IsUuidIdentifier(message.SenderAddress)),
+    });
+    if (HasActionablePersonIdentity(seed)) {
+      avatar.tabIndex = 0;
+      avatar.setAttribute('role', 'button');
+      avatar.setAttribute('aria-label', `View profile for ${displayName}`);
+      ctx.OnBindPersonHover(avatar, avatar, seed, `chat-avatar::${message.ID}`, true);
+    }
+  }
   slot.appendChild(avatar);
   return slot;
 }
 
-function buildBubbleMetaRow(doc: Document, item: InboxChatStreamItemModel): HTMLElement {
+function buildBubbleMetaRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemModel): HTMLElement {
+  const doc = ctx.Document;
   const message = item.Message;
   const meta = CreateEl(doc, 'div', 'mj-inbox-chat-meta');
   if (!item.IsSelf) {
@@ -286,7 +315,24 @@ function buildBubbleMetaRow(doc: Document, item: InboxChatStreamItemModel): HTML
       message.IsDraft && (!message.SenderName || message.SenderName === 'Unknown')
         ? 'Draft'
         : message.SenderName;
-    meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-sender', senderName));
+    const senderEl = CreateEl(doc, 'span', 'mj-inbox-chat-sender', senderName);
+    if (ctx.OnBindPersonHover && !message.IsDraft) {
+      const seed = BuildInboxPersonSeed({
+        Address: message.SenderAddress,
+        DisplayName: senderName,
+        ExternalUserID: message.SenderExternalUserID,
+        AccountID: ctx.Thread.AccountID,
+        ProviderType: ctx.Thread.ChannelDriverClass,
+        IsUuidAddress: Boolean(message.SenderAddress && IsUuidIdentifier(message.SenderAddress)),
+      });
+      if (HasActionablePersonIdentity(seed)) {
+        senderEl.tabIndex = 0;
+        senderEl.setAttribute('role', 'button');
+        senderEl.setAttribute('aria-label', `View profile for ${senderName}`);
+        ctx.OnBindPersonHover(senderEl, senderEl, seed, `chat-sender::${message.ID}`, true);
+      }
+    }
+    meta.appendChild(senderEl);
   }
 
   const time = CreateEl(doc, 'time', 'mj-inbox-chat-time', item.ExactTimestampLabel);

@@ -2614,7 +2614,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (123 classes)
+// @memberjunction/inbox-server (124 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2671,6 +2671,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
+    InboxGetPersonProfileServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
@@ -2759,7 +2760,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (61 classes)
+// @memberjunction/server (63 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2817,6 +2818,8 @@ import {
     SequencedRoleBucketBroadcastProvider,
     SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -4983,6 +4986,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
+    InboxGetPersonProfileServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
@@ -5100,11 +5104,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
-    GetPageMetricsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    GetPageMetricsAction,
     GraphConfirmRelatedContextServerOperation,
     GraphDismissRelatedContextServerOperation,
     GraphGetRelatedContextServerOperation,
@@ -5125,6 +5129,8 @@ const CLASS_REGISTRATIONS_11: any[] = [
     SequencedRoleBucketBroadcastProvider,
     SetPagePasswordAction,
     SynthesizeArtifactFromSourcesServerOperation,
+    TaskGraphEnqueueItemWorkHandler,
+    TaskGraphRunWorkHandler,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
     TestingGetBenchmarkLeaderboardOperation,
@@ -5168,7 +5174,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2241;
+export const CLASS_REGISTRATIONS_COUNT = 2244;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
