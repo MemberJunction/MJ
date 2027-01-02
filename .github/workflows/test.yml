@@ -70,7 +70,6 @@ jobs:
       contents: read
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
-      explorer: ${{ steps.filter.outputs.explorer }}
       tested_base: ${{ steps.filter.outputs.tested_base }}
     steps:
       # The diff below reads commit and tree data only, so the job checks out .github/ and
@@ -90,7 +89,6 @@ jobs:
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
-            echo "explorer=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # One glob per line; `#` lines are notes. A PR touching any matching path runs the lanes.
@@ -303,7 +301,6 @@ jobs:
              ! CHANGED="$(git diff --name-only --no-renames "$BASE" HEAD)"; then
             echo "::warning::Unverified merge or diff. Running the full suite."
             echo "relevant=true" >> "$GITHUB_OUTPUT"
-            echo "explorer=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "tested_base=$BASE" >> "$GITHUB_OUTPUT"
@@ -313,11 +310,6 @@ jobs:
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
             echo "No unit-test paths changed: build and test lanes skip."
-          fi
-          if grep -qE '^(packages/(MJExplorer|Angular|UI)/|package\.json$|pnpm-lock\.yaml$|tsconfig[^/]*\.json$|turbo\.json$|\.github/workflows/test\.yml$|\.github/actions/(mj-setup|restore-pr-build-cache)/)' <<< "$CHANGED"; then
-            echo "explorer=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "explorer=false" >> "$GITHUB_OUTPUT"
           fi
 
   # ---------------------------------------------------------------------------------------
@@ -736,6 +728,8 @@ jobs:
       handoff: ${{ steps.verify_seed.outputs.cache-hit == 'true' && steps.verify_seed.outputs.cache-matched-key || '' }}
       turbo_filter: ${{ steps.scope.outputs.turbo_filter }}
       is_full_suite: ${{ steps.scope.outputs.is_full_suite }}
+      explorer: ${{ steps.explorer_scope.outputs.explorer }}
+      explorer_filters: ${{ steps.explorer_scope.outputs.explorer_filters }}
       test_seed_prefix: ${{ steps.scope.outputs.test_seed_prefix }}
       shards: ${{ steps.plan.outputs.shards }}
       has_tests: ${{ steps.plan.outputs.has_tests }}
@@ -865,6 +859,39 @@ jobs:
           SETUP_HASH="$(git rev-parse HEAD:.github/actions/mj-setup | cut -c1-12)"
           NODE_VER="$(node -v | tr -cd 'A-Za-z0-9._-')"
           echo "test_seed_prefix=turbo-test-v1-${{ runner.os }}-${NODE_VER}-${SETUP_HASH}-" >> "$GITHUB_OUTPUT"
+
+      # Let Turbo's real dependency graph decide whether the parallel explorer-build lane must
+      # compile mj_explorer and/or mj_angular_elements_demo. Path heuristics miss transitive
+      # dependencies outside packages/{MJExplorer,Angular,UI} (e.g. MJCore, GraphQLDataProvider).
+      # Fails closed (builds both) whenever the graph query cannot complete cleanly.
+      - name: Determine Explorer build scope
+        id: explorer_scope
+        env:
+          TURBO_FILTER: ${{ steps.scope.outputs.turbo_filter }}
+        run: |
+          ALL_TARGETS="--filter=mj_explorer --filter=mj_angular_elements_demo"
+          if [ -z "$TURBO_FILTER" ]; then
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
+            echo "explorer_filters=$ALL_TARGETS" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          read -ra FILTERS <<< "$TURBO_FILTER"
+          if ! DRY_JSON="$(npx turbo run build "${FILTERS[@]}" --dry=json)" ||
+             ! MATCHED="$(printf '%s' "$DRY_JSON" | jq -r '[.tasks[] | select(.task == "build" and (.package == "mj_explorer" or .package == "mj_angular_elements_demo")) | "--filter=" + .package] | unique | join(" ")')"; then
+            echo "::warning::Could not query Turbo build graph for Explorer scope — building both targets."
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
+            echo "explorer_filters=$ALL_TARGETS" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$MATCHED" ]; then
+            echo "Explorer targets affected by PR build graph: $MATCHED"
+            echo "explorer=true" >> "$GITHUB_OUTPUT"
+            echo "explorer_filters=$MATCHED" >> "$GITHUB_OUTPUT"
+          else
+            echo "Neither mj_explorer nor mj_angular_elements_demo is affected by this PR."
+            echo "explorer=false" >> "$GITHUB_OUTPUT"
+            echo "explorer_filters=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build
         id: build
@@ -1522,7 +1549,7 @@ jobs:
           read -ra FILTERS <<< "$TURBO_FILTER"
           npx turbo run test:types "${FILTERS[@]}" --filter='!mj_explorer' --filter='!mj_angular_elements_demo'
 
-      # Include type-only build dependencies (e.g. mj_explorer) and warm hits.
+      # Include any test:types build dependencies outside the root build and warm hits.
       # Omit the root build already carried by turbo-v1 and stale prior hashes.
       - name: Collect current spec check entries
         id: type_seed
@@ -1586,14 +1613,15 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------------------
-  # Dedicated MJExplorer Angular production build. Runs in parallel with unit shards and
-  # esm-guard so `ng build` never stalls shard fan-out or test:types, while keeping full
-  # Explorer build verification on every Angular/UI/MJExplorer PR and every backstop run.
+  # Dedicated MJExplorer & Angular Elements demo production builds. Runs in parallel with
+  # unit shards and esm-guard so `ng build` never stalls shard fan-out or test:types, while
+  # keeping full build verification whenever Turbo's graph includes either app (including
+  # transitive changes in MJCore, GraphQLDataProvider, etc.) and on every backstop run.
   # ---------------------------------------------------------------------------------------
   explorer-build:
     name: Build MJExplorer
-    needs: [changes, build]
-    if: needs.build.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.explorer == 'true')
+    needs: build
+    if: needs.build.result == 'success' && needs.build.outputs.explorer == 'true'
     timeout-minutes: 25
     runs-on: ubuntu-latest
     permissions:
@@ -1657,7 +1685,15 @@ jobs:
           rm generated-host-artifacts.tar.gz
 
       - name: Build MJExplorer
-        run: npx turbo run build --log-order=stream --filter=mj_explorer --summarize
+        env:
+          EXPLORER_FILTERS: ${{ needs.build.outputs.explorer_filters }}
+        run: |
+          if [ -n "$EXPLORER_FILTERS" ]; then
+            read -ra FILTERS <<< "$EXPLORER_FILTERS"
+          else
+            FILTERS=(--filter=mj_explorer --filter=mj_angular_elements_demo)
+          fi
+          npx turbo run build --log-order=stream "${FILTERS[@]}" --summarize
 
       - name: Collect explorer build cache entry
         id: explorer_seed
@@ -1666,7 +1702,7 @@ jobs:
         run: |
           mkdir -p .turbo/explorer-seed
           jq -er '
-            .tasks[] | select(.package == "mj_explorer" and .task == "build") | .hash
+            .tasks[] | select((.package == "mj_explorer" or .package == "mj_angular_elements_demo") and .task == "build") | .hash
           ' .turbo/runs/*.json > "$RUNNER_TEMP/explorer-hashes.txt"
           while read -r hash; do
             [[ "$hash" =~ ^[a-f0-9]{16}$ ]] || exit 1
@@ -1700,12 +1736,12 @@ jobs:
         id: verdict
         env:
           LANES: ${{ toJSON(needs) }}
-          EXPLORER_EXPECTED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.explorer == 'true' }}
+          EXPLORER_EXPECTED: ${{ needs.build.outputs.explorer == 'true' }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
-          # Docs can skip the build, an empty test matrix can skip the shards, and non-Angular
-          # PRs can skip explorer-build. After a build, skipping ESM or an expected Explorer
-          # build would silently drop validation.
+          # Docs can skip the build, an empty test matrix can skip the shards, and PRs outside
+          # mj_explorer / mj_angular_elements_demo's dependency graph can skip explorer-build.
+          # After a build, skipping ESM or an expected Explorer build would silently drop validation.
           BAD="$(jq -r --arg exp "$EXPLORER_EXPECTED" '
             .build.result as $build |
             [to_entries[] |

@@ -190,10 +190,9 @@ jobs:
         id: plan
         run: node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240 --turbo-args=""
 
-      # Run-scoped handoff only (cleanup deletes it after the shards). Never writes turbo-v1-*,
-      # turbo-test-v1-*, or shard-timings-v1-* — test.yml's next backstop is their canonical writer.
+      # Run-scoped handoff only (cleanup deletes it after the shards & explorer-build). Never writes
+      # turbo-v1-*, turbo-test-v1-*, or shard-timings-v1-* — test.yml's next backstop is their canonical writer.
       - name: Save turbo cache for the test shards
-        if: steps.plan.outputs.has_tests == 'true'
         uses: actions/cache/save@v6
         with:
           path: .turbo/cache
@@ -381,13 +380,80 @@ jobs:
           overwrite: true
           retention-days: 3
 
+  explorer-build:
+    name: Build MJExplorer
+    needs: build
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build.outputs.checked_out_sha || inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - name: Set up MJ workspace
+        uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+
+      - name: Restore the build job's turbo cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-run-${{ github.run_id }}-
+            turbo-v1-${{ runner.os }}-
+
+      - name: Restore next explorer build cache
+        id: restore_explorer
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/explorer-seed
+          key: turbo-explorer-v1-${{ runner.os }}-${{ needs.build.outputs.checked_out_sha || github.sha }}
+          restore-keys: |
+            turbo-explorer-v1-${{ runner.os }}-
+
+      - name: Merge cached explorer build
+        if: steps.restore_explorer.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p .turbo/cache
+          if [[ -d .turbo/explorer-seed ]]; then
+            mv .turbo/explorer-seed "$RUNNER_TEMP/prior-explorer"
+            cp -rn "$RUNNER_TEMP/prior-explorer/." .turbo/cache/
+          fi
+
+      - name: Download generated host artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: generated-host-artifacts
+
+      - name: Restore generated host artifacts
+        run: |
+          tar -xzf generated-host-artifacts.tar.gz
+          rm generated-host-artifacts.tar.gz
+
+      - name: Build MJExplorer
+        run: npx turbo run build --log-order=stream --filter=mj_explorer --filter=mj_angular_elements_demo
+
   unit-tests:
     name: Unit Tests (Vitest)
     # Skip on standalone schedule (nightly cron is e2e-only), unless called with force_unit_tests=true
     # (e.g., by weekly full-stack release certification). Runs even when a lane fails or is skipped
     # so the release gate always reports a clear aggregate pass/fail verdict.
     if: ${{ always() && !cancelled() && (github.event_name != 'schedule' || inputs.force_unit_tests == true) }}
-    needs: [build, test]
+    needs: [build, test, explorer-build]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
@@ -501,7 +567,7 @@ jobs:
   cleanup:
     name: Clean up run cache
     if: always() && needs.build.result != 'skipped'
-    needs: [build, test, unit-tests]
+    needs: [build, test, explorer-build, unit-tests]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

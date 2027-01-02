@@ -83,8 +83,8 @@ function readJobSteps(text, jobName) {
 describe('release-test.yml — sharded unit-test graph (#6099)', () => {
     const jobs = readJobNames(RELEASE_TEXT);
 
-    it('declares build, test, unit-tests gate, and cleanup jobs', () => {
-        for (const job of ['build', 'test', 'unit-tests', 'cleanup']) {
+    it('declares build, test, explorer-build, unit-tests gate, and cleanup jobs', () => {
+        for (const job of ['build', 'test', 'explorer-build', 'unit-tests', 'cleanup']) {
             expect(jobs, `job "${job}"`).toContain(job);
         }
     });
@@ -94,21 +94,23 @@ describe('release-test.yml — sharded unit-test graph (#6099)', () => {
         expect(gateBlock).not.toMatch(/npm test/);
         expect(gateBlock).toMatch(/^ {4}name: Unit Tests \(Vitest\)$/m);
         expect(gateBlock).toMatch(/if:\s*\$\{\{\s*always\(\) && !cancelled\(\) && \(?github\.event_name != 'schedule'(?: \|\| inputs\.force_unit_tests == true)?\)?\s*\}\}/);
-        expect(readJobNeeds(RELEASE_TEXT, 'unit-tests')).toEqual(['build', 'test']);
+        expect(readJobNeeds(RELEASE_TEXT, 'unit-tests')).toEqual(['build', 'test', 'explorer-build']);
     });
 
     it.each([
-        ['success', 'success', 0],
-        ['success', 'failure', 1],
-        ['success', 'cancelled', 1],
-        ['success', 'skipped', 1],
-        ['failure', 'skipped', 1],
-        ['cancelled', 'skipped', 1],
-    ])('evaluates unit-tests gate fail-closed for build=%s, test=%s', (build, test, expectedExit) => {
+        ['success', 'success', 'success', 0],
+        ['success', 'failure', 'success', 1],
+        ['success', 'success', 'failure', 1],
+        ['success', 'success', 'skipped', 1],
+        ['success', 'cancelled', 'success', 1],
+        ['success', 'skipped', 'success', 1],
+        ['failure', 'skipped', 'skipped', 1],
+        ['cancelled', 'skipped', 'skipped', 1],
+    ])('evaluates unit-tests gate fail-closed for build=%s, test=%s, explorer-build=%s', (build, test, explorer, expectedExit) => {
         const step = readJobSteps(RELEASE_TEXT, 'unit-tests').find((s) => s.name === 'Collect lane results');
         expect(step, 'unit-tests must have a "Collect lane results" step').toBeDefined();
         const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
-        const lanes = { build: { result: build }, test: { result: test } };
+        const lanes = { build: { result: build }, test: { result: test }, 'explorer-build': { result: explorer } };
         const dir = mkdtempSync(join(tmpdir(), 'release-verdict-'));
         try {
             const output = join(dir, 'result');
@@ -188,9 +190,22 @@ describe('release-test.yml — build and shard fan-out (#6099)', () => {
         expect(uploadBody).toMatch(/^ {10}overwrite:\s*true$/m);
     });
 
+    it('builds MJExplorer and mj_angular_elements_demo in parallel with unit shards', () => {
+        const explorerBlock = readJobBlock(RELEASE_TEXT, 'explorer-build');
+        expect(readJobNeeds(RELEASE_TEXT, 'explorer-build')).toEqual(['build']);
+        expect(explorerBlock).toMatch(/--filter=mj_explorer/);
+        expect(explorerBlock).toMatch(/--filter=mj_angular_elements_demo/);
+        const stepNames = readJobSteps(RELEASE_TEXT, 'explorer-build').map((s) => s.name);
+        expect(stepNames).toContain('Download generated host artifacts');
+        expect(stepNames).toContain('Restore generated host artifacts');
+        expect(stepNames.indexOf('Restore generated host artifacts')).toBeLessThan(stepNames.indexOf('Build MJExplorer'));
+        // Restore-only: never writes shared caches from release-test.
+        expect(explorerBlock).not.toMatch(/uses:\s*actions\/cache\/save@/);
+    });
+
     it('cleans up the run-scoped handoff cache and grants actions: write from publish.yml', () => {
         const cleanupBlock = readJobBlock(RELEASE_TEXT, 'cleanup');
-        expect(readJobNeeds(RELEASE_TEXT, 'cleanup')).toEqual(['build', 'test', 'unit-tests']);
+        expect(readJobNeeds(RELEASE_TEXT, 'cleanup')).toEqual(['build', 'test', 'explorer-build', 'unit-tests']);
         expect(cleanupBlock).toMatch(/if:\s*always\(\) && needs\.build\.result != 'skipped'/);
         expect(cleanupBlock).toMatch(/actions:\s*write/);
         expect(cleanupBlock).toMatch(/CACHE_KEY:\s*turbo-run-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
