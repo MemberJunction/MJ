@@ -692,7 +692,7 @@ describe('integration.yml — snapshot wiring', () => {
 
         const prebakeStep = stepBlock(block, 'Pre-run first-run scheduled jobs for the snapshot');
         expect(stepIfLine(prebakeStep)).toBe(
-            "(github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true'",
+            "(github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && matrix.worker == 'client'",
         );
 
         const snapStep = stepBlock(block, 'Snapshot the provisioned DB');

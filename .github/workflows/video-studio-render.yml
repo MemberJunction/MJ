@@ -30,6 +30,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           # Cone mode includes the root lockfile. Path detection uses Git trees.
           sparse-checkout: .github
           persist-credentials: false
@@ -132,6 +133,9 @@ jobs:
 
       - name: Set up workspace
         uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+          create-explorer-env: 'false'
 
       - name: Build Video Studio packages and dependencies
         run: |

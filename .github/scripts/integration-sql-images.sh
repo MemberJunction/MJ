@@ -38,8 +38,8 @@ start_server() {
 wait_for_server() {
     local i
     for i in $(seq 1 30); do
-        if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+        if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+             -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
             echo "SQL Server is ready (attempt $i)."
             return 0
         fi
@@ -58,12 +58,7 @@ case "$1" in
         ;;
     pull)
         trap 'echo "$?" > "$state/status"' EXIT
-        pull mcr.microsoft.com/mssql/server:2022-latest &
-        server=$!
-        pull mcr.microsoft.com/mssql-tools &
-        tools=$!
-        wait "$server"
-        wait "$tools"
+        pull mcr.microsoft.com/mssql/server:2022-latest
         if [[ "${2:-}" == --boot ]]; then
             start_server
             wait_for_server

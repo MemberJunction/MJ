@@ -81,6 +81,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+          create-explorer-env: 'false'
       - run: cd packages/WorkQueue/core && pnpm run build
       - run: cd packages/WorkQueue/aws && pnpm run build
       - run: cd packages/WorkQueue/aws && pnpm run check:lambda-bundle
@@ -106,6 +109,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mj-setup
+        with:
+          ignore-scripts: 'true'
+          create-explorer-env: 'false'
       - run: cd packages/WorkQueue/core && pnpm run build
       - run: cd packages/WorkQueue/aws && pnpm run build
       - run: cd packages/WorkQueue/aws && pnpm run test:localstack

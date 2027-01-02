@@ -88,9 +88,6 @@ jobs:
             echo "No migration files in this PR - skipping validation"
           fi
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-
       - name: Set up node
         # Unconditional, unlike the migration-specific steps below: the CodeGen-tail check
         # runs on every PR (see that step for why) and it needs node.

@@ -166,8 +166,7 @@ runs:
         # the file that `docker cp` wrote as the host uid.
         if docker cp /tmp/mjdb/test.bak sql:/var/opt/mssql/test.bak && \
            docker exec -u 0 sql chmod 0644 /var/opt/mssql/test.bak && \
-           docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+           docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b \
              -Q "RESTORE DATABASE [test] FROM DISK='/var/opt/mssql/test.bak' WITH REPLACE, MOVE 'test' TO '/var/opt/mssql/data/test.mdf', MOVE 'test_log' TO '/var/opt/mssql/data/test_log.ldf';"; then
           echo "warm=1" >> "$GITHUB_OUTPUT"
           echo "Snapshot restored from key: ${MATCHED}"
@@ -175,8 +174,7 @@ runs:
         else
           echo "::warning::Snapshot restore failed — dropping the database and provisioning cold."
           echo "DB provisioning (${VARIANT}): **cold (restore FAILED)** — fell back to clean provisioning" >> "$GITHUB_STEP_SUMMARY"
-          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+          docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b \
             -Q "IF DB_ID('test') IS NOT NULL BEGIN ALTER DATABASE [test] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [test]; END; CREATE DATABASE [test];"
           echo "warm=0" >> "$GITHUB_OUTPUT"
         fi
@@ -212,8 +210,7 @@ runs:
         echo "::warning::migrate failed against the restored snapshot — rebuilding the database cold and retrying once. The usual cause is a migration numbered below the snapshot's ceiling (out-of-order)."
         echo 'DB provisioning: **cold (retried)** — migrate failed against the snapshot, rebuilt from scratch' >> "$GITHUB_STEP_SUMMARY"
         echo "retried=1" >> "$GITHUB_OUTPUT"
-        docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-          /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+        docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b \
           -Q "IF DB_ID('test') IS NOT NULL BEGIN ALTER DATABASE [test] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [test]; END; CREATE DATABASE [test];"
         bash "$GITHUB_ACTION_PATH/provision-login.sh" mj_rls_codegen
         DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \

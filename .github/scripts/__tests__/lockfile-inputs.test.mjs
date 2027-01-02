@@ -1,8 +1,11 @@
 import { afterEach, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const guard = read('../../workflows/lockfile-guard.yml');
@@ -70,6 +73,49 @@ it.each([
 it('restores a missing sparse input', () => {
     expect(checkInputs({}, checkout.replace('/patches/', '/other/'))).toBe(true);
     expect(existsSync(join(dir, 'patches/x.patch'))).toBe(true);
+});
+
+it('keeps sparse checkout for indented comments, unquoted @-pinned exclusions, and regular-file doc/source symlinks', () => {
+    const workspaceYaml = [
+        'minimumReleaseAge: 4320',
+        'minimumReleaseAgeExclude:',
+        "  - '@memberjunction/*'",
+        '  # Renovate security update: yaml@2.8.3',
+        '  - yaml@2.8.3',
+        'onlyBuiltDependencies:',
+        '  - esbuild',
+        'packages:',
+        "  - 'packages/**'",
+        '',
+    ].join('\n');
+    const git = fixture({ 'pnpm-workspace.yaml': workspaceYaml, 'packages/new/README.md': '# hi\n' });
+    mkdirSync(join(dir, 'packages/other'), { recursive: true });
+    symlinkSync('../new/README.md', join(dir, 'packages/other/README.md'));
+    git('add', 'packages/other/README.md');
+    git('commit', '-qm', 'add doc symlink');
+    git('sparse-checkout', 'set', '--no-cone', ...checkout.trim().split(/\s+/));
+    expect(existsSync(join(dir, 'source.js'))).toBe(false);
+    execFileSync('bash', ['-e', '-c', expand], { cwd: dir });
+    expect(existsSync(join(dir, 'source.js'))).toBe(false);
+});
+
+it.each([
+    ['directory symlink', 'packages/linked-dir', 'new'],
+    ['manifest symlink', 'packages/linked-pkg/package.json', '../new/nested/package.json'],
+])('restores the full checkout for a %s', (_, linkPath, target) => {
+    const git = fixture();
+    mkdirSync(dirname(join(dir, linkPath)), { recursive: true });
+    symlinkSync(target, join(dir, linkPath));
+    git('add', linkPath);
+    git('commit', '-qm', 'add unsafe symlink');
+    git('sparse-checkout', 'set', '--no-cone', ...checkout.trim().split(/\s+/));
+    expect(existsSync(join(dir, 'source.js'))).toBe(false);
+    execFileSync('bash', ['-e', '-c', expand], { cwd: dir });
+    expect(existsSync(join(dir, 'source.js'))).toBe(true);
+});
+
+it('accepts the real repository tree without falling back to a full checkout', () => {
+    execFileSync(process.execPath, ['.github/scripts/lockfile-inputs.mjs'], { cwd: REPO_ROOT });
 });
 
 it.each(['docs', 'rename', 'new manifest', 'wrong parent'])('runs the workflow diff for %s', mode => {

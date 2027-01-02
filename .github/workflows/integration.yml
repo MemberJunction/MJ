@@ -468,13 +468,16 @@ jobs:
 
   emeans-service-pytest:
     name: Clustering e-means service (pytest)
-    needs: [preflight]
     if: github.event_name != 'schedule' || github.event.schedule == '0 6 * * *'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: packages/AI/Clustering/services/emeans
 
       - name: Set up Python 3.11
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -509,6 +512,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
       - name: Restore the turbo build seed from next
         uses: actions/cache/restore@v6
@@ -666,7 +670,7 @@ jobs:
         run: bash .github/scripts/integration-sql-images.sh wait
 
       - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # ── Provisioned-DB snapshot cache (v4: includes pre-baked first-run scheduled jobs) ──
       # Migrate + the two sync pushes + Entity Vector Sync - Daily rebuild a byte-identical
@@ -695,7 +699,7 @@ jobs:
       # runs before any explicit `mj rls reconcile`. The first migration of a cold database creates
       # mj_rls_bypass but adds no login to it, so an operator adds the login and migrates again.
       - name: Verify MJAPI would start after mj migrate (mj rls check)
-        if: steps.db.outputs.needs-sync == 'true'
+        if: steps.db.outputs.needs-sync == 'true' && matrix.worker == 'client'
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
           CODEGEN_DB_USERNAME: mj_rls_codegen
@@ -707,8 +711,8 @@ jobs:
 
       - name: Verify no unfiltered non-System grants on transcript/notetaker entities (D5 gate)
         run: |
-          UNFILTERED=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
+          UNFILTERED=$(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
             -Q "SET NOCOUNT ON;
                 SELECT e.Name + ':' + r.Name
                 FROM __mj.EntityPermission ep
@@ -732,8 +736,8 @@ jobs:
             echo "::error::Found unfiltered non-System EntityPermission grant(s) on sensitive transcript/notetaker entities: ${UNFILTERED}" >&2
             exit 1
           fi
-          TYPE_WRITES=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
+          TYPE_WRITES=$(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
             -Q "SET NOCOUNT ON;
                 SELECT r.Name
                 FROM __mj.EntityPermission ep
@@ -780,8 +784,8 @@ jobs:
       # skipping the RLS coverage.
       - name: Verify RLS integration fixtures were seeded
         run: |
-          COUNT=$(docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
+          COUNT=$(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -d test -h -1 -W \
             -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM __mj.[User] WHERE Email LIKE '%@integration.test';")
           COUNT=$(echo "$COUNT" | tr -d '[:space:]')
           echo "Seeded @integration.test fixture users: ${COUNT}/3"
@@ -831,7 +835,7 @@ jobs:
 
       - name: Pre-run first-run scheduled jobs for the snapshot
         id: prebake
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && matrix.worker == 'client'
         continue-on-error: true
         env:
           DB_USERNAME: mj_api_svc
@@ -991,8 +995,8 @@ jobs:
         run: |
           rm -rf /tmp/mjdb
           mkdir -p /tmp/mjdb
-          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+          docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -b \
             -Q "BACKUP DATABASE [test] TO DISK='/var/opt/mssql/snapshot.bak' WITH COMPRESSION, INIT, FORMAT;"
           docker cp sql:/var/opt/mssql/snapshot.bak /tmp/mjdb/test.bak
           # Printed so the size trend is visible in the log; it is the one figure the cache
@@ -1027,8 +1031,8 @@ jobs:
       - name: Clone isolated worker databases for parallel server shards
         if: matrix.worker != 'client'
         run: |
-          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+          docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -b \
             -Q "
               BACKUP DATABASE [test] TO DISK='/var/opt/mssql/worker_seed.bak' WITH COMPRESSION, INIT, FORMAT;
               RESTORE DATABASE [test_s1] FROM DISK='/var/opt/mssql/worker_seed.bak' WITH REPLACE, MOVE 'test' TO '/var/opt/mssql/data/test_s1.mdf', MOVE 'test_log' TO '/var/opt/mssql/data/test_s1_log.ldf';
@@ -1044,6 +1048,7 @@ jobs:
       # provider env is configured, so authProviders resolves empty — API-key auth is the
       # only path, which is exactly what the client bundles use.
       - name: Boot MJAPI (client-transport members)
+        if: matrix.worker == 'client'
         env:
           DB_USERNAME: mj_api_svc
           DB_PASSWORD: MjApiSvc!Str0ngP@ss1
@@ -1243,6 +1248,7 @@ jobs:
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
 
       - name: Verify MJAPI RLS unstamped-caller census (SQL Server)
+        if: matrix.worker == 'client'
         run: |
           UNSTAMPED=$(grep '\[RLS_STAMPING_CENSUS_UNSTAMPED\]' /tmp/mjapi.log || true)
           if [ -n "${UNSTAMPED}" ]; then
@@ -2003,8 +2009,8 @@ jobs:
         if: steps.prereq.outputs.READY == 'true'
         run: |
           for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+                 -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
               echo "SQL Server is ready (attempt $i)."
               exit 0
             fi
@@ -2015,7 +2021,7 @@ jobs:
 
       - name: Create SQL database
         if: steps.prereq.outputs.READY == 'true'
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       - name: Migrate + sync push (main and integration metadata)
         if: steps.prereq.outputs.READY == 'true'
@@ -2242,8 +2248,8 @@ jobs:
       - name: Wait for SQL Server to be ready
         run: |
           for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+                 -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
               echo "SQL Server is ready (attempt $i)."
               exit 0
             fi
@@ -2253,7 +2259,7 @@ jobs:
           exit 1
 
       - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # Restore the provisioned full DB snapshot (v4, including pre-baked first-run scheduled jobs)
       # instead of running cold migrate + two sync pushes (~7.8-8.7 min). Restore-only here;
@@ -2398,6 +2404,7 @@ jobs:
 
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
@@ -2437,8 +2444,8 @@ jobs:
       - name: Wait for SQL Server to be ready
         run: |
           for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+                 -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
               echo "SQL Server is ready (attempt $i)."
               exit 0
             fi
@@ -2448,7 +2455,7 @@ jobs:
           exit 1
 
       - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # Restore the `base` DB snapshot (migrations + metadata/ ONLY — never metadata-optional/ or
       # ScheduledJobRun rows) instead of running cold migrate + sync push (~7.7 min). On PRs that
@@ -2487,8 +2494,8 @@ jobs:
         run: |
           rm -rf /tmp/mjdb
           mkdir -p /tmp/mjdb
-          docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+          docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+            -U SA -P 'VeryStr0ngP@ssw0rd' -b \
             -Q "BACKUP DATABASE [test] TO DISK='/var/opt/mssql/snapshot.bak' WITH COMPRESSION, INIT, FORMAT;"
           docker cp sql:/var/opt/mssql/snapshot.bak /tmp/mjdb/test.bak
           ls -lh /tmp/mjdb/test.bak
@@ -2666,8 +2673,8 @@ jobs:
       - name: Wait for SQL Server to be ready
         run: |
           for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+                 -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
               echo "SQL Server is ready (attempt $i)."
               exit 0
             fi
@@ -2718,6 +2725,7 @@ jobs:
 
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
@@ -2757,8 +2765,8 @@ jobs:
       - name: Wait for SQL Server to be ready
         run: |
           for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+            if docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+                 -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
               echo "SQL Server is ready (attempt $i)."
               exit 0
             fi
@@ -2768,15 +2776,15 @@ jobs:
           exit 1
 
       - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       - name: Migrate + sync push
         env:
           MJ_MIGRATION_REQUEST_TIMEOUT: '120000'
         run: |
           provision_codegen_login() {
-            docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-              /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
+            docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost \
+              -U SA -P 'VeryStr0ngP@ssw0rd' -b \
               -Q "
                 IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
                   CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
@@ -2914,9 +2922,21 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          filter: blob:none
+          # Cone mode keeps all root config/lockfiles alongside these directories,
+          # skipping migrations/, migrations-pg/, guides/, and plans/ (>1.3 GB).
+          sparse-checkout: |
+            .github
+            packages
+            patches
+            vendor
+            test-harnesses
+            scripts
+            metadata
 
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Verify zero orphaned *.check.mjs files
@@ -2930,8 +2950,38 @@ jobs:
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
+      - uses: ./.github/actions/restore-pr-build-cache
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+
+      # Scoped to the 22 direct package roots imported by the 9 world-tier checks in
+      # test-harnesses/integration.mjs (Turbo builds their transitive ^build dependencies).
+      # Avoids compiling all 460 workspace packages + host manifests for a ~17s check.
       - name: Build packages required by world checks
-        run: pnpm run build
+        run: |
+          npx turbo run build --log-order=stream \
+            --filter=@memberjunction/actions \
+            --filter=@memberjunction/actions-base \
+            --filter=@memberjunction/ai-agents \
+            --filter=@memberjunction/ai-bridge-livekit \
+            --filter=@memberjunction/ai-realtime-client \
+            --filter=@memberjunction/artifacts-core \
+            --filter=@memberjunction/core \
+            --filter=@memberjunction/core-entities \
+            --filter=@memberjunction/core-entities-server \
+            --filter=@memberjunction/diagram-core \
+            --filter=@memberjunction/generic-database-provider \
+            --filter=@memberjunction/global \
+            --filter=@memberjunction/livekit-room-core \
+            --filter=@memberjunction/livekit-room-server \
+            --filter=@memberjunction/ng-base-application \
+            --filter=@memberjunction/ng-realtime-media \
+            --filter=@memberjunction/postgresql-dataprovider \
+            --filter=@memberjunction/public-pages-core \
+            --filter=@memberjunction/server \
+            --filter=@memberjunction/split-tests \
+            --filter=@memberjunction/split-tests-client \
+            --filter=@memberjunction/sqlserver-dataprovider
 
       - name: Run all deterministic world-tier security & domain checks
         run: node test-harnesses/integration.mjs --tier world

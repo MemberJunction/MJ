@@ -23,8 +23,7 @@ case "$login" in
   *) echo "::error::Unknown CI database principal"; exit 1 ;;
 esac
 
-sqlcmd=(docker run --rm --network local-net mcr.microsoft.com/mssql-tools
-        /opt/mssql-tools/bin/sqlcmd -S sql -b)
+sqlcmd=(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -b)
 # RESTORE brings database users and their old SIDs, but logins live in master.
 # ALTER USER preserves existing role memberships and grants on the restored user.
 if ! "${sqlcmd[@]}" -U SA -P 'VeryStr0ngP@ssw0rd' -Q "

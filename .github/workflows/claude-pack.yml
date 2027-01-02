@@ -66,17 +66,14 @@ jobs:
         uses: actions/checkout@v7
 
       # The build script has no npm dependencies of its own — it only uses
-      # node:fs / node:crypto / node:path. We still need the lockfile install
-      # so `npm run claude-pack:build` finds the script entry; skipping it
-      # would still work but `pnpm install --frozen-lockfile --ignore-scripts` is essentially free
-      # given the cache and gives consistent behavior.
-      - uses: ./.github/actions/mj-setup
+      # node:fs / node:crypto / node:path — so a plain Node setup suffices.
+      - name: Set up Node
+        uses: actions/setup-node@v7
         with:
-          ignore-scripts: 'true'
-          create-explorer-env: 'false'
+          node-version: '24'
 
       - name: Rebuild claude-pack
-        run: pnpm run claude-pack:build
+        run: node templates/claude-pack/build-pack.mjs
 
       - name: Verify dist/ is in sync with source
         run: |
@@ -126,6 +123,7 @@ jobs:
 
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       # Restore next's turbo build seed on PR runs (PR jobs receive no remote-cache credentials).

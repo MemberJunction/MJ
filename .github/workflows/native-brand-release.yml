@@ -1197,6 +1197,7 @@ jobs:
         uses: ./.github/actions/mj-setup
         with:
           create-explorer-env: 'false'
+          skip-electron-download: 'false'
 
       - name: Build NativeBrandBuilder and DesktopApp workspace dependencies
         shell: bash

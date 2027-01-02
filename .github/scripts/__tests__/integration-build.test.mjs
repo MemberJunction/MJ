@@ -25,10 +25,13 @@ describe('integration build sharing', () => {
         expect(workflow).toContain("steps.tier.outputs.integration == 'true' && (steps.filter.outputs.exercise_shared == 'true' || steps.plan.outputs.share == 'true')");
     });
 
-    it('only augments the shared build for same-repo PRs, after restoring the base seed', () => {
+    it('only augments the shared build and world harness for same-repo PRs, after restoring the base seed', () => {
         const action = '- uses: ./.github/actions/restore-pr-build-cache';
         const producer = workflow.split('\n  integration-build:\n')[1].split('\n  integration-sqlserver:\n')[0];
-        expect(workflow.split(action)).toHaveLength(2);
+        const sqlJob = workflow.split('\n  integration-sqlserver:\n')[1].split('\n  integration-sqlserver-gate:\n')[0];
+        const pgJob = workflow.split('\n  integration-postgres:\n')[1].split('\n  record-integration-pass:\n')[0];
+        expect(sqlJob).not.toContain(action);
+        expect(pgJob).not.toContain(action);
         const [before, after] = producer.split(action);
         expect(before).toContain('Restore the turbo build seed from next');
         expect(after.trimStart()).toMatch(/^if: github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\n +continue-on-error: true/);

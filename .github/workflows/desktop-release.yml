@@ -77,6 +77,7 @@ jobs:
       - name: Set up pnpm, Node, and dependencies
         uses: ./.github/actions/mj-setup
         with:
+          skip-electron-download: 'false'
           create-explorer-env: 'false'
 
       - name: Build DesktopApp workspace dependencies

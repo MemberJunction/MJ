@@ -44,6 +44,7 @@ jobs:
 
       - uses: ./.github/actions/mj-setup
         with:
+          ignore-scripts: 'true'
           create-explorer-env: 'false'
 
       - name: Build MJInstaller
