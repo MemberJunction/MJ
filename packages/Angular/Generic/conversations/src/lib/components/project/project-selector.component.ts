@@ -851,6 +851,49 @@ type PickerRenderRow =
       font-weight: 500;
       color: var(--mj-text-muted);
     }
+
+    @media (max-width: 640px) {
+      .assign-context-strip {
+        padding: 10px 12px;
+      }
+
+      .assign-close-btn {
+        width: 36px;
+        height: 36px;
+      }
+
+      .assign-search-bar {
+        padding: 11px 12px;
+      }
+
+      .assign-list {
+        max-height: 54vh;
+      }
+
+      .assign-row-main {
+        min-height: 44px;
+      }
+
+      .assign-edit-btn {
+        width: 36px;
+        height: 36px;
+        opacity: 1;
+      }
+
+      .assign-create-cta {
+        min-height: 44px;
+      }
+
+      .assign-kbd-bar {
+        display: none;
+      }
+    }
+
+    @media (hover: none) {
+      .assign-edit-btn {
+        opacity: 1;
+      }
+    }
   `]
 })
 export class ProjectSelectorComponent extends BaseAngularComponent implements OnInit, AfterViewInit {

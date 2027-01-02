@@ -181,7 +181,7 @@
 
 .mj-phv-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   gap: 10px;
 }
 
@@ -300,7 +300,7 @@
 
 .mj-phv-items-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 12px;
 }
 
@@ -437,4 +437,105 @@
   font-size: 12.5px;
   padding-bottom: 8px;
   cursor: pointer;
+}
+
+/* ============================================================================
+   RESPONSIVE BREAKPOINTS (<= 960px Horizontal Scroll Tabs, <= 640px Mobile)
+   ============================================================================ */
+
+@media (max-width: 960px) {
+  .mj-phv-header {
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    gap: 12px;
+  }
+
+  .mj-phv-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .mj-phv-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .mj-phv-rail {
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-right: none;
+    border-bottom: 1px solid var(--mj-border-subtle);
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  .mj-phv-rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mj-phv-rail-item {
+    width: auto;
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 7px 12px;
+    white-space: nowrap;
+  }
+
+  .mj-phv-rail-label {
+    flex: 0 0 auto;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .mj-phv-main {
+    padding: 14px 16px;
+  }
+
+  .mj-phv-panel-head,
+  .mj-phv-section-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .mj-phv-filter {
+    max-width: none;
+    flex: 1 1 200px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mj-phv-header {
+    padding: 12px;
+  }
+
+  .mj-phv-title {
+    font-size: 16px;
+  }
+
+  .mj-phv-main {
+    padding: 12px;
+  }
+
+  .mj-phv-panel {
+    padding: 12px;
+  }
+
+  .mj-phv-items-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mj-phv-modal-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mj-phv-search-row {
+    flex-wrap: wrap;
+  }
+
+  .mj-phv-inline-actions {
+    flex-wrap: wrap;
+  }
 }

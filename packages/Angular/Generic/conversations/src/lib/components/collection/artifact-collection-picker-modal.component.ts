@@ -57,8 +57,7 @@ interface SaveResult {
         Title="Save to Collection"
         (Close)="onCancel()"
         [Visible]="true"
-        [Width]="960"
-        [MinWidth]="720">
+        Width="min(94vw, 960px)">
         <div class="picker-shell">
           <!-- ============================================================ -->
           <!--  LEFT PANE  · search + tree                                  -->
@@ -552,7 +551,7 @@ interface SaveResult {
       display:flex; gap: 12px; align-items:center;
       background: var(--mj-bg-surface); border: 1px solid var(--mj-border-default);
       border-radius: 10px; padding: 12px;
-      box-shadow: 0 1px 2px rgba(15,23,42,.04);
+      box-shadow: var(--mj-shadow-sm);
     }
     .preview-thumb {
       width: 38px; height: 38px; border-radius: 9px; flex-shrink: 0;
@@ -634,6 +633,45 @@ interface SaveResult {
     :host ::ng-deep mj-dialog .k-window-content,
     :host ::ng-deep mj-dialog .mj-dialog-content {
       padding: 0 !important;
+    }
+
+    @media (max-width: 768px) {
+      .picker-shell {
+        grid-template-columns: 1fr;
+        min-height: 0;
+        max-height: none;
+        margin: 0;
+      }
+      .pane-left {
+        border-right: none;
+        border-bottom: 1px solid var(--mj-border-subtle);
+        max-height: 44vh;
+      }
+      .pane-right {
+        max-height: 36vh;
+      }
+      .search {
+        min-width: 0;
+        flex: 1 1 100%;
+      }
+      .chip-btn {
+        min-height: 36px;
+      }
+      .row {
+        min-height: 42px;
+      }
+      .create-form-row {
+        flex-wrap: wrap;
+      }
+      .create-input {
+        min-width: 140px;
+      }
+      .preview-block,
+      .chips-block,
+      .footnote {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
     }
   `]
 })
