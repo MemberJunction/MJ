@@ -15,7 +15,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
-import { PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
+import { IsEmailSourceChannel, PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
 import { MobileHtmlEmailBody } from '@/inbox/MobileHtmlEmailBody';
 import {
     LoadInboxThreadMessagesFromMJ,
@@ -541,6 +541,10 @@ export function MobileInboxThreadDetail({
     }, [replyText, sendingReply, OnSendReply, Thread]);
 
     const channelColor = ResolveInboxChannelAccent(Thread.Channel, Colors);
+    // The message card already identifies the sender. Count self for group email, but keep chat's peer count.
+    const showParticipants = IsEmailSourceChannel(Thread.Channel)
+        ? participantSummary.AllParticipants.length >= 3
+        : participantSummary.TotalCount >= 2;
     const priorityColors = Thread.Priority
         ? ResolveInboxPriorityColors(Thread.Priority, Colors)
         : null;
@@ -706,7 +710,7 @@ export function MobileInboxThreadDetail({
                         </View>
                     </View>
 
-                    {participantSummary.TotalCount >= 2 ? (
+                    {showParticipants ? (
                         <Pressable
                             testID="inbox-detail-participants-trigger"
                             accessibilityRole="button"

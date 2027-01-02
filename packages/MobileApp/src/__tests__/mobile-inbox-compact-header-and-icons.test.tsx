@@ -19,6 +19,7 @@ import {
     DeduplicateInboxParticipants,
     FormatCompactParticipantSummary,
     MAX_INLINE_HEADER_LINK_PILLS,
+    NormalizeInboxChannel,
     ResolveSafeMobileThreadIconUrl,
     type InboxLinkedEntity,
     type InboxThreadItem,
@@ -313,6 +314,44 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
         const overflowTrigger = tree.root.findByProps({ testID: 'inbox-detail-connected-sheet-trigger' });
         expect(collectText(overflowTrigger)).toBe('+10 · Connected (12)');
         tree.unmount();
+    });
+
+    it.each([
+        ['SendGrid', 1, false],
+        ['Outlook', 2, false],
+        ['Gmail', 2, false],
+        ['Email', 2, false],
+        ['Outlook', 3, true],
+        ['Gmail', 3, true],
+        ['Teams', 3, true],
+        ['Slack', 3, true],
+        ['Slack', 2, true],
+    ] as const)('%s with %i participants shows the participant bar: %s', async (source, count, visible) => {
+        const participants = [
+            { Name: 'Simon', Address: 'simon@example.com' },
+            { Name: 'Amith', Address: 'amith@example.com', IsSelf: count === 3 },
+            { Name: 'Claire', Address: 'claire@example.com' },
+        ].slice(0, count);
+        const thread = makeThread({
+            Channel: NormalizeInboxChannel(source),
+            Participants: participants,
+            IsExternal: true,
+        });
+        let tree!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            tree = TestRenderer.create(
+                createElement(ThemeProvider, null, createElement(MobileInboxThreadDetail, {
+                    Thread: thread,
+                    InitialMessages: [],
+                    OnBack: vi.fn(),
+                    OnToggleRead: vi.fn(),
+                    OnArchive: vi.fn(),
+                })),
+            );
+        });
+        expect(tree.root.findAllByProps({ testID: 'inbox-detail-participants-trigger' }).length > 0).toBe(visible);
+        expect(tree.root.findByProps({ testID: 'inbox-detail-external-pill' })).toBeTruthy();
+        await TestRenderer.act(() => tree.unmount());
     });
 
     it('MobileInboxThreadDetail renders compact participant summary ("Matt, Caitlin + 25"), opens Participants sheet on tap, and renders custom Teams icon', async () => {
