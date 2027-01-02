@@ -176,6 +176,21 @@ describe('LoadConversation — scoped reads', () => {
         state.conversation = { ID: C1, Name: 'one', Load: async () => true };
     });
 
+    it('loads logo metadata for historical participants and matches mixed-case IDs', async () => {
+        const agent = { ID: A1, Name: 'Pepper', LogoURL: 'https://example.org/pepper.png', IconClass: 'fa-robot' };
+        const other = routeConversation({});
+        state.route = params => {
+            if (params.EntityName === DETAILS && params.ResultType === 'entity_object') {
+                return { Success: true, Results: [{ ...detail(C1, 1, null), Role: 'AI', AgentID: A1.toLowerCase() }] };
+            }
+            if (params.EntityName === 'MJ: AI Agents') return { Success: true, Results: [agent] };
+            return other(params);
+        };
+        const thread = await LoadConversation(C1);
+        expect(thread?.Messages[0].Agent).toEqual(agent);
+        expect(state.calls.find(call => call.EntityName === 'MJ: AI Agents')?.Fields).toContain('LogoURL');
+    });
+
     it('reads the messages with the Main predicate, in Sequence order', async () => {
         state.route = routeConversation({});
 

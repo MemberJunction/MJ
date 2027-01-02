@@ -142,9 +142,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadAgents, ResolveTargetAgent, SaveConversationNote, SendMessage } from '@/data/services/agents';
+import { GetCachedTargetAgent, GetThinkingAgent, LoadAgents, ResolveTargetAgent, SaveConversationNote, SendMessage } from '@/data/services/agents';
 
-function agentRows(...rows: Array<{ ID: string; Name: string; Description?: string | null }>): void {
+function agentRows(...rows: Array<{ ID: string; Name: string; Description?: string | null; LogoURL?: string; IconClass?: string }>): void {
     // `LoadAgents` now reads the permission-filtered roster from `MentionAutocomplete` rather than
     // running its own unfiltered view, so the pickers and the `@` picker cannot disagree about who
     // the user may address. Seeding both keeps the RunView-based tests in this file honest.
@@ -197,6 +197,15 @@ describe('LoadAgents', () => {
 });
 
 describe('ResolveTargetAgent', () => {
+    it('identifies the mentioned agent before sending, including avatar metadata', async () => {
+        const avatar = { LogoURL: 'https://example.org/pepper.png', IconClass: 'fa-robot' };
+        agentRows({ ID: '1', Name: 'Sage' }, { ID: '2', Name: 'Pepper', ...avatar });
+        expect(GetThinkingAgent('Pepper is thinking...')).toMatchObject({ name: 'Pepper', ...avatar });
+        expect(GetCachedTargetAgent('hello', '1')).toMatchObject({ name: 'Sage' });
+        expect(GetCachedTargetAgent('@Pepper hello', '1')).toMatchObject({ name: 'Pepper', ...avatar });
+        expect(await ResolveTargetAgent('@Pepper hello', '1')).toMatchObject({ name: 'Pepper', ...avatar });
+    });
+
     it('returns null when no agents exist', async () => {
         agentRows();
         expect(await ResolveTargetAgent('hello')).toBeNull();
