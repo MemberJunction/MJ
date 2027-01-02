@@ -556,8 +556,10 @@ jobs:
       - name: Provision SQL Server + database
         run: |
           docker network create e2e-net
+          # By default SQL Server can take about 80% of the runner's 16 GB, which leaves too little for the
+          # Explorer build while MJAPI is running. The runner then shuts down in the middle of the job.
           docker run --rm -d --network e2e-net --name sql -p 1433:1433 \
-            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='VeryStr0ngP@ssw0rd' -e MSSQL_MEMORY_LIMIT_MB=3072 \
             mcr.microsoft.com/mssql/server:2022-latest
           for i in $(seq 1 60); do
             docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
@@ -678,12 +680,16 @@ jobs:
             sleep 5
           done
           curl -fsS http://localhost:4001/healthcheck || { echo "::error::MJAPI failed to boot"; tail -100 /tmp/mjapi.log; exit 1; }
+          echo
+          (while true; do echo "[mem] $(date +%T) $(free -m | awk '/Mem:/{print $3" used, "$7" available of "$2" MB"}') | $(ps -eo rss,comm,args --sort=-rss | sed -n 2,5p | awk '{printf "%d MB %s %s; ", $1/1024, $2, substr($4,1,40)}')"; sleep 5; done) &
+          MEM_PID=$!
           (cd packages/MJExplorer && pnpm exec ng serve --port 4201 &> /tmp/explorer.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4201 >/dev/null 2>&1 && break
             sleep 5
           done
           curl -fsS http://localhost:4201 >/dev/null || { echo "::error::MJExplorer failed to serve"; tail -100 /tmp/explorer.log; exit 1; }
+          kill $MEM_PID || true
 
       - name: Restore primed browser profile
         if: steps.prereq.outputs.AUTH_MODE == 'msal'
