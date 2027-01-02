@@ -11,6 +11,7 @@ export * from './lib/module';
 export * from './lib/components/mj-react-component.component';
 
 // Services
+export * from './lib/services/bundled-react-runtime';
 export * from './lib/services/script-loader.service';
 export * from './lib/services/react-bridge.service';
 export * from './lib/services/angular-adapter.service';

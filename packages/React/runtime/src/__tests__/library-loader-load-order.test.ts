@@ -364,4 +364,50 @@ describe('LibraryLoader — load order guarantees', () => {
     expect(initCount).toBe(1);  // Still 1! doInit never ran again
     expect(runtime).toBeUndefined();  // runtime is still undefined — broken state
   });
+
+  // -----------------------------------------------------------------------
+  // Test 8: Host-bundled coreRuntime bypasses CDN core script loading
+  // -----------------------------------------------------------------------
+  it('uses host-bundled coreRuntime directly without CDN script downloads and binds globals for UMD plugins', async () => {
+    const loadScriptSpy = vi.spyOn(
+      LibraryLoader as unknown as { loadScript: (...args: unknown[]) => Promise<unknown> },
+      'loadScript' as never
+    );
+
+    // Seed a stale React 18 global to verify explicit host coreRuntime overrides it
+    fakeWindow.React = { version: '18.2.0', stale: true };
+
+    const bundledReact = { version: '19.2.4', createElement: vi.fn() };
+    const bundledReactDOM = { version: '19.2.4', createRoot: vi.fn() };
+    const bundledBabel = { version: '7.29.1', transform: vi.fn() };
+
+    const result = await LibraryLoader.LoadAllLibraries(undefined, undefined, {
+      coreRuntime: {
+        React: bundledReact,
+        ReactDOM: bundledReactDOM,
+        Babel: bundledBabel,
+      },
+    });
+
+    expect(loadScriptSpy).not.toHaveBeenCalled();
+    expect(result.React).toBe(bundledReact);
+    expect(result.ReactDOM).toBe(bundledReactDOM);
+    expect(result.Babel).toBe(bundledBabel);
+    expect(fakeWindow.React).toBe(bundledReact);
+    expect(fakeWindow.ReactDOM).toBe(bundledReactDOM);
+    expect(fakeWindow.Babel).toBe(bundledBabel);
+    expect(fakeWindow.PropTypes).toBeDefined();
+  });
+
+  it('skips PreloadCoreScripts link hints for core globals already exposed on window', () => {
+    const appendSpy = vi.mocked(document.head.appendChild);
+    appendSpy.mockClear();
+
+    fakeWindow.React = { version: '19.2.4' };
+    fakeWindow.ReactDOM = { version: '19.2.4' };
+    fakeWindow.Babel = { version: '7.29.1' };
+
+    LibraryLoader.PreloadCoreScripts(false);
+    expect(appendSpy).not.toHaveBeenCalled();
+  });
 });

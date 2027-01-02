@@ -138,7 +138,7 @@ The pieces are exported for reuse: `ExportComponentToPDF(element, title, orienta
 
 | Service | Purpose |
 |---------|---------|
-| `ScriptLoaderService` | Loads React, ReactDOM, and Babel from CDN with caching |
+| `ScriptLoaderService` | Provides the bundled React 19 + ReactDOM 19 + lazy `@babel/standalone` core runtime and loads optional catalog plugin libraries with caching |
 | `ReactBridgeService` | Manages React component lifecycle and prop synchronization |
 | `AngularAdapterService` | Provides Angular context (router, DI) to React components |
 
@@ -156,7 +156,7 @@ ReactDebugConfig.logLevel = 'verbose';
 
 ## How It Works
 
-1. `ScriptLoaderService` loads React, ReactDOM, and Babel scripts if not already present
+1. `ScriptLoaderService` exposes the host's bundled React 19 + ReactDOM 19 runtime and lazily loads the bundled `@babel/standalone` chunk (plus any optional catalog plugin libraries declared by a component)
 2. The React component code (JSX string) is transpiled using Babel in the browser
 3. `ReactBridgeService` creates a React root and renders the component into a DOM container
 4. Props from Angular are passed to React; events from React are forwarded to Angular

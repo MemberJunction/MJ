@@ -92,6 +92,18 @@ export interface LibraryLoadOptions {
 }
 
 /**
+ * Host-bundled core runtime modules (`React`, `ReactDOM`, `Babel`) supplied directly
+ * by an application host (such as `@memberjunction/ng-react`) so dynamically compiled
+ * components share the exact same React singleton as host-provided `props.primitives`
+ * and `props.displays` without downloading CDN React UMD scripts.
+ */
+export interface BundledCoreRuntime {
+  React?: unknown;
+  ReactDOM?: unknown;
+  Babel?: unknown;
+}
+
+/**
  * Result of loading libraries
  */
 export interface LibraryLoadResult {
@@ -131,6 +143,10 @@ export class LibraryLoader {
 
     const coreLibraries = GetCoreRuntimeLibraries(debug);
     for (const lib of coreLibraries) {
+      // Skip if the host already exposed this core global (e.g., bundled React 19)
+      if (typeof window !== 'undefined' && (window as unknown as Record<string, unknown>)[lib.globalVariable]) {
+        continue;
+      }
       // Skip if already preloaded or loaded
       if (
         !IsAllowedSubresourceUrl(lib.cdnUrl) ||
@@ -164,7 +180,7 @@ export class LibraryLoader {
   static async LoadAllLibraries(
     config?: LibraryConfiguration, 
     additionalLibraries?: ExternalLibraryConfig[],
-    options?: { debug?: boolean }
+    options?: { debug?: boolean; coreRuntime?: BundledCoreRuntime }
   ): Promise<LibraryLoadResult> {
     if (config) {
       StandardLibraryManager.setConfiguration(config);
@@ -183,14 +199,14 @@ export class LibraryLoader {
       StandardLibraryManager.setConfiguration(mergedConfig);
     }
     
-    return this.LoadLibrariesFromConfig(undefined, options?.debug);
+    return this.LoadLibrariesFromConfig(undefined, options?.debug, options?.coreRuntime);
   }
 
   /** @deprecated Use {@link LoadAllLibraries}. */
   static async loadAllLibraries(
     config?: LibraryConfiguration, 
     additionalLibraries?: ExternalLibraryConfig[],
-    options?: { debug?: boolean }
+    options?: { debug?: boolean; coreRuntime?: BundledCoreRuntime }
   ): Promise<LibraryLoadResult> {
     return this.LoadAllLibraries(config, additionalLibraries, options);
   }
@@ -198,56 +214,81 @@ export class LibraryLoader {
   /**
    * Load libraries based on the current configuration
    */
-  static async LoadLibrariesFromConfig(options?: ConfigLoadOptions, debug?: boolean): Promise<LibraryLoadResult> {
+  static async LoadLibrariesFromConfig(
+    options?: ConfigLoadOptions,
+    debug?: boolean,
+    coreRuntime?: BundledCoreRuntime
+  ): Promise<LibraryLoadResult> {
     // Load core runtime libraries in dependency order.
-    // ReactDOM's UMD factory captures `window.React` at execution time,
-    // so React MUST execute before ReactDOM. Loading them in parallel with
-    // async scripts causes an intermittent race condition where ReactDOM
-    // executes first and gets `undefined` for React, permanently breaking
-    // `createRoot` on that object instance.
+    // When the host supplies bundled coreRuntime modules (e.g., MJ Explorer's bundled
+    // React 19 + ReactDOM 19 + lazy @babel/standalone), use them directly and bind them
+    // onto window globals before loading any UMD plugin libraries so all widgets share
+    // a single React instance.
     const coreLibraries = GetCoreRuntimeLibraries(debug);
     const reactLib = coreLibraries.find(lib => lib.globalVariable === 'React');
     const reactDOMLib = coreLibraries.find(lib => lib.globalVariable === 'ReactDOM');
     const babelLib = coreLibraries.find(lib => lib.globalVariable === 'Babel');
 
-    // Phase 1: React must load first (ReactDOM depends on it)
+    // Phase 1: React must be available first (ReactDOM UMD depends on window.React)
     let React: unknown;
-    if (reactLib) {
+    if (coreRuntime?.React) {
+      React = coreRuntime.React;
+      if (typeof window !== 'undefined') {
+        (window as unknown as Record<string, unknown>).React = React;
+      }
+    } else if (reactLib) {
       React = await this.loadScript(reactLib.cdnUrl, reactLib.globalVariable, debug, reactLib.fallbackCdnUrls);
     }
 
-    // Phase 2: ReactDOM and Babel can load in parallel (both only depend on React)
+    // Phase 2: ReactDOM and Babel can resolve in parallel (both only depend on React)
     const phase2Promises: Promise<unknown>[] = [];
     const phase2Labels: string[] = [];
 
-    if (reactDOMLib) {
+    let ReactDOM: unknown;
+    if (coreRuntime?.ReactDOM) {
+      ReactDOM = coreRuntime.ReactDOM;
+      if (typeof window !== 'undefined') {
+        (window as unknown as Record<string, unknown>).ReactDOM = ReactDOM;
+      }
+    } else if (reactDOMLib) {
       phase2Promises.push(this.loadScript(reactDOMLib.cdnUrl, reactDOMLib.globalVariable, debug, reactDOMLib.fallbackCdnUrls));
       phase2Labels.push('ReactDOM');
     }
-    if (babelLib) {
+
+    let Babel: unknown;
+    if (coreRuntime?.Babel) {
+      Babel = coreRuntime.Babel;
+      if (typeof window !== 'undefined') {
+        (window as unknown as Record<string, unknown>).Babel = Babel;
+      }
+    } else if (babelLib) {
       phase2Promises.push(this.loadScript(babelLib.cdnUrl, babelLib.globalVariable, debug, babelLib.fallbackCdnUrls));
       phase2Labels.push('Babel');
     }
 
-    const phase2Results = await Promise.all(phase2Promises);
-    const ReactDOM = phase2Labels.indexOf('ReactDOM') >= 0 ? phase2Results[phase2Labels.indexOf('ReactDOM')] : undefined;
-    const Babel = phase2Labels.indexOf('Babel') >= 0 ? phase2Results[phase2Labels.indexOf('Babel')] : undefined;
+    if (phase2Promises.length > 0) {
+      const phase2Results = await Promise.all(phase2Promises);
+      if (phase2Labels.indexOf('ReactDOM') >= 0) {
+        ReactDOM = phase2Results[phase2Labels.indexOf('ReactDOM')];
+      }
+      if (phase2Labels.indexOf('Babel') >= 0) {
+        Babel = phase2Results[phase2Labels.indexOf('Babel')];
+      }
+    }
     
     // Expose React and ReactDOM as globals for UMD libraries that expect them
-    // Many React component libraries (Recharts, Victory, etc.) expect these as globals
+    // Many React component libraries (antd, Recharts, Victory, etc.) expect these as globals
     if (typeof window !== 'undefined') {
-      if (React && !(window as any).React) {
-        (window as any).React = React;
-        //console.log('✓ Exposed React as window.React for UMD compatibility');
+      const win = window as unknown as Record<string, unknown>;
+      if (React && !win.React) {
+        win.React = React;
       }
-      if (ReactDOM && !(window as any).ReactDOM) {
-        (window as any).ReactDOM = ReactDOM;
-        //console.log('✓ Exposed ReactDOM as window.ReactDOM for UMD compatibility');
+      if (ReactDOM && !win.ReactDOM) {
+        win.ReactDOM = ReactDOM;
       }
       // Also expose PropTypes as empty object if not present (for older libraries)
-      if (!(window as any).PropTypes) {
-        (window as any).PropTypes = {};
-        //console.log('✓ Exposed empty PropTypes as window.PropTypes for UMD compatibility');
+      if (!win.PropTypes) {
+        win.PropTypes = {};
       }
     }
     
@@ -292,16 +333,20 @@ export class LibraryLoader {
     });
     
     return {
-      React: React || (window as any).React,
-      ReactDOM: ReactDOM || (window as any).ReactDOM,
-      Babel: Babel || (window as any).Babel,
+      React: React || (typeof window !== 'undefined' ? (window as any).React : undefined),
+      ReactDOM: ReactDOM || (typeof window !== 'undefined' ? (window as any).ReactDOM : undefined),
+      Babel: Babel || (typeof window !== 'undefined' ? (window as any).Babel : undefined),
       libraries
     };
   }
 
   /** @deprecated Use {@link LoadLibrariesFromConfig}. */
-  static async loadLibrariesFromConfig(options?: ConfigLoadOptions, debug?: boolean): Promise<LibraryLoadResult> {
-    return this.LoadLibrariesFromConfig(options, debug);
+  static async loadLibrariesFromConfig(
+    options?: ConfigLoadOptions,
+    debug?: boolean,
+    coreRuntime?: BundledCoreRuntime
+  ): Promise<LibraryLoadResult> {
+    return this.LoadLibrariesFromConfig(options, debug, coreRuntime);
   }
 
   /**

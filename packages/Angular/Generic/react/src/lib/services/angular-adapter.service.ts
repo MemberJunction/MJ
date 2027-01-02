@@ -15,7 +15,6 @@ import {
   RuntimeContext,
   ExternalLibraryConfig,
   LibraryConfiguration,
-  LibraryLoader,
   BuildStylesFromTheme
 } from '@memberjunction/react-runtime';
 import { ScriptLoaderService } from './script-loader.service';
@@ -35,31 +34,20 @@ export class AngularAdapterService {
     version: string;
   };
   private runtimeContext?: RuntimeContext;
+  private babelInstance?: unknown;
   private initializationPromise: Promise<void> | undefined;
 
   constructor(private scriptLoader: ScriptLoaderService) {}
 
   /**
-   * Eagerly start loading the React runtime in the background.
-   * Call this at app startup (e.g., in APP_INITIALIZER or after auth) so that
-   * React, ReactDOM, and Babel are already downloaded from CDN by the time the
-   * user opens an interactive component artifact.
+   * Eagerly warm the bundled React 19 runtime and lazy `@babel/standalone` chunk
+   * in the background (e.g., after auth in MJ Explorer) with zero third-party CDN
+   * requests for core runtime libraries.
    *
-   * Two-phase approach:
-   * 1. Immediately inject `<link rel="preload">` hints so the browser starts
-   *    downloading the CDN scripts in parallel with other page work.
-   * 2. Fire-and-forget `initialize()` which creates `<script>` tags and
-   *    executes them. If the preload hints already fetched the bytes, the
-   *    script load is nearly instant (served from HTTP cache).
-   *
-   * Safe to call multiple times — the underlying initialize() deduplicates.
-   * Does not block: returns immediately, initialization continues in background.
+   * Safe to call multiple times — the underlying `Initialize()` deduplicates.
+   * Does not block: returns immediately while initialization completes in the background.
    */
   Preload(): void {
-    // Phase 1: Inject browser preload hints for CDN scripts
-    LibraryLoader.preloadCoreScripts();
-
-    // Phase 2: Fire-and-forget full initialization (script execution + runtime setup)
     this.Initialize().catch(err => {
       console.warn('React runtime preload failed (will retry on demand):', err);
     });
@@ -117,8 +105,9 @@ export class AngularAdapterService {
     additionalLibraries?: ExternalLibraryConfig[],
     options?: { debug?: boolean }
   ): Promise<void> {
-    // Load React ecosystem with optional additional libraries
+    // Load bundled React 19 ecosystem with optional additional plugin libraries
     const ecosystem = await this.scriptLoader.loadReactEcosystem(config, additionalLibraries, options);
+    this.babelInstance = ecosystem.Babel;
     
     // Create runtime context
     this.runtimeContext = {
@@ -363,6 +352,7 @@ export class AngularAdapterService {
       this.runtime = undefined;
       this.runtimeContext = undefined;
     }
+    this.babelInstance = undefined;
     // Clear the cached initialization promise so a subsequent initialize()
     // actually runs doInitialize() instead of returning the stale resolved promise.
     this.initializationPromise = undefined;
@@ -378,7 +368,11 @@ export class AngularAdapterService {
    * @returns Babel instance
    */
   GetBabel(): any {
-    return this.runtimeContext?.libraries?.Babel || (window as any).Babel;
+    return (
+      this.babelInstance ||
+      this.runtimeContext?.libraries?.Babel ||
+      (typeof window !== 'undefined' ? (window as any).Babel : undefined)
+    );
   }
 
   /** @deprecated Use {@link GetBabel}. */

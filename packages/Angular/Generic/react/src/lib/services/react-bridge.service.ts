@@ -89,7 +89,7 @@ export class ReactBridgeService implements OnDestroy {
         if (attempt > 0) {
           const delay = this.retryBaseDelay * Math.pow(2, attempt - 1);
           console.warn(
-            `React CDN bootstrap attempt ${attempt + 1} of ${this.maxBootstrapRetries + 1} — retrying in ${delay}ms...`
+            `React runtime bootstrap attempt ${attempt + 1} of ${this.maxBootstrapRetries + 1} — retrying in ${delay}ms...`
           );
           await new Promise(resolve => setTimeout(resolve, delay));
         }
@@ -97,20 +97,18 @@ export class ReactBridgeService implements OnDestroy {
         await this.adapter.initialize(undefined, undefined, { debug: this.Debug });
 
         // Validate that ReactDOM.createRoot is actually callable.
-        // If CDN scripts loaded in the wrong order (ReactDOM before React),
-        // the ReactDOM object exists but createRoot is broken.
         const ctx = this.adapter.getRuntimeContext();
         if (!ctx.ReactDOM?.createRoot || typeof ctx.ReactDOM.createRoot !== 'function') {
-          throw new Error('ReactDOM loaded but createRoot is not available — possible script execution order issue');
+          throw new Error('ReactDOM loaded but createRoot is not available — runtime initialization incomplete');
         }
 
         // Register Angular-specific runtime hooks for library compatibility
         reactRootManager.RegisterHook(CreateAntdDropdownPositionHook());
 
         if (this.Debug) {
-          console.log('React ecosystem pre-loaded successfully with DEVELOPMENT builds (detailed error messages)');
+          console.log('React runtime initialized with bundled React 19 (debug logging enabled)');
         } else {
-          console.log('React ecosystem pre-loaded successfully with PRODUCTION builds (minified)');
+          console.log('React runtime initialized with bundled React 19');
         }
         return; // Success
       } catch (error) {

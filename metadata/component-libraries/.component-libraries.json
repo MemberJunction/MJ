@@ -23,10 +23,10 @@
     "fields": {
       "Name": "antd",
       "DisplayName": "Ant Design",
-      "Version": "5.20.2",
+      "Version": "5.29.3",
       "GlobalVariable": "antd",
       "Category": "UI",
-      "CDNUrl": "https://unpkg.com/antd@5.20.2/dist/antd.min.js",
+      "CDNUrl": "https://unpkg.com/antd@5.29.3/dist/antd.min.js",
       "CDNCssUrl": null,
       "Description": "Enterprise-class UI design language and React components",
       "Dependencies": {
