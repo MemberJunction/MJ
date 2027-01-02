@@ -2189,6 +2189,60 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         expect(unevenWideText).not.toContain(`y${'\t'.repeat(16383)}`);
         expect(unevenWideText.length).toBeLessThan(100_000);
 
+        // 3d. CSV spreadsheets and raw Mermaid diagrams copy cleanly; empty active sheet hides Copy/Share
+        expect(
+            ExtractCopyableArtifactText({
+                Name: 'Export.csv',
+                TypeName: 'CSV',
+                Kind: 'spreadsheet',
+                Content: 'Region,ARR\nNA,500',
+            }),
+        ).toBe('Region,ARR\nNA,500');
+        expect(
+            ExtractCopyableArtifactText({
+                Name: 'Flow',
+                TypeName: 'Mermaid',
+                Kind: 'diagram',
+                Content: 'flowchart LR\nA --> B',
+            }),
+        ).toBe('flowchart LR\nA --> B');
+
+        const mixedSheetArt = makeLoadedArtifact(
+            'Excel Spreadsheet',
+            JSON.stringify({
+                WorkbookID: 'WB-MIXED',
+                Title: 'Mixed',
+                ActiveSheetID: 's-empty',
+                Worksheets: [
+                    { SheetID: 's-empty', Name: 'EmptyTab', Cells: {} },
+                    { SheetID: 's-data', Name: 'DataTab', Cells: { A1: { DisplayValue: 'Hello' } } },
+                ],
+            }),
+        );
+        let rMixed!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rMixed = TestRenderer.create(
+                createElement(MobileArtifactViewerBody, {
+                    Artifact: mixedSheetArt,
+                    Loading: false,
+                    ErrorMessage: null,
+                    SelectedVersionNumber: null,
+                    OnSelectVersion: vi.fn(),
+                    OnClose: vi.fn(),
+                }),
+            );
+        });
+        expect(rMixed.root.findAllByProps({ testID: 'artifact-viewer-copy-btn' })).toHaveLength(0);
+        // Switching to populated tab enables Copy/Share
+        const dataTab = rMixed.root.findByProps({ testID: 'spreadsheet-tab-1' });
+        await TestRenderer.act(async () => {
+            (dataTab.props.onPress as () => void)();
+        });
+        expect(rMixed.root.findAllByProps({ testID: 'artifact-viewer-copy-btn' })).toHaveLength(1);
+        await TestRenderer.act(async () => {
+            rMixed.unmount();
+        });
+
         // 4. Indented :::mj-block directives inside slides render cleanly AND sanitize in Copy/Share
         const indentedSlideJson = JSON.stringify({
             SchemaVersion: '1.0',

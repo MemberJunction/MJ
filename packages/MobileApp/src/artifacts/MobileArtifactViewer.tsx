@@ -129,7 +129,10 @@ export function MobileArtifactViewerBody({
             return false;
         }
         if (activeArtifact.kind === 'spreadsheet') {
-            return Boolean(activeArtifact.Workbook?.Sheets.some((s) => s.PopulatedCellCount > 0));
+            const wb = activeArtifact.Workbook;
+            if (!wb) return false;
+            const sheet = wb.Sheets[activeSheetIndex ?? wb.ActiveSheetIndex] ?? wb.Sheets[0];
+            return Boolean(sheet && sheet.PopulatedCellCount > 0);
         }
         if (activeArtifact.kind === 'rich-doc') {
             return Boolean(activeArtifact.RichDoc && activeArtifact.RichDoc.PlainText.trim().length > 0);
@@ -137,8 +140,24 @@ export function MobileArtifactViewerBody({
         if (activeArtifact.kind === 'slide-deck') {
             return Boolean(activeArtifact.SlideDeck && activeArtifact.SlideDeck.Slides.length > 0);
         }
+        if (activeArtifact.kind === 'diagram') {
+            return Boolean(
+                activeArtifact.Diagram &&
+                    (activeArtifact.Diagram.MermaidSource?.trim() ||
+                        activeArtifact.Diagram.Nodes.length > 0 ||
+                        activeArtifact.Diagram.Title.trim().length > 0),
+            );
+        }
+        if (activeArtifact.kind === 'data') {
+            return ExtractCopyableArtifactText({
+                Name: activeArtifact.name,
+                TypeName: activeArtifact.TypeName,
+                Kind: activeArtifact.kind,
+                Content: activeArtifact.content,
+            }).length > 0;
+        }
         return activeArtifact.content.trim().length > 0;
-    }, [activeArtifact]);
+    }, [activeArtifact, activeSheetIndex]);
 
     const resolveCopyableText = useCallback((): string => {
         if (!activeArtifact) return '';

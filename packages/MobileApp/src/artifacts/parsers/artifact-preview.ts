@@ -379,6 +379,11 @@ export function ExtractCopyableArtifactText(params: {
         return formatMarkdownCopyText(trimmed);
     }
 
+    // Plain CSV spreadsheets and raw Mermaid diagrams are already clean human-readable text.
+    if ((params.Kind === 'spreadsheet' || params.Kind === 'diagram') && !LooksLikeRawJsonText(trimmed)) {
+        return trimmed;
+    }
+
     if (LooksLikeRawJsonText(trimmed)) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
