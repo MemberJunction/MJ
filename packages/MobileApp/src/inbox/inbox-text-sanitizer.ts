@@ -441,12 +441,81 @@ function preserveHtmlAnchorDestinations(html: string): string {
     });
 }
 
+/** Linear-time HTML comment stripper (avoids regex backtracking and CodeQL js/bad-tag-filter). */
+function stripHtmlComments(html: string): string {
+    let out = '';
+    let pos = 0;
+    while (pos < html.length) {
+        const start = html.indexOf('<!--', pos);
+        if (start < 0) {
+            out += html.slice(pos);
+            break;
+        }
+        out += html.slice(pos, start) + ' ';
+        const end = html.indexOf('-->', start + 4);
+        if (end < 0) {
+            break;
+        }
+        pos = end + 3;
+    }
+    return out;
+}
+
+/**
+ * Linear-time stripper for raw-content HTML blocks (`head`, `style`, `script`),
+ * handling whitespace inside closing tags like `</script >` without regexes.
+ */
+function stripNamedHtmlBlocks(html: string, tagNames: ReadonlyArray<string>): string {
+    let current = html;
+    for (const tag of tagNames) {
+        const lower = current.toLowerCase();
+        const openPrefix = `<${tag}`;
+        const closePrefix = `</${tag}`;
+        let out = '';
+        let pos = 0;
+        while (pos < current.length) {
+            const start = lower.indexOf(openPrefix, pos);
+            if (start < 0) {
+                out += current.slice(pos);
+                break;
+            }
+            const nextChar = lower[start + openPrefix.length];
+            if (nextChar && !/[\s>/]/.test(nextChar)) {
+                out += current.slice(pos, start + openPrefix.length);
+                pos = start + openPrefix.length;
+                continue;
+            }
+            out += current.slice(pos, start) + ' ';
+            const openClose = current.indexOf('>', start + openPrefix.length);
+            if (openClose < 0) {
+                break;
+            }
+            let searchFrom = openClose + 1;
+            let matchedEnd = -1;
+            while (searchFrom < lower.length) {
+                const closeIdx = lower.indexOf(closePrefix, searchFrom);
+                if (closeIdx < 0) {
+                    break;
+                }
+                const afterClose = lower[closeIdx + closePrefix.length];
+                if (afterClose && !/[\s>]/.test(afterClose)) {
+                    searchFrom = closeIdx + closePrefix.length;
+                    continue;
+                }
+                const closeGt = current.indexOf('>', closeIdx + closePrefix.length);
+                matchedEnd = closeGt >= 0 ? closeGt + 1 : current.length;
+                break;
+            }
+            pos = matchedEnd >= 0 ? matchedEnd : current.length;
+        }
+        current = out;
+    }
+    return current;
+}
+
 function stripHtmlBoilerplateAndHidden(html: string): string {
-    const withoutBoilerplate = html
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ');
+    const withoutComments = stripHtmlComments(html);
+    const withoutBoilerplate = stripNamedHtmlBlocks(withoutComments, ['head', 'style', 'script']);
     return stripHiddenHtmlBlocks(withoutBoilerplate).replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ');
 }
 
