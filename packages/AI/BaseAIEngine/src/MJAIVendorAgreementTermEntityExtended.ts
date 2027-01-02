@@ -20,6 +20,14 @@ const IMMUTABLE_PRIVACY_FIELDS: ReadonlyArray<string> = [
     'EffectiveFrom',
 ];
 
+/**
+ * Maximum tolerated clock skew (5 minutes = 300,000 ms) when validating that `LastVerifiedAt`
+ * is not set in the future (which would otherwise defeat `MaxTermAgeDays` staleness checks).
+ */
+const MAX_FUTURE_VERIFICATION_SKEW_MS = 300_000;
+
+const STRICT_UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 function toUtcMs(value: Date | string | null | undefined): number | null {
     if (value == null) return null;
     const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
@@ -106,6 +114,18 @@ export class MJAIVendorAgreementTermEntityExtended extends MJAIVendorAgreementTe
                 )
             );
         }
+
+        const verifiedMs = toUtcMs(this.LastVerifiedAt);
+        if (verifiedMs !== null && verifiedMs > Date.now() + MAX_FUTURE_VERIFICATION_SKEW_MS) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'LastVerifiedAt',
+                    'LastVerifiedAt cannot be set in the future.',
+                    this.LastVerifiedAt,
+                    ValidationErrorType.Failure
+                )
+            );
+        }
     }
 
     private validateAppendOnlyImmutability(result: ValidationResult): void {
@@ -152,6 +172,34 @@ export class MJAIVendorAgreementTermEntityExtended extends MJAIVendorAgreementTe
                 )
             );
         }
+
+        // Prevent rewriting history via EffectiveTo: once closed, EffectiveTo cannot be cleared/reopened
+        // or moved earlier; when closing an open-ended active row, EffectiveTo cannot be backdated into
+        // the past (beyond minor clock skew).
+        if (effectiveToField?.Dirty) {
+            const newToMs = toUtcMs(effectiveToField.Value as Date | string | null | undefined);
+            if (originalToMs !== null) {
+                if (newToMs === null || newToMs !== originalToMs) {
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'EffectiveTo',
+                            'Cannot reopen or modify EffectiveTo on an already-closed AI Vendor Agreement Term row. Insert a new effective-dated term row instead.',
+                            effectiveToField.Value,
+                            ValidationErrorType.Failure
+                        )
+                    );
+                }
+            } else if (newToMs !== null && newToMs < nowMs - MAX_FUTURE_VERIFICATION_SKEW_MS) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'EffectiveTo',
+                        'Cannot backdate EffectiveTo into the past on an active AI Vendor Agreement Term row.',
+                        effectiveToField.Value,
+                        ValidationErrorType.Failure
+                    )
+                );
+            }
+        }
     }
 
     private async validateNonOverlappingEffectiveWindows(result: ValidationResult): Promise<void> {
@@ -164,18 +212,39 @@ export class MJAIVendorAgreementTermEntityExtended extends MJAIVendorAgreementTe
             return;
         }
 
-        const escapedAgreementId = String(this.AgreementID).replace(/'/g, "''");
+        const agreementIdStr = String(this.AgreementID).trim();
+        if (!STRICT_UUID_PATTERN.test(agreementIdStr)) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'AgreementID',
+                    'AgreementID must be a valid UUID.',
+                    this.AgreementID,
+                    ValidationErrorType.Failure
+                )
+            );
+            return;
+        }
+
         const rv = new RunView();
         const viewResult = await rv.RunView<MJAIVendorAgreementTermEntity>(
             {
                 EntityName: 'MJ: AI Vendor Agreement Terms',
-                ExtraFilter: `AgreementID = '${escapedAgreementId}'`,
+                ExtraFilter: `AgreementID = '${agreementIdStr}'`,
                 ResultType: 'entity_object',
             },
             this.ContextCurrentUser
         );
 
+        // Fail closed if sibling lookup fails so overlapping windows cannot slip past validation
         if (!viewResult.Success || !viewResult.Results) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'EffectiveFrom',
+                    `Unable to verify non-overlapping effective date windows for AgreementID '${agreementIdStr}': ${viewResult.ErrorMessage || 'RunView failed'}.`,
+                    this.EffectiveFrom,
+                    ValidationErrorType.Failure
+                )
+            );
             return;
         }
 

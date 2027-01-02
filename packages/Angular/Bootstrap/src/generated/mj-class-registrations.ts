@@ -817,11 +817,12 @@ import {
     MJEntityDocumentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 
-// @memberjunction/ai-engine-base (10 classes)
+// @memberjunction/ai-engine-base (11 classes)
 import {
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
     MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
     MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
@@ -2099,6 +2100,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
     MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
     MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
@@ -2520,7 +2522,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1174;
+export const CLASS_REGISTRATIONS_COUNT = 1175;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

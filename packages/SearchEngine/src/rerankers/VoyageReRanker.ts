@@ -193,20 +193,30 @@ export class VoyageReRanker extends BaseReRanker {
         config?: Record<string, unknown>,
     ): Promise<SearchResultItem[]> {
         if (topN <= 0 || candidates.length === 0) return [];
+        const requestedModel = (config?.['model'] as string | undefined) ?? 'rerank-2';
+        const matchedModel = (AIEngine.Instance?.Models ?? []).find(
+            (m) => m.APIName?.toLowerCase() === requestedModel.toLowerCase() || m.Name?.toLowerCase() === requestedModel.toLowerCase()
+        );
         const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
             ? await AIEngine.Instance.AssertPrivacyCompliance({
+                Model: matchedModel,
+                ModelID: matchedModel?.ID,
                 DriverClass: 'VoyageLLM',
                 CredentialSource: 'Environment',
                 Subsystem: 'SearchEngine.VoyageReRanker',
                 ContextUser: contextUser,
             })
-            : { requirement: null };
+            : { requirement: null, evaluation: null };
         const privacyReq = privacyResult.requirement;
+        const expiresAtMs = privacyResult.evaluation
+            ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(privacyResult.evaluation.ResolvedTerms)
+            : undefined;
         // Reset the per-call cache and prime it via getAIReranker. Super will reuse it.
         this.currentAIReranker = null;
         const apiReranker = RunWithAuthorizedPrivacyDriver(
             privacyReq?.SourceRequirements.map((r) => r.ID),
-            () => this.getAIReranker(config, contextUser) as VoyageScopeAIReranker | null
+            () => this.getAIReranker(config, contextUser) as VoyageScopeAIReranker | null,
+            expiresAtMs
         );
         try {
             if (!apiReranker) {

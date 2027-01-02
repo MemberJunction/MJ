@@ -1553,6 +1553,9 @@ export class AIPromptRunner extends BaseModelRunner {
         : this._templateEngine.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, templateId));
       return template || null;
     } catch (error) {
+      if (error instanceof AIPrivacyViolationError) {
+        throw error;
+      }
       this.logError(error, {
         category: 'TemplateLoading',
         metadata: {
@@ -2139,6 +2142,9 @@ export class AIPromptRunner extends BaseModelRunner {
         })
       };
     } catch (error) {
+      if (error instanceof AIPrivacyViolationError) {
+        throw error;
+      }
       this.logError(error, {
         category: 'ModelSelection',
         prompt: prompt,
@@ -3117,7 +3123,7 @@ export class AIPromptRunner extends BaseModelRunner {
       const apiKey = resolvedCredential.Value;
 
       // Check #2: Verify privacy compliance with the REAL resolved CredentialID immediately before driver creation
-      const { requirement: verifiedPrivacyReq } = this.VerifyPreCallPrivacyAndStampRun(
+      const { requirement: verifiedPrivacyReq, evaluation: verifiedPrivacyEval } = this.VerifyPreCallPrivacyAndStampRun(
         params,
         prompt,
         model,
@@ -3140,12 +3146,16 @@ export class AIPromptRunner extends BaseModelRunner {
         );
       }
 
-      // Create LLM instance with vendor-specific driver class (stamped for L0 privacy guard)
+      // Create LLM instance with vendor-specific driver class (stamped for L0 privacy guard with term expiry)
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
       const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
+      const privacyExpiryMs = verifiedPrivacyEval
+        ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(verifiedPrivacyEval.ResolvedTerms)
+        : undefined;
       llm = RunWithAuthorizedPrivacyDriver(
         verifiedPrivacyReq?.SourceRequirements.map((r) => r.ID),
-        () => CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig)
+        () => CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig),
+        privacyExpiryMs
       );
 
       // Prepare chat parameters
@@ -4762,6 +4772,9 @@ export class AIPromptRunner extends BaseModelRunner {
       return { result: parsedResult, validationResult, validationErrors };
 
     } catch (error) {
+      if (error instanceof AIPrivacyViolationError) {
+        throw error;
+      }
       this.logError(error, {
         category: 'ResultValidation',
         metadata: {

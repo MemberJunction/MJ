@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
     AssertBaseModelPrivacyGuard,
     BaseModel,
+    MarkDriverPrivacyVerified,
+    RegisterAIPrivacyDefaultRequirementsProvider,
     RunWithAIPrivacyScope,
     RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
@@ -150,6 +152,7 @@ function buildSyntheticCatalog(overrides?: {
     configurations?: MJAIConfigurationEntity[];
     instanceDefaultId?: string | null;
     agents?: MJAIAgentEntity[];
+    prompts?: MJAIPromptEntity[];
 }): PrivacyCatalogView {
     const reqTrueZdr = makeReq({
         ID: ID.REQ_TRUE_ZDR,
@@ -388,6 +391,9 @@ function buildSyntheticCatalog(overrides?: {
         },
         GetAgentByID(agentId: string) {
             return agents.find((a) => NormalizeUUID(a.ID) === NormalizeUUID(agentId));
+        },
+        GetPromptByID(promptId: string) {
+            return (overrides?.prompts ?? []).find((p) => NormalizeUUID(p.ID) === NormalizeUUID(promptId));
         },
         GetAgentPrivacyRequirementChain(agentId: string) {
             const leaf = agents.find((a) => NormalizeUUID(a.ID) === NormalizeUUID(agentId));
@@ -745,5 +751,176 @@ describe('AIPrivacyPolicyEvaluator (18 Acceptance Cases + JSONType Configuration
         );
         expect(envEval.Allowed).toBe(false);
         expect(envEval.Failures.some((f) => f.Field === 'CredentialAgreement')).toBe(true);
+    });
+
+    it('Hardening P0-1 & P0-3 & P2-4: Instance-default L0 guard blocks direct drivers without scope, rejects undefined wildcard, and enforces stamp TTL', () => {
+        class DirectProbeModel extends BaseModel {
+            public async EmbedText(): Promise<string> {
+                return 'ok';
+            }
+        }
+
+        RegisterAIPrivacyDefaultRequirementsProvider(() => [ID.REQ_TRUE_ZDR]);
+        try {
+            // P0-1: Even with NO RunWithAIPrivacyScope, instance default blocks unverified direct construction
+            expect(() => new DirectProbeModel('sk-raw')).toThrow(/AI privacy guard blocked/i);
+
+            // P0-3: RunWithAuthorizedPrivacyDriver(undefined, ...) CANNOT bypass active requirements
+            expect(() => RunWithAuthorizedPrivacyDriver(undefined, () => new DirectProbeModel('sk-raw'))).toThrow(
+                /AI privacy guard blocked/i
+            );
+            expect(() => RunWithAuthorizedPrivacyDriver([], () => new DirectProbeModel('sk-raw'))).toThrow(
+                /AI privacy guard blocked/i
+            );
+
+            // Valid exact requirement authorization succeeds
+            const authorized = RunWithAuthorizedPrivacyDriver([ID.REQ_TRUE_ZDR], () => new DirectProbeModel('sk-ok'));
+            expect(() => AssertBaseModelPrivacyGuard(authorized, 'EmbedText')).not.toThrow();
+
+            // P2-4: Expired stamp fails closed on subsequent call-time check (including wrapped abstract method)
+            const expiredDriver = RunWithAuthorizedPrivacyDriver(
+                [ID.REQ_TRUE_ZDR],
+                () => new DirectProbeModel('sk-exp'),
+                Date.now() + 60_000
+            );
+            MarkDriverPrivacyVerified(expiredDriver, [ID.REQ_TRUE_ZDR], Date.now() - 1000);
+            expect(() => expiredDriver.EmbedText()).toThrow(/AI privacy guard blocked/i);
+        } finally {
+            RegisterAIPrivacyDefaultRequirementsProvider(null);
+        }
+    });
+
+    it('Hardening P1-2: Passing an explicit unconstrained configurationId never loosens the IsDefault configuration requirement', () => {
+        const defaultCfg = {
+            ID: 'CCCC0001-0000-4000-8000-000000000001',
+            Name: 'Org Default',
+            IsDefault: true,
+            Status: 'Active',
+            ParentID: null,
+            DefaultPrivacyRequirementID: ID.REQ_TRUE_ZDR,
+        } as unknown as MJAIConfigurationEntity;
+        const customCfg = {
+            ID: 'CCCC0002-0000-4000-8000-000000000002',
+            Name: 'Loose Custom',
+            IsDefault: false,
+            Status: 'Active',
+            ParentID: null,
+            DefaultPrivacyRequirementID: null,
+        } as unknown as MJAIConfigurationEntity;
+        const catalog = buildSyntheticCatalog({
+            configurations: [defaultCfg, customCfg],
+        });
+        const evaluator = new AIPrivacyPolicyEvaluator(catalog);
+        const eff = evaluator.ResolveEffectiveRequirement({ ConfigurationId: customCfg.ID });
+        expect(eff).not.toBeNull();
+        expect(eff!.MaxRetentionDays).toBe(0);
+        expect(eff!.AllowPartnerHosted).toBe(false);
+    });
+
+    it('Hardening P1-8: Stale caller prompt object with null PrivacyRequirementID still inherits authoritative engine prompt requirement, and FLS-denied without fallback fails closed', () => {
+        const enginePrompt = {
+            ID: 'DDDD0001-0000-4000-8000-000000000001',
+            Name: 'Governed Prompt',
+            PrivacyRequirementID: ID.REQ_TRUE_ZDR,
+        } as unknown as MJAIPromptEntity;
+        const catalog = buildSyntheticCatalog({
+            prompts: [enginePrompt],
+        });
+        const evaluator = new AIPrivacyPolicyEvaluator(catalog);
+
+        // Stale plain prompt object with null PrivacyRequirementID still enforces True ZDR
+        const eff = evaluator.ResolveEffectiveRequirement({
+            Prompt: { ID: enginePrompt.ID, PrivacyRequirementID: null } as unknown as MJAIPromptEntity,
+        });
+        expect(eff).not.toBeNull();
+        expect(eff!.PrimaryRequirementID.toLowerCase()).toBe(ID.REQ_TRUE_ZDR.toLowerCase());
+
+        // FLS hides PrivacyRequirementID and no fallback exists -> MUST fail closed
+        const flsHiddenUnregistered = {
+            ID: 'DDDD9999-0000-4000-8000-000000000099',
+            IsFieldReadableByActiveUser: (f: string) => f !== 'PrivacyRequirementID',
+        } as unknown as MJAIPromptEntity;
+        expect(() => evaluator.ResolveEffectiveRequirement({ Prompt: flsHiddenUnregistered })).toThrow(AIPrivacyViolationError);
+    });
+
+    it('Hardening P1-10 & P1-11: Developer AppliesOnAllPlatforms null field propagates Unknown, and overlapping vendor terms compose via strictest meet', () => {
+        const catalogDevNull = buildSyntheticCatalog({
+            terms: [
+                makeTerm({
+                    ID: ID.TERM_HYPERION_GEN,
+                    AgreementID: ID.AGR_HYPERION_STD,
+                    MaxRetentionDays: 0,
+                    CacheStorage: 'Memory Only',
+                    TrainsOnData: false,
+                    HumanReview: 'Never',
+                    ClaimsContentRights: false,
+                }),
+                makeTerm({
+                    ID: ID.TERM_OMNI_ALL_PLAT,
+                    AgreementID: ID.AGR_OMNI_STD,
+                    ModelID: ID.MODEL_TITAN_X,
+                    AppliesOnAllPlatforms: true,
+                    MaxRetentionDays: null, // Unknown developer retention must fail closed!
+                    CacheStorage: 'Memory Only',
+                    TrainsOnData: false,
+                    HumanReview: 'Never',
+                    ClaimsContentRights: false,
+                }),
+            ],
+        });
+        const evDev = new AIPrivacyPolicyEvaluator(catalogDevNull);
+        const req = evDev.ResolveEffectiveRequirement({ RunPrivacyRequirementId: ID.REQ_TRUE_ZDR })!;
+        const devRes = evDev.EvaluateCandidate(
+            { ModelID: ID.MODEL_TITAN_X, VendorID: ID.VENDOR_HYPERION, CredentialID: null, CredentialSource: 'Environment' },
+            req,
+            NOW
+        );
+        expect(devRes.Allowed).toBe(false);
+        expect(devRes.Failures.some((f) => f.Field === 'MaxRetentionDays' && f.Actual === 'Unknown' && f.Source === 'DeveloperTerm')).toBe(true);
+
+        // P1-11: Two overlapping vendor terms (0-day newer + 30-day older) compose via strictest meet -> 30 days wins!
+        const catalogOverlap = buildSyntheticCatalog({
+            terms: [
+                makeTerm({
+                    ID: 'EEEE2222-0000-4000-8000-000000000001',
+                    AgreementID: ID.AGR_ACME_ZDR,
+                    MaxRetentionDays: 30,
+                    EffectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+                    EffectiveTo: null,
+                }),
+                makeTerm({
+                    ID: 'EEEE2222-0000-4000-8000-000000000002',
+                    AgreementID: ID.AGR_ACME_ZDR,
+                    MaxRetentionDays: 0,
+                    EffectiveFrom: new Date('2026-06-01T00:00:00.000Z'),
+                    EffectiveTo: null,
+                }),
+            ],
+        });
+        const evOverlap = new AIPrivacyPolicyEvaluator(catalogOverlap);
+        const ovRes = evOverlap.EvaluateCandidate(
+            { ModelID: ID.MODEL_TITAN_LITE, VendorID: ID.VENDOR_ACME, CredentialID: ID.CRED_ZDR, CredentialSource: 'VendorBinding' },
+            req,
+            NOW
+        );
+        expect(ovRes.Allowed).toBe(false);
+        expect(ovRes.ResolvedTerms.EffectiveFields.MaxRetentionDays).toBe(30);
+    });
+
+    it('Hardening P1-12: ConsumerSubscription credential source fails closed instead of inheriting commercial Standard API terms', () => {
+        const evaluator = new AIPrivacyPolicyEvaluator(buildSyntheticCatalog());
+        const req = evaluator.ResolveEffectiveRequirement({ RunPrivacyRequirementId: ID.REQ_TRUE_ZDR })!;
+        const res = evaluator.EvaluateCandidate(
+            {
+                ModelID: ID.MODEL_TITAN_LITE,
+                VendorID: ID.VENDOR_HYPERION,
+                CredentialID: null,
+                CredentialSource: 'ConsumerSubscription',
+            },
+            req,
+            NOW
+        );
+        expect(res.Allowed).toBe(false);
+        expect(res.Failures.some((f) => f.Field === 'CredentialAgreement')).toBe(true);
     });
 });

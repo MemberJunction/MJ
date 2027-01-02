@@ -12,7 +12,7 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { ModelUsage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { GetTextFromContent, ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '@memberjunction/ai';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { MJAIModelVendorEntity, MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
@@ -935,9 +935,22 @@ export class RunAIPromptResolver extends ResolverBase {
                 };
             }
             
+            // Match the exact active inference AIModelVendor row for choice.DriverClass so privacy
+            // evaluation inspects the exact vendor/hosting-type being instantiated (P1-3).
+            const matchedModelVendor = (AIEngine.Instance.ModelVendors ?? []).find(
+                (mv) =>
+                    UUIDsEqual(mv.ModelID, model.ID) &&
+                    mv.Status === 'Active' &&
+                    AIEngine.Instance.IsInferenceProvider(mv) &&
+                    mv.DriverClass === choice.DriverClass
+            );
+
             // Create LLM instance through AIEngine's privacy-governed driver gateway
             const { driver: llm } = await AIEngine.Instance.CreateGovernedAIDriver<BaseLLM>({
                 Model: model,
+                VendorID: matchedModelVendor?.VendorID,
+                ModelVendorID: matchedModelVendor?.ID,
+                ModelVendor: matchedModelVendor,
                 DriverClass: choice.DriverClass,
                 BaseClass: BaseLLM,
                 Subsystem: 'MJServer.ExecuteSimplePrompt',

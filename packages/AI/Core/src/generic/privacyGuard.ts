@@ -3,15 +3,22 @@
  *
  * Lives in `@memberjunction/ai` (zero MJ entity/engine dependencies) so both `BaseModel` subclasses
  * and higher-level orchestrators (`AIEngine`, `BaseModelRunner`, `BaseAgent`, `RealtimeClientSessionService`,
- * `HarnessAgentBase`) can share a single monotonic async privacy boundary without circular dependencies.
+ * `HarnessAgentBase`, `OpenAISipBridge`) share a single monotonic async privacy boundary without circular
+ * dependencies.
  *
- * When code executes inside {@link RunWithAIPrivacyScope} with one or more active privacy requirement IDs:
- * 1. Nested scopes can only TIGHTEN (union) requirement IDs — never drop or weaken an outer scope.
- * 2. Every `BaseModel` instantiation or invocation checks {@link AssertBaseModelPrivacyGuard}.
- *    Drivers created/verified through `BaseModelRunner` or `AIEngine.CreateGovernedAIDriver` are
- *    stamped via {@link RunWithAuthorizedPrivacyDriver} / {@link MarkDriverPrivacyVerified} for the
- *    exact active requirement set. Any rogue unguarded `new OpenAILLM(key)` or cached driver invoked
- *    inside a stricter privacy scope fails closed immediately.
+ * Security invariants:
+ * 1. **Instance-wide enforcement (P0-1):** When `AIEngineBase` registers a default-requirements provider
+ *    (covering `AI.DefaultPrivacyRequirementID` and the `IsDefault` `AIConfiguration`), EVERY direct
+ *    `BaseModel` instantiation or invocation enforces those defaults even when no explicit
+ *    `RunWithAIPrivacyScope` frame was opened.
+ * 2. **Monotonic scopes:** Nested `RunWithAIPrivacyScope` calls can only TIGHTEN (union) requirement IDs —
+ *    never drop or weaken an outer or instance-default requirement.
+ * 3. **Non-forgeable, time-bounded driver stamps (P0-3 / P2-4):** Driver authorizations live in an
+ *    internal `WeakMap<object, DriverPrivacyStamp>` (never a `Symbol.for` property on the driver),
+ *    expire automatically (`ExpiresAtMs`), and NEVER accept an empty/undefined wildcard to bypass
+ *    active requirements.
+ * 4. **Multi-copy safe (P2-11):** Runtime singleton state is shared across module copies via a
+ *    single global registry slot while keeping the stamp `WeakMap` unexposed from driver instances.
  *
  * @module @memberjunction/ai
  */
@@ -35,36 +42,86 @@ export interface AIPrivacyScopeFrame {
     readonly ConfigurationId?: string;
     /** Human-readable display name of the active effective privacy requirement (for error diagnostics). */
     readonly DisplayName?: string;
-    /** Internal flag set ONLY while an authorized gateway is instantiating a pre-verified driver. */
-    readonly AuthorizingDriver?: boolean;
+    /** Internal authorized requirement IDs permitted during an active governed driver construction frame. */
+    readonly AuthorizedConstructionRequirementIDs?: ReadonlyArray<string>;
+    /** Internal expiry timestamp (ms) for a driver constructed inside an authorized frame. */
+    readonly AuthorizedConstructionExpiresAtMs?: number;
 }
 
-const DRIVER_VERIFIED_REQUIREMENTS_SYMBOL = Symbol.for('mj.ai.privacy.verifiedRequirements');
-
-interface PrivacyStampedDriver {
-    [DRIVER_VERIFIED_REQUIREMENTS_SYMBOL]?: ReadonlySet<string>;
+/** Request payload for L0 direct-endpoint privacy evaluation (e.g., SIP bridges or low-level adapters). */
+export interface DirectEndpointPrivacyRequest {
+    ModelID?: string;
+    VendorID?: string;
+    ModelVendorID?: string;
+    DriverClass?: string;
+    CredentialID?: string | null;
+    CredentialSource?: string;
+    HasVendorAddOnFeatures?: boolean;
+    Subsystem: string;
 }
 
 type PrivacyViolationFactory = (message: string, scope: AIPrivacyScopeFrame, driverClass: string, operation: string) => Error;
+type DefaultRequirementsProvider = () => ReadonlyArray<string>;
+type DirectEndpointPrivacyEvaluator = (request: DirectEndpointPrivacyRequest) => Promise<void>;
 
-let _violationFactory: PrivacyViolationFactory | null = null;
-let _alsInstance: AsyncLocalStorageLike<AIPrivacyScopeFrame> | null | undefined = undefined;
+interface DriverPrivacyStamp {
+    RequirementIDs: ReadonlySet<string>;
+    ExpiresAtMs: number;
+}
+
+/**
+ * Default TTL (5 minutes = 300,000 ms) for verified driver stamps so long-lived cached drivers
+ * automatically re-verify against current agreements and effective-dated terms.
+ */
+export const DEFAULT_VERIFIED_DRIVER_TTL_MS = 300_000;
+
+interface GlobalPrivacyGuardState {
+    AlsInstance: AsyncLocalStorageLike<AIPrivacyScopeFrame> | null | undefined;
+    ViolationFactory: PrivacyViolationFactory | null;
+    DefaultRequirementsProvider: DefaultRequirementsProvider | null;
+    DirectEndpointEvaluator: DirectEndpointPrivacyEvaluator | null;
+    VerifiedStamps: WeakMap<object, DriverPrivacyStamp>;
+}
+
+const GLOBAL_PRIVACY_GUARD_KEY = '__mj_ai_privacy_guard_state_v1__';
+
+function getGlobalState(): GlobalPrivacyGuardState {
+    const g = globalThis as unknown as Record<string, unknown>;
+    let state = g[GLOBAL_PRIVACY_GUARD_KEY] as GlobalPrivacyGuardState | undefined;
+    if (!state) {
+        state = {
+            AlsInstance: undefined,
+            ViolationFactory: null,
+            DefaultRequirementsProvider: null,
+            DirectEndpointEvaluator: null,
+            VerifiedStamps: new WeakMap<object, DriverPrivacyStamp>(),
+        };
+        Object.defineProperty(g, GLOBAL_PRIVACY_GUARD_KEY, {
+            value: state,
+            writable: false,
+            enumerable: false,
+            configurable: false,
+        });
+    }
+    return state;
+}
 
 function getAsyncLocalStorage(): AsyncLocalStorageLike<AIPrivacyScopeFrame> | null {
-    if (_alsInstance !== undefined) {
-        return _alsInstance;
+    const state = getGlobalState();
+    if (state.AlsInstance !== undefined) {
+        return state.AlsInstance;
     }
     try {
         const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
         const asyncHooks = proc?.getBuiltinModule?.('node:async_hooks') as NodeAsyncHooksModule | undefined;
         if (asyncHooks && typeof asyncHooks.AsyncLocalStorage === 'function') {
-            _alsInstance = new asyncHooks.AsyncLocalStorage<AIPrivacyScopeFrame>();
-            return _alsInstance;
+            state.AlsInstance = new asyncHooks.AsyncLocalStorage<AIPrivacyScopeFrame>();
+            return state.AlsInstance;
         }
     } catch {
         // Non-Node environment (browser)
     }
-    _alsInstance = null;
+    state.AlsInstance = null;
     return null;
 }
 
@@ -73,12 +130,11 @@ function normalizeId(id: string): string {
 }
 
 function mergeRequirementIDs(
-    outer: ReadonlyArray<string> | undefined,
-    inner: ReadonlyArray<string> | undefined
+    ...lists: Array<ReadonlyArray<string> | undefined | null>
 ): ReadonlyArray<string> {
     const merged: string[] = [];
     const seen = new Set<string>();
-    for (const list of [outer, inner]) {
+    for (const list of lists) {
         if (!list) continue;
         for (const raw of list) {
             if (!raw || raw.trim().length === 0) continue;
@@ -92,12 +148,83 @@ function mergeRequirementIDs(
     return merged;
 }
 
+function getEffectiveActiveRequirementIDs(): {
+    activeScope: AIPrivacyScopeFrame | undefined;
+    effectiveIds: ReadonlyArray<string>;
+} {
+    const activeScope = getAsyncLocalStorage()?.getStore();
+    const state = getGlobalState();
+    let defaultIds: ReadonlyArray<string> | undefined;
+    if (state.DefaultRequirementsProvider) {
+        try {
+            defaultIds = state.DefaultRequirementsProvider();
+        } catch {
+            // Never swallow a configured scope; let evaluator surface broken metadata on governed paths
+        }
+    }
+    const effectiveIds = mergeRequirementIDs(defaultIds, activeScope?.RequirementIDs);
+    return { activeScope, effectiveIds };
+}
+
+function computeStampExpiry(expiresAtMs?: number): number {
+    const defaultCap = Date.now() + DEFAULT_VERIFIED_DRIVER_TTL_MS;
+    if (typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs) && expiresAtMs > 0) {
+        return Math.min(expiresAtMs, defaultCap);
+    }
+    return defaultCap;
+}
+
 /**
  * Registers a custom error factory (e.g., `AIPrivacyViolationError` from `@memberjunction/ai-engine-base`)
  * used by the L0 backstop when an unguarded driver is constructed or invoked inside an active privacy scope.
  */
 export function RegisterAIPrivacyViolationFactory(factory: PrivacyViolationFactory | null): void {
-    _violationFactory = factory;
+    getGlobalState().ViolationFactory = factory;
+}
+
+/**
+ * Registers the process-wide instance-default privacy requirement provider (supplied by `AIEngineBase`).
+ * Ensures `AI.DefaultPrivacyRequirementID` and `IsDefault` `AIConfiguration.DefaultPrivacyRequirementID`
+ * are enforced on every direct `BaseModel` driver even when no `RunWithAIPrivacyScope` frame is active.
+ */
+export function RegisterAIPrivacyDefaultRequirementsProvider(provider: DefaultRequirementsProvider | null): void {
+    getGlobalState().DefaultRequirementsProvider = provider;
+}
+
+/**
+ * Registers the full privacy compliance evaluator (supplied by `AIEngine`) so low-level adapters
+ * without a direct `@memberjunction/aiengine` dependency (e.g., SIP bridges) can evaluate real
+ * vendor agreement terms and record audit entries before connecting.
+ */
+export function RegisterAIPrivacyDirectEvaluator(evaluator: DirectEndpointPrivacyEvaluator | null): void {
+    getGlobalState().DirectEndpointEvaluator = evaluator;
+}
+
+/**
+ * Evaluates privacy compliance for a non-`BaseModel` direct endpoint (e.g., `OpenAISipBridge`)
+ * using the registered `AIEngine` evaluator. Fails closed if an active privacy requirement exists
+ * and no evaluator has been registered yet.
+ */
+export async function EvaluateDirectEndpointPrivacy(request: DirectEndpointPrivacyRequest): Promise<void> {
+    const state = getGlobalState();
+    if (state.DirectEndpointEvaluator) {
+        await state.DirectEndpointEvaluator(request);
+        return;
+    }
+    const { activeScope, effectiveIds } = getEffectiveActiveRequirementIDs();
+    if (effectiveIds.length > 0) {
+        const scopeFrame: AIPrivacyScopeFrame = activeScope ?? { RequirementIDs: effectiveIds };
+        const label = scopeFrame.DisplayName || effectiveIds.join(', ');
+        const msg =
+            `AI privacy guard blocked ${request.Subsystem}: active privacy requirement "${label}" ` +
+            `cannot be evaluated because AIEngine has not registered its privacy evaluator.`;
+        if (state.ViolationFactory) {
+            throw state.ViolationFactory(msg, scopeFrame, request.DriverClass || 'DirectEndpoint', request.Subsystem);
+        }
+        const err = new Error(msg);
+        err.name = 'AIPrivacyViolationError';
+        throw err;
+    }
 }
 
 /**
@@ -110,7 +237,8 @@ export function GetActiveAIPrivacyScope(): AIPrivacyScopeFrame | undefined {
 
 /**
  * Runs `fn` inside a monotonic privacy scope. Requirement IDs are ALWAYS unioned with any outer
- * active scope so nested code can tighten a privacy requirement but never drop or weaken it.
+ * active scope and instance-default requirements so nested code can tighten a privacy requirement
+ * but never drop or weaken it.
  */
 export function RunWithAIPrivacyScope<T>(
     scope: {
@@ -124,98 +252,147 @@ export function RunWithAIPrivacyScope<T>(
     if (!als) {
         return fn();
     }
-    const outer = als.getStore();
-    const mergedIds = mergeRequirementIDs(outer?.RequirementIDs, scope.RequirementIDs);
+    const { activeScope: outer, effectiveIds } = getEffectiveActiveRequirementIDs();
+    const mergedIds = mergeRequirementIDs(effectiveIds, scope.RequirementIDs);
     const nextFrame: AIPrivacyScopeFrame = {
         RequirementIDs: mergedIds,
         ConfigurationId: scope.ConfigurationId ?? outer?.ConfigurationId,
         DisplayName: scope.DisplayName ?? outer?.DisplayName,
-        AuthorizingDriver: false,
+        AuthorizedConstructionRequirementIDs: undefined,
+        AuthorizedConstructionExpiresAtMs: undefined,
     };
     return als.run(nextFrame, fn);
 }
 
 /**
- * Marks a `BaseModel` driver instance as privacy-verified for the supplied requirement IDs (plus any
- * requirement IDs in the currently active scope). If the same driver instance is later reused under
- * an even stricter privacy scope containing a new requirement ID, verification will fail closed.
+ * @internal
+ * Marks a `BaseModel` driver instance as privacy-verified ONLY for the explicitly supplied
+ * non-empty `verifiedRequirementIds` until `expiresAtMs` (bounded by {@link DEFAULT_VERIFIED_DRIVER_TTL_MS}).
+ * Never wildcards active scope requirements: passing `undefined` or `[]` stamps nothing.
  */
 export function MarkDriverPrivacyVerified(
     driver: object | null | undefined,
-    requirementIds?: ReadonlyArray<string>
+    verifiedRequirementIds: ReadonlyArray<string> | undefined,
+    expiresAtMs?: number
 ): void {
-    if (!driver || typeof driver !== 'object') {
+    if (!driver || typeof driver !== 'object' || !verifiedRequirementIds || verifiedRequirementIds.length === 0) {
         return;
     }
-    const stamped = driver as PrivacyStampedDriver;
-    const active = GetActiveAIPrivacyScope();
-    const combined = mergeRequirementIDs(active?.RequirementIDs, requirementIds);
-    const existing = stamped[DRIVER_VERIFIED_REQUIREMENTS_SYMBOL];
-    const nextSet = new Set<string>(existing ? [...existing] : []);
-    for (const id of combined) {
-        nextSet.add(normalizeId(id));
+    const state = getGlobalState();
+    const now = Date.now();
+    const existing = state.VerifiedStamps.get(driver);
+    const nextSet = new Set<string>(existing && existing.ExpiresAtMs > now ? [...existing.RequirementIDs] : []);
+    for (const id of verifiedRequirementIds) {
+        if (id && id.trim().length > 0) {
+            nextSet.add(normalizeId(id));
+        }
     }
-    stamped[DRIVER_VERIFIED_REQUIREMENTS_SYMBOL] = nextSet;
+    if (nextSet.size === 0) {
+        return;
+    }
+    const nextExpiry = computeStampExpiry(expiresAtMs);
+    const effectiveExpiry = existing && existing.ExpiresAtMs > now
+        ? Math.min(existing.ExpiresAtMs, nextExpiry)
+        : nextExpiry;
+    state.VerifiedStamps.set(driver, {
+        RequirementIDs: nextSet,
+        ExpiresAtMs: effectiveExpiry,
+    });
 }
 
 /**
- * Executes a driver factory inside an authorized construction frame and stamps the returned driver
- * with all active privacy requirement IDs. Only trusted privacy gateways (`BaseModelRunner`,
- * `AIEngine.CreateGovernedAIDriver`) should call this — and ONLY after privacy evaluation succeeds.
+ * @internal
+ * Executes a driver factory inside an authorized construction frame for the EXACT evaluated
+ * `verifiedRequirementIds` and stamps the returned driver with a bounded TTL (`expiresAtMs`).
+ *
+ * Passing `undefined` or `[]` does NOT authorize construction when any privacy requirement is
+ * active in scope or as an instance default — callers MUST evaluate privacy first and pass the
+ * verified requirement IDs.
  */
 export function RunWithAuthorizedPrivacyDriver<T>(
-    requirementIds: ReadonlyArray<string> | undefined,
-    factory: () => T
+    verifiedRequirementIds: ReadonlyArray<string> | undefined,
+    factory: () => T,
+    expiresAtMs?: number
 ): T {
+    const cleanIds = mergeRequirementIDs(verifiedRequirementIds);
+    if (cleanIds.length === 0) {
+        // Zero-overhead pass-through when no requirement applies; STILL fails closed if a
+        // scope or instance-default requirement is active (no wildcard bypass!).
+        return factory();
+    }
+
     const als = getAsyncLocalStorage();
-    const active = als?.getStore();
-    if (!als || !active) {
+    const expiry = computeStampExpiry(expiresAtMs);
+    if (!als) {
         const instance = factory();
-        if (instance && typeof instance === 'object' && requirementIds && requirementIds.length > 0) {
-            MarkDriverPrivacyVerified(instance, requirementIds);
+        if (instance && typeof instance === 'object') {
+            MarkDriverPrivacyVerified(instance, cleanIds, expiry);
         }
         return instance;
     }
-    const mergedIds = mergeRequirementIDs(active.RequirementIDs, requirementIds);
+
+    const { activeScope, effectiveIds } = getEffectiveActiveRequirementIDs();
     const authFrame: AIPrivacyScopeFrame = {
-        ...active,
-        RequirementIDs: mergedIds,
-        AuthorizingDriver: true,
+        RequirementIDs: mergeRequirementIDs(effectiveIds, activeScope?.RequirementIDs),
+        ConfigurationId: activeScope?.ConfigurationId,
+        DisplayName: activeScope?.DisplayName,
+        AuthorizedConstructionRequirementIDs: cleanIds,
+        AuthorizedConstructionExpiresAtMs: expiry,
     };
     const instance = als.run(authFrame, factory);
     if (instance && typeof instance === 'object') {
-        MarkDriverPrivacyVerified(instance, mergedIds);
+        MarkDriverPrivacyVerified(instance, cleanIds, expiry);
     }
     return instance;
 }
 
 /**
  * L0 fail-closed backstop called by `BaseModel` on construction and prior to outbound model calls.
- * When an active `AsyncLocalStorage` privacy scope carries one or more requirement IDs and the driver
- * was NOT verified through a governed privacy gateway for every requirement in scope, throws immediately.
+ * Enforces BOTH any active `AsyncLocalStorage` privacy scope AND any registered instance-default
+ * privacy requirements (`AI.DefaultPrivacyRequirementID` / `IsDefault` `AIConfiguration`).
  */
 export function AssertBaseModelPrivacyGuard(driver: object, operation: string): void {
-    const active = GetActiveAIPrivacyScope();
-    if (!active || active.RequirementIDs.length === 0) {
+    const { activeScope, effectiveIds } = getEffectiveActiveRequirementIDs();
+    if (effectiveIds.length === 0) {
         return;
     }
-    if (active.AuthorizingDriver && operation === 'constructor') {
-        // Being constructed inside RunWithAuthorizedPrivacyDriver right now; stamp immediately
-        MarkDriverPrivacyVerified(driver, active.RequirementIDs);
+
+    const now = Date.now();
+
+    if (
+        operation === 'constructor' &&
+        activeScope?.AuthorizedConstructionRequirementIDs &&
+        activeScope.AuthorizedConstructionRequirementIDs.length > 0
+    ) {
+        const authSet = new Set(activeScope.AuthorizedConstructionRequirementIDs.map(normalizeId));
+        if (effectiveIds.every((id) => authSet.has(normalizeId(id)))) {
+            MarkDriverPrivacyVerified(
+                driver,
+                activeScope.AuthorizedConstructionRequirementIDs,
+                activeScope.AuthorizedConstructionExpiresAtMs
+            );
+            return;
+        }
+    }
+
+    const state = getGlobalState();
+    const stamp = state.VerifiedStamps.get(driver);
+    if (stamp && stamp.ExpiresAtMs > now && effectiveIds.every((id) => stamp.RequirementIDs.has(normalizeId(id)))) {
         return;
     }
-    const stamped = (driver as PrivacyStampedDriver)[DRIVER_VERIFIED_REQUIREMENTS_SYMBOL];
-    if (stamped && active.RequirementIDs.every((id) => stamped.has(normalizeId(id)))) {
-        return;
-    }
+
+    const scopeFrame: AIPrivacyScopeFrame = activeScope
+        ? { ...activeScope, RequirementIDs: effectiveIds }
+        : { RequirementIDs: effectiveIds };
     const driverClass = (driver as { constructor?: { name?: string } })?.constructor?.name || 'BaseModel';
-    const label = active.DisplayName || active.RequirementIDs.join(', ');
+    const label = scopeFrame.DisplayName || effectiveIds.join(', ');
+    const reason = stamp && stamp.ExpiresAtMs <= now ? 'expired privacy authorization for' : 'unverified direct invocation of';
     const message =
-        `AI privacy guard blocked unverified direct invocation of ${driverClass}.${operation} ` +
-        `inside active privacy scope "${label}". Route model instantiation through BaseModelRunner ` +
+        `AI privacy guard blocked ${reason} ${driverClass}.${operation} ` +
+        `under active privacy requirement "${label}". Route model instantiation through BaseModelRunner ` +
         `or AIEngine.CreateGovernedAIDriver() so vendor agreement terms are verified before invocation.`;
-    if (_violationFactory) {
-        throw _violationFactory(message, active, driverClass, operation);
+    if (state.ViolationFactory) {
+        throw state.ViolationFactory(message, scopeFrame, driverClass, operation);
     }
     const err = new Error(message);
     err.name = 'AIPrivacyViolationError';

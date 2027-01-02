@@ -111,8 +111,8 @@ Before `2027-04-01T00:00:00Z`, the old row governs; at and after `2027-04-01T00:
 
 ### 4.1 Per-Model Exceptions
 Suppose `Acme Enterprise ZDR` grants `MaxRetentionDays = 0` generally (`ModelID = NULL`), except preview model `Titan-Beta` retains data for 30 days.
-- Add a second term row on `Acme Enterprise ZDR` with `ModelID = <Titan-Beta ID>` and `MaxRetentionDays = 30`.
-- When resolving terms for `(Acme, Titan-Beta)`, the model-specific row overrides the general agreement row (on non-null fields, falling back to the general row for fields left null on the override). All other models continue to inherit the general 0-day row.
+- Add a second term row on `Acme Enterprise ZDR` with `ModelID = <Titan-Beta ID>` and populate all verified privacy fields for `Titan-Beta` (with `MaxRetentionDays = 30`).
+- When resolving terms for `(Acme, Titan-Beta)`, the model-specific row replaces the general agreement row whole (any field left `NULL` on the model-specific row evaluates as `Unknown` and fails closed rather than silently inheriting from the general row). All other models continue to use the general 0-day row.
 
 ### 4.2 Developer `AppliesOnAllPlatforms` Mandates (Including Multi-Developer Models)
 Suppose `OmniModel Labs` is listed as a `Model Developer` (`AIModelVendor.TypeID = Model Developer`) for `Titan-X`, while `Hyperion Cloud` is the `Inference Provider`.

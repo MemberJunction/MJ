@@ -5,6 +5,7 @@ export * from './RealtimeCostLines';
 export * from './AIAgentPermissionHelper';
 export * from './AISkillPermissionHelper';
 export * from './MJAICredentialBindingEntityExtended';
+export * from './MJAIVendorAgreementEntityExtended';
 export * from './MJAIVendorAgreementTermEntityExtended';
 export * from './MJAIVendorAgreementCredentialEntityExtended';
 export * from './AIPrivacyPolicyEvaluator';

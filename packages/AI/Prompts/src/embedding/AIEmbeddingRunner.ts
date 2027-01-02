@@ -413,11 +413,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
    * be resolved, or whose constructor throws without a key, is treated as needing one.
    */
   private probeDriverRequiresAPIKey(driverClass: string): boolean {
-    try {
-      return RunWithAuthorizedPrivacyDriver(undefined, () => this.createDriver(driverClass, ''))?.RequiresAPIKey ?? true;
-    } catch {
-      return true;
-    }
+    return this.GetDriverCapabilities(driverClass).RequiresAPIKey;
   }
 
   /** Creates the driver through the ClassFactory. Returns null when no subclass is registered for the key. */

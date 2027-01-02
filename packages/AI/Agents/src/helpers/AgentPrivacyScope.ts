@@ -73,6 +73,18 @@ export function CollectAgentPrivacyRequirementIDs(
     push(params.PrivacyRequirementID);
 
     const engine = AIEngine.Instance;
+
+    // 0. Instance-wide default privacy requirement + IsDefault AIConfiguration floor (P0-1 / P1-2)
+    if (engine?.InstanceDefaultPrivacyRequirementID) {
+        push(engine.InstanceDefaultPrivacyRequirementID);
+    }
+    const defaultCfg = (engine?.Configurations ?? []).find(
+        (c) => c.IsDefault === true && typeof c.Status === 'string' && c.Status.trim().toLowerCase() === 'active'
+    );
+    if (defaultCfg) {
+        push(readPrivacyFieldSafe(defaultCfg, 'DefaultPrivacyRequirementID'));
+    }
+
     if (params.agent?.ID && typeof engine?.GetAgentPrivacyRequirementChain === 'function') {
         for (const entry of engine.GetAgentPrivacyRequirementChain(params.agent.ID)) {
             push(entry.ID);
@@ -80,6 +92,19 @@ export function CollectAgentPrivacyRequirementIDs(
     }
     const agentFallback = () => (params.agent?.ID ? engine?.GetAgentByID?.(params.agent.ID) : undefined);
     push(readPrivacyFieldSafe(params.agent, 'PrivacyRequirementID', agentFallback));
+
+    // Also include requirements attached to the agent's configured prompts (P1-8)
+    if (params.agent?.ID && Array.isArray(engine?.AgentPrompts)) {
+        const agentNorm = NormalizeUUID(params.agent.ID);
+        for (const ap of engine.AgentPrompts) {
+            if (ap.AgentID && NormalizeUUID(ap.AgentID) === agentNorm && ap.PromptID) {
+                const pr = engine.GetPromptByID?.(ap.PromptID);
+                if (pr) {
+                    push(readPrivacyFieldSafe(pr, 'PrivacyRequirementID'));
+                }
+            }
+        }
+    }
 
     if (params.configurationId && typeof engine?.GetConfigurationChain === 'function') {
         try {

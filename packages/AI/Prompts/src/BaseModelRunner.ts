@@ -535,7 +535,57 @@ export abstract class BaseModelRunner {
     }
 
     // Priorities 6 & 7: Legacy apiKeys array (with optional credentialId), APIKeyResolver, or environment
-    return this.resolveLegacyAPIKeyDetailed(driverClass, params, verbose, modelId, vendorId);
+    const legacy = this.resolveLegacyAPIKeyDetailed(driverClass, params, verbose, modelId, vendorId);
+    if (legacy.CredentialID && legacy.Value) {
+      await this.verifyRuntimeKeyCredentialClaim(legacy.Value, legacy.CredentialID, params);
+    }
+    return legacy;
+  }
+
+  /**
+   * Verifies that a caller-supplied `apiKeys[i].credentialId` genuinely corresponds to the supplied
+   * raw `apiKey` value in `MJ: Credentials` before trusting that credential's vendor agreement.
+   */
+  private async verifyRuntimeKeyCredentialClaim(
+    rawApiKey: string,
+    claimedCredentialId: string,
+    params: AIPromptParams
+  ): Promise<void> {
+    try {
+      await CredentialEngine.Instance.Config(false, params.contextUser);
+      const cred = CredentialEngine.Instance.getCredentialById?.(claimedCredentialId);
+      if (!cred || !cred.IsActive) {
+        throw new AIPrivacyViolationError(
+          null,
+          [],
+          `Claimed AIAPIKey.credentialId '${claimedCredentialId}' was not found or is inactive`
+        );
+      }
+      const resolved = await CredentialEngine.Instance.getCredential(cred.Name, {
+        contextUser: params.contextUser,
+        subsystem: 'AIPrivacyVerification',
+      });
+      const formatted = resolved?.values ? FormatCredentialValuesForAIDriver(resolved.values) : '';
+      const matched =
+        formatted === rawApiKey ||
+        Object.values(resolved?.values ?? {}).some((v) => typeof v === 'string' && v === rawApiKey);
+      if (!matched) {
+        throw new AIPrivacyViolationError(
+          null,
+          [],
+          `Supplied AIAPIKey value does not match stored MJ Credential '${cred.Name}' (${claimedCredentialId}); refusing unverified credential identity`
+        );
+      }
+    } catch (err) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
+      }
+      throw new AIPrivacyViolationError(
+        null,
+        [],
+        `Unable to verify AIAPIKey.credentialId '${claimedCredentialId}': ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   protected async ResolveCredentialForExecution(
@@ -659,9 +709,12 @@ export abstract class BaseModelRunner {
       credentialOverride ??
       this.PeekCredentialIdentityForCandidate(candidate.driverClass, promptId, candidate.model.ID, candidate.vendorId, params);
 
-    const inferenceRow = candidate.vendorId
-      ? this.activeModelVendorRows(candidate.model.ID, candidate.vendorId).find(mv => this.IsInferenceProvider(mv))
-      : undefined;
+    const inferenceRows = candidate.vendorId
+      ? this.activeModelVendorRows(candidate.model.ID, candidate.vendorId).filter(mv => this.IsInferenceProvider(mv))
+      : [];
+    const inferenceRow =
+      (candidate.driverClass ? inferenceRows.find(mv => mv.DriverClass === candidate.driverClass) : undefined) ??
+      inferenceRows[0];
 
     return AIEngine.Instance.PrivacyEvaluator.EvaluateCandidate(
       {
@@ -722,15 +775,15 @@ export abstract class BaseModelRunner {
     const hasAddOns = hasVendorAddOnFeatures ?? this.DetectVendorAddOnFeatures(params);
 
     if (!effectiveRequirement) {
-      if (resolvedCred.CredentialID) {
-        this.recordRunPrivacyAuditFields(params, {
-          CredentialID: resolvedCred.CredentialID,
-          PrivacyRequirementID: null,
-          VendorAgreementTermID: null,
-          DeveloperAgreementTermID: null,
-          PrivacyEvaluationJSON: null,
-        });
-      }
+      // Always overwrite previous run/failover candidate state so a failover from a credentialed
+      // candidate to an unbound/keyless candidate never leaks the earlier CredentialID onto the run.
+      this.recordRunPrivacyAuditFields(params, {
+        CredentialID: resolvedCred.CredentialID ?? null,
+        PrivacyRequirementID: null,
+        VendorAgreementTermID: null,
+        DeveloperAgreementTermID: null,
+        PrivacyEvaluationJSON: null,
+      });
       return { requirement: null, evaluation: null };
     }
 
@@ -768,6 +821,20 @@ export abstract class BaseModelRunner {
   private readonly _lastRunPrivacyAudit = new WeakMap<AIPromptParams, PrivacyRunAuditFields>();
   private readonly _paramsToPromptRun = new WeakMap<AIPromptParams, MJAIPromptRunEntityExtended>();
   private readonly _pendingPrivacyFields = new WeakMap<MJAIPromptRunEntityExtended, PrivacyRunAuditFields>();
+
+  /**
+   * Associates a child or custom-created `MJAIPromptRunEntityExtended` (e.g., from
+   * `ParallelExecutionCoordinator`) with its per-task `AIPromptParams` so Check #2 privacy
+   * evaluation automatically stamps all 5 audit columns onto that run record.
+   */
+  protected AttachPromptRunForPrivacyAudit(params: AIPromptParams, promptRun: MJAIPromptRunEntityExtended): void {
+    this._paramsToPromptRun.set(params, promptRun);
+    const existing = this._lastRunPrivacyAudit.get(params);
+    if (existing) {
+      this._pendingPrivacyFields.set(promptRun, existing);
+      this.applyPrivacyAuditFieldsToRun(promptRun, existing);
+    }
+  }
 
   private recordRunPrivacyAuditFields(params: AIPromptParams, audit: PrivacyRunAuditFields): void {
     this._lastRunPrivacyAudit.set(params, audit);

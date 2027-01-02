@@ -16,6 +16,7 @@ import {
     type IRealtimeSession,
     type JSONObject,
     MakeAIAPIKeyResolver,
+    RunWithAuthorizedPrivacyDriver,
     type RealtimeSessionParams,
     type RealtimeToolCall,
     type RealtimeTranscript,
@@ -226,12 +227,16 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
         for (const model of candidates) {
             const resolveAPIKey = platform.ResolverFor(model.ID, runThenEnvironment);
             const vendor = SelectRealtimeVendorForModel(model.ID, resolveAPIKey, params.CredentialScope);
-            const first = vendor ? this.instantiateRealtimeRunVendor(model.ID, vendor, resolveAPIKey) : null;
-            if (!vendor || !first) {
+            if (!vendor) {
+                continue;
+            }
+            const privacyAuth = await this.evaluateRealtimeVendorPrivacy(model.ID, vendor, params, platform);
+            const first = this.instantiateRealtimeRunVendor(model.ID, vendor, resolveAPIKey, privacyAuth);
+            if (!first) {
                 continue;
             }
             return ChooseRealtimeVendorForAvatar(vendor, first, ListRealtimeVendorsForModel(model.ID), showsAvatar, {
-                Instantiate: other => this.instantiateRealtimeRunVendor(model.ID, other, resolveAPIKey),
+                Instantiate: other => this.instantiateRealtimeRunVendor(model.ID, other, resolveAPIKey, privacyAuth),
                 RendersAvatar: resolution =>
                     RealtimeModelShowsAvatar(
                         { ModelID: resolution.modelID, APIName: resolution.apiName, Model: resolution.model },
@@ -261,10 +266,46 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
         return ResolveRealtimePlatformCredentials(modelIDs, params.contextUser, params.CredentialScope);
     }
 
+    private async evaluateRealtimeVendorPrivacy(
+        modelID: string,
+        vendor: RealtimeVendorSelection,
+        params: ExecuteAgentParams,
+        platform: RealtimePlatformCredentials
+    ): Promise<{ reqIds?: ReadonlyArray<string>; expiresAtMs?: number }> {
+        if (typeof AIEngine.Instance?.AssertPrivacyCompliance !== 'function') {
+            return {};
+        }
+        const platformCred = platform.CredentialForModelVendor(vendor.ModelVendorID);
+        const runtimeMatch = !platformCred
+            ? params.apiKeys?.find((k) => k.driverClass?.toUpperCase() === vendor.DriverClass.toUpperCase())
+            : undefined;
+        const result = await AIEngine.Instance.AssertPrivacyCompliance({
+            ModelID: modelID,
+            VendorID: vendor.VendorID,
+            ModelVendorID: vendor.ModelVendorID,
+            DriverClass: vendor.DriverClass,
+            CredentialID: platformCred?.CredentialID ?? runtimeMatch?.credentialId ?? null,
+            CredentialSource: platformCred?.Source ?? (runtimeMatch ? 'RuntimeKey' : 'Environment'),
+            AgentId: params.agent?.ID ?? null,
+            ConfigurationId: params.configurationId ?? null,
+            PrivacyRequirementId: params.PrivacyRequirementID ?? null,
+            InheritedRequirementIds: params.InheritedPrivacyRequirementIDs,
+            Subsystem: 'AgentRealtimeHelper.ResolveRealtimeModel',
+            ContextUser: params.contextUser,
+        });
+        return {
+            reqIds: result.requirement?.SourceRequirements.map((r) => r.ID),
+            expiresAtMs: result.evaluation
+                ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(result.evaluation.ResolvedTerms)
+                : undefined,
+        };
+    }
+
     private instantiateRealtimeRunVendor(
         modelID: string,
         vendor: RealtimeVendorSelection,
-        resolveAPIKey: AIAPIKeyResolver
+        resolveAPIKey: AIAPIKeyResolver,
+        privacyAuth?: { reqIds?: ReadonlyArray<string>; expiresAtMs?: number }
     ): {
         model: BaseRealtimeModel;
         modelID: string;
@@ -277,10 +318,14 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
         if (!apiKey) {
             return null;
         }
-        const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseRealtimeModel>(
-            BaseRealtimeModel,
-            vendor.DriverClass,
-            apiKey
+        const instance = RunWithAuthorizedPrivacyDriver(
+            privacyAuth?.reqIds,
+            () => MJGlobal.Instance.ClassFactory.CreateInstance<BaseRealtimeModel>(
+                BaseRealtimeModel,
+                vendor.DriverClass,
+                apiKey
+            ),
+            privacyAuth?.expiresAtMs
         );
         if (!instance) {
             return null;

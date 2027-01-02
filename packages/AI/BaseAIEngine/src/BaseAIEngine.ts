@@ -1,7 +1,7 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
-import { AIModelConfiguration, ApplyPlattCalibration, BaseDecision, BaseReranker, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, RegisterAIPrivacyViolationFactory, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
+import { AIModelConfiguration, ApplyPlattCalibration, BaseDecision, BaseReranker, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, RegisterAIPrivacyDefaultRequirementsProvider, RegisterAIPrivacyViolationFactory, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
          MJAIModelActionEntity,
          MJAIPromptModelEntity, MJAIPromptTypeEntity, MJAIResultCacheEntity, MJAIVendorTypeDefinitionEntity,
@@ -1133,6 +1133,18 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         this._promptModelsByPromptID = null;
         this.invalidatePrivacyLookupIndexes();
         RegisterAIPrivacyViolationFactory((message) => new AIPrivacyViolationError(null, [], message));
+        RegisterAIPrivacyDefaultRequirementsProvider(() => {
+            const ids: string[] = [];
+            const inst = this.InstanceDefaultPrivacyRequirementID;
+            if (inst) ids.push(inst);
+            const defaultCfg = this._configurations.find(
+                (c) => c.IsDefault === true && typeof c.Status === 'string' && c.Status.trim().toLowerCase() === 'active'
+            );
+            if (defaultCfg?.DefaultPrivacyRequirementID) {
+                ids.push(defaultCfg.DefaultPrivacyRequirementID);
+            }
+            return ids;
+        });
         this._agentsByID = null;
         this._agentsByName = null;
         this._childAgentsByParentID = null;

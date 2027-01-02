@@ -9,7 +9,9 @@ import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, C
          EmbeddingInputType,
          ApplyEmbeddingInputPrefix,
          GetActiveAIPrivacyScope,
-         RunWithAuthorizedPrivacyDriver} from "@memberjunction/ai";
+         RegisterAIPrivacyDirectEvaluator,
+         RunWithAuthorizedPrivacyDriver,
+         type DirectEndpointPrivacyRequest} from "@memberjunction/ai";
 import { SummarizeResult } from "@memberjunction/ai";
 import { AIModelConfiguration, DecisionCalibrationEntry, OpenAICompatibleProviderSettings, PlattCalibration } from "@memberjunction/ai";
 import { ClassifyResult } from "@memberjunction/ai";
@@ -888,6 +890,21 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             // This is where all the metadata loading happens - we share that data
             await AIEngineBase.Instance.Config(forceRefresh ?? false, contextUser, provider);
 
+            // Register direct-endpoint privacy evaluator for L0 callers (e.g., OpenAISipBridge)
+            RegisterAIPrivacyDirectEvaluator(async (request: DirectEndpointPrivacyRequest) => {
+                await this.AssertPrivacyCompliance({
+                    ModelID: request.ModelID,
+                    VendorID: request.VendorID,
+                    ModelVendorID: request.ModelVendorID,
+                    DriverClass: request.DriverClass ?? '',
+                    CredentialID: request.CredentialID ?? null,
+                    CredentialSource: (request.CredentialSource as PrivacyCredentialSource) ?? 'Environment',
+                    HasVendorAddOnFeatures: request.HasVendorAddOnFeatures,
+                    Subsystem: request.Subsystem,
+                    ContextUser: this._contextUser,
+                });
+            });
+
             // Now load server-specific capabilities
             await this.RefreshServerSpecificMetadata(contextUser);
 
@@ -1281,7 +1298,10 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             : await this.ResolveModelCredential(modelToUse, contextUser, modelVendor, openAICompatibleConfig?.APIKeyEnvSuffix);
 
         const apiKeyToUse = resolvedCred?.Value;
-        const { requirement } = await this.AssertPrivacyCompliance({
+        if (apiKey && privacyOptions?.credentialId) {
+            await this.verifyCallerCredentialClaim(apiKey, privacyOptions.credentialId, contextUser);
+        }
+        const { requirement, evaluation } = await this.AssertPrivacyCompliance({
             Model: modelToUse,
             ModelVendor: modelVendor,
             DriverClass: modelToUse.DriverClass,
@@ -1296,8 +1316,11 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         });
 
         const requirementIds = requirement?.SourceRequirements.map((r) => r.ID);
-        const modelInstance = RunWithAuthorizedPrivacyDriver(requirementIds, () =>
-            CreateRegisteredLLMInstance(modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig)
+        const expiresAtMs = this.PrivacyEvaluator.ComputeTermsExpiryMs(evaluation?.ResolvedTerms);
+        const modelInstance = RunWithAuthorizedPrivacyDriver(
+            requirementIds,
+            () => CreateRegisteredLLMInstance(modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig),
+            expiresAtMs
         );
 
         return { modelInstance, modelToUse };
@@ -1472,6 +1495,10 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             credentialSource = effectiveKey ? 'Environment' : 'Keyless';
         }
 
+        if (options.APIKey && options.CredentialID) {
+            await this.verifyCallerCredentialClaim(options.APIKey, options.CredentialID, options.ContextUser ?? this._contextUser);
+        }
+
         const { requirement, evaluation, auditSnapshot } = await this.AssertPrivacyCompliance({
             ...options,
             Model: model,
@@ -1481,36 +1508,87 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         });
 
         const requirementIds = requirement?.SourceRequirements.map((r) => r.ID);
+        const expiresAtMs = this.PrivacyEvaluator.ComputeTermsExpiryMs(evaluation?.ResolvedTerms);
         const baseClass = options.BaseClass ?? BaseModel;
         const extraArgs = options.ExtraConstructorArgs ?? [];
 
-        const driver = RunWithAuthorizedPrivacyDriver(requirementIds, () => {
-            if (baseClass === BaseLLM || options.OpenAICompatibleConfig) {
-                return CreateRegisteredLLMInstance(
+        const driver = RunWithAuthorizedPrivacyDriver(
+            requirementIds,
+            () => {
+                if (baseClass === BaseLLM || options.OpenAICompatibleConfig) {
+                    return CreateRegisteredLLMInstance(
+                        options.DriverClass,
+                        effectiveKey,
+                        options.OpenAICompatibleConfig
+                    ) as unknown as T;
+                }
+                const created = MJGlobal.Instance.ClassFactory.CreateInstance<T>(
+                    baseClass,
                     options.DriverClass,
                     effectiveKey,
-                    options.OpenAICompatibleConfig
-                ) as unknown as T;
-            }
-            const created = MJGlobal.Instance.ClassFactory.CreateInstance<T>(
-                baseClass,
-                options.DriverClass,
-                effectiveKey,
-                ...extraArgs
-            );
-            if (!created) {
-                throw new Error(`AIEngine.CreateGovernedAIDriver: Failed to instantiate driver '${options.DriverClass}'.`);
-            }
-            return created;
-        });
+                    ...extraArgs
+                );
+                if (!created) {
+                    throw new Error(`AIEngine.CreateGovernedAIDriver: Failed to instantiate driver '${options.DriverClass}'.`);
+                }
+                return created;
+            },
+            expiresAtMs
+        );
 
         return { driver, credentialId, requirement, evaluation, auditSnapshot };
     }
 
     /**
+     * Verifies that a caller-supplied raw `APIKey` genuinely matches the decrypted secret of the
+     * claimed `MJ: Credentials` record (`CredentialID`) before trusting that credential's agreement
+     * for privacy evaluation (prevents credential-ID spoofing).
+     */
+    private async verifyCallerCredentialClaim(
+        rawApiKey: string,
+        claimedCredentialId: string,
+        contextUser?: UserInfo
+    ): Promise<void> {
+        try {
+            await CredentialEngine.Instance.Config(false, contextUser);
+            const cred = CredentialEngine.Instance.getCredentialById?.(claimedCredentialId);
+            if (!cred || !cred.IsActive) {
+                throw new AIPrivacyViolationError(
+                    null,
+                    [],
+                    `Claimed CredentialID '${claimedCredentialId}' was not found or is inactive`
+                );
+            }
+            const resolved = await CredentialEngine.Instance.getCredential(cred.Name, {
+                contextUser,
+                subsystem: 'AIPrivacyVerification',
+            });
+            const formatted = resolved?.values ? FormatCredentialValuesForAIDriver(resolved.values) : '';
+            const rawMatches =
+                formatted === rawApiKey ||
+                Object.values(resolved?.values ?? {}).some((v) => typeof v === 'string' && v === rawApiKey);
+            if (!rawMatches) {
+                throw new AIPrivacyViolationError(
+                    null,
+                    [],
+                    `Supplied raw API key does not match stored MJ Credential '${cred.Name}' (${claimedCredentialId}); refusing unverified credential identity`
+                );
+            }
+        } catch (err) {
+            if (err instanceof AIPrivacyViolationError) {
+                throw err;
+            }
+            throw new AIPrivacyViolationError(
+                null,
+                [],
+                `Unable to verify claimed CredentialID '${claimedCredentialId}' against supplied raw API key: ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
+    }
+
+    /**
      * Writes a lightweight `MJ: Audit Logs` record for non-prompt AI calls evaluated under an
-     * active privacy requirement. Best-effort: never masks a refusal or blocks execution if audit
-     * logging is unavailable (e.g., unit test environments without a live metadata provider).
+     * active privacy requirement. Logs errors visibly via `LogError` without masking a privacy refusal.
      */
     public async RecordNonPromptPrivacyAuditLog(
         subsystem: string,
@@ -1518,29 +1596,33 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         contextUser?: UserInfo
     ): Promise<void> {
         try {
+            const effectiveUser = contextUser ?? this._contextUser;
             const md = this.Base.ProviderToUse ?? new Metadata();
             const auditLogTypes = md.AuditLogTypes ?? [];
             const logType =
                 auditLogTypes.find((t) => t.Name === 'Authorization Check') ??
                 auditLogTypes.find((t) => t.Name === 'Credential Access') ??
                 auditLogTypes[0];
-            if (!logType || !contextUser) {
+            if (!logType || !effectiveUser) {
                 return;
             }
-            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', contextUser);
+            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', effectiveUser);
             if (!auditLog) {
                 return;
             }
             auditLog.AuditLogTypeID = logType.ID;
-            auditLog.UserID = contextUser.ID;
+            auditLog.UserID = effectiveUser.ID;
             auditLog.Status = snapshot.Allowed ? 'Success' : 'Failed';
             auditLog.Description = snapshot.Allowed
                 ? `AI privacy check passed (${subsystem}): ${snapshot.Endpoint.ModelName} via ${snapshot.Endpoint.VendorName} under "${snapshot.RequirementDisplayName}"`
                 : `AI privacy check refused (${subsystem}): ${snapshot.Endpoint.ModelName} via ${snapshot.Endpoint.VendorName} under "${snapshot.RequirementDisplayName}"`;
             auditLog.Details = JSON.stringify(snapshot);
-            await auditLog.Save();
-        } catch {
-            // Non-fatal: audit logging must never suppress a privacy refusal or break test mocks
+            const saved = await auditLog.Save();
+            if (!saved) {
+                LogError(`AIEngine.RecordNonPromptPrivacyAuditLog: Failed to save audit log for ${subsystem}: ${auditLog.LatestResult?.Message ?? 'unknown error'}`);
+            }
+        } catch (err) {
+            LogError(`AIEngine.RecordNonPromptPrivacyAuditLog: Error writing audit log for ${subsystem}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 

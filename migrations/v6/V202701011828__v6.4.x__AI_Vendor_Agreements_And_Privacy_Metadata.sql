@@ -213,7 +213,7 @@ GO
 
 -- AIVendorAgreement
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Contractual or public privacy agreements between the deployment and an AI vendor (either the vendor''s Standard public terms or a signed Custom deal such as a ZDR addendum or BAA).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement', @level2type = N'COLUMN', @level2name = N'Name';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Human-readable name of the vendor agreement (e.g., "Standard API Terms" or "Enterprise ZDR Addendum 2027").', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement', @level2type = N'COLUMN', @level2name = N'Name';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Detailed summary or notes describing the scope of this vendor agreement.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement', @level2type = N'COLUMN', @level2name = N'Description';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Whether this agreement represents the vendor''s default public Standard terms (at most one Active Standard per vendor) or a negotiated Custom agreement.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement', @level2type = N'COLUMN', @level2name = N'AgreementType';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Lifecycle status of the agreement: Draft (not used at runtime), Active (eligible for runtime resolution), or Ended (historical).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreement', @level2type = N'COLUMN', @level2name = N'Status';
@@ -224,7 +224,7 @@ EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Optional struc
 
 -- AIVendorAgreementTerm
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Append-only, effective-dated privacy terms under an AI Vendor Agreement. Rows with ModelID NULL define the agreement''s general terms; rows with ModelID set define model-specific exceptions or developer platform-wide mandates. NULL privacy fields mean Unknown and never satisfy a requirement.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm';
-EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm', @level2type = N'COLUMN', @level2name = N'AppliesOnAllPlatforms';
+EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm', @level2type = N'COLUMN', @level2name = N'AppliesOnAllPlatforms';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Maximum days prompts and outputs may be retained after response completion. 0 means zero data retention (ZDR). NULL means unknown.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm', @level2type = N'COLUMN', @level2name = N'MaxRetentionDays';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'How prompt/prefix caches are stored: None, Memory Only (volatile RAM/GPU cache acceptable under ZDR), or Persisted (written to disk/storage). NULL means unknown.', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm', @level2type = N'COLUMN', @level2name = N'CacheStorage';
 EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Whether the vendor may train models on submitted inputs or generated outputs (0 = No, 1 = Yes, NULL = Unknown).', @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'AIVendorAgreementTerm', @level2type = N'COLUMN', @level2name = N'TrainsOnData';
@@ -969,7 +969,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '63F9743A-471E-47DC-BF63-15B3541144BC'),
             'Name',
             'Name',
-            'Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").',
+            'Human-readable name of the vendor agreement (e.g., "Standard API Terms" or "Enterprise ZDR Addendum 2027").',
             'nvarchar',
             510,
             0,
@@ -1914,7 +1914,7 @@ GO
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '375A0EF3-712C-4E4D-8357-3712629EDDD9'),
             'AppliesOnAllPlatforms',
             'Applies On All Platforms',
-            'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.',
+            'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption.',
             'bit',
             1,
             1,

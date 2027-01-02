@@ -39,6 +39,7 @@ export type PrivacyCredentialSource =
     | 'AgentCredential'
     | 'RuntimeKey'
     | 'Environment'
+    | 'ConsumerSubscription'
     | 'Keyless';
 
 /** Ordinal ranks (lower = stricter / more private for the customer). */
@@ -283,6 +284,14 @@ function canReadField(entity: FieldReadableEntity | null | undefined, fieldName:
  * active user read access to `PrivacyRequirementID`, falls back to the server-readable `AIEngine`
  * entity so privacy governance still enforces internally without leaking the column value.
  */
+function isStatusActive(status: string | null | undefined): boolean {
+    return typeof status === 'string' && status.trim().toLowerCase() === 'active';
+}
+
+function isAgreementCustom(agreementType: string | null | undefined): boolean {
+    return typeof agreementType === 'string' && agreementType.trim().toLowerCase() === 'custom';
+}
+
 export function ReadPrivacyRequirementID<T extends PrivacyRequirementHolder>(
     entity: T | null | undefined,
     fallback?: () => PrivacyRequirementHolder | null | undefined
@@ -295,7 +304,11 @@ export function ReadPrivacyRequirementID<T extends PrivacyRequirementHolder>(
     if (cached && cached !== entity && canReadField(cached, 'PrivacyRequirementID')) {
         return cached.PrivacyRequirementID;
     }
-    return undefined;
+    throw new AIPrivacyViolationError(
+        null,
+        [],
+        'Field-Level Security hid PrivacyRequirementID and no server-side fallback entity was readable; refusing to fail open'
+    );
 }
 
 /**
@@ -313,7 +326,11 @@ export function ReadDefaultPrivacyRequirementID<T extends DefaultPrivacyRequirem
     if (cached && cached !== entity && canReadField(cached, 'DefaultPrivacyRequirementID')) {
         return cached.DefaultPrivacyRequirementID;
     }
-    return undefined;
+    throw new AIPrivacyViolationError(
+        null,
+        [],
+        'Field-Level Security hid DefaultPrivacyRequirementID and no server-side fallback entity was readable; refusing to fail open'
+    );
 }
 
 /**
@@ -475,7 +492,15 @@ export class AIPrivacyPolicyEvaluator {
             collected.push({ id: instanceDefaultId, tier: 'Instance' });
         }
 
-        // 2. AIConfiguration chain (root -> leaf; fail closed on missing/broken/cyclic chain!)
+        // 2. Always include the IsDefault=1 AIConfiguration as a monotonic instance floor (passing
+        // a custom configurationId can only tighten over the default configuration, never loosen it).
+        const defaultCfg = this._catalog.Configurations.find((c) => c.IsDefault === true && isStatusActive(c.Status));
+        const defaultCfgReq = defaultCfg ? ReadDefaultPrivacyRequirementID(defaultCfg) : undefined;
+        if (defaultCfgReq) {
+            collected.push({ id: defaultCfgReq, tier: 'Instance' });
+        }
+
+        // AIConfiguration chain (root -> leaf; fail closed on missing/broken/cyclic chain!)
         const trimmedConfigId = input.ConfigurationId?.trim() || '';
         if (trimmedConfigId) {
             let chain: MJAIConfigurationEntity[];
@@ -513,27 +538,28 @@ export class AIPrivacyPolicyEvaluator {
                     collected.push({ id: directCfgReq, tier: 'Configuration' });
                 }
             }
-        } else {
-            // No explicit ConfigurationId: consult explicit Configuration object OR the IsDefault=1 AIConfiguration
-            const defaultCfg = this._catalog.Configurations.find((c) => c.IsDefault === true && c.Status === 'Active');
-            const defaultCfgReq = ReadDefaultPrivacyRequirementID(input.Configuration, () => defaultCfg) ??
-                ReadDefaultPrivacyRequirementID(defaultCfg);
-            if (defaultCfgReq) {
-                collected.push({ id: defaultCfgReq, tier: 'Instance' });
+        } else if (input.Configuration) {
+            const directCfgReq = ReadDefaultPrivacyRequirementID(input.Configuration, () => defaultCfg);
+            if (directCfgReq) {
+                collected.push({ id: directCfgReq, tier: 'Configuration' });
             }
         }
 
-        // 3. BaseAgent chain + direct Agent (FLS-safe)
+        // 3. BaseAgent chain + direct Agent (FLS-safe, unioning caller & engine copies)
         const resolvedAgentId = input.AgentId?.trim() || (input.Agent as { ID?: string } | null | undefined)?.ID || '';
         if (resolvedAgentId && this._catalog.GetAgentPrivacyRequirementChain) {
             for (const entry of this._catalog.GetAgentPrivacyRequirementChain(resolvedAgentId)) {
                 collected.push({ id: entry.ID, tier: entry.Tier });
             }
         }
-        const agentFallback = () => (resolvedAgentId ? this._catalog.GetAgentByID?.(resolvedAgentId) : undefined);
-        const directAgentReq = ReadPrivacyRequirementID(input.Agent, agentFallback) ?? ReadPrivacyRequirementID(agentFallback());
-        if (directAgentReq) {
-            collected.push({ id: directAgentReq, tier: 'Agent' });
+        const engineAgent = resolvedAgentId ? this._catalog.GetAgentByID?.(resolvedAgentId) : undefined;
+        const callerAgentReq = ReadPrivacyRequirementID(input.Agent, () => engineAgent);
+        if (callerAgentReq) {
+            collected.push({ id: callerAgentReq, tier: 'Agent' });
+        }
+        const engineAgentReq = ReadPrivacyRequirementID(engineAgent);
+        if (engineAgentReq) {
+            collected.push({ id: engineAgentReq, tier: 'Agent' });
         }
 
         // 4. Inherited parent-agent / async scope requirements
@@ -543,19 +569,27 @@ export class AIPrivacyPolicyEvaluator {
             }
         }
 
-        // 5. Child prompts & main prompt (FLS-safe)
+        // 5. Child prompts & main prompt (FLS-safe; union caller & engine copies so stale objects never drop requirements)
         for (const child of input.ChildPrompts ?? []) {
-            const childFallback = () => (child.ID ? this._catalog.GetPromptByID?.(child.ID) : undefined);
-            const childReq = ReadPrivacyRequirementID(child, childFallback);
-            if (childReq) {
-                collected.push({ id: childReq, tier: 'ChildPrompt' });
+            const engineChild = child.ID ? this._catalog.GetPromptByID?.(child.ID) : undefined;
+            const callerChildReq = ReadPrivacyRequirementID(child, () => engineChild);
+            if (callerChildReq) {
+                collected.push({ id: callerChildReq, tier: 'ChildPrompt' });
+            }
+            const engineChildReq = ReadPrivacyRequirementID(engineChild);
+            if (engineChildReq) {
+                collected.push({ id: engineChildReq, tier: 'ChildPrompt' });
             }
         }
         if (input.Prompt) {
-            const promptFallback = () => (input.Prompt?.ID ? this._catalog.GetPromptByID?.(input.Prompt.ID) : undefined);
-            const promptReq = ReadPrivacyRequirementID(input.Prompt, promptFallback);
-            if (promptReq) {
-                collected.push({ id: promptReq, tier: 'Prompt' });
+            const enginePrompt = input.Prompt.ID ? this._catalog.GetPromptByID?.(input.Prompt.ID) : undefined;
+            const callerPromptReq = ReadPrivacyRequirementID(input.Prompt, () => enginePrompt);
+            if (callerPromptReq) {
+                collected.push({ id: callerPromptReq, tier: 'Prompt' });
+            }
+            const enginePromptReq = ReadPrivacyRequirementID(enginePrompt);
+            if (enginePromptReq) {
+                collected.push({ id: enginePromptReq, tier: 'Prompt' });
             }
         }
 
@@ -585,7 +619,7 @@ export class AIPrivacyPolicyEvaluator {
                     `referenced AIPrivacyRequirement '${item.id}' (tier: ${item.tier}) was not found`
                 );
             }
-            if (row.Status !== 'Active') {
+            if (!isStatusActive(row.Status)) {
                 throw new AIPrivacyViolationError(
                     null,
                     [],
@@ -754,37 +788,55 @@ export class AIPrivacyPolicyEvaluator {
         let credLink: MJAIVendorAgreementCredentialEntity | null = null;
         let agreementBlockedByCredentialRule = false;
 
-        if (target.CredentialID) {
+        if (target.CredentialSource === 'ConsumerSubscription') {
+            agreementBlockedByCredentialRule = true;
+            failures.push({
+                Field: 'CredentialAgreement',
+                Required: 'Verified commercial API agreement (consumer CLI subscription login cannot inherit Standard API terms)',
+                Actual: 'ConsumerSubscription login has no commercial API vendor agreement',
+                Source: 'Credential',
+            });
+        } else if (target.CredentialID) {
             const activeLink = this._catalog.ActiveAgreementCredentialByCredentialID.get(NormalizeUUID(target.CredentialID));
-            if (activeLink && activeLink.Status === 'Active' && isEffectiveAt(activeLink.EffectiveFrom, activeLink.EffectiveTo, asOfMs)) {
-                credLink = activeLink;
-                const linkedAgreement = this._catalog.VendorAgreementsByID.get(NormalizeUUID(activeLink.AgreementID)) ?? null;
-                if (!linkedAgreement) {
+            if (activeLink && isStatusActive(activeLink.Status)) {
+                if (!isEffectiveAt(activeLink.EffectiveFrom, activeLink.EffectiveTo, asOfMs)) {
                     agreementBlockedByCredentialRule = true;
                     failures.push({
                         Field: 'Agreement',
-                        Required: 'Active vendor agreement linked to credential',
-                        Actual: `Linked agreement '${activeLink.AgreementID}' not found`,
-                        Source: 'Credential',
-                    });
-                } else if (resolvedVendorId && !UUIDsEqual(linkedAgreement.VendorID, resolvedVendorId)) {
-                    agreementBlockedByCredentialRule = true;
-                    failures.push({
-                        Field: 'Agreement',
-                        Required: `Agreement for vendor '${vendorName}'`,
-                        Actual: `Credential is linked to agreement '${linkedAgreement.Name}' belonging to a different vendor`,
-                        Source: 'Credential',
-                    });
-                } else if (linkedAgreement.Status !== 'Active' || !isEffectiveAt(linkedAgreement.EffectiveFrom, linkedAgreement.EffectiveTo, asOfMs)) {
-                    agreementBlockedByCredentialRule = true;
-                    failures.push({
-                        Field: 'Agreement',
-                        Required: 'Active in-effect vendor agreement',
-                        Actual: `Linked agreement '${linkedAgreement.Name}' is '${linkedAgreement.Status}' or outside effective dates`,
+                        Required: 'In-effect credential agreement link',
+                        Actual: `Credential link '${activeLink.ID}' is outside its effective date window`,
                         Source: 'Credential',
                     });
                 } else {
-                    agreement = linkedAgreement;
+                    credLink = activeLink;
+                    const linkedAgreement = this._catalog.VendorAgreementsByID.get(NormalizeUUID(activeLink.AgreementID)) ?? null;
+                    if (!linkedAgreement) {
+                        agreementBlockedByCredentialRule = true;
+                        failures.push({
+                            Field: 'Agreement',
+                            Required: 'Active vendor agreement linked to credential',
+                            Actual: `Linked agreement '${activeLink.AgreementID}' not found`,
+                            Source: 'Credential',
+                        });
+                    } else if (resolvedVendorId && !UUIDsEqual(linkedAgreement.VendorID, resolvedVendorId)) {
+                        agreementBlockedByCredentialRule = true;
+                        failures.push({
+                            Field: 'Agreement',
+                            Required: `Agreement for vendor '${vendorName}'`,
+                            Actual: `Credential is linked to agreement '${linkedAgreement.Name}' belonging to a different vendor`,
+                            Source: 'Credential',
+                        });
+                    } else if (!isStatusActive(linkedAgreement.Status) || !isEffectiveAt(linkedAgreement.EffectiveFrom, linkedAgreement.EffectiveTo, asOfMs)) {
+                        agreementBlockedByCredentialRule = true;
+                        failures.push({
+                            Field: 'Agreement',
+                            Required: 'Active in-effect vendor agreement',
+                            Actual: `Linked agreement '${linkedAgreement.Name}' is '${linkedAgreement.Status}' or outside effective dates`,
+                            Source: 'Credential',
+                        });
+                    } else {
+                        agreement = linkedAgreement;
+                    }
                 }
             }
         }
@@ -803,7 +855,7 @@ export class AIPrivacyPolicyEvaluator {
                 const standardAgreement = this._catalog.ActiveStandardAgreementByVendorID.get(NormalizeUUID(resolvedVendorId)) ?? null;
                 if (
                     standardAgreement &&
-                    standardAgreement.Status === 'Active' &&
+                    isStatusActive(standardAgreement.Status) &&
                     isEffectiveAt(standardAgreement.EffectiveFrom, standardAgreement.EffectiveTo, asOfMs)
                 ) {
                     agreement = standardAgreement;
@@ -825,15 +877,19 @@ export class AIPrivacyPolicyEvaluator {
             }
         }
 
-        // Step 3: Pick in-effect terms row at asOfUtc (Model-specific beats General)
+        // Step 3: Pick in-effect terms row(s) at asOfUtc (Model-specific beats General; if multiple
+        // rows overlap due to concurrent writes or direct SQL, compose ALL overlapping rows via strictest meet!)
         let vendorTerm: MJAIVendorAgreementTermEntity | null = null;
+        let overlappingVendorTerms: MJAIVendorAgreementTermEntity[] = [];
         if (agreement) {
             const agreementTerms = this._catalog.TermsByAgreementID.get(NormalizeUUID(agreement.ID)) ?? [];
             const inEffect = agreementTerms.filter((t) => isEffectiveAt(t.EffectiveFrom, t.EffectiveTo, asOfMs));
             const modelSpecific = inEffect.filter((t) => t.ModelID != null && UUIDsEqual(t.ModelID, target.ModelID));
             const general = inEffect.filter((t) => t.ModelID == null);
 
-            vendorTerm = this.pickMostRecentTerm(modelSpecific) ?? this.pickMostRecentTerm(general);
+            const selectedScopeRows = modelSpecific.length > 0 ? modelSpecific : general;
+            vendorTerm = this.pickMostRecentTerm(selectedScopeRows);
+            overlappingVendorTerms = selectedScopeRows.filter((t) => vendorTerm && !UUIDsEqual(t.ID, vendorTerm.ID));
             if (!vendorTerm) {
                 failures.push({
                     Field: 'Terms',
@@ -846,7 +902,7 @@ export class AIPrivacyPolicyEvaluator {
 
         // Step 4 & Step 5: Check ALL Model Developer rows unless Step 3 found a Custom model-specific exemption
         const customExemptionApplied = Boolean(
-            agreement && agreement.AgreementType === 'Custom' && vendorTerm && vendorTerm.ModelID != null
+            agreement && isAgreementCustom(agreement.AgreementType) && vendorTerm && vendorTerm.ModelID != null
         );
         const developerTermsApplied: MJAIVendorAgreementTermEntity[] = [];
 
@@ -864,6 +920,9 @@ export class AIPrivacyPolicyEvaluator {
             HumanReview: { Source: 'VendorTerm', TermID: vendorTerm?.ID },
             ClaimsContentRights: { Source: 'VendorTerm', TermID: vendorTerm?.ID },
         };
+        for (const extraVendorTerm of overlappingVendorTerms) {
+            this.composeTermMeet(effectiveFields, fieldSources, extraVendorTerm, 'VendorTerm');
+        }
 
         if (!customExemptionApplied && target.ModelID) {
             const targetModelNorm = NormalizeUUID(target.ModelID);
@@ -878,7 +937,7 @@ export class AIPrivacyPolicyEvaluator {
                 const devStandardAgreement = this._catalog.ActiveStandardAgreementByVendorID.get(normDevVendorId);
                 if (
                     !devStandardAgreement ||
-                    devStandardAgreement.Status !== 'Active' ||
+                    !isStatusActive(devStandardAgreement.Status) ||
                     !isEffectiveAt(devStandardAgreement.EffectiveFrom, devStandardAgreement.EffectiveTo, asOfMs)
                 ) {
                     continue;
@@ -892,11 +951,10 @@ export class AIPrivacyPolicyEvaluator {
                         NormalizeUUID(t.ModelID) === targetModelNorm &&
                         isEffectiveAt(t.EffectiveFrom, t.EffectiveTo, asOfMs)
                 );
-                const devTerm = this.pickMostRecentTerm(matchingDevTerms);
-                if (!devTerm) continue;
-
-                developerTermsApplied.push(devTerm);
-                this.composeDeveloperTermMeet(effectiveFields, fieldSources, devTerm);
+                for (const devTerm of matchingDevTerms) {
+                    developerTermsApplied.push(devTerm);
+                    this.composeTermMeet(effectiveFields, fieldSources, devTerm, 'DeveloperTerm');
+                }
             }
         }
 
@@ -1029,22 +1087,53 @@ export class AIPrivacyPolicyEvaluator {
         };
     }
 
+    /**
+     * Computes the earliest UTC expiration timestamp (`EffectiveTo`) across the agreement,
+     * vendor term, and any applied developer terms — used to bound verified driver stamps
+     * in the L0 guard so cached drivers expire immediately when terms roll over.
+     */
+    public ComputeTermsExpiryMs(resolvedTerms: ResolvedEndpointTerms | null | undefined): number | undefined {
+        if (!resolvedTerms) return undefined;
+        let earliest: number | undefined = undefined;
+        const consider = (d: Date | string | null | undefined): void => {
+            const ms = toUtcMs(d);
+            if (ms !== null && (earliest === undefined || ms < earliest)) {
+                earliest = ms;
+            }
+        };
+        consider(resolvedTerms.Agreement?.EffectiveTo);
+        consider(resolvedTerms.VendorTerm?.EffectiveTo);
+        for (const dt of resolvedTerms.DeveloperTermsApplied) {
+            consider(dt.EffectiveTo);
+        }
+        return earliest;
+    }
+
     private resolveInferenceModelVendor(target: PrivacyCandidateTarget): MJAIModelVendorEntity | null {
-        if (target.ModelVendor) {
+        if (target.ModelVendor && isStatusActive(target.ModelVendor.Status) && this._catalog.IsInferenceProvider(target.ModelVendor)) {
             return target.ModelVendor;
         }
         if (target.ModelVendorID) {
-            const byId = this._catalog.ModelVendors.find((mv) => UUIDsEqual(mv.ID, target.ModelVendorID));
+            const byId = this._catalog.ModelVendors.find(
+                (mv) => UUIDsEqual(mv.ID, target.ModelVendorID) && isStatusActive(mv.Status) && this._catalog.IsInferenceProvider(mv)
+            );
             if (byId) return byId;
         }
         if (target.ModelID && target.VendorID) {
-            const exact = this._catalog.ModelVendors.find(
+            const candidates = this._catalog.ModelVendors.filter(
                 (mv) =>
                     UUIDsEqual(mv.ModelID, target.ModelID) &&
                     UUIDsEqual(mv.VendorID, target.VendorID) &&
+                    isStatusActive(mv.Status) &&
                     this._catalog.IsInferenceProvider(mv)
             );
-            if (exact) return exact;
+            if (candidates.length > 0) {
+                if (target.DriverClass) {
+                    const driverMatch = candidates.find((mv) => mv.DriverClass === target.DriverClass);
+                    if (driverMatch) return driverMatch;
+                }
+                return candidates.sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0))[0];
+            }
         }
         return null;
     }
@@ -1056,44 +1145,64 @@ export class AIPrivacyPolicyEvaluator {
     }
 
     /**
-     * Composes a developer `AppliesOnAllPlatforms` term onto the provider's effective fields via
-     * lattice meet `⊓` (the less customer-favorable reading wins on every field specified by the
-     * developer, while never masking a `null` Unknown field on the provider's own term).
+     * Composes a second term row (developer `AppliesOnAllPlatforms` mandate or overlapping vendor term)
+     * onto `effective` via the customer-unfavorable lattice meet `⊓`, propagating `null` (Unknown)
+     * whenever either side is `null`.
      */
-    private composeDeveloperTermMeet(
+    private composeTermMeet(
         effective: ResolvedEndpointTerms['EffectiveFields'],
         sources: ResolvedEndpointTerms['FieldSources'],
-        devTerm: MJAIVendorAgreementTermEntity
+        otherTerm: MJAIVendorAgreementTermEntity,
+        sourceKind: 'VendorTerm' | 'DeveloperTerm'
     ): void {
-        if (devTerm.MaxRetentionDays != null && effective.MaxRetentionDays !== null) {
-            if (devTerm.MaxRetentionDays > effective.MaxRetentionDays) {
-                effective.MaxRetentionDays = devTerm.MaxRetentionDays;
-                sources.MaxRetentionDays = { Source: 'DeveloperTerm', TermID: devTerm.ID };
+        if (otherTerm.MaxRetentionDays == null) {
+            if (effective.MaxRetentionDays !== null) {
+                effective.MaxRetentionDays = null;
+                sources.MaxRetentionDays = { Source: sourceKind, TermID: otherTerm.ID };
             }
+        } else if (effective.MaxRetentionDays !== null && otherTerm.MaxRetentionDays > effective.MaxRetentionDays) {
+            effective.MaxRetentionDays = otherTerm.MaxRetentionDays;
+            sources.MaxRetentionDays = { Source: sourceKind, TermID: otherTerm.ID };
         }
-        if (devTerm.CacheStorage != null && effective.CacheStorage !== null) {
-            if (CACHE_STORAGE_RANK[devTerm.CacheStorage] > CACHE_STORAGE_RANK[effective.CacheStorage]) {
-                effective.CacheStorage = devTerm.CacheStorage;
-                sources.CacheStorage = { Source: 'DeveloperTerm', TermID: devTerm.ID };
+
+        if (otherTerm.CacheStorage == null) {
+            if (effective.CacheStorage !== null) {
+                effective.CacheStorage = null;
+                sources.CacheStorage = { Source: sourceKind, TermID: otherTerm.ID };
             }
+        } else if (effective.CacheStorage !== null && CACHE_STORAGE_RANK[otherTerm.CacheStorage] > CACHE_STORAGE_RANK[effective.CacheStorage]) {
+            effective.CacheStorage = otherTerm.CacheStorage;
+            sources.CacheStorage = { Source: sourceKind, TermID: otherTerm.ID };
         }
-        if (devTerm.TrainsOnData != null && effective.TrainsOnData !== null) {
-            if (devTerm.TrainsOnData && !effective.TrainsOnData) {
-                effective.TrainsOnData = true;
-                sources.TrainsOnData = { Source: 'DeveloperTerm', TermID: devTerm.ID };
+
+        if (otherTerm.TrainsOnData == null) {
+            if (effective.TrainsOnData !== null) {
+                effective.TrainsOnData = null;
+                sources.TrainsOnData = { Source: sourceKind, TermID: otherTerm.ID };
             }
+        } else if (effective.TrainsOnData !== null && otherTerm.TrainsOnData && !effective.TrainsOnData) {
+            effective.TrainsOnData = true;
+            sources.TrainsOnData = { Source: sourceKind, TermID: otherTerm.ID };
         }
-        if (devTerm.HumanReview != null && effective.HumanReview !== null) {
-            if (HUMAN_REVIEW_RANK[devTerm.HumanReview] > HUMAN_REVIEW_RANK[effective.HumanReview]) {
-                effective.HumanReview = devTerm.HumanReview;
-                sources.HumanReview = { Source: 'DeveloperTerm', TermID: devTerm.ID };
+
+        if (otherTerm.HumanReview == null) {
+            if (effective.HumanReview !== null) {
+                effective.HumanReview = null;
+                sources.HumanReview = { Source: sourceKind, TermID: otherTerm.ID };
             }
+        } else if (effective.HumanReview !== null && HUMAN_REVIEW_RANK[otherTerm.HumanReview] > HUMAN_REVIEW_RANK[effective.HumanReview]) {
+            effective.HumanReview = otherTerm.HumanReview;
+            sources.HumanReview = { Source: sourceKind, TermID: otherTerm.ID };
         }
-        if (devTerm.ClaimsContentRights != null && effective.ClaimsContentRights !== null) {
-            if (devTerm.ClaimsContentRights && !effective.ClaimsContentRights) {
-                effective.ClaimsContentRights = true;
-                sources.ClaimsContentRights = { Source: 'DeveloperTerm', TermID: devTerm.ID };
+
+        if (otherTerm.ClaimsContentRights == null) {
+            if (effective.ClaimsContentRights !== null) {
+                effective.ClaimsContentRights = null;
+                sources.ClaimsContentRights = { Source: sourceKind, TermID: otherTerm.ID };
             }
+        } else if (effective.ClaimsContentRights !== null && otherTerm.ClaimsContentRights && !effective.ClaimsContentRights) {
+            effective.ClaimsContentRights = true;
+            sources.ClaimsContentRights = { Source: sourceKind, TermID: otherTerm.ID };
         }
     }
 

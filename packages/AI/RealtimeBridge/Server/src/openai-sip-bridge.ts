@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { RegisterClass } from '@memberjunction/global';
-import { AssertBaseModelPrivacyGuard } from '@memberjunction/ai';
+import { EvaluateDirectEndpointPrivacy } from '@memberjunction/ai';
 import {
     BaseRealtimeBridge,
     BaseDetachedMediaBridge,
@@ -198,7 +198,17 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
             this.agentNumber = (config['toNumber'] ?? config['to']) as string;
 
             const acceptSession = config['session'] as BridgeConfigurationRecord | undefined;
-            AssertBaseModelPrivacyGuard(this, 'OpenAISipBridge.Connect');
+            const sessionTools = Array.isArray(acceptSession?.['tools']) ? (acceptSession['tools'] as Array<Record<string, unknown>>) : [];
+            const hasVendorAddOnFeatures = sessionTools.some((t) => {
+                const kind = typeof t?.['type'] === 'string' ? t['type'] : typeof t?.['name'] === 'string' ? t['name'] : '';
+                return kind === 'web_search' || kind === 'file_search' || kind === 'x_search' || kind === 'mcp';
+            });
+            await EvaluateDirectEndpointPrivacy({
+                DriverClass: 'OpenAILiveRealtime',
+                CredentialSource: 'Environment',
+                HasVendorAddOnFeatures: hasVendorAddOnFeatures,
+                Subsystem: 'OpenAISipBridge.Connect',
+            });
 
             let didAccept = false;
             if (acceptSession && !this._accepted) {

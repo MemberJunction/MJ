@@ -1223,7 +1223,7 @@ export class RealtimeClientSessionService {
         }
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
-        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, sessionParams, undefined, contextUser, 'RealtimeClientSessionService.PrepareClientSession');
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, sessionParams, undefined, contextUser, 'RealtimeClientSessionService.PrepareClientSession', input.APIKeys, input.CredentialScope);
         const mintResult = await MintSessionWithParallelObservability({
             Mint: () => resolution.Model.CreateClientSession(sessionParams),
             CreateObservability: () => this.createCoAgentObservabilityRun(
@@ -1443,10 +1443,8 @@ export class RealtimeClientSessionService {
         }
 
         try {
-            const clientConfig = await resolution.Model.RefreshClientSessionCredential(
-                clampedParams,
-                snapshot.existingSessionConfig,
-            );
+            await AssertRealtimePrivacyCompliance(coAgent, resolution, clampedParams, undefined, contextUser, 'RealtimeClientSessionService.RefreshClientSessionCredential', input.APIKeys);
+            const clientConfig = await resolution.Model.RefreshClientSessionCredential(clampedParams, snapshot.existingSessionConfig);
             this.stampClientConfigTiming(clientConfig, clampedParams, resolution.Model);
             const newRelayTicketId = ExtractRelayTicketId(clientConfig.RelayUrl);
             if (newRelayTicketId) {
@@ -1742,7 +1740,7 @@ export class RealtimeClientSessionService {
         let localToolHandler: BridgeLocalToolHandler | undefined;
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
-        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, prep.SessionParams, undefined, contextUser, 'RealtimeClientSessionService.WireBridgeRealtimeSession');
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, prep.SessionParams, undefined, contextUser, 'RealtimeClientSessionService.WireBridgeRealtimeSession', input.APIKeys, input.CredentialScope);
         const obs = await this.createCoAgentObservabilityRun(
             coAgent, promptID, resolution.ModelID, resolution.VendorID,
             input.UserID || contextUser?.ID, input.AgentSessionID,

@@ -231,7 +231,7 @@ ALTER TABLE __mj."AIPromptRun"
 
 COMMENT ON TABLE __mj."AIVendorAgreement" IS 'Contractual or public privacy agreements between the deployment and an AI vendor (either the vendor''s Standard public terms or a signed Custom deal such as a ZDR addendum or BAA).';
 
-COMMENT ON COLUMN __mj."AIVendorAgreement"."Name" IS 'Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").';
+COMMENT ON COLUMN __mj."AIVendorAgreement"."Name" IS 'Human-readable name of the vendor agreement (e.g., "Standard API Terms" or "Enterprise ZDR Addendum 2027").';
 
 COMMENT ON COLUMN __mj."AIVendorAgreement"."Description" IS 'Detailed summary or notes describing the scope of this vendor agreement.';
 
@@ -249,7 +249,7 @@ COMMENT ON COLUMN __mj."AIVendorAgreement"."Configuration" IS 'Optional structur
 
 COMMENT ON TABLE __mj."AIVendorAgreementTerm" IS 'Append-only, effective-dated privacy terms under an AI Vendor Agreement. Rows with ModelID NULL define the agreement''s general terms; rows with ModelID set define model-specific exceptions or developer platform-wide mandates. NULL privacy fields mean Unknown and never satisfy a requirement.';
 
-COMMENT ON COLUMN __mj."AIVendorAgreementTerm"."AppliesOnAllPlatforms" IS 'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.';
+COMMENT ON COLUMN __mj."AIVendorAgreementTerm"."AppliesOnAllPlatforms" IS 'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption.';
 
 COMMENT ON COLUMN __mj."AIVendorAgreementTerm"."MaxRetentionDays" IS 'Maximum days prompts and outputs may be retained after response completion. 0 means zero data retention (ZDR). NULL means unknown.';
 
@@ -1193,7 +1193,7 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '5704088b-e6a8-49ae-808f-0c76bad7a6e4' OR ("EntityID" = '63F9743A-471E-47DC-BF63-15B3541144BC' AND "Name" = 'Name')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5704088b-e6a8-49ae-808f-0c76bad7a6e4', '63F9743A-471E-47DC-BF63-15B3541144BC' /* Entity: MJ: AI Vendor Agreements */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '63F9743A-471E-47DC-BF63-15B3541144BC'), 'Name', 'Name', 'Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('5704088b-e6a8-49ae-808f-0c76bad7a6e4', '63F9743A-471E-47DC-BF63-15B3541144BC' /* Entity: MJ: AI Vendor Agreements */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '63F9743A-471E-47DC-BF63-15B3541144BC'), 'Name', 'Name', 'Human-readable name of the vendor agreement (e.g., "Standard API Terms" or "Enterprise ZDR Addendum 2027").', 'nvarchar', 510, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -1298,7 +1298,7 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'b8f65f34-68d6-439b-99c7-b7afbd13534d' OR ("EntityID" = '375A0EF3-712C-4E4D-8357-3712629EDDD9' AND "Name" = 'AppliesOnAllPlatforms')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b8f65f34-68d6-439b-99c7-b7afbd13534d', '375A0EF3-712C-4E4D-8357-3712629EDDD9' /* Entity: MJ: AI Vendor Agreement Terms */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '375A0EF3-712C-4E4D-8357-3712629EDDD9'), 'AppliesOnAllPlatforms', 'Applies On All Platforms', 'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('b8f65f34-68d6-439b-99c7-b7afbd13534d', '375A0EF3-712C-4E4D-8357-3712629EDDD9' /* Entity: MJ: AI Vendor Agreement Terms */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '375A0EF3-712C-4E4D-8357-3712629EDDD9'), 'AppliesOnAllPlatforms', 'Applies On All Platforms', 'When true on a Model Developer''s Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption.', 'bit', 1, 1, 0, FALSE, '(0)', FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 

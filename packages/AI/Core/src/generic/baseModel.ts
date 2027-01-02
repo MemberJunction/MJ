@@ -42,6 +42,31 @@ export abstract class BaseModel {
         return this._apiKey;
     }
 
+    /**
+     * Public execution methods on `BaseModel` subclasses (including `abstract` methods implemented by
+     * provider drivers) that are wrapped with an L0 call-time privacy guard so pre-constructed or
+     * cached drivers can never bypass an active or tightened privacy scope.
+     */
+    private static readonly GUARDED_EXECUTION_METHODS: ReadonlyArray<string> = [
+        'EmbedText',
+        'ClassifyText',
+        'SummarizeText',
+        'GenerateImage',
+        'EditImage',
+        'CreateVariation',
+        'CreateSpeech',
+        'SpeechToText',
+        'CreateAvatarVideo',
+        'CreateVideoTranslation',
+        'GenerateVideo',
+        'StartSession',
+        'CreateClientSession',
+        'RefreshClientSessionCredential',
+        'ExchangeWebRtcSdp',
+        'CreateInstantConnectTicket',
+        'RefreshInstantConnectTicket',
+    ];
+
     constructor (apiKey: string) {
         const requiresAPIKey = (new.target as { RequiresAPIKey?: boolean }).RequiresAPIKey;
         if (requiresAPIKey !== false && (!apiKey || apiKey.trim().length === 0))
@@ -49,6 +74,27 @@ export abstract class BaseModel {
 
         this._apiKey = apiKey;
         AssertBaseModelPrivacyGuard(this, 'constructor');
+        this.installMethodPrivacyGuards();
+    }
+
+    private installMethodPrivacyGuards(): void {
+        const self = this as unknown as Record<string, unknown>;
+        for (const methodName of BaseModel.GUARDED_EXECUTION_METHODS) {
+            const candidate = self[methodName];
+            if (typeof candidate !== 'function') {
+                continue;
+            }
+            const original = candidate as (...args: unknown[]) => unknown;
+            Object.defineProperty(this, methodName, {
+                configurable: true,
+                writable: true,
+                enumerable: false,
+                value: (...args: unknown[]) => {
+                    AssertBaseModelPrivacyGuard(this, methodName);
+                    return original.apply(this, args);
+                },
+            });
+        }
     }
 
     /**
