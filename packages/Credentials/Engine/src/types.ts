@@ -347,6 +347,7 @@ export interface UserDelegatedOAuthCredentialValues {
     scope: string;
     tenantId: string;
     issuedAt: string;
+    expiresAt: string;
 }
 
 /**
@@ -362,6 +363,8 @@ export interface StoreUserDelegatedCredentialOptions {
     tokenType?: string;
     scope?: string;
     tenantId?: string;
+    /** Optional access-token expiration stored inside encrypted Values (without blocking entity-level ExpiresAt reads needed for refresh_token rotation). */
+    tokenExpiresAt?: string;
     expiresAt?: Date;
     categoryId?: string;
 }

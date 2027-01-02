@@ -872,6 +872,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             scope: options.scope ?? '',
             tenantId: options.tenantId ?? '',
             issuedAt: new Date().toISOString(),
+            expiresAt: options.tokenExpiresAt ?? '',
         };
     }
 

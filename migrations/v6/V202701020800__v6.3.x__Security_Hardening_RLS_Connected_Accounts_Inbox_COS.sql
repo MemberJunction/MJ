@@ -1065,3 +1065,15 @@ WITH (STATE = ON, SCHEMABINDING = ON);';
         EXEC sys.sp_addextendedproperty @name = N'MJ_RLS_IntegrityDigest', @value = @mj_rls_digest, @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}', @level1type = N'TABLE', @level1name = N'ConversationDetailRating';
 END
 GO
+
+-- =============================================================================
+-- 9. Update MCP OAuth Token CredentialType FieldSchema (F-11 / P1-9)
+-- =============================================================================
+-- Allows per-user ownerUserId and token metadata fields (expiresAt, tokenType, scope,
+-- principalEmail, providerName, tenantId, issuedAt) inside encrypted MCP OAuth Token
+-- credential Values immediately upon migration (matching metadata/credential-types/schemas/mcp-oauth-token.schema.json)
+-- so Ajv validation succeeds on upgraded databases prior to metadata sync.
+UPDATE [${flyway:defaultSchema}].[CredentialType]
+SET [FieldSchema] = N'{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","title":"MCP OAuth Token","description":"OAuth2 tokens for MCP server connections","properties":{"accessToken":{"type":"string","description":"OAuth2 access token for authenticating MCP API requests","minLength":1},"refreshToken":{"type":"string","description":"OAuth2 refresh token for obtaining new access tokens when the current one expires"},"ownerUserId":{"type":"string","description":"Owning MJ User ID for user-delegated MCP OAuth tokens"},"expiresAt":{"type":"string","description":"Access-token expiration timestamp (Unix epoch seconds or ISO-8601) stored inside encrypted Values so multi-user cold loads retain accurate expiry without blocking refresh_token reads"},"tokenType":{"type":"string","description":"OAuth2 token type (e.g., Bearer)"},"scope":{"type":"string","description":"Space-delimited OAuth2 scopes granted for this user token"},"principalEmail":{"type":"string","description":"Email address of the owning principal for user-delegated OAuth tokens"},"providerName":{"type":"string","description":"Logical OAuth provider identifier for user-delegated tokens"},"tenantId":{"type":"string","description":"Optional upstream OAuth tenant identifier"},"issuedAt":{"type":"string","description":"ISO-8601 timestamp when the delegated token payload was stored"}},"required":["accessToken"],"additionalProperties":false}'
+WHERE [ID] = '257F4DDB-385E-47A4-A1A4-316BAAE044D4';
+GO

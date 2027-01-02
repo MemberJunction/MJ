@@ -279,7 +279,16 @@ vi.mock('@memberjunction/credentials', () => ({
             Config: vi.fn(async () => undefined),
             getCredentialById: vi.fn(() => undefined),
             StoreUserDelegatedCredential: vi.fn(
-                async (opts: { ownerUserId: string; providerName: string; accessToken: string; refreshToken?: string; expiresAt?: Date }) => {
+                async (opts: {
+                    ownerUserId: string;
+                    providerName: string;
+                    accessToken: string;
+                    refreshToken?: string;
+                    tokenType?: string;
+                    scope?: string;
+                    tokenExpiresAt?: string;
+                    expiresAt?: Date;
+                }) => {
                     if (mockDb.delegatedStoreError) {
                         throw mockDb.delegatedStoreError;
                     }
@@ -296,6 +305,9 @@ vi.mock('@memberjunction/credentials', () => ({
                         accessToken: opts.accessToken,
                         ...(opts.refreshToken ? { refreshToken: opts.refreshToken } : {}),
                         ownerUserId: opts.ownerUserId,
+                        tokenType: opts.tokenType ?? 'Bearer',
+                        scope: opts.scope ?? '',
+                        expiresAt: opts.tokenExpiresAt ?? '',
                     });
                     mockDb.credentialExpiresAt.set(id, opts.expiresAt ?? null);
                     mockDb.credentialIdByName.set(name.toLowerCase(), id);
@@ -371,6 +383,7 @@ import { AuthServerDiscovery } from '../oauth/AuthServerDiscovery.js';
 import { ClientRegistration } from '../oauth/ClientRegistration.js';
 import { OAuthManager } from '../oauth/OAuthManager.js';
 import { TokenManager } from '../oauth/TokenManager.js';
+import { TokenManagerState } from '../oauth/TokenManagerState.js';
 import { PKCEGenerator } from '../oauth/PKCEGenerator.js';
 import {
     CONSUMED_PKCE_VERIFIER_SENTINEL,
@@ -1071,9 +1084,46 @@ describe('F-11: MCP OAuth Hardening', () => {
             expect(aliceCredId).toBeTruthy();
 
             // Bob stores on same connection -> MUST NOT overwrite Alice's CredentialID on MJ: O Auth Tokens
-            await tm.StoreTokens(CONN_ID, { ...baseTokens, accessToken: 'bob-tok', refreshToken: 'bob-ref', scope: 'write' }, BOB);
+            const bobExpiry = Math.floor(Date.now() / 1000) + 7200;
+            await tm.StoreTokens(CONN_ID, { ...baseTokens, expiresAt: bobExpiry, accessToken: 'bob-tok', refreshToken: 'bob-ref', tokenType: 'DPoP', scope: 'write' }, BOB);
             expect(mockDb.oauthTokens.get(CONN_ID)?.CredentialID).toBe(aliceCredId);
             expect(mockDb.oauthTokens.get(CONN_ID)?.Scope).toBe('read');
+
+            // Round-3 P1-1: Cold-load after cache eviction (new TokenManager + cleared cache) MUST return
+            // Bob's real expiresAt, tokenType, and scope with IsTokenSetValid(loadedBob) === true
+            TokenManagerState.Instance.TokenCache.clear();
+            const coldTm = new TokenManager();
+            const loadedBob = await coldTm.LoadTokens(CONN_ID, BOB);
+            expect(loadedBob).not.toBeNull();
+            expect(loadedBob?.accessToken).toBe('bob-tok');
+            expect(loadedBob?.expiresAt).toBe(bobExpiry);
+            expect(loadedBob?.tokenType).toBe('DPoP');
+            expect(loadedBob?.scope).toBe('write');
+            expect(coldTm.IsTokenSetValid(loadedBob!)).toBe(true);
+
+            // Also verify cold-load works on the storageUser fallback path (e.g., UI user lacking direct MJ: Credentials write)
+            const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+            try {
+                mockDb.delegatedStoreError = new Error('UI user lacks direct write on MJ: Credentials');
+                const bobFallbackExpiry = Math.floor(Date.now() / 1000) + 5400;
+                await coldTm.StoreTokens(
+                    CONN_ID,
+                    { ...baseTokens, expiresAt: bobFallbackExpiry, accessToken: 'bob-fallback-tok', tokenType: 'Bearer', scope: 'repo:read' },
+                    BOB
+                );
+                mockDb.delegatedStoreError = null;
+                TokenManagerState.Instance.TokenCache.clear();
+                const loadedBobFallback = await new TokenManager().LoadTokens(CONN_ID, BOB);
+                expect(loadedBobFallback).not.toBeNull();
+                expect(loadedBobFallback?.accessToken).toBe('bob-fallback-tok');
+                expect(loadedBobFallback?.expiresAt).toBe(bobFallbackExpiry);
+                expect(loadedBobFallback?.tokenType).toBe('Bearer');
+                expect(loadedBobFallback?.scope).toBe('repo:read');
+                expect(coldTm.IsTokenSetValid(loadedBobFallback!)).toBe(true);
+            } finally {
+                mockDb.delegatedStoreError = null;
+                getSysSpy.mockRestore();
+            }
 
             // Bob revokes -> deletes ONLY Bob's credential, leaves Alice's OAuthToken row & credential intact
             await tm.RevokeCredentials(CONN_ID, BOB);

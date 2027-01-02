@@ -161,9 +161,14 @@ export class TokenManager {
             const credentialValues: Record<string, string> = {
                 accessToken: tokens.accessToken,
                 ownerUserId: safeUserId,
+                expiresAt: String(tokens.expiresAt),
+                tokenType: tokens.tokenType || 'Bearer',
             };
             if (tokens.refreshToken) {
                 credentialValues.refreshToken = tokens.refreshToken;
+            }
+            if (tokens.scope) {
+                credentialValues.scope = tokens.scope;
             }
 
             const existingRecord = existing.Results && existing.Results.length > 0 ? existing.Results[0] : null;
@@ -280,6 +285,7 @@ export class TokenManager {
                         refreshToken: tokens.refreshToken,
                         tokenType: tokens.tokenType,
                         scope: tokens.scope,
+                        tokenExpiresAt: String(tokens.expiresAt),
                         credentialTypeName: CREDENTIAL_TYPE_MCP_OAUTH,
                     },
                     contextUser

@@ -1077,12 +1077,14 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         expect(aliceRowAfter.Scope).toBe('alice-scope');
         expect(aliceRowAfter.RefreshCount).toBe(2);
 
-        // Cold read for User B gets User B's token and NEVER inherits User A's future expiry or scope
+        // Cold read for User B gets User B's own token, scope, and expiry (never User A's, and never 0/undefined)
         const coldProvider = newDatabase();
         const bobLoaded = await new TokenManager().LoadTokens(CONNECTION_ID, USER_B, coldProvider);
         expect(bobLoaded?.accessToken).toBe('bob-tok');
         expect(bobLoaded?.refreshToken).toBe('bob-ref');
-        expect(bobLoaded?.scope).toBeUndefined();
-        expect(bobLoaded?.expiresAt).toBe(0);
+        expect(bobLoaded?.scope).toBe('bob-scope');
+        expect(bobLoaded?.scope).not.toBe('alice-scope');
+        expect(bobLoaded?.expiresAt).toBe(bobSoon);
+        expect(bobLoaded?.expiresAt).not.toBe(aliceFuture);
     });
 });
