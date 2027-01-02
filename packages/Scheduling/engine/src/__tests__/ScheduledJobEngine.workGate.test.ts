@@ -300,6 +300,14 @@ describe('SchedulingEngine work gate (#6217)', () => {
             memorySchedule.mockReset().mockReturnValue({ Eligible: true, MaintenanceAt: null });
         });
 
+        it('shares a single probe when startup and schedule change notifications overlap', async () => {
+            const schedule = base._scheduledJobs[0] as MJScheduledJobEntity;
+            const prepare = () => memory.PrepareWorkGate(user, SchedulingEngineBase.Instance.ProviderToUse, hour, [schedule]);
+            await Promise.all([prepare(), prepare(), prepare()]);
+            expect(memorySchedule).toHaveBeenCalledTimes(1);
+            expect(memory.NextWorkDueAt(schedule, START)).toBeNull();
+        });
+
         it('makes zero scheduler calls for a full idle hour across four cron boundaries', async () => {
             // Leave reconciliation enabled, with the deployment safety refresh outside the observed hour.
             engine.WorkGateRefreshMs = 2 * hour;

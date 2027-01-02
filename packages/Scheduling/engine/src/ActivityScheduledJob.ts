@@ -17,7 +17,7 @@ export abstract class ActivityScheduledJob extends BaseScheduledJob {
     private dueAt: Date | null | undefined;
     private loadedAt = 0;
     private provider?: IMetadataProvider;
-    private revision = 0;
+    private loading?: Promise<Date | null>;
     private dirty = false;
 
     protected abstract IsMaintenanceJob(job: MJScheduledJobEntity): boolean;
@@ -35,7 +35,13 @@ export abstract class ActivityScheduledJob extends BaseScheduledJob {
             this.provider = undefined;
             this.dueAt = undefined;
             this.dirty = false;
-            this.revision++;
+            this.loading = undefined;
+            return;
+        }
+        // Startup can emit several JobsChanged notifications as it seeds owners and run times.
+        // Share their reads unless an input changed while the previous read was in flight.
+        if (this.provider === provider && !this.dirty && this.loading) {
+            await this.loading;
             return;
         }
         if (this.provider !== provider || this.dirty || this.dueAt === undefined || Date.now() - this.loadedAt >= maxAgeMs) {
@@ -50,14 +56,19 @@ export abstract class ActivityScheduledJob extends BaseScheduledJob {
     }
 
     private async refresh(user: UserInfo, provider: IMetadataProvider): Promise<void> {
-        const revision = ++this.revision;
         this.provider = provider;
         this.dirty = false;
         this.dueAt = undefined; // Fail open on a failed read, including a failed safety refresh.
-        const dueAt = await this.LoadWorkDueAt(user, provider);
-        if (revision === this.revision) {
-            this.dueAt = dueAt;
-            this.loadedAt = Date.now();
+        const loading = this.LoadWorkDueAt(user, provider);
+        this.loading = loading;
+        try {
+            const dueAt = await loading;
+            if (this.loading === loading) {
+                this.dueAt = dueAt;
+                this.loadedAt = Date.now();
+            }
+        } finally {
+            if (this.loading === loading) this.loading = undefined;
         }
     }
 
