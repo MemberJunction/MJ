@@ -49,6 +49,8 @@ function groupByService(channels: FormattedChannel[]): Record<string, number> {
  */
 @RegisterClass(BaseAction, 'BufferGetChannelsAction')
 export class BufferGetChannelsAction extends BufferBaseAction {
+  public static readonly ResultCodes = BufferBaseAction.COMMON_GQL_RESULT_CODES;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 

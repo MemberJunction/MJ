@@ -13,6 +13,8 @@ import { BaseAction } from '@memberjunction/actions';
  */
 @RegisterClass(BaseAction, 'BufferReorderQueueAction')
 export class BufferReorderQueueAction extends BufferBaseAction {
+  public static readonly ResultCodes = ['NOT_SUPPORTED'] as const;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     return {
       Success: false,

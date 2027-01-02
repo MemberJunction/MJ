@@ -45,9 +45,8 @@
           "primaryKey": {
             "ID": "2C6AE9D9-4721-4824-943C-FDFFCAACCFFA"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.686Z",
-            "checksum": "cbac77c6504a273b624726063db9f5aced000f89ea73246d79c38a2983a9a34b"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -63,9 +62,8 @@
           "primaryKey": {
             "ID": "38CA01F1-FFF8-49B1-B551-B7ACDE88F864"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.687Z",
-            "checksum": "d11d12115bbfdfccda87b1ee4fb1202c32ccfbc8cff65706a9ea014c63df5668"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -81,9 +79,8 @@
           "primaryKey": {
             "ID": "5ED891F4-87A4-426F-8D98-E88BCEC35C4D"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.688Z",
-            "checksum": "6bce74d92efacbac7f86ad45395f8ddb9d8010a70b9b1dc4ecef42bee15c61ac"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -99,9 +96,8 @@
           "primaryKey": {
             "ID": "8AF20B3B-B572-411F-A302-3968CF2F24F8"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.690Z",
-            "checksum": "f336cb74ac1b69f2eac61bc3cdac76bc1df4313c4c864621408fa9bed9c419d8"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -118,9 +114,8 @@
           "primaryKey": {
             "ID": "F3E64506-B8CE-43C4-A3D1-A55B661F4A80"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.691Z",
-            "checksum": "75f5c76d8e71420b81318d1731e68b9339b228a90c1f9be2eaa6e6eb357f3302"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -136,9 +131,8 @@
           "primaryKey": {
             "ID": "32F861A5-4AF9-4C34-839D-EEF2DE4E81AB"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.692Z",
-            "checksum": "5390d31fc8a1aaf5fd4fcdcd280183d790b7052d1fd376639dd1d6b1e929abef"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -153,9 +147,8 @@
           "primaryKey": {
             "ID": "8ACB77ED-E62F-49A2-B2D9-EBEF0AB45E07"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.694Z",
-            "checksum": "5fc6b1d85a1e3e0c277d1d78b0db16b9670aea4b614fa41caada56d73b14c2b0"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -170,9 +163,8 @@
           "primaryKey": {
             "ID": "27274462-F8F2-423F-B7E1-BCE09946C212"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.695Z",
-            "checksum": "bd6dde7c48bc2b9b5c778652e468c7887096574c43b409defb3f1559fbcef873"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -187,9 +179,8 @@
           "primaryKey": {
             "ID": "56BBEA79-1577-4CE6-9914-53C8082EA08C"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.696Z",
-            "checksum": "86994929cf056040e8f19fd28fa373da656c0e365752c39c92f72134228bba05"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -227,6 +218,197 @@
             "lastModified": "2026-09-01T16:57:34.645Z",
             "checksum": "bd19baeda1aedc81dcd7f2f7913230382c80afde5e1a386fc7f0b63f2b5f6a47"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "D2541654-3E00-4FEF-A601-9D6C2989066C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": true,
+            "Description": "Array of Buffer channel IDs to post to"
+          },
+          "primaryKey": {
+            "ID": "A96F16BF-B782-4196-8D8D-DBF0E58E9C08"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Content",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Text content of the post"
+          },
+          "primaryKey": {
+            "ID": "1142B926-381C-441F-AF57-0D84BFEDDB98"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ImageURLs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of image URLs to attach to the post"
+          },
+          "primaryKey": {
+            "ID": "B6B440CE-7E6F-49A2-BDC4-9DFFB1E71A96"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VideoURLs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of video URLs to attach to the post"
+          },
+          "primaryKey": {
+            "ID": "A14073F5-4DB5-4A72-B450-338950B1A4C4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MediaLink",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional link attachment URL"
+          },
+          "primaryKey": {
+            "ID": "F673E727-5F6D-4910-A745-EB1FA0125E7D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MediaDescription",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional description for the attached media link"
+          },
+          "primaryKey": {
+            "ID": "F4DD37AF-07CB-4158-8BFB-7545212D0E5F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScheduledTime",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "ISO-8601 timestamp for scheduled publishing; include a timezone offset (for example 2027-03-15T10:00:00Z or 2027-03-15T10:00:00-05:00) because values without an offset are interpreted in the server timezone"
+          },
+          "primaryKey": {
+            "ID": "25EF0E55-B8C6-4077-849B-E53F047BF5F2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PostNow",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Publish immediately using shareNow mode",
+            "DefaultValue": "false",
+            "ValueSchema": {
+              "type": "boolean"
+            }
+          },
+          "primaryKey": {
+            "ID": "06D40C81-8D04-4467-BF6C-7C8EB9CB584F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AddToTop",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Insert at the top of the queue using shareNext mode",
+            "DefaultValue": "false",
+            "ValueSchema": {
+              "type": "boolean"
+            }
+          },
+          "primaryKey": {
+            "ID": "AE6C6C39-662F-4267-BD7F-8034E4630522"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SchedulingType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer scheduling type: 'automatic' (default) or 'notification'",
+            "DefaultValue": "automatic"
+          },
+          "primaryKey": {
+            "ID": "B8D373F2-6400-4ACA-A26A-29A47402AC38"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedPosts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of created Buffer post summaries"
+          },
+          "primaryKey": {
+            "ID": "AE05307A-C4E9-4654-99E7-2CBEA0D40682"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Creation summary including counts, channels, and per-channel errors"
+          },
+          "primaryKey": {
+            "ID": "6A90BD08-8307-467F-8713-789877E1E220"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -258,6 +440,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:57.811Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -304,6 +489,83 @@
             "lastModified": "2025-12-30T23:06:57.815Z",
             "checksum": "320b40b2e00161603951d43a1d73fbbdfcb03c1de655399d7369a6f3850fcfa3"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "069F1DE3-3C0E-410E-B164-6A4CF76A500B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "F642E836-DD1C-49EB-A176-F692C25FFCAF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "4AB687D6-6A38-4711-924D-95548E6DE89D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "24772473-4CE5-4894-B413-63F647094490"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B36628DE-F6E9-4EB7-9F5E-4734311EE22E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "F1AB2703-CDBC-4878-85EF-FD430C3A0AF2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CREATE_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to create post on all target Buffer channels"
+          },
+          "primaryKey": {
+            "ID": "B02E9513-C47B-480E-9A0A-500DC4DC294D"
+          }
         }
       ]
     },
@@ -318,7 +580,7 @@
   {
     "fields": {
       "Name": "Delete Post (Buffer)",
-      "Description": "Deletes a scheduled post from Buffer's queue",
+      "Description": "Deletes a pending or sent post from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferDeletePostAction",
       "Type": "Custom",
@@ -361,9 +623,8 @@
           "primaryKey": {
             "ID": "B9C477EC-9D85-44EF-8E96-23B8371209D6"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.818Z",
-            "checksum": "fb0bc4f29339ad32a632b729f596884c6ae09c68a77bccbf992a438475777136"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -378,9 +639,8 @@
           "primaryKey": {
             "ID": "10D8CEE1-B471-4FEC-B8C4-2AA9B72404D7"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.819Z",
-            "checksum": "b4ebb451e00bf6bae952874f9c2bd419ed5b73ba196d98e34bce548abb93b286"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -395,9 +655,78 @@
           "primaryKey": {
             "ID": "E49A5E0E-027C-466C-8E73-8B50C042EB79"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.821Z",
-            "checksum": "2d37ab5b7a649b4cb4f220093309e28ee8c8578e5f7ac16f7424d6eaa08897c8"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "F39096CC-D71E-479A-8F14-3B798519CFC2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "731A1CCF-5BC5-40BB-B4F6-0A6B7430CE11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PostID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": true,
+            "Description": "Buffer post ID to delete"
+          },
+          "primaryKey": {
+            "ID": "BBBC8F3D-9D6A-4948-A9A5-5831E5FC600F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Deleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Whether the post was deleted"
+          },
+          "primaryKey": {
+            "ID": "EA55542C-8B3E-4DD0-AAE4-5274934DB49D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Deletion summary"
+          },
+          "primaryKey": {
+            "ID": "E5DDC274-885F-4269-8A97-73EE2188C712"
           }
         }
       ],
@@ -430,6 +759,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:57.960Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -461,6 +793,83 @@
             "lastModified": "2025-12-30T23:06:57.963Z",
             "checksum": "b4638c389e439ebb70a6c56eb34e4799f5cce46f5b80e3eb1fa8402b47f829f2"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "C3950202-105B-4004-B431-96A1D486E435"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "10D4219F-4FC0-4F4A-B94E-A95EE8A9A183"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "0A34225C-6180-4D9E-954F-BFFAADD93C0C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "RATE_LIMIT",
+            "IsSuccess": false,
+            "Description": "Buffer API rate limit exceeded after bounded retries"
+          },
+          "primaryKey": {
+            "ID": "7AD07664-9490-4CF9-84C2-96630B36595A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "7DC9E2CA-7D41-45C1-8297-D5819528BFC1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "544CC541-64A7-4630-B1DD-94896C829D86"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DELETE_FAILED",
+            "IsSuccess": false,
+            "Description": "Buffer deletePost mutation did not delete the target post"
+          },
+          "primaryKey": {
+            "ID": "5AD65FC1-6256-455E-A338-33894FFB92E6"
+          }
         }
       ]
     },
@@ -478,7 +887,7 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Retrieves post performance analytics from Buffer",
+      "Description": "Retrieves analytics for a Buffer post (currently unavailable — returns NOT_SUPPORTED because the Buffer GraphQL API does not yet expose analytics)",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetAnalyticsAction",
       "Type": "Custom",
@@ -518,9 +927,8 @@
           "primaryKey": {
             "ID": "24BB8B5E-D935-4751-B19B-903B18ED4995"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.966Z",
-            "checksum": "4ead31442813ea7c2c5e0ee703da73b6bcfdcaf8dce7d0e22b049ded7831b5a1"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -536,9 +944,8 @@
           "primaryKey": {
             "ID": "43E068A5-97A7-4E25-B5DF-F8215C73DFA7"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.968Z",
-            "checksum": "bd5977c905ad518eba841a64ff8eea8dc27f11064d3853764ead330d9acbc426"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -554,9 +961,8 @@
           "primaryKey": {
             "ID": "9667F8B6-3DB3-4AB4-B971-57027A9DE299"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.969Z",
-            "checksum": "ff82e68aac80ac2e12b41d0fecb3529213ec8f0811b2a6301a38bba9b3ab8aa5"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -572,9 +978,8 @@
           "primaryKey": {
             "ID": "2DF170F5-0E63-4470-A71E-FAD2229A9BFD"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.970Z",
-            "checksum": "e9b77f9fb05d669ae9248d40f6a29fcc635ef73af6b175657fd5209c24a7a1b9"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -584,7 +989,8 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "Analytics data for the period"
+            "Description": "Analytics data for the period",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "B945E023-7543-468B-BC3F-99FA262E8C24"
@@ -606,9 +1012,8 @@
           "primaryKey": {
             "ID": "3E1FFCD3-F5E4-4D4D-9807-D1CBFAB8C8B1"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:57.972Z",
-            "checksum": "da79777f8e7b908ae2e1808f41a2a2d6208e6f290aaa5f759b0561748da11ef7"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -623,9 +1028,50 @@
           "primaryKey": {
             "ID": "E60304C8-2584-42D5-B72E-BC85E7305C33"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.093Z",
-            "checksum": "f929268b80e04239ee46812049fc562b415dd8e7beac102bb3fcdc68864b2178"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID"
+          },
+          "primaryKey": {
+            "ID": "96C1F3B6-54FE-44F2-86B3-F21FC333EA0C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "315C1B60-7733-423A-B364-D626D1F1ADF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PostID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer post ID to retrieve analytics for"
+          },
+          "primaryKey": {
+            "ID": "0CF452A4-8F52-4851-866F-7BA44867ED3D"
           }
         }
       ],
@@ -643,6 +1089,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.095Z",
             "checksum": "9b94de919e48c1fbe666fa6b85ef377d29fde605dd12b6dcf0cee890d632aab2"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -658,6 +1107,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.096Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -673,6 +1125,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.097Z",
             "checksum": "a6adf71801cbde8fde6f094460f049675d3de9db9be21cca03752b56011991b3"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -688,6 +1143,20 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.098Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
+          },
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_SUPPORTED",
+            "IsSuccess": false,
+            "Description": "Operation is not currently exposed by the Buffer GraphQL API"
+          },
+          "primaryKey": {
+            "ID": "71B4665E-EB74-419B-9574-9E0D959F1111"
           }
         }
       ]
@@ -746,9 +1215,8 @@
           "primaryKey": {
             "ID": "FB750353-D737-44D6-9896-6DA48B640399"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.100Z",
-            "checksum": "554fd1aa7489d3b9e7d42c015ea8f325ab55ad5d812bb840cc7c91eeb953a58d"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -765,9 +1233,8 @@
           "primaryKey": {
             "ID": "BC95CD07-3DE1-43E0-B617-449D3640FB79"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.102Z",
-            "checksum": "f3fb24bf9f6b1e3c3b261b3d40ffffb8ad1e8707e3ba11469649ddb855669682"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -782,9 +1249,8 @@
           "primaryKey": {
             "ID": "D4E8AFFB-6B00-484F-BD99-CB38C455B718"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.103Z",
-            "checksum": "36287fa59b974361c2be95220f8c902c6d4ab92488c30ba02290f0848d46d1b2"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -799,9 +1265,8 @@
           "primaryKey": {
             "ID": "0A63C63D-01A8-4520-838B-5E44E6937896"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.104Z",
-            "checksum": "517d6b75465597547bda7506e9b34f60d236cb09a8b8a23d0e323a1dfe3274e0"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -816,9 +1281,110 @@
           "primaryKey": {
             "ID": "4D71EC3C-3CD8-4F43-9B76-41A7E3E5ED99"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.214Z",
-            "checksum": "be5c5c0025a2b2a619ec926eda48bfe62f1d06d1ccc87cab08dbce676d898d3f"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "14994331-D5AD-4773-A4D3-24041CF0D689"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "C6FB6AE4-AA49-4E92-B5F5-B0B002B2DF64"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional Buffer channel ID filter"
+          },
+          "primaryKey": {
+            "ID": "570D5805-86F4-477D-9B8A-E3A82793E9ED"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Limit",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Maximum number of pending posts to retrieve",
+            "DefaultValue": "20",
+            "ValueSchema": {
+              "type": "integer"
+            }
+          },
+          "primaryKey": {
+            "ID": "CC93922C-CFA4-4035-AF99-19FD3B6D79C9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "After",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Pagination cursor for the next page of pending posts"
+          },
+          "primaryKey": {
+            "ID": "3FD86877-84C8-42B9-A53D-A630F81D9983"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Posts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of pending posts in Buffer"
+          },
+          "primaryKey": {
+            "ID": "3AD0A179-5FA3-40CB-9CBD-5B70D2303796"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Pending posts summary including pagination metadata"
+          },
+          "primaryKey": {
+            "ID": "1B160224-EFC6-49E3-B3E9-74E4664EAFDC"
           }
         }
       ],
@@ -851,6 +1417,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.216Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -882,6 +1451,72 @@
             "lastModified": "2025-12-30T23:06:58.219Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "3F9AB409-F26A-4BB4-9A83-AB00400A5607"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "E12B97D0-DEB3-4210-9E75-06A619BB4623"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "D32866CF-F58B-4532-B8FB-444B032E3699"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "880641E9-124D-4613-908F-DD2B2687D3DA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B1C35145-B1EB-4FF5-8DA2-05884F3ACD0F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "C82BD72D-0850-4D3E-9565-3812950C398A"
+          }
         }
       ]
     },
@@ -899,9 +1534,9 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Retrieves all connected social media profiles from Buffer",
+      "Description": "Retrieves all Buffer channels (connected social media accounts) for the organization",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
-      "DriverClass": "BufferGetProfilesAction",
+      "DriverClass": "BufferGetChannelsAction",
       "Type": "Custom",
       "Status": "Active",
       "IconClass": "fa-solid fa-id-card"
@@ -938,9 +1573,8 @@
           "primaryKey": {
             "ID": "EDFCE4F3-C840-4BDA-A5E1-777C8385A3DC"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.222Z",
-            "checksum": "a1f51f030d1466a4b3a5033153c5fbef942ac4b1316006f9d06586ca5819aecc"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -955,9 +1589,8 @@
           "primaryKey": {
             "ID": "5D3BC213-CB02-44FD-8108-938027195587"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.223Z",
-            "checksum": "bd8e9689a19de5fd5f8536dfa93e802466061117b38b0f83799b91def0b91091"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -972,9 +1605,64 @@
           "primaryKey": {
             "ID": "ED9DBE75-8446-462F-B67E-29E0E6B23864"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.224Z",
-            "checksum": "b3a44fa056176de2aeffa4ede027cfa6cbe8bebadc34aa1a3d92e10569447943"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "57EE6168-C808-4F7C-9B81-474D2471BFBE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "007131B6-4E54-45AA-9D0D-AEF7EC96D33D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Channels",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of Buffer channels connected to the organization"
+          },
+          "primaryKey": {
+            "ID": "D1866AC7-E87F-4447-A071-F6BEA834953E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Channel summary grouped by service"
+          },
+          "primaryKey": {
+            "ID": "093F36CC-029B-46B9-AA6C-61BA756D1184"
           }
         }
       ],
@@ -1007,6 +1695,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.351Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1037,6 +1728,72 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.354Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "0A9F1F29-64E6-4563-9A75-B0B5959DFA9C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "A7C6F5C0-DF7F-4951-99D2-F0782AEFEAE5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "F903D150-9964-4FD2-9C77-BBA54C90A406"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "64BB1EBE-41EC-4E15-8CBA-DA67E9B73FD3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "76936EDE-2EC9-4237-AEFD-804CC7C23EE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "3479038C-B27B-428C-A14C-AA7966D1D730"
           }
         }
       ]
@@ -1095,9 +1852,8 @@
           "primaryKey": {
             "ID": "7C399852-B74E-43DE-AAC8-AC3771D09407"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.356Z",
-            "checksum": "aebb8e66c72569d60943ecbf92808195ba3917702bf40d97893042f44c30d0d0"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1114,9 +1870,8 @@
           "primaryKey": {
             "ID": "B0ECDE92-F599-4F4D-960C-975A5047A801"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.358Z",
-            "checksum": "ca8939ea0a5e525c748b8a88d6d061b75099fe75be7c62db6364c6bd23525e22"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1133,9 +1888,8 @@
           "primaryKey": {
             "ID": "2150D1A4-821D-4D47-82D5-B66F7962E5E3"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.359Z",
-            "checksum": "b06ebe83490d249db1a4a6f0d003b07f685a45390c9b2edcc4906ee3849aa502"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1151,9 +1905,8 @@
           "primaryKey": {
             "ID": "C5BECEF1-C820-47F0-A9AF-CA33BFBACC53"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.361Z",
-            "checksum": "9f093995b9f9b3d1d906067c56441fe94056f2a775709585ef5df1c9dbaf2935"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1168,9 +1921,8 @@
           "primaryKey": {
             "ID": "4C58DFE3-0EE4-4318-B5DB-02627CBEAF1E"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.362Z",
-            "checksum": "339836cf8fb28408f0fc8f6eefbb19b4881b7533fe91cb8c019407ebdb8f34b0"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1185,9 +1937,8 @@
           "primaryKey": {
             "ID": "EF97C7E9-B6A1-4FD9-89E2-565E90C12892"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.363Z",
-            "checksum": "39825321b8b1517060a79f43f54bbcd14cedd0979275718a7a26dc1e3a6b957e"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1202,9 +1953,138 @@
           "primaryKey": {
             "ID": "200F3BF3-1D05-48C0-A77D-4FA0A35FF6AB"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.483Z",
-            "checksum": "8535a50707c1d0a5121580a0fed12d209f088c2d15fda4811b97956a37bf71f2"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "E3534686-3B30-4C28-B1FC-D7C86EB1CD83"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "8580A73D-D30E-4BA6-B973-821BD78B02EB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional Buffer channel ID filter"
+          },
+          "primaryKey": {
+            "ID": "B44A258B-3AA8-49FC-ABA2-FE5715AC20E3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Limit",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Maximum number of sent posts to retrieve",
+            "DefaultValue": "20",
+            "ValueSchema": {
+              "type": "integer"
+            }
+          },
+          "primaryKey": {
+            "ID": "A9F8B15F-00D9-4925-8934-C9A4F9ED7B95"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "After",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Pagination cursor for the next page of sent posts"
+          },
+          "primaryKey": {
+            "ID": "881BA89B-082C-42C3-8134-1F47C960FD1B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional start date filter (ISO-8601)"
+          },
+          "primaryKey": {
+            "ID": "DE620094-DFE5-4B36-9A97-CAB75605EF31"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EndDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional end date filter (ISO-8601)"
+          },
+          "primaryKey": {
+            "ID": "5DC1265B-C7D3-44A2-8D2C-E6359960D621"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Posts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Array of sent posts from Buffer"
+          },
+          "primaryKey": {
+            "ID": "DD7AB716-3ECD-4DB7-A19D-9D5D355784E1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Sent posts summary including pagination metadata"
+          },
+          "primaryKey": {
+            "ID": "5AEE014D-8C12-498C-BBC1-AFD3E078BB32"
           }
         }
       ],
@@ -1237,6 +2117,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.486Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1268,6 +2151,72 @@
             "lastModified": "2025-12-30T23:06:58.489Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "591B6C99-A5D4-4904-8C2B-4F926FFBB5B7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "611B8279-F78F-4804-B3E8-E5EE73F75B89"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "473AD19D-079A-48F8-9A7F-5DFF358EAE98"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "5C180B57-6516-4F51-A34F-9DC8A7CFCE56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "3D3BC85C-85E5-4308-B0EC-C9C9F669DD56"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "19AFC13E-9EBC-4E70-A5D6-AE8846617DA7"
+          }
         }
       ]
     },
@@ -1282,7 +2231,7 @@
   {
     "fields": {
       "Name": "Reorder Queue (Buffer)",
-      "Description": "Reorders posts in Buffer's publishing queue",
+      "Description": "Reorders posts in a Buffer channel queue (currently unavailable — returns NOT_SUPPORTED because the Buffer GraphQL API does not yet expose queue reordering)",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferReorderQueueAction",
       "Type": "Custom",
@@ -1325,9 +2274,8 @@
           "primaryKey": {
             "ID": "9721D0C0-468A-4F61-934A-181EED53A813"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.492Z",
-            "checksum": "046fafe270d5b6937a5a7de3d0517d0e85c16832d5396f91311bf91693f8b47a"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1343,9 +2291,8 @@
           "primaryKey": {
             "ID": "D6EE4CAF-EAE4-4512-87BD-16C714A2985C"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.493Z",
-            "checksum": "aaf5e920c148e77d126fb5b70c8e622116f20da085d672d8255bf471a218d00f"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1362,9 +2309,8 @@
           "primaryKey": {
             "ID": "8FE30A5B-7E7A-4F26-B243-125B7D747F0E"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.495Z",
-            "checksum": "0c7c64286da248611867bc739b8b1f25e5ad63c8efcb62ffa0785cbc835030cf"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1379,9 +2325,8 @@
           "primaryKey": {
             "ID": "E7A9A9D4-DE5A-4781-AB55-D45505F0095F"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.496Z",
-            "checksum": "fd5a5d2f8812a116fca4bc88a079194fd4325baf04e3b739ef9418bcc156a639"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1396,9 +2341,78 @@
           "primaryKey": {
             "ID": "8D819B3B-7525-4C39-A05A-F401DEA3EDA6"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.625Z",
-            "checksum": "6454745077c4e1182f46bf92d92570413b71f6f50c9bf3b8164e2d535832ba7f"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID"
+          },
+          "primaryKey": {
+            "ID": "83018E24-D985-4DCA-9C50-F4486A2C9CCA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "A86B289F-9E4B-47FF-8B3B-C64FFBD1ADCB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer channel ID whose queue to reorder"
+          },
+          "primaryKey": {
+            "ID": "5EB13F18-5EBD-479D-9737-980735FB28AE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PostIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Ordered array of Buffer post IDs"
+          },
+          "primaryKey": {
+            "ID": "3CC37DDC-5806-4487-9B2A-02883E21132E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Reorder summary (currently NOT_SUPPORTED by Buffer GraphQL API)"
+          },
+          "primaryKey": {
+            "ID": "F6413466-7DEE-4FD9-8609-770571E88C23"
           }
         }
       ],
@@ -1416,6 +2430,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.627Z",
             "checksum": "9b29480c1f04faeb6e91c1f132cd53bfd74367b3b26e580fb95309abfd2f34ed"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1431,6 +2448,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.628Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1446,6 +2466,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.629Z",
             "checksum": "a6adf71801cbde8fde6f094460f049675d3de9db9be21cca03752b56011991b3"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1461,6 +2484,20 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.630Z",
             "checksum": "a8137c94a7a2296c81e78e628b21470290b3d1fc82c6f18cdd2bdee7dacaaef6"
+          },
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_SUPPORTED",
+            "IsSuccess": false,
+            "Description": "Operation is not currently exposed by the Buffer GraphQL API"
+          },
+          "primaryKey": {
+            "ID": "CFA995FF-0AA4-4F14-9EF8-BF90A2E0315A"
           }
         }
       ]
@@ -1479,7 +2516,7 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Searches through Buffer's post history and queue",
+      "Description": "Searches sent posts in Buffer across channels with support for date ranges, hashtags, and content queries",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferSearchPostsAction",
       "Type": "Custom",
@@ -1537,9 +2574,8 @@
           "primaryKey": {
             "ID": "58633A06-262A-49FD-979F-8C30F712CB6C"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.634Z",
-            "checksum": "589aa55cbcd965faa99dd95fa0bc39ff9f72915a8cd4b330bbe026d5a1ace9ce"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1556,9 +2592,8 @@
           "primaryKey": {
             "ID": "E4E9C080-DEDE-466B-B359-C448432A021E"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.636Z",
-            "checksum": "7de0e270a02a85e1caa0c183ddba374f48ff8023604935a82da87909eccfd34b"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1606,7 +2641,10 @@
             "IsArray": false,
             "Description": "Maximum number of results",
             "IsRequired": false,
-            "DefaultValue": "100"
+            "DefaultValue": "100",
+            "ValueSchema": {
+              "type": "integer"
+            }
           },
           "primaryKey": {
             "ID": "4CF74995-A66B-4213-BE6B-C085E35B003B"
@@ -1623,7 +2661,8 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "Array of matching posts"
+            "Description": "Array of matching posts",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "BDA6B3E2-5677-427C-8880-6B26482FCDB4"
@@ -1645,9 +2684,8 @@
           "primaryKey": {
             "ID": "75118360-896C-4D88-8C98-9C65206344A9"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.763Z",
-            "checksum": "30d972628497a273d1f87d8e5894cae8f52b111add5e58ae055fcbafce714af9"
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1662,9 +2700,96 @@
           "primaryKey": {
             "ID": "D2368E73-8F49-487D-AD0C-81FBCA7A5227"
           },
-          "sync": {
-            "lastModified": "2025-12-30T23:06:58.764Z",
-            "checksum": "debb2e6335aefded510e5ec1b31fcabb4a9768bf8972eff513e45b1e4c290c4d"
+          "deleteRecord": {
+            "delete": true
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Buffer GraphQL organization ID (auto-discovered when omitted)"
+          },
+          "primaryKey": {
+            "ID": "E9720450-A58C-4AA1-AFCB-6375EC1B1CE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Credentials ID supplying an explicit Buffer access token"
+          },
+          "primaryKey": {
+            "ID": "81D8193E-E3AE-4832-8D87-3E8CA608A24C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional array of Buffer channel IDs to search"
+          },
+          "primaryKey": {
+            "ID": "AD68EE1C-42CF-4EEE-911F-B57E628BD2F9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Hashtags",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional array of hashtags to filter by"
+          },
+          "primaryKey": {
+            "ID": "839790F2-17CA-4131-8490-73A4C3A2AE77"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Offset",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Offset into matching results",
+            "DefaultValue": "0",
+            "ValueSchema": {
+              "type": "integer"
+            }
+          },
+          "primaryKey": {
+            "ID": "626F80A5-420E-4FB2-9B50-2886EF14BB72"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Search summary including match count"
+          },
+          "primaryKey": {
+            "ID": "B90594D5-9849-4A7E-93EA-C81CADAF43DF"
           }
         }
       ],
@@ -1697,6 +2822,9 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.767Z",
             "checksum": "fdbfea6483b3435a58233c7fcbfe19f910b96bc7051551dc06d30a515c57e416"
+          },
+          "deleteRecord": {
+            "delete": true
           }
         },
         {
@@ -1727,6 +2855,72 @@
           "sync": {
             "lastModified": "2025-12-30T23:06:58.769Z",
             "checksum": "7f6045780374f1dcbb1202232b8fc7070e6f924e0d5e510f5aad9d97ace0c907"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAM",
+            "IsSuccess": false,
+            "Description": "A required input parameter (such as CompanyIntegrationID) was not provided"
+          },
+          "primaryKey": {
+            "ID": "A4366BC9-83CC-4F1E-9642-B4BF36EDCDB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CREDENTIAL",
+            "IsSuccess": false,
+            "Description": "Supplied CredentialID could not be resolved or is inactive"
+          },
+          "primaryKey": {
+            "ID": "DAC05335-4E9C-4CF4-83D0-667F6170C462"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PERMISSIONS",
+            "IsSuccess": false,
+            "Description": "Buffer account lacks permission for the requested operation"
+          },
+          "primaryKey": {
+            "ID": "F78860DD-5EAA-4642-8624-3CD5C21F2B50"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POST_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested Buffer post was not found"
+          },
+          "primaryKey": {
+            "ID": "C686C37E-38EC-4A2C-B89E-B5408B3983E6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TIMEOUT",
+            "IsSuccess": false,
+            "Description": "Buffer action aborted or timed out via AbortSignal"
+          },
+          "primaryKey": {
+            "ID": "B4AEA878-00D9-434D-9884-1E9534567AB4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PLATFORM_ERROR",
+            "IsSuccess": false,
+            "Description": "Buffer API or input validation error occurred"
+          },
+          "primaryKey": {
+            "ID": "E418A36D-063C-4FF0-A0E9-9ECA8AA81ACC"
           }
         }
       ]

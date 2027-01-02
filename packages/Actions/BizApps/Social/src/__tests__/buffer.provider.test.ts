@@ -30,8 +30,12 @@ vi.mock('@memberjunction/network-utils', () => ({
     Status = 0;
     Data: unknown = undefined;
     Headers: Record<string, string> = {};
+    IsTimeout = false;
+    IsCancelled = false;
   },
-  IsHttpError: vi.fn((e: unknown) => typeof e === 'object' && e !== null && 'Status' in e),
+  IsHttpError: vi.fn(
+    (e: unknown) => typeof e === 'object' && e !== null && ('Status' in e || 'IsTimeout' in e || 'IsCancelled' in e),
+  ),
   ...http.standalone,
 }));
 
@@ -139,8 +143,8 @@ function inputs(values: Record<string, unknown>, outputs: string[] = []): Action
   return params;
 }
 
-async function run(action: object, params: ActionParam[]): Promise<ActionResultSimple> {
-  const runParams = { Params: params, ContextUser: contextUser } as unknown as RunActionParams;
+async function run(action: object, params: ActionParam[], abortSignal?: AbortSignal): Promise<ActionResultSimple> {
+  const runParams = { Params: params, ContextUser: contextUser, AbortSignal: abortSignal } as unknown as RunActionParams;
   return (action as RunnableAction).InternalRunAction(runParams);
 }
 
@@ -163,8 +167,16 @@ function mockGraphQL(routes: Array<{ match: string; data: unknown }>): void {
   });
 }
 
-function graphQLCalls(): Array<{ url: string; body: GraphQLBody }> {
-  return http.standalone.HttpPost.mock.calls.map((call) => ({ url: call[0] as string, body: call[1] as GraphQLBody }));
+function graphQLCalls(): Array<{
+  url: string;
+  body: GraphQLBody;
+  options?: { Headers?: Record<string, string>; Timeout?: number; Signal?: AbortSignal };
+}> {
+  return http.standalone.HttpPost.mock.calls.map((call) => ({
+    url: call[0] as string,
+    body: call[1] as GraphQLBody,
+    options: call[2] as { Headers?: Record<string, string>; Timeout?: number; Signal?: AbortSignal } | undefined,
+  }));
 }
 
 function makeBufferPost(overrides: Partial<BufferPost> = {}): BufferPost {
@@ -205,18 +217,18 @@ describe('BufferCreatePostAction', () => {
     action = new BufferCreatePostAction();
   });
 
-  it('should fail with PLATFORM_ERROR when ChannelIDs is missing', async () => {
+  it('should fail with MISSING_PARAM when ChannelIDs is missing', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', Content: 'Hi' }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to create Buffer post: ChannelIDs array is required with at least one channel');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('ChannelIDs array is required with at least one channel');
   });
 
-  it('should fail when no content or media is provided', async () => {
+  it('should fail with MISSING_PARAM when no content or media is provided', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'] }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to create Buffer post: Content, ImageURLs, VideoURLs, or MediaLink is required');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('Content, ImageURLs, VideoURLs, or MediaLink is required');
   });
 
   it('should fail with MISSING_PARAM when CompanyIntegrationID is missing', async () => {
@@ -256,6 +268,7 @@ describe('BufferCreatePostAction', () => {
         text: 'Queued post',
         mode: 'addToQueue',
         dueAt: undefined,
+        schedulingType: 'automatic',
         // One AssetInput entry per attachment, each naming its kind. Buffer moved createPost to this
         // array form on 2026-05-25 and REJECTS the older `{ images: [...] }` object this used to
         // assert — so the previous expectation pinned a payload the vendor no longer accepts.
@@ -288,6 +301,114 @@ describe('BufferCreatePostAction', () => {
     expect(result.ResultCode).toBe('CREATE_FAILED');
     expect(result.Message).toBe('Failed to create posts: Channel not connected');
   });
+
+  it('should pass explicit SchedulingType notification to createPost', async () => {
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Notify me', SchedulingType: 'notification' }),
+    );
+    expect(result.Success).toBe(true);
+    const variables = graphQLCalls()[0].body.variables as { input: { schedulingType: string } };
+    expect(variables.input.schedulingType).toBe('notification');
+  });
+
+  it('should fail with PLATFORM_ERROR before HttpPost when SchedulingType is invalid', async () => {
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Bad', SchedulingType: 'manual' }),
+    );
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('PLATFORM_ERROR');
+    expect(result.Message).toContain("SchedulingType must be 'automatic' or 'notification'");
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('should preserve HttpError.Data error details in Summary.errors and never expose headers', async () => {
+    const makeHttpErr = (status: number, data: unknown) =>
+      Object.assign(new Error(`Request failed with status code ${status}`), {
+        Status: status,
+        Data: data,
+        Headers: { authorization: 'Bearer super-secret-token' },
+      });
+
+    http.standalone.HttpPost
+      .mockRejectedValueOnce(makeHttpErr(400, { errors: [{ message: 'Invalid video asset URL' }] }))
+      .mockRejectedValueOnce(makeHttpErr(422, { message: 'Channel queue is full' }))
+      .mockRejectedValueOnce(makeHttpErr(500, 'Upstream gateway timeout'))
+      .mockRejectedValueOnce(makeHttpErr(502, undefined));
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1', 'ch-2', 'ch-3', 'ch-4'], Content: 'Hi' }, ['CreatedPosts', 'Summary']),
+    );
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('CREATE_FAILED');
+    const summary = outParam(result, 'Summary') as { errors?: string[] };
+    expect(summary.errors).toEqual([
+      'HTTP 400: Invalid video asset URL',
+      'HTTP 422: Channel queue is full',
+      'HTTP 500: Upstream gateway timeout',
+      'Request failed with status code 502',
+    ]);
+    expect(result.Message).not.toContain('super-secret-token');
+    expect(JSON.stringify(summary)).not.toContain('super-secret-token');
+  });
+});
+
+// ─── HTTP 429 Bounded Retry & HttpError.Data Formatting ─────────────────────
+
+describe('BufferBaseAction HTTP 429 retry & error formatting', () => {
+  it('succeeds on retry after a single HTTP 429 and passes Retry-After seconds to waitForRateLimitOrAbort', async () => {
+    const action = new BufferGetChannelsAction();
+    const waitSpy = vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
+    const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: { 'retry-after': '12' }, Data: undefined });
+
+    http.standalone.HttpPost
+      .mockRejectedValueOnce(err429)
+      .mockResolvedValueOnce({ Data: { data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } }, Headers: {}, Status: 200 })
+      .mockResolvedValueOnce({ Data: { data: { channels: [] } }, Headers: {}, Status: 200 });
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }, ['Channels', 'Summary']));
+    expect(result.Success).toBe(true);
+    expect(waitSpy).toHaveBeenCalledTimes(1);
+    expect(waitSpy).toHaveBeenCalledWith(12);
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds persistent HTTP 429 to exactly 4 attempts (1 initial + 3 retries) and returns RATE_LIMIT', async () => {
+    const action = new BufferGetChannelsAction();
+    const waitSpy = vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
+    const err429 = Object.assign(new Error('Too Many Requests'), { Status: 429, Headers: {}, Data: undefined });
+
+    http.standalone.HttpPost.mockRejectedValue(err429);
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }, ['Channels', 'Summary']));
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('RATE_LIMIT');
+    expect(result.Message).toContain('Buffer API rate limit exceeded after 3 retries');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(4);
+    expect(waitSpy).toHaveBeenCalledTimes(3);
+    expect(waitSpy).toHaveBeenNthCalledWith(1, 60);
+    expect(waitSpy).toHaveBeenNthCalledWith(2, 60);
+    expect(waitSpy).toHaveBeenNthCalledWith(3, 60);
+  });
+
+  it('includes HttpError.Data in buildErrorResult for non-createPost actions', async () => {
+    const action = new BufferDeletePostAction();
+    const err400 = Object.assign(new Error('Request failed with status code 400'), {
+      Status: 400,
+      Data: { errors: [{ message: 'Post does not exist' }] },
+      Headers: { authorization: 'Bearer hidden-token' },
+    });
+    http.standalone.HttpPost.mockRejectedValueOnce(err400);
+
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1', PostID: 'p-missing' }));
+    expect(result.Success).toBe(false);
+    expect(result.Message).toContain('HTTP 400: Post does not exist');
+    expect(result.Message).not.toContain('hidden-token');
+  });
 });
 
 // ─── BufferDeletePostAction ─────────────────────────────────────────────────
@@ -299,11 +420,11 @@ describe('BufferDeletePostAction', () => {
     action = new BufferDeletePostAction();
   });
 
-  it('should fail when PostID is missing', async () => {
+  it('should fail with MISSING_PARAM when PostID is missing', async () => {
     const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }));
     expect(result.Success).toBe(false);
-    expect(result.ResultCode).toBe('PLATFORM_ERROR');
-    expect(result.Message).toBe('Failed to delete post: PostID is required');
+    expect(result.ResultCode).toBe('MISSING_PARAM');
+    expect(result.Message).toBe('PostID is required');
   });
 
   it('should send the deletePost mutation with the postId input', async () => {
@@ -526,5 +647,222 @@ describe('BufferSearchPostsAction', () => {
     const posts = outParam(result, 'Posts') as Array<{ id: string }>;
     expect(posts).toHaveLength(1);
     expect(posts[0].id).toBe('hit');
+  });
+});
+
+// ─── AbortSignal & Rate-Limit ResultCode Propagation ────────────────────────
+
+describe('Buffer AbortSignal timeout & CreatePost RATE_LIMIT/TIMEOUT codes', () => {
+  it('returns TIMEOUT immediately without calling HttpPost when AbortSignal is already aborted', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Never post' }, ['CreatedPosts', 'Summary']),
+      controller.signal,
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('aborts a 429 retry sleep immediately on AbortSignal, clears its timer, and returns TIMEOUT', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err429.Status = 429;
+    err429.Headers = { 'retry-after': '3600' };
+    err429.Data = { message: 'rate limited' };
+    Object.defineProperty(err429, '__isHttpError', { value: true });
+
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    http.standalone.HttpPost.mockRejectedValue(err429);
+
+    const pending = run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Stop retry' }, ['CreatedPosts', 'Summary']),
+      controller.signal,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    controller.abort();
+    const result = await pending;
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(1);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    expect(graphQLCalls()[0].options?.Signal).toBe(controller.signal);
+    expect(graphQLCalls()[0].options?.Headers?.Authorization).toBe('Bearer test-access-token');
+    clearTimeoutSpy.mockRestore();
+  });
+
+  it('forwards AbortSignal to HttpPost and maps in-flight cancellation to TIMEOUT', async () => {
+    const action = new BufferCreatePostAction();
+    const controller = new AbortController();
+    const cancelledErr = new Error('Request cancelled') as Error & { IsCancelled: boolean; IsTimeout: boolean; Status: number };
+    cancelledErr.IsCancelled = true;
+    cancelledErr.IsTimeout = false;
+    cancelledErr.Status = 0;
+
+    http.standalone.HttpPost.mockRejectedValue(cancelledErr);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Cancelled in flight' }),
+      controller.signal,
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('TIMEOUT');
+    expect(graphQLCalls()[0].options?.Signal).toBe(controller.signal);
+  });
+
+  it('returns RATE_LIMIT (not CREATE_FAILED) from BufferCreatePostAction when all channels exhaust 429 retries', async () => {
+    const action = new BufferCreatePostAction();
+    const err429 = new Error('Too Many Requests') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err429.Status = 429;
+    err429.Headers = { 'retry-after': '1' };
+    err429.Data = { message: 'rate limited' };
+    Object.defineProperty(err429, '__isHttpError', { value: true });
+
+    http.standalone.HttpPost.mockRejectedValue(err429);
+    vi.spyOn(action as never, 'waitForRateLimitOrAbort').mockResolvedValue(undefined as never);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Rate limited' }, ['CreatedPosts', 'Summary']),
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('RATE_LIMIT');
+    expect(http.standalone.HttpPost).toHaveBeenCalledTimes(4); // 1 initial + 3 retries
+  });
+
+  it('returns the shared mapped error code (e.g., INVALID_TOKEN) from BufferCreatePostAction when all channels fail with it', async () => {
+    const action = new BufferCreatePostAction();
+    const err401 = new Error('Unauthorized') as Error & { Status: number; Headers: Record<string, string>; Data: unknown };
+    err401.Status = 401;
+    err401.Headers = {};
+    err401.Data = { message: 'Invalid access token' };
+
+    http.standalone.HttpPost.mockRejectedValue(err401);
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1', 'ch-2'], Content: 'Revoked token' }),
+    );
+
+    expect(result.Success).toBe(false);
+    expect(result.ResultCode).toBe('INVALID_TOKEN');
+  });
+
+  it('honors string boolean values for PostNow and AddToTop (agent/model inputs)', async () => {
+    const action = new BufferCreatePostAction();
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const nowResult = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Now', PostNow: 'true' }),
+    );
+    expect(nowResult.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNow');
+
+    http.standalone.HttpPost.mockClear();
+    const topResult = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Top', AddToTop: 'true' }),
+    );
+    expect(topResult.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNext');
+  });
+
+  it('populates output params even when the caller (e.g., an agent) passes inputs only', async () => {
+    const action = new BufferGetChannelsAction();
+    mockGraphQL([
+      { match: 'organizations', data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } },
+      {
+        match: 'channels',
+        data: {
+          channels: [
+            {
+              id: 'ch-1',
+              name: 'Main LinkedIn',
+              displayName: 'Main LinkedIn',
+              service: 'linkedin',
+              avatar: null,
+              isQueuePaused: false,
+            },
+          ],
+        },
+      },
+    ]);
+
+    // Caller supplies ONLY input params — no pre-populated Output entries in Params
+    const result = await run(action, inputs({ CompanyIntegrationID: 'ci-1' }));
+
+    expect(result.Success).toBe(true);
+    expect(graphQLCalls()[0].options?.Headers?.Authorization).toBe('Bearer test-access-token');
+    const channels = outParam(result, 'Channels') as Array<{ id: string }>;
+    expect(channels).toHaveLength(1);
+    expect(channels[0].id).toBe('ch-1');
+    expect(outParam(result, 'Summary')).toBeDefined();
+  });
+
+  it('accepts numeric/yes/no booleans and rejects invalid garbage in PostNow/AddToTop', async () => {
+    const action = new BufferCreatePostAction();
+    mockGraphQL([{ match: 'createPost', data: { createPost: { post: makeBufferPost() } } }]);
+
+    const yesRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Yes', PostNow: 'yes' }));
+    expect(yesRes.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNow');
+
+    http.standalone.HttpPost.mockClear();
+    const numRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'One', AddToTop: 1 }));
+    expect(numRes.Success).toBe(true);
+    expect((graphQLCalls()[0].body.variables as { input: { mode: string } }).input.mode).toBe('shareNext');
+
+    http.standalone.HttpPost.mockClear();
+    const badRes = await run(action, inputs({ CompanyIntegrationID: 'ci-1', ChannelIDs: ['ch-1'], Content: 'Bad', PostNow: 'maybe' }));
+    expect(badRes.Success).toBe(false);
+    expect(badRes.ResultCode).toBe('PLATFORM_ERROR');
+    expect(badRes.Message).toContain('PostNow');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-integer Limit/Offset values with PLATFORM_ERROR', async () => {
+    const action = new BufferSearchPostsAction();
+    const badLimit = await run(action, inputs({ CompanyIntegrationID: 'ci-1', Limit: 'not-a-number' }));
+    expect(badLimit.Success).toBe(false);
+    expect(badLimit.ResultCode).toBe('PLATFORM_ERROR');
+    expect(badLimit.Message).toContain('Limit');
+    expect(http.standalone.HttpPost).not.toHaveBeenCalled();
+  });
+
+  it('parses string Limit and Offset and collects enough pages to return non-empty offset pages in BufferSearchPostsAction', async () => {
+    const action = new BufferSearchPostsAction();
+    const page1 = [makeBufferPost({ id: 'p-1', text: 'First' }), makeBufferPost({ id: 'p-2', text: 'Second' })];
+    const page2 = [makeBufferPost({ id: 'p-3', text: 'Third' }), makeBufferPost({ id: 'p-4', text: 'Fourth' })];
+
+    http.standalone.HttpPost.mockImplementation((_url: string, body: GraphQLBody) => {
+      if (body.query.includes('organizations')) {
+        return Promise.resolve({ Data: { data: { account: { organizations: [{ id: 'org-1', name: 'Org' }] } } }, Headers: {}, Status: 200 });
+      }
+      const after = (body.variables as { after?: string }).after;
+      if (!after) {
+        return Promise.resolve({ Data: { data: { posts: postsConnection(page1, true) } }, Headers: {}, Status: 200 });
+      }
+      return Promise.resolve({ Data: { data: { posts: postsConnection(page2, false) } }, Headers: {}, Status: 200 });
+    });
+
+    const result = await run(
+      action,
+      inputs({ CompanyIntegrationID: 'ci-1', Limit: '2', Offset: '2' }),
+    );
+    expect(result.Success).toBe(true);
+    const posts = outParam(result, 'Posts') as Array<{ id: string }>;
+    expect(posts.map((p) => p.id)).toEqual(['p-3', 'p-4']);
   });
 });

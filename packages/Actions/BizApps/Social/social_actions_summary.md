@@ -16,55 +16,57 @@ Total Actions: 66 actions across 8 platforms
 
 ## Detailed Action List
 
-### Buffer Actions (8)
+### Buffer Actions (8 — GraphQL API v2)
+
+All Buffer actions accept common inputs `CompanyIntegrationID` (required), `OrganizationID`, and `CredentialID`.
 
 1. **BufferCreatePostAction**
-   - Description: Creates a new post in Buffer that can be scheduled or posted immediately to one or more social media profiles
-   - Inputs: ProfileIDs, Content, MediaFiles, MediaLink, MediaDescription, ScheduledTime, PostNow, AddToTop, ShortenLinks
+   - Description: Creates a new post in Buffer that can be scheduled or posted immediately to one or more channels
+   - Inputs: ChannelIDs, Content, ImageURLs, VideoURLs, MediaLink, MediaDescription, ScheduledTime, PostNow, AddToTop, SchedulingType, PlatformMetadata
    - Outputs: CreatedPosts, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Result Codes: SUCCESS, CREATE_FAILED, INVALID_TOKEN, INVALID_CREDENTIAL, INVALID_MEDIA, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
 2. **BufferDeletePostAction**
-   - Description: Deletes a pending or sent post from Buffer
-   - Inputs: UpdateID
+   - Description: Deletes a pending or sent post from Buffer via GraphQL `deletePost`
+   - Inputs: PostID
    - Outputs: Deleted, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS, DELETE_FAILED
+   - Result Codes: SUCCESS, DELETE_FAILED, INVALID_TOKEN, INVALID_CREDENTIAL, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
 3. **BufferGetAnalyticsAction**
-   - Description: Retrieves detailed analytics and interaction metrics for a specific Buffer post
-   - Inputs: UpdateID
+   - Description: Returns `NOT_SUPPORTED` (Buffer GraphQL API does not currently expose post analytics)
+   - Inputs: PostID
    - Outputs: Analytics
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Result Codes: NOT_SUPPORTED
 
 4. **BufferGetPendingPostsAction**
-   - Description: Retrieves pending (scheduled) posts from Buffer for a specific social media profile
-   - Inputs: ProfileID, Page, Count, Since, UseUTC
+   - Description: Retrieves pending (queued) posts from Buffer via GraphQL `posts` query
+   - Inputs: ChannelID, Limit, After
    - Outputs: Posts, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Result Codes: SUCCESS, INVALID_TOKEN, INVALID_CREDENTIAL, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
-5. **BufferGetProfilesAction**
-   - Description: Retrieves all Buffer profiles (social media accounts) associated with the authenticated user
-   - Inputs: (none)
-   - Outputs: Profiles, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS
+5. **BufferGetChannelsAction** (metadata name: `Get Profiles (Buffer)`)
+   - Description: Retrieves all Buffer channels (connected social media accounts) for the organization
+   - Inputs: (common inputs only)
+   - Outputs: Channels, Summary
+   - Result Codes: SUCCESS, INVALID_TOKEN, INVALID_CREDENTIAL, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
 6. **BufferGetSentPostsAction**
-   - Description: Retrieves sent (published) posts from Buffer for a specific social media profile with analytics data
-   - Inputs: ProfileID, Page, Count, Since, UseUTC
+   - Description: Retrieves sent (published) posts from Buffer via GraphQL `posts` query
+   - Inputs: ChannelID, Limit, After, StartDate, EndDate
    - Outputs: Posts, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Result Codes: SUCCESS, INVALID_TOKEN, INVALID_CREDENTIAL, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
 7. **BufferReorderQueueAction**
-   - Description: Reorders posts in a Buffer profile's queue
-   - Inputs: ProfileID, UpdateIDs, Offset
-   - Outputs: Summary, ReorderedPosts
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Description: Returns `NOT_SUPPORTED` (Buffer GraphQL API does not currently expose queue reordering)
+   - Inputs: ChannelID, PostIDs
+   - Outputs: Summary
+   - Result Codes: NOT_SUPPORTED
 
 8. **BufferSearchPostsAction**
-   - Description: Searches historical posts in Buffer across profiles with support for date ranges, hashtags, and content queries
-   - Inputs: Query, ProfileIDs, Hashtags, StartDate, EndDate, Limit, Offset, IncludeAnalytics
+   - Description: Searches historical posts in Buffer across channels with support for date ranges, hashtags, and content queries
+   - Inputs: Query, ChannelIDs, Hashtags, StartDate, EndDate, Limit, Offset
    - Outputs: Posts, Summary
-   - Result Codes: INVALID_TOKEN, SUCCESS
+   - Result Codes: SUCCESS, INVALID_TOKEN, INVALID_CREDENTIAL, INSUFFICIENT_PERMISSIONS, MISSING_PARAM, PLATFORM_ERROR, POST_NOT_FOUND, RATE_LIMIT, TIMEOUT
 
 ### Facebook Actions (9)
 

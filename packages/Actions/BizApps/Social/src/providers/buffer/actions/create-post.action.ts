@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BufferBaseAction, BufferAssetInput, BufferPost, BufferPostStatus, BufferShareMode } from '../buffer-base.action';
+import { BufferBaseAction, BufferAssetInput, BufferPost, BufferPostStatus, BufferSchedulingType, BufferShareMode } from '../buffer-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 
@@ -36,6 +36,15 @@ function buildAssetsInput(
   }
 
   return assets.length > 0 ? assets : undefined;
+}
+
+/**
+ * Validates and defaults the Buffer `schedulingType` input (`'automatic'` or `'notification'`).
+ */
+function parseSchedulingType(value: unknown): BufferSchedulingType {
+  if (value === null || value === undefined || value === '') return 'automatic';
+  if (value === 'automatic' || value === 'notification') return value;
+  throw new Error("SchedulingType must be 'automatic' or 'notification'");
 }
 
 /**
@@ -102,6 +111,24 @@ function summarizePost(post: BufferPost): CreatedPostSummary {
  */
 @RegisterClass(BaseAction, 'BufferCreatePostAction')
 export class BufferCreatePostAction extends BufferBaseAction {
+  public static readonly ResultCodes = [
+    ...BufferBaseAction.COMMON_GQL_RESULT_CODES,
+    'INVALID_MEDIA',
+    'CREATE_FAILED',
+  ] as const;
+
+  protected override mapHttpStatusCode(status: number, data: unknown): string {
+    const base = super.mapHttpStatusCode(status, data);
+    if (base !== 'PLATFORM_ERROR') return base;
+    if (data && typeof data === 'object') {
+      const errorField = (data as Record<string, unknown>)['error'];
+      if (typeof errorField === 'string' && errorField.includes('media')) {
+        return 'INVALID_MEDIA';
+      }
+    }
+    return base;
+  }
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 
@@ -113,13 +140,26 @@ export class BufferCreatePostAction extends BufferBaseAction {
       const mediaLink = this.getParamValue(Params, 'MediaLink') as string | null;
       const mediaDescription = this.getParamValue(Params, 'MediaDescription') as string | null;
       const scheduledTime = this.getParamValue(Params, 'ScheduledTime') as string | null;
-      const postNow = this.getParamValue(Params, 'PostNow') === true;
-      const addToTop = this.getParamValue(Params, 'AddToTop') === true;
+      const postNow = this.getBoolParam(Params, 'PostNow');
+      const addToTop = this.getBoolParam(Params, 'AddToTop');
+      const schedulingType = parseSchedulingType(this.getParamValue(Params, 'SchedulingType'));
       const platformMetadata = parsePlatformMetadata(this.getParamValue(Params, 'PlatformMetadata'));
 
-      if (!channelIds?.length) throw new Error('ChannelIDs array is required with at least one channel');
+      if (!channelIds?.length) {
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'ChannelIDs array is required with at least one channel',
+          Params,
+        };
+      }
       if (!content && !imageUrls?.length && !videoUrls?.length && !mediaLink) {
-        throw new Error('Content, ImageURLs, VideoURLs, or MediaLink is required');
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'Content, ImageURLs, VideoURLs, or MediaLink is required',
+          Params,
+        };
       }
 
       const authError = await this.ensureAuthenticated(params);
@@ -136,6 +176,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
             text: content || '',
             mode,
             dueAt,
+            schedulingType,
             assets,
             metadata: platformMetadata,
           }),
@@ -145,9 +186,10 @@ export class BufferCreatePostAction extends BufferBaseAction {
       const succeeded = results
         .filter((r): r is PromiseSettledResult<BufferPost> & { status: 'fulfilled' } => r.status === 'fulfilled')
         .map((r) => summarizePost(r.value));
-      const failed = results
+      const rejectedReasons = results
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-        .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+        .map((r) => r.reason);
+      const failed = rejectedReasons.map((reason) => this.formatBufferError(reason));
 
       const summary = {
         totalCreated: succeeded.length,
@@ -163,7 +205,14 @@ export class BufferCreatePostAction extends BufferBaseAction {
       this.setOutputParam(Params, 'Summary', summary);
 
       if (succeeded.length === 0) {
-        return { Success: false, ResultCode: 'CREATE_FAILED', Message: `Failed to create posts: ${failed.join('; ')}`, Params };
+        const mappedCodes = new Set(rejectedReasons.map((reason) => this.mapBufferError(reason)));
+        const singleCode = mappedCodes.size === 1 ? [...mappedCodes][0] : undefined;
+        const resultCode = mappedCodes.has('TIMEOUT')
+          ? 'TIMEOUT'
+          : singleCode && singleCode !== 'PLATFORM_ERROR'
+            ? singleCode
+            : 'CREATE_FAILED';
+        return { Success: false, ResultCode: resultCode, Message: `Failed to create posts: ${failed.join('; ')}`, Params };
       }
 
       const msg =
@@ -186,6 +235,7 @@ export class BufferCreatePostAction extends BufferBaseAction {
       { Name: 'ScheduledTime', Type: 'Input', Value: null },
       { Name: 'PostNow', Type: 'Input', Value: false },
       { Name: 'AddToTop', Type: 'Input', Value: false },
+      { Name: 'SchedulingType', Type: 'Input', Value: 'automatic' },
       { Name: 'PlatformMetadata', Type: 'Input', Value: null },
       { Name: 'CreatedPosts', Type: 'Output', Value: null },
       { Name: 'Summary', Type: 'Output', Value: null },

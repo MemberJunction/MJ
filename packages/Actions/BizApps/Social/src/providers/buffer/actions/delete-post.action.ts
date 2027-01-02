@@ -8,6 +8,11 @@ import { BaseAction } from '@memberjunction/actions';
  */
 @RegisterClass(BaseAction, 'BufferDeletePostAction')
 export class BufferDeletePostAction extends BufferBaseAction {
+  public static readonly ResultCodes = [
+    ...BufferBaseAction.COMMON_GQL_RESULT_CODES,
+    'DELETE_FAILED',
+  ] as const;
+
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     const { Params } = params;
 
@@ -16,7 +21,14 @@ export class BufferDeletePostAction extends BufferBaseAction {
       if (authError) return authError;
 
       const postId = this.getParamValue(Params, 'PostID') as string | null;
-      if (!postId) throw new Error('PostID is required');
+      if (!postId) {
+        return {
+          Success: false,
+          ResultCode: 'MISSING_PARAM',
+          Message: 'PostID is required',
+          Params,
+        };
+      }
 
       const success = await this.deleteBufferPost(postId);
 
