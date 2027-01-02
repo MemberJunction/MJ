@@ -10,7 +10,7 @@
  *     `canon.eval.targetEdgeRecall`, `canon.eval.targetJudgedPrecision`) solely via
  *     `ResolveCanonEvalTargets` (`MJ: Application Settings`).
  *   - Contains ZERO hard-coded model names, vendor names, effort levels, API keys, or target floors.
- *   - Per Amith's 7 Dec ruling (`STRONG` exceeds the 600,000 ms ceiling on live runs), `CANON_EVAL_TIER`
+ *   - Per design ruling (`STRONG` exceeds the 600,000 ms ceiling on live runs), `CANON_EVAL_TIER`
  *     defaults to `'DRAFT'` (with `'STRONG'` remaining selectable via env var).
  *   - `STRONG_GOLD_SET_LIVE` runs all 10 real gold-set guides through `RunRealPipelineExtraction`,
  *     scores with `ScoreGoldSetExtraction`, persists full predictions + raw outputs + report JSON

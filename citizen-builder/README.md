@@ -270,14 +270,14 @@ When the user is satisfied, package the agent for promotion to staging or produc
 
 ---
 
-## 4. Enterprise Organization Setup (e.g. Blue Cypress)
+## 4. Enterprise Organization Setup (e.g. Northstar Industrial)
 
 By default, the builder runs against **More Cheese** (a rich synthetic dataset covering 9 business apps).
 
-To build agents against your organization's **real schemas and synthetic records** (e.g. **Blue Cypress / BC**):
+To build agents against your organization's **real schemas and synthetic records** (e.g. **Northstar Industrial / NS**):
 1. In `.env`, set:
    ```bash
-   OPEN_APP_INSTALL_URL=https://github.com/BlueCypress/bc-sampledata
+   OPEN_APP_INSTALL_URL=https://github.com/NorthstarOrg/northstar-sampledata
    GITHUB_TOKEN=ghp_yourReadOnlyTokenHere
    ```
 2. Restart the container:

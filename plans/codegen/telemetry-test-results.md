@@ -8,7 +8,7 @@ Two CodeGen runs against the same DB:
 - **Run A**: no schema changes — 86.5s total, 0 LLM calls
 - **Run B**: added one nullable column to `__mj.ApplicationSetting` — 82.3s total, 2 LLM calls
 
-The data already changes the conversation around PR #2342. Three findings worth Amith and Jordan's eyes:
+The data already changes the conversation around PR #2342. Three findings worth Alex and Jordan's eyes:
 
 1. **`applyAdvancedGeneration` already scopes to changed entities.** Run A had 0 LLM calls. Run B had 2 LLM calls — both for the one modified entity (`MJ: Application Settings`). The PR's "500 LLM calls when only 5 entities changed" framing isn't accurate today; LLM calls are already proportional to changed-entity count.
 

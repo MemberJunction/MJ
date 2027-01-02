@@ -2671,7 +2671,7 @@
         <button class="explorer-agent-btn" type="button" onclick="showToast('Skip AI Assistant connected to current Workflows context')">
           <i class="fa-solid fa-wand-magic-sparkles"></i> Skip
         </button>
-        <div class="explorer-avatar" title="Amith">AM</div>
+        <div class="explorer-avatar" title="Alex">AM</div>
       </div>
     </div>
 
@@ -3556,7 +3556,7 @@
         wfId: 'betty',
         workflow: 'Betty',
         icon: 'fa-solid fa-wand-magic-sparkles',
-        trigger: 'On demand (Amith)',
+        trigger: 'On demand (Alex)',
         status: 'In Progress',
         statusLabel: 'In Progress',
         duration: '4.1s…',
@@ -4880,7 +4880,7 @@
             kv: [{ k: 'topChoice', v: '"Manual Review"', changed: true }, { k: 'confidence', v: '0.62 (< 0.80)', changed: true }]
           },
           {
-            id: 'finance-approval', kind: 'Person Approval', title: 'Finance Sign-Off', sub: s4 === 'running' ? 'Assigned to Amith · Awaiting click' : (s4 === 'complete' ? 'Approved by Amith' : 'Waiting on held path'),
+            id: 'finance-approval', kind: 'Person Approval', title: 'Finance Sign-Off', sub: s4 === 'running' ? 'Assigned to Alex · Awaiting click' : (s4 === 'complete' ? 'Approved by Alex' : 'Waiting on held path'),
             x: 1095, y: 65, status: s4, duration: s4 === 'complete' ? '0.8s' : '—', icon: 'fa-solid fa-user-check', color: 'var(--mj-status-warning)',
             taint: 'verified', blastThreat: true,
             kv: [{ k: 'assignee', v: 'Finance Ops' }, { k: 'taintState', v: 'Clears Taint ✓', changed: true }]
@@ -5167,7 +5167,7 @@
         title: `Force Complete — ${title}`,
         desc: `Type the step name or supply synthetic output JSON to mark "${title}" Complete and unblock downstream paths.`,
         label: 'Synthetic Output Payload',
-        defaultValue: JSON.stringify({ approved: true, verifiedBy: 'Amith', clearsTaint: true }, null, 2),
+        defaultValue: JSON.stringify({ approved: true, verifiedBy: 'Alex', clearsTaint: true }, null, 2),
         confirmLabel: 'Confirm Force Complete',
         onConfirm: () => {
           STATE.dbgForcedPath = 'yes';

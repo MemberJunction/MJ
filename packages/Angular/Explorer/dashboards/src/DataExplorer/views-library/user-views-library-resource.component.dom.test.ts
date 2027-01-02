@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommonModule } from '@angular/common';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { of, Subject } from 'rxjs';
 import { RunView } from '@memberjunction/core';
@@ -75,8 +76,8 @@ function makeView(overrides: Partial<Record<string, unknown>>): MJUserViewEntity
     DisplayState: null,
     ParsedDisplayState: { defaultMode: 'grid' },
     ViewTypeID: null,
-    UserName: 'amith',
-    UserFirstLast: 'Amith Nagarajan',
+    UserName: 'alex',
+    UserFirstLast: 'Alex Morgan',
     UserCanView: true,
     UserCanEdit: true,
     UserCanDelete: true,
@@ -85,6 +86,22 @@ function makeView(overrides: Partial<Record<string, unknown>>): MJUserViewEntity
     LatestResult: { CompleteMessage: '' },
     ...overrides,
   } as unknown as MJUserViewEntityExtended;
+}
+
+@Component({
+  selector: 'mj-link-to-project-dialog',
+  standalone: true,
+  template: '',
+})
+class StubLinkToProjectDialogComponent {
+  @Input() Visible = false;
+  @Input() EntityName = '';
+  @Input() RecordID = '';
+  @Input() DisplayLabel: string | null = null;
+  @Input() Provider: unknown = null;
+  @Output() VisibleChange = new EventEmitter<boolean>();
+  @Output() Linked = new EventEmitter<void>();
+  @Output() Unlinked = new EventEmitter<void>();
 }
 
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -107,7 +124,7 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
 
     const provider = installProvider({
       entities: [modelsEntity, agentsEntity],
-      currentUser: { ID: USER_A, Name: 'Amith' } as UserInfo,
+      currentUser: { ID: USER_A, Name: 'Alex' } as UserInfo,
     });
     Object.assign(provider, {
       EntityByName: (name: string) =>
@@ -211,6 +228,7 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
         MJCardComponent,
         MJBadgeComponent,
         StubLoadingComponent,
+        StubLinkToProjectDialogComponent,
       ],
       declarations: [UserViewsLibraryResourceComponent],
       providers: [

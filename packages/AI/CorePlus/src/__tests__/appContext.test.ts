@@ -39,7 +39,7 @@ describe('FormatAppContextNote', () => {
             ActiveNavItem: { Name: 'Analytics', ResourceType: 'Custom' },
             OtherNavItems: [{ Name: 'Search' }, { Name: 'Clusters' }],
             NavigableApps: [{ Name: 'Data Explorer' }, { Name: 'Admin' }],
-            User: { Name: 'Amith', Roles: [] },
+            User: { Name: 'Alex', Roles: [] },
             AdditionalContext: { SelectedEntity: 'Content Items', RecordCount: 150, ActiveView: 'All Items' },
             View: {
                 VisibleEntities: ['Content Items'],
@@ -104,7 +104,7 @@ describe('DiffAppContextSnapshot', () => {
                 { Name: 'Admin' },
                 { Name: 'Chat' },
             ],
-            User: { Name: 'Amith', Roles: ['Developer'] },
+            User: { Name: 'Alex', Roles: ['Developer'] },
             AdditionalContext: { ActiveDashboard: 'Overview', OpenWidgetCount: 4 },
             Capabilities: { Tools: globalTools },
             ...overrides,
@@ -163,7 +163,7 @@ describe('DiffAppContextSnapshot', () => {
             ActiveNavItem: { Name: 'Search', ResourceType: 'Custom' },
             OtherNavItems: [{ Name: 'Clusters' }, { Name: 'Analytics' }],
             NavigableApps: [{ Name: 'Data Explorer' }, { Name: 'Admin' }, { Name: 'Chat' }],
-            AdditionalContext: { Query: 'AIDP' },
+            AdditionalContext: { Query: 'Platform' },
         });
 
         const delta = DiffAppContextSnapshot(explorer, knowledgeHub);

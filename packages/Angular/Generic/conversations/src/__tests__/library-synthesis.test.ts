@@ -13,8 +13,8 @@ import { LibraryItemSummary } from '../lib/components/library/library.models';
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith Nagarajan',
-  Email: 'amith@example.com',
+  Name: 'Alex Morgan',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 function makeItem(id: string, name: string, typeName: string, collectionIds: string[] = []): LibraryItemSummary {

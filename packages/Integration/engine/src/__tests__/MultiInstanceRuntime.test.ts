@@ -113,7 +113,7 @@ describe('Multi-instance runtime isolation', () => {
         };
         const entityMap = {
             ID: 'em-1',
-            CompanyIntegrationID: 'ci-bluecypress',
+            CompanyIntegrationID: 'ci-northstar',
             EntityID: 'ent-contact',
             Entity: 'Rasa Contacts',
             ExternalObjectName: 'Contact',
@@ -128,11 +128,11 @@ describe('Multi-instance runtime isolation', () => {
             Status: 'Active',
         } as ICompanyIntegrationFieldMap];
 
-        await matchEngine.Resolve([record], entityMap, fieldMaps, mockUser, provider, 'bluecypress');
+        await matchEngine.Resolve([record], entityMap, fieldMaps, mockUser, provider, 'northstar');
 
         expect(capturedFilters.length).toBeGreaterThan(0);
         expect(capturedFilters[0]).toContain('__mj_integration_InstanceCode');
-        expect(capturedFilters[0]).toContain('bluecypress');
+        expect(capturedFilters[0]).toContain('northstar');
     });
 
     it('IntegrationEngine fail-closed guard blocks Shared sync against a legacy single-PK table already mapped by another connection', async () => {
@@ -155,8 +155,8 @@ describe('Multi-instance runtime isolation', () => {
         });
 
         const engine = new IntegrationEngine();
-        const ci = { ID: 'ci-bluecypress', InstanceCode: 'bluecypress', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
-        const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-bluecypress', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+        const ci = { ID: 'ci-northstar', InstanceCode: 'northstar', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-northstar', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
 
         await expect(
             (engine as unknown as {
@@ -225,7 +225,7 @@ describe('Multi-instance runtime isolation', () => {
         });
 
         const engine = new IntegrationEngine();
-        const ci = { ID: 'ci-coded', Integration: 'rasa', InstanceCode: 'bluecypress', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
+        const ci = { ID: 'ci-coded', Integration: 'rasa', InstanceCode: 'northstar', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
         const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-coded', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
 
         await expect(
@@ -667,7 +667,7 @@ describe('Multi-instance runtime isolation', () => {
     it('IntegrationEngine loadChangedMJRecords skips another instance rows when instanceCode is NULL on a composite-PK table', async () => {
         const shared = makeSharedBlastEntity();
         const loadedEntities: Record<string, Record<string, unknown>> = {
-            '101|bluecypress': { id: 101, [INSTANCE_CODE_COLUMN]: 'bluecypress', email: 'other@bc.io' },
+            '101|northstar': { id: 101, [INSTANCE_CODE_COLUMN]: 'northstar', email: 'other@bc.io' },
             '102|': { id: 102, [INSTANCE_CODE_COLUMN]: null, email: 'legacy@bc.io' },
         };
         const provider = {
@@ -696,9 +696,9 @@ describe('Multi-instance runtime isolation', () => {
         vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
             Success: true,
             Results: [
-                { RecordID: 'id|101||__mj_integration_InstanceCode|bluecypress', Type: 'Update', ChangedAt: '2026-12-11T00:00:00Z' },
+                { RecordID: 'id|101||__mj_integration_InstanceCode|northstar', Type: 'Update', ChangedAt: '2026-12-11T00:00:00Z' },
                 { RecordID: 'id|102||__mj_integration_InstanceCode|', Type: 'Update', ChangedAt: '2026-12-11T00:00:00Z' },
-                { RecordID: 'id|103||__mj_integration_InstanceCode|bluecypress', Type: 'Delete', ChangedAt: '2026-12-11T00:00:00Z' },
+                { RecordID: 'id|103||__mj_integration_InstanceCode|northstar', Type: 'Delete', ChangedAt: '2026-12-11T00:00:00Z' },
                 { RecordID: 'id|104||__mj_integration_InstanceCode|', Type: 'Delete', ChangedAt: '2026-12-11T00:00:00Z' },
             ],
         } as unknown as Awaited<ReturnType<RunView['RunView']>>);

@@ -73,7 +73,7 @@ A performance regression was introduced in the Conversations UI that causes exce
 
 ### Original Introduction (November 6, 2025)
 
-**Commit `9797e89f8`** by EL-BC:
+**Commit `9797e89f8`** by mj-maintainer:
 ```
 "Agent completion detection and timer fix when user navigate away and back to an active conversation"
 ```

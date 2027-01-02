@@ -432,7 +432,7 @@ describe('mentionNotification payloads & handler hook', () => {
         const artifactEntity = makeLinkedEntity('ent-art', 'MJ: Artifacts');
         const provider = makeProvider([artifactEntity]);
         const author = makeUser('user-sarah', 'Sarah Chen');
-        const recipient = makeUser('user-amith', 'Amith Nagarajan');
+        const recipient = makeUser('user-alex', 'Alex Morgan');
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: 'art-1' }] }),
@@ -472,7 +472,7 @@ describe('mentionNotification payloads & handler hook', () => {
                 ConversationID: conversation.ID,
                 ConversationDetailID: `detail-${i}`,
                 AuthorUserID: author.ID,
-                Message: 'Hey @{"type":"user","id":"user-amith","name":"Amith Nagarajan"}',
+                Message: 'Hey @{"type":"user","id":"user-alex","name":"Alex Morgan"}',
                 Conversation: conversation,
                 ResolveRecipientUserInfo: (id) => (id === recipient.ID ? recipient : null),
             });

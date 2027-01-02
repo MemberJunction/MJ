@@ -92,7 +92,7 @@ import {
 const aliceUser = {
     ID: 'user-alice-1',
     Name: 'Alice Executive',
-    Email: 'alice@bluecypress.io',
+    Email: 'alice@northstar.example',
     IsActive: true,
 } as UserInfo;
 
@@ -113,7 +113,7 @@ function buildProviderEntity(
         SupportsCalendar: true,
         SupportsFreeBusy: true,
         EnterpriseScopeMode: 'SecurityGroupScoped',
-        AllowedEmailDomains: 'bluecypress.io, association.org',
+        AllowedEmailDomains: 'northstar.example, association.org',
         ...overrides,
     } as unknown as MJCommunicationProviderEntity;
 }
@@ -180,14 +180,14 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
         it('validates AllowedEmailDomains case-insensitively and strips leading @', () => {
             expect(
                 BaseUserScopedCommunicationAction.IsEmailDomainAllowed(
-                    'Alice@BlueCypress.io',
-                    'bluecypress.io, @association.org'
+                    'Alice@Northstar.Example',
+                    'northstar.example, @association.org'
                 )
             ).toBe(true);
             expect(
                 BaseUserScopedCommunicationAction.IsEmailDomainAllowed(
                     'alice@personal-gmail.com',
-                    'bluecypress.io, association.org'
+                    'northstar.example, association.org'
                 )
             ).toBe(false);
             expect(BaseUserScopedCommunicationAction.IsEmailDomainAllowed('alice@any.com', null)).toBe(true);
@@ -244,7 +244,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: false,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: false,
                     CanReadCalendar: false,
                     ErrorMessage: 'ErrorAccessDenied: Application is not authorized for this mailbox.',
@@ -270,7 +270,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -280,7 +280,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 Results: [
                     {
                         ID: 'bridge-1',
-                        IdentityValue: 'maya-alice@bluecypress.io',
+                        IdentityValue: 'maya-alice@northstar.example',
                         DisplayName: 'Maya (Chief of Staff for Alice)',
                     },
                 ],
@@ -297,13 +297,13 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.Success).toBe(true);
             const reportParam = params.Params.find((p) => p.Name === 'CapabilitiesReport');
             expect(reportParam?.Value).toMatchObject({
-                User: { Email: 'alice@bluecypress.io' },
+                User: { Email: 'alice@northstar.example' },
                 UserPolicy: {
                     EmailChannelMode: 'DraftOnly',
                     CalendarChannelMode: 'ProposeWithApproval',
                 },
                 AgentUtilityMailbox: {
-                    Address: 'maya-alice@bluecypress.io',
+                    Address: 'maya-alice@northstar.example',
                 },
                 ExternalSchedulingConnectors: {
                     HubSpotMeetingsAvailable: true,
@@ -322,7 +322,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             });
             const mockGetFreeBusy = vi.fn().mockResolvedValue({
                 Success: true,
-                Schedules: [{ ScheduleID: 'alice@bluecypress.io', Slots: [] }],
+                Schedules: [{ ScheduleID: 'alice@northstar.example', Slots: [] }],
             });
             const mockFindMeetingTimes = vi.fn().mockResolvedValue({
                 Success: true,
@@ -333,7 +333,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -352,7 +352,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             } as unknown as RunActionParams);
             expect(eventsRes.Success).toBe(true);
             expect(mockGetEvents).toHaveBeenCalledWith(
-                expect.objectContaining({ Identifier: 'alice@bluecypress.io' })
+                expect.objectContaining({ Identifier: 'alice@northstar.example' })
             );
 
             // 2. GetFreeBusy
@@ -360,14 +360,14 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'Operation', Value: 'GetFreeBusy', Type: 'Input' },
-                    { Name: 'AttendeeEmails', Value: 'bob@bluecypress.io', Type: 'Input' },
+                    { Name: 'AttendeeEmails', Value: 'bob@northstar.example', Type: 'Input' },
                 ],
             } as unknown as RunActionParams);
             expect(fbRes.Success).toBe(true);
             expect(mockGetFreeBusy).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    Identifier: 'alice@bluecypress.io',
-                    Schedules: ['alice@bluecypress.io', 'bob@bluecypress.io'],
+                    Identifier: 'alice@northstar.example',
+                    Schedules: ['alice@northstar.example', 'bob@northstar.example'],
                 })
             );
 
@@ -376,14 +376,14 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'Operation', Value: 'FindMeetingTimes', Type: 'Input' },
-                    { Name: 'AttendeeEmails', Value: 'bob@bluecypress.io', Type: 'Input' },
+                    { Name: 'AttendeeEmails', Value: 'bob@northstar.example', Type: 'Input' },
                     { Name: 'DurationMinutes', Value: 45, Type: 'Input' },
                 ],
             } as unknown as RunActionParams);
             expect(findRes.Success).toBe(true);
             expect(mockFindMeetingTimes).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     DurationMinutes: 45,
                 })
             );
@@ -429,7 +429,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                         json: async () => ({
                             resource: {
                                 uri: 'https://api.calendly.com/users/U1',
-                                email: 'alice@bluecypress.io',
+                                email: 'alice@northstar.example',
                                 name: 'Alice Executive',
                             },
                         }),
@@ -502,7 +502,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -520,7 +520,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                     { Name: 'Subject', Value: 'Board Prep Review', Type: 'Input' },
                     { Name: 'StartTime', Value: '2026-10-23T14:00:00Z', Type: 'Input' },
                     { Name: 'EndTime', Value: '2026-10-23T14:30:00Z', Type: 'Input' },
-                    { Name: 'AttendeeEmails', Value: 'bob@bluecypress.io', Type: 'Input' },
+                    { Name: 'AttendeeEmails', Value: 'bob@northstar.example', Type: 'Input' },
                 ],
             } as unknown as RunActionParams;
 
@@ -529,7 +529,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.ResultCode).toBe('APPROVAL_REQUIRED');
             expect(mockCreateCalendarEvent).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     DryRun: true,
                 })
             );
@@ -553,7 +553,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -579,7 +579,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.ResultCode).toBe('SUCCESS');
             expect(mockCreateCalendarEvent).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     DryRun: false,
                 })
             );
@@ -597,7 +597,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -612,7 +612,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
-                    { Name: 'To', Value: 'board@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'board@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Q4 Packet', Type: 'Input' },
                     { Name: 'Body', Value: 'Attached is the Q4 summary.', Type: 'Input' },
                 ],
@@ -649,7 +649,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 Results: [
                     {
                         ID: 'bridge-1',
-                        IdentityValue: 'maya-alice@bluecypress.io',
+                        IdentityValue: 'maya-alice@northstar.example',
                         DisplayName: 'Maya (CoS for Alice)',
                     },
                 ],
@@ -668,7 +668,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.Success).toBe(true);
             expect(mockGetMessages).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    Identifier: 'maya-alice@bluecypress.io',
+                    Identifier: 'maya-alice@northstar.example',
                 })
             );
         });
@@ -684,7 +684,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 if (name === 'Gmail') throw new Error('Provider Gmail not found.');
                 return {
                     supportsOperation: () => true,
-                    VerifyMailboxAccess: vi.fn().mockResolvedValue({ Success: true, Identifier: 'alice@bluecypress.io', CanReadMail: true, CanReadCalendar: true }),
+                    VerifyMailboxAccess: vi.fn().mockResolvedValue({ Success: true, Identifier: 'alice@northstar.example', CanReadMail: true, CanReadCalendar: true }),
                     CreateDraft: mockCreateDraft,
                 };
             });
@@ -694,7 +694,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
-                    { Name: 'To', Value: 'amith@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'alex.morgan@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Q4', Type: 'Input' },
                     { Name: 'Body', Value: 'On track.', Type: 'Input' },
                 ],
@@ -727,7 +727,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'Operation', Value: operation, Type: 'Input' },
-                    { Name: 'To', Value: 'amith@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'alex.morgan@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Q4 OKR status', Type: 'Input' },
                     { Name: 'Body', Value: 'Launch Revised Platform is on track.', Type: 'Input' },
                     ...extra.map((e) => ({ ...e, Type: 'Input' })),
@@ -739,7 +739,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             mockProvidersList.push(buildProviderEntity());
             mockGetProvider.mockReturnValue({
                 supportsOperation: () => true,
-                VerifyMailboxAccess: vi.fn().mockResolvedValue({ Success: true, Identifier: 'alice@bluecypress.io', CanReadMail: true, CanReadCalendar: true }),
+                VerifyMailboxAccess: vi.fn().mockResolvedValue({ Success: true, Identifier: 'alice@northstar.example', CanReadMail: true, CanReadCalendar: true }),
                 SendSingleMessage: send,
             });
             return send;
@@ -772,8 +772,8 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             const emailBinding = BuildApprovalBindingRecord({
                 Channel: 'Email',
                 Operation: 'Send',
-                TargetMailbox: 'alice@bluecypress.io',
-                To: 'amith@bluecypress.io',
+                TargetMailbox: 'alice@northstar.example',
+                To: 'alex.morgan@northstar.example',
                 CCRecipients: [],
                 Subject: 'Q4 OKR status',
                 Body: 'Launch Revised Platform is on track.',
@@ -800,7 +800,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.ResultCode).toBe('SUCCESS');
             expect(savedApprovalRequests.length).toBe(0);
             expect(send).toHaveBeenCalledTimes(1);
-            expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({ To: 'amith@bluecypress.io', Subject: 'Q4 OKR status', From: 'alice@bluecypress.io' }));
+            expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({ To: 'alex.morgan@northstar.example', Subject: 'Q4 OKR status', From: 'alice@northstar.example' }));
         });
 
         it('after approval, a missing provider fails at delivery time with a plain reason', async () => {
@@ -808,8 +808,8 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             const emailBinding = BuildApprovalBindingRecord({
                 Channel: 'Email',
                 Operation: 'Send',
-                TargetMailbox: 'alice@bluecypress.io',
-                To: 'amith@bluecypress.io',
+                TargetMailbox: 'alice@northstar.example',
+                To: 'alex.morgan@northstar.example',
                 CCRecipients: [],
                 Subject: 'Q4 OKR status',
                 Body: 'Launch Revised Platform is on track.',
@@ -896,7 +896,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -918,7 +918,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(arrayRes.Success).toBe(true);
             expect(mockGetMessages).toHaveBeenLastCalledWith(
                 expect.objectContaining({
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     IncludeFolders: ['Inbox'],
                     ExcludeFolders: ['GitHub', 'Deleted Items'],
                 })
@@ -955,7 +955,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -977,10 +977,10 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(res.ResultCode).toBe('SUCCESS');
             expect(mockListFolders).toHaveBeenCalledWith({
                 ParentFolderID: 'inbox',
-                ContextData: { Email: 'alice@bluecypress.io' },
+                ContextData: { Email: 'alice@northstar.example' },
             });
             expect(params.Params.find((p) => p.Name === 'Folders')?.Value).toHaveLength(2);
-            expect(params.Params.find((p) => p.Name === 'TargetMailbox')?.Value).toBe('alice@bluecypress.io');
+            expect(params.Params.find((p) => p.Name === 'TargetMailbox')?.Value).toBe('alice@northstar.example');
         });
 
         it('blocks ListFolders when EmailChannelMode is Disabled', async () => {
@@ -1070,7 +1070,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 ScheduleID: string;
                 Slots: Array<{ Subject?: string }>;
             }>;
-            expect(schedules[0].ScheduleID).toBe('alice@bluecypress.io');
+            expect(schedules[0].ScheduleID).toBe('alice@northstar.example');
             expect(schedules[0].Slots.length).toBeGreaterThanOrEqual(4);
 
             // 3. Propose calendar invite -> queues approval request attributed specifically to Pepper.ID
@@ -1114,7 +1114,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 Params: [
                     { Name: 'AgentID', Value: 'agent-pepper-id', Type: 'Input' },
                     { Name: 'Operation', Value: 'Send', Type: 'Input' },
-                    { Name: 'To', Value: 'board@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'board@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Bypass attempt', Type: 'Input' },
                     { Name: 'Body', Value: 'Should be blocked by CoS ceiling', Type: 'Input' },
                 ],
@@ -1122,13 +1122,13 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             expect(sendRes.Success).toBe(false);
             expect(sendRes.ResultCode).toBe('POLICY_DENIED');
 
-            // CreateDraft SUCCEEDS and writes directly into <tempDir>/alice@bluecypress.io.json
+            // CreateDraft SUCCEEDS and writes directly into <tempDir>/alice@northstar.example.json
             const draftParams: RunActionParams = {
                 ContextUser: aliceUser,
                 Params: [
                     { Name: 'AgentID', Value: 'agent-pepper-id', Type: 'Input' },
                     { Name: 'Operation', Value: 'CreateDraft', Type: 'Input' },
-                    { Name: 'To', Value: 'sarah.chen@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'sarah.chen@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Q4 Board Deck Follow-Up', Type: 'Input' },
                     { Name: 'Body', Value: 'Drafted by Pepper under DraftOnly ceiling.', Type: 'Input' },
                 ],
@@ -1138,7 +1138,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
             const draftId = draftParams.Params.find((p) => p.Name === 'DraftID')?.Value as string;
             expect(draftId).toBeTruthy();
 
-            const rawFile = fs.readFileSync(path.join(tempDir, 'alice@bluecypress.io.json'), 'utf8');
+            const rawFile = fs.readFileSync(path.join(tempDir, 'alice@northstar.example.json'), 'utf8');
             const parsed = JSON.parse(rawFile) as { Messages: Array<{ ID: string; Folder: string; Subject: string }> };
             expect(parsed.Messages.some((m) => m.ID === draftId && m.Folder === 'Drafts' && m.Subject === 'Q4 Board Deck Follow-Up')).toBe(true);
         });
@@ -1159,7 +1159,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'alice@bluecypress.io',
+                    Identifier: 'alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: true,
                 }),
@@ -1176,7 +1176,7 @@ describe('Chief of Staff User-Scoped Calendar, Email, and External Scheduling Ac
                 Context: { AgentID: 'agent-pepper-id' },
                 Params: [
                     { Name: 'Operation', Value: 'Send', Type: 'Input' },
-                    { Name: 'To', Value: 'amith@bluecypress.io', Type: 'Input' },
+                    { Name: 'To', Value: 'alex.morgan@northstar.example', Type: 'Input' },
                     { Name: 'Subject', Value: 'Inline approval test', Type: 'Input' },
                     { Name: 'Body', Value: 'Body', Type: 'Input' },
                 ],

@@ -105,7 +105,7 @@ describe('ListsHubResource (DOM)', () => {
   } = {}) {
     installProvider({
       entities: [],
-      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith' } as UserInfo,
+      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex' } as UserInfo,
     });
 
     const settingsMap = new Map<string, string>(Object.entries(options.savedSettings ?? {}));
@@ -347,7 +347,7 @@ describe('ListsHubResource (DOM)', () => {
   it('suppresses outer mj-page-header and renders mj-page-header-interior when sub-components have EmbeddedInHub=true', async () => {
     installProvider({
       entities: [],
-      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith' } as UserInfo,
+      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex' } as UserInfo,
     });
     const navigation = {
       QueryParamChanged$: new Subject<never>(),
@@ -385,7 +385,7 @@ describe('ListsHubResource (DOM)', () => {
   it('renders full mj-page-header when ListsSharedWithMeResource is opened standalone (EmbeddedInHub=false)', async () => {
     installProvider({
       entities: [],
-      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith' } as UserInfo,
+      currentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex' } as UserInfo,
     });
     const navigation = {
       QueryParamChanged$: new Subject<never>(),

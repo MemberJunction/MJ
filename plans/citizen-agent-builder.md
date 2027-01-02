@@ -2,7 +2,7 @@
 
 **Branch:** `feat/citizen-agent-builder`
 **Status:** Implemented — ready for review and merge
-**Author:** Claude (with Amith)
+**Author:** Claude (with Alex)
 **Last updated:** 2026-09-19
 
 ---

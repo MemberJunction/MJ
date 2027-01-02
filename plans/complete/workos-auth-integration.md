@@ -2,7 +2,7 @@
 
 **Status:** ✅ Complete — server + client providers implemented, built, and unit-tested; docs written.
 **Branch:** `claude/workos-integration-explore-fn0nw8`
-**Author:** Claude (for amith@bluecypress.io)
+**Author:** Claude (for alex.morgan@northstar.example)
 **Date:** 2026-06-30
 
 ## Goal

@@ -6,7 +6,7 @@ C1.0–C1.2 substance, partial C1.3, the C1.4 routing, and a parallel authoring-
 findings ([5233582557](https://github.com/MemberJunction/MJ/pull/3692#issuecomment-5233582557)),
 follow-up punch list ([5234281079](https://github.com/MemberJunction/MJ/pull/3692#issuecomment-5234281079)),
 and **rulings R1–R6** ([5234305719](https://github.com/MemberJunction/MJ/pull/3692#issuecomment-5234305719),
-AN-BC 2026-08-09) are baked into this revision. §14 is the authoritative post-merge state: what
+maintainer 2026-08-09) are baked into this revision. §14 is the authoritative post-merge state: what
 shipped, what each ruling changed in this document, and the outstanding work.
 
 ---
@@ -16,14 +16,14 @@ shipped, what each ruling changed in this document, and the outstanding work.
 **Read §14 first if you are doing follow-up work; the section-level supersession notes below all
 point back here.**
 
-### The six rulings (AN-BC, 2026-08-09)
+### The six rulings (maintainer, 2026-08-09)
 
 | # | Ruling | Effect on this plan |
 |---|---|---|
 | **R1** | **Detach-by-design ratified.** Submit-and-detach is the universal flow calling contract; §6's attached-await default is **superseded**. | §6 rewritten in place as a superseded record + the detach contract's two bills: (a) **envelope truthfulness** — on `GraphSettled`, correct the submitting run's outcome and deliver the settled result (today the run claims `Completed` at submission forever and the payload reaches no caller); (b) until an await path exists, **enforce at submit that a Flow agent cannot be a sub-agent step or scheduled target**, failing loudly instead of reporting success-before-work. |
-| **R2** | **Hard-cut spec ratified** — AN-BC directed no v1 back-compat; not a deviation. | §3's `NormalizeTaskGraphSpec`/dual-accept mandate is void. Mandatory consequence: the two prompt templates still teaching the flat shape (`workflow-drafting.template.md`, `workflow-planner.template.md`) must be updated to v2 and `Workflow.Draft` live-verified — the validator now rejects what they teach. |
+| **R2** | **Hard-cut spec ratified** — maintainer directed no v1 back-compat; not a deviation. | §3's `NormalizeTaskGraphSpec`/dual-accept mandate is void. Mandatory consequence: the two prompt templates still teaching the flat shape (`workflow-drafting.template.md`, `workflow-planner.template.md`) must be updated to v2 and `Workflow.Draft` live-verified — the validator now rejects what they teach. |
 | **R3** | **Typed columns ratified over the InputPayload envelope** — ruled *better* than this plan's design. | §5.7's envelope is superseded by what shipped: `Task.StepType` + `Task.PromptID` columns (queryable, CHECK-constrained; `CK_Task_Assignment` counts `PromptID`) + `Task.Configuration` typed by the `ITaskStepConfiguration` JSONType; `InputPayload` stays the freeform per-workflow data, which cannot be strongly typed — that split is the point. Riders: `PromptID` is intentionally-waiting schema for the Prompt runner; loop tasks carrying the *body's* `AgentID` needs a confirm (display behavior). |
-| **R4** | **Workflows-app retirement superseded — the app is being restored** (in flight), repurposed primarily for **reviewing workflow runs** (three of the five run producers have no agent run and are visible nowhere). | The #3692 retirement migration is removed and the app metadata restored rather than patching its hard-coded `[__mj]`; the D18 vocabulary test guard returns with the app; parent-ledger rows 5a/5b stay live with amended purpose. Scope of the restored app to be settled with AN-BC. |
+| **R4** | **Workflows-app retirement superseded — the app is being restored** (in flight), repurposed primarily for **reviewing workflow runs** (three of the five run producers have no agent run and are visible nowhere). | The #3692 retirement migration is removed and the app metadata restored rather than patching its hard-coded `[__mj]`; the D18 vocabulary test guard returns with the app; parent-ledger rows 5a/5b stay live with amended purpose. Scope of the restored app to be settled with maintainer. |
 | **R5** | **`maxIterations: 0` = zero iterations (parity)** — the shipped unlimited implementation is reverted. | §4.3/§9 stand exactly as written; revert `TaskLoopExecutor`'s `0 → null` cap and its pinning test; fix the "0=unlimited" doc-fiction JSDoc on both operation types. |
 | **R6** | **A walk that ends settles `Complete`, never `Blocked`.** A definite-false *ordinary* conditional edge is a normal not-taken outcome. | New declared change #5 in §5.6: definite-false conditional edges route through the **Skip machinery** (Skipped + cascade) exactly like XOR losers, for **all** graphs — `Blocked` is reserved for failure-driven unsatisfiability. (Loop-agent graphs with not-taken conditional branches currently settle `Blocked` — same illogic, corrected together.) The differential simulator must then match the real dispatcher — it currently writes Skipped where the dispatcher writes Blocked, hiding this divergence — and the terminal-conditioned-step fixture asserts `Complete`. |
 
@@ -69,7 +69,7 @@ stored query (`GetAgentRunTree`, predicate-bounded, prompt-cost join in final SE
 6. 🟠 XOR race reintroduced for `unreachableTaskIDs` (not in the claim filter); Failed-decides
    unscoped (`{Complete,Failed}` for all graphs contra §5.3); prose prompt responses trigger the
    Chat escape and "successfully" end whole workflows.
-7. 🟠 **R7 — RE-RULED as R7-A (AN-BC, 2026-08-10): the run tree is the single authority on
+7. 🟠 **R7 — RE-RULED as R7-A (maintainer, 2026-08-10): the run tree is the single authority on
    cost; the `AIAgentRun …Rollup` columns become its settlement-time cache.** Verified basis for
    the amendment: `TotalCostRollup` has four live display consumers (`ai-agent-form` execution
    list incl. its Rollup≠own breakdown, `ai-agent-session-form`, Slack + Teams run-cards — all
@@ -119,7 +119,7 @@ unresolved*.
 - **Retirement migration resolved by deletion** (P0 item 1 / R4): the Workflows app never
   shipped, so `V202608082330__Retire_Workflows_Application.sql` is **deleted outright** and the
   app returns as declarative metadata under `metadata/applications/`. Fresh DB required after.
-- **R7 (new ruling, AN-BC): cost is a read-time SUM over the run tree, not a dispatcher
+- **R7 (new ruling, maintainer): cost is a read-time SUM over the run tree, not a dispatcher
   materialization.** The #3692 settlement write-back to the `…Rollup` columns is dropped;
   `ParentRunID` **is now populated on graph-spawned runs** (reversing #3692's "deliberately not
   included" — the `ParentRunID IS NULL` = conversational-root breadth concern is accepted), and
@@ -129,7 +129,7 @@ unresolved*.
   not a new column. ⚠️ *Planner watch-flag: the run-tree SUM sees `AIAgentRun` children only —
   prompt-node cost lives in `AIPromptRun` reached via the captured `promptRunID`, so the stored
   query must join those too or Prompt nodes vanish from cost a second time.*
-- **Item 16 ruled as a SPLIT** (AN-BC): the live `base-agent.ts` Loop-path clones consolidate
+- **Item 16 ruled as a SPLIT** (maintainer): the live `base-agent.ts` Loop-path clones consolidate
   onto `payload-mapping.ts`; the `flow-agent-type.ts` copies **stay** as the refused walker's
   reference implementation, since the differential oracle is currently a re-implementation.
   Planner answer to the builder's standing question: keep that split until **Track R's
@@ -370,7 +370,7 @@ this section cures. The union entry (type only; validator accepts it; dispatcher
 like `Human` — never claims, sweep-exempt) costs nothing here and means the first external consumer
 never sees the flat shape. **Sequencing consequence: C1.0 lands before program Phase 9** (§10).
 
-**Back-compat — ⟶ SUPERSEDED by R2 (§14): hard-cut ratified, AN-BC-directed.** No
+**Back-compat — ⟶ SUPERSEDED by R2 (§14): hard-cut ratified, maintainer-directed.** No
 `NormalizeTaskGraphSpec`, no `TaskGraphSpecLike`, no deprecated flat fields, no dual-accept —
 "there is no v1 compatibility shim, deliberately." The mandatory consequence: every spec *producer*
 (prompt templates, RO callers) must speak v2, and the two templates still teaching the flat shape
@@ -1045,7 +1045,7 @@ ignore layout entirely; the validator must never require it.
 ## 8. Cutover gates — **overtaken by events (§14)**
 
 *The cutover shipped in #3692 with this scorecard: gate 5 shipped; gates 1/4/6 partial; gates
-2/3/7 absent. AN-BC accepted the merge; the unmet gates convert into the §14 punch list rather
+2/3/7 absent. maintainer accepted the merge; the unmet gates convert into the §14 punch list rather
 than blocking. The list below stands as the definition of "the cutover is actually finished":*
 
 1. **Differential suite green** (§9) across every Flow agent in `metadata/`, plus golden fixtures
@@ -1156,7 +1156,7 @@ convention. C1.0–C1.2 are no-behaviour-change; risk concentrates in C1.4 behin
    validator never requires.
 
 **Supersessions this track carries into the parent plan** (recorded there as amendments; the freeze
-rule is satisfied by AN-BC's direct instruction to bake the review in): **D6** — the kept executor
+rule is satisfied by maintainer direct instruction to bake the review in): **D6** — the kept executor
 is now the dispatcher; the in-run executor becomes oracle-only at C1.4 and is deleted in Track R.
 **D7** — parallel flow execution arrives via the dispatcher (compiler emits parallel shapes), not
 via frontier traversal in the flow engine; `AdvanceFrontier` (zero production callers) goes with

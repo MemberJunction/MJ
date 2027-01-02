@@ -87,7 +87,7 @@ describe('Composer bottom-left agent picker — syncs with active replying agent
 
     // Conversation default is still Pepper, but the user tagged / is replying to Demo Loop Agent
     comp.Conversation = makeConversation(PEPPER_ID);
-    comp.CurrentUser = { ID: USER_ID, Name: 'Amith' } as UserInfo;
+    comp.CurrentUser = { ID: USER_ID, Name: 'Alex' } as UserInfo;
     comp.Appearance = 'ghost';
     comp.Placement = 'above';
     comp.ActiveAgentID = DEMO_LOOP_ID;
