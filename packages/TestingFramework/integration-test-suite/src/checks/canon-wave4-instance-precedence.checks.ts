@@ -788,12 +788,16 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 );
                 AssertEqual(disputesBefore.Results.length, 0, 'Steward must receive 0 requests before owner disputes');
 
-                // 3. Bob (non-owner) attempting to answer Alice's owner conflict request -> REFUSED!
+                // 3. Bob (non-owner) attempting to read or answer Alice's owner conflict request -> REFUSED!
+                // With F-10 RLS on Developer role, Read RLS blocks Bob from even loading Alice's request;
+                // if loaded, MJAIAgentRequestEntityServer.Save() also refuses non-owner answers.
                 const bobTamper = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', bob);
-                Assert(await bobTamper.InnerLoad(CompositeKey.FromID(ownerReqID)), 'Failed loading owner request for tamper test');
-                bobTamper.Status = 'Responded';
-                bobTamper.ResponseData = JSON.stringify({ decision: 'dispute', reason: 'Spoofed' });
-                AssertEqual(await bobTamper.Save(), false, 'Non-owner must be refused when answering another user instance conflict request');
+                const bobLoaded = await bobTamper.InnerLoad(CompositeKey.FromID(ownerReqID));
+                if (bobLoaded) {
+                    bobTamper.Status = 'Responded';
+                    bobTamper.ResponseData = JSON.stringify({ decision: 'dispute', reason: 'Spoofed' });
+                    AssertEqual(await bobTamper.Save(), false, 'Non-owner must be refused when answering another user instance conflict request');
+                }
 
                 // 3b. Finding 541: non-approver UI user attempting to create a forged Canon Constraint Dispute Review
                 // naming themselves as raiser with Alice's conflictRequestId -> REFUSED!

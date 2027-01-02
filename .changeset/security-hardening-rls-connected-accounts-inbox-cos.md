@@ -15,7 +15,9 @@
 "@memberjunction/inbox-server": minor
 "@memberjunction/installer": minor
 "@memberjunction/integration-progress-artifacts": minor
+"@memberjunction/integration-test-suite": minor
 "@memberjunction/messaging-adapters": minor
+"@memberjunction/ng-inbox": minor
 "@memberjunction/scheduling-engine": minor
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor

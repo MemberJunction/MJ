@@ -292,7 +292,7 @@ async function iuc1FunctionalLifecycleAndPerformance(ctx: IntegrationCheckContex
     acct.AddressOrHandle = owner.Email;
     acct.HealthStatus = 'Healthy';
     acct.IsActive = true;
-    acct.SyncPolicyJSON = JSON.stringify({ MockDir: tmpDir, FixtureFilePath: fixturePath });
+    acct.SyncPolicyJSON = JSON.stringify({ FixtureFile: path.basename(fixturePath) });
     Assert(await acct.Save(), `IT263: failed saving account: ${acct.LatestResult?.CompleteMessage ?? ''}`);
     accountId = acct.ID;
 
@@ -334,7 +334,7 @@ async function iuc1FunctionalLifecycleAndPerformance(ctx: IntegrationCheckContex
     Assert(await RunInInboxServerWriteScope(sysUser.ID, ['MJ: Inbox Messages'], () => msg.Save()), `IT263: failed saving invite message: ${msg.LatestResult?.CompleteMessage ?? ''}`);
     messageId = msg.ID;
 
-    const service = new InboxCalendarService();
+    const service = new InboxCalendarService({ LocalJsonMockDir: tmpDir });
     const startedAt = Date.now();
 
     const sourcesRes = await service.ListSources(ctx.Provider, owner);
@@ -474,11 +474,11 @@ async function iuc2CyberIsolationDossierAndIdempotentAttach(ctx: IntegrationChec
     acct.AddressOrHandle = ownerA.Email;
     acct.HealthStatus = 'Healthy';
     acct.IsActive = true;
-    acct.SyncPolicyJSON = JSON.stringify({ MockDir: tmpDir, FixtureFilePath: fixturePath });
+    acct.SyncPolicyJSON = JSON.stringify({ FixtureFile: path.basename(fixturePath) });
     Assert(await acct.Save(), 'IT263 IUC2: failed saving ownerA account');
     accountId = acct.ID;
 
-    const service = new InboxCalendarService();
+    const service = new InboxCalendarService({ LocalJsonMockDir: tmpDir });
 
     // 1. Cyber/RLS: Peer B MUST see zero sources & zero events from Owner A
     const peerSources = await service.ListSources(ctx.Provider, peerB);

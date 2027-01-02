@@ -2360,6 +2360,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
             this._verifiedNativeOpsByEntityRef = entities;
             this._verifiedRLSCatalogStamp = preVerifyCatalogStamp;
+            // Warm the live RLS view dependency graph immediately once startup RLS health is
+            // verified so RunView cache fingerprints on unprotected entities (e.g., MJ: Queries)
+            // evaluate real view-graph posture instead of failing closed before the first RunQuery.
+            await this.ensureRLSViewGraphLoaded();
         } else {
             this._verifiedNativeReadEntities = new Set<string>();
             this._verifiedNativeReadEntitiesRef = null;
@@ -2612,11 +2616,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
-     * stamping is enabled. Shares the loaded graph, single-flight load promise, and failure
-     * backoff across all per-request providers cloned from the same root provider.
+     * Single-flight lazy loader for the live-catalog RLS view dependency graph.
+     * Shared across {@link VerifyRLSEnforcementRuntimeHealth}, {@link PrepareQueryCache},
+     * and {@link PrepareRunViewCache} so neither RunQuery nor RunView fails closed to per-user
+     * cache keys solely because the graph has not been loaded yet.
      */
-    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+    private async ensureRLSViewGraphLoaded(): Promise<void> {
         const state = this._rlsViewGraphState;
         if (!this.EnableRLSSessionStamping || state.graph !== null) {
             return;
@@ -2637,6 +2642,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             state.loadPromise = promise;
         }
         await state.loadPromise;
+    }
+
+    /**
+     * Lazy-loads the live-catalog RLS view graph on first cached query use when RLS session
+     * stamping is enabled. Shares the loaded graph, single-flight load promise, and failure
+     * backoff across all per-request providers cloned from the same root provider.
+     */
+    protected override async PrepareQueryCache(_params: RunQueryParams, _user?: UserInfo): Promise<void> {
+        await this.ensureRLSViewGraphLoaded();
+    }
+
+    /**
+     * Lazy-loads the live-catalog RLS view graph on first cached RunView use when RLS session
+     * stamping is enabled so unprotected metadata/catalog views retain shared maintainable slots.
+     */
+    protected override async PrepareRunViewCache(_params: RunViewParams | RunViewParams[], _user?: UserInfo): Promise<void> {
+        await this.ensureRLSViewGraphLoaded();
     }
 
     /** Returns the currently loaded live-catalog RLS view graph, or null when unavailable. */

@@ -305,6 +305,43 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         expect(ownerDash.RowFilter).toBe('');
     });
 
+    it('XS11: PrepareRunViewCache lazy-loads _rlsViewGraph so unprotected catalog views (MJ: Queries) retain empty RLS segment for row_delta maintenance', async () => {
+        const provider = new TestRLSCacheProvider();
+        const queriesEntity = new EntityInfo({
+            ID: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+            Name: 'MJ: Queries',
+            SchemaName: '__mj',
+            BaseTable: 'Query',
+            BaseView: 'vwQueries',
+            AllowCaching: true,
+        });
+        vi.spyOn(queriesEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+        provider.TestEntities = [queriesEntity];
+        provider.EnableRLSSessionStamping = true;
+        const stamp = 'stamp-xs11';
+        (provider as unknown as { _verifiedRLSCatalogStamp: string })._verifiedRLSCatalogStamp = stamp;
+        const loadGraphSpy = vi.spyOn(provider as unknown as { LoadRLSViewGraph: () => Promise<unknown> }, 'LoadRLSViewGraph').mockResolvedValue({
+            Platform: 'sqlserver',
+            CatalogStamp: stamp,
+            Edges: [
+                { SrcSchema: '__mj', SrcObject: 'vwQueries', SrcType: 'V', RefSchema: '__mj', RefObject: 'Query', RefType: 'U' },
+            ],
+            Policies: [],
+            Annotations: [],
+        });
+
+        // Before PrepareRunViewCache, graph is null -> fails closed to scope:<hash>
+        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toMatch(/^scope:/);
+
+        // PrepareRunViewCache lazy-loads _rlsViewGraph once; MJ: Queries now evaluates nothing-protected -> ''
+        await (provider as unknown as { PrepareRunViewCache: (p: RunViewParams, u?: UserInfo) => Promise<void> }).PrepareRunViewCache(
+            { EntityName: 'MJ: Queries' },
+            alice
+        );
+        expect(loadGraphSpy).toHaveBeenCalledTimes(1);
+        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+    });
+
     it('F-20: includes Inbox, Calendar Availability, COS Policy/Ledger/Bridge, Conversation Skills/Compaction, Push Devices, OAuth Tokens, and Artifact sub-entities in SENSITIVE_RLS_ENTITY_NAMES', () => {
         for (const name of [
             'MJ: Inbox Accounts',

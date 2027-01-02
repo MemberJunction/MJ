@@ -168,6 +168,62 @@ SET [Description] = N'Restricts raw UI reads and writes of Inbox Entity Links st
 WHERE [ID] = '38C18DD1-A2C4-416C-92A8-91237263B8F4';
 GO
 
+-- 1i. Seed Cross-App Projects RLS filters so post-migrate RLS reconciliation compiles native policies immediately
+UPDATE [${flyway:defaultSchema}].[RowLevelSecurityFilter]
+SET [Name] = N'UI: Project Record Links - Readable Projects',
+    [Description] = N'Allows reading MJ: Project Record Links for projects the current user owns, shares via RecordAccessGrant, or can read as Public/Everyone.',
+    [FilterText] = N'([ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ProjectID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N''Public'' OR ([rag_b].[PrincipalType] = N''Everyone'' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = ''{{UserID}}'' AND [eu].[ID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}''))',
+    [PlatformVariants] = N'{"FilterText":{"postgresql":"(\"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanRead\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())) OR \"ProjectID\" IN (SELECT rag_b.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag_b WHERE rag_b.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag_b.\"RecordUUID\" IS NOT NULL AND rag_b.\"CanRead\" = TRUE AND (rag_b.\"ExpiresAt\" IS NULL OR rag_b.\"ExpiresAt\" > NOW()) AND (rag_b.\"PrincipalType\" = ''Public'' OR (rag_b.\"PrincipalType\" = ''Everyone'' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" AS eu WHERE eu.\"ID\" = ''{{UserID}}'' AND eu.\"ID\" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE [ID] = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777';
+
+INSERT INTO [${flyway:defaultSchema}].[RowLevelSecurityFilter] ([ID], [Name], [Description], [FilterText], [PlatformVariants])
+SELECT
+    '0FD335B5-533F-4F43-AA3C-2A2DE03D4777',
+    N'UI: Project Record Links - Readable Projects',
+    N'Allows reading MJ: Project Record Links for projects the current user owns, shares via RecordAccessGrant, or can read as Public/Everyone.',
+    N'([ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ProjectID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N''Public'' OR ([rag_b].[PrincipalType] = N''Everyone'' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = ''{{UserID}}'' AND [eu].[ID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}''))',
+    N'{"FilterText":{"postgresql":"(\"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanRead\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())) OR \"ProjectID\" IN (SELECT rag_b.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag_b WHERE rag_b.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag_b.\"RecordUUID\" IS NOT NULL AND rag_b.\"CanRead\" = TRUE AND (rag_b.\"ExpiresAt\" IS NULL OR rag_b.\"ExpiresAt\" > NOW()) AND (rag_b.\"PrincipalType\" = ''Public'' OR (rag_b.\"PrincipalType\" = ''Everyone'' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" AS eu WHERE eu.\"ID\" = ''{{UserID}}'' AND eu.\"ID\" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[RowLevelSecurityFilter] WHERE [ID] = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'
+);
+
+UPDATE [${flyway:defaultSchema}].[RowLevelSecurityFilter]
+SET [Name] = N'UI: Project Record Links - Editable Projects',
+    [Description] = N'Restricts creating, updating, or deleting MJ: Project Record Links to projects the current user owns or holds Edit/Owner RecordAccessGrant on.',
+    [FilterText] = N'(EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}'') OR [ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanUpdate] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())))',
+    [PlatformVariants] = N'{"FilterText":{"postgresql":"(EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}'') OR \"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanUpdate\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE [ID] = '2C6EFA2F-56D6-4CD5-8450-251041AD204F';
+
+INSERT INTO [${flyway:defaultSchema}].[RowLevelSecurityFilter] ([ID], [Name], [Description], [FilterText], [PlatformVariants])
+SELECT
+    '2C6EFA2F-56D6-4CD5-8450-251041AD204F',
+    N'UI: Project Record Links - Editable Projects',
+    N'Restricts creating, updating, or deleting MJ: Project Record Links to projects the current user owns or holds Edit/Owner RecordAccessGrant on.',
+    N'(EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}'') OR [ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanUpdate] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())))',
+    N'{"FilterText":{"postgresql":"(EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}'') OR \"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanUpdate\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[RowLevelSecurityFilter] WHERE [ID] = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'
+);
+
+UPDATE [${flyway:defaultSchema}].[RowLevelSecurityFilter]
+SET [Name] = N'UI: Agent User Policy Projects - Own Policy Rows Only',
+    [Description] = N'Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify project scope entries on their own agent user policies.',
+    [FilterText] = N'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AIAgentUserPolicyID] AND [p].[UserID] = ''{{UserID}}'')',
+    [PlatformVariants] = N'{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicy\" p WHERE p.\"ID\" = \"AIAgentUserPolicyID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE [ID] = 'E8841EA6-E586-46C4-8482-382092078295';
+
+INSERT INTO [${flyway:defaultSchema}].[RowLevelSecurityFilter] ([ID], [Name], [Description], [FilterText], [PlatformVariants])
+SELECT
+    'E8841EA6-E586-46C4-8482-382092078295',
+    N'UI: Agent User Policy Projects - Own Policy Rows Only',
+    N'Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify project scope entries on their own agent user policies.',
+    N'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AIAgentUserPolicyID] AND [p].[UserID] = ''{{UserID}}'')',
+    N'{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicy\" p WHERE p.\"ID\" = \"AIAgentUserPolicyID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM [${flyway:defaultSchema}].[RowLevelSecurityFilter] WHERE [ID] = 'E8841EA6-E586-46C4-8482-382092078295'
+);
+GO
+
 -- =============================================================================
 -- 2. EntityPermission Hardening
 -- =============================================================================
@@ -318,7 +374,6 @@ WHERE e.[Name] IN (
     N'MJ: User Routines',
     N'MJ: User Routine Runs',
     N'MJ: User Routine Recipients',
-    N'MJ: AI Agent Requests',
     N'MJ: AI Agent Sessions',
     N'MJ: AI Agent Session Channels',
     N'MJ: AI Agent Session Bridge Participants',
@@ -351,7 +406,6 @@ WHERE e.[Name] IN (
     N'MJ: User Routines',
     N'MJ: User Routine Runs',
     N'MJ: User Routine Recipients',
-    N'MJ: AI Agent Requests',
     N'MJ: AI Agent Sessions',
     N'MJ: AI Agent Session Channels',
     N'MJ: AI Agent Session Bridge Participants',
@@ -369,6 +423,44 @@ WHERE e.[Name] IN (
   );
 GO
 
+-- 2e-bis. F-10: Scope Developer & Integration on MJ: AI Agent Requests with UI: Own AI Agent Requests (RCU-, no Delete)
+-- Eliminates cross-user reads/writes while preserving Developer-role Canon proposer & steward workflows.
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 0,
+    ep.[ReadRLSFilterID] = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+    ep.[CreateRLSFilterID] = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+    ep.[UpdateRLSFilterID] = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+    ep.[DeleteRLSFilterID] = NULL
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ep.[EntityID]
+WHERE e.[Name] = N'MJ: AI Agent Requests'
+  AND ep.[RoleID] IN (
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E',
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'
+  )
+  AND ep.[Type] = N'Allow';
+
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] (
+    [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete],
+    [ReadRLSFilterID], [CreateRLSFilterID], [UpdateRLSFilterID], [DeleteRLSFilterID]
+)
+SELECT e.[ID], r.[ID], N'Allow', 1, 1, 1, 0,
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A',
+       NULL
+FROM [${flyway:defaultSchema}].[Entity] e
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] IN (
+    'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E',
+    'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'
+)
+WHERE e.[Name] = N'MJ: AI Agent Requests'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = e.[ID] AND ep.[RoleID] = r.[ID] AND ep.[Type] = N'Allow'
+  );
+GO
+
 -- Ensure System role has full CRUD on all newly hardened entities
 INSERT INTO [${flyway:defaultSchema}].[EntityPermission] ([EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete])
 SELECT e.[ID], 'D372EE5D-E56D-472C-B2E7-3D26B81548C1', N'Allow', 1, 1, 1, 1
@@ -380,12 +472,92 @@ WHERE e.[Name] IN (
     N'MJ: AI Agent Channel Rate Ledgers',
     N'MJ: AI Agent Session Bridges',
     N'MJ: Resource Permissions',
-    N'MJ: Conversation Compaction Runs'
+    N'MJ: Conversation Compaction Runs',
+    N'MJ: Project Record Links',
+    N'MJ: AI Agent User Policy Projects'
 )
   AND EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[Role] WHERE [ID] = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1')
   AND NOT EXISTS (
       SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
       WHERE ep.[EntityID] = e.[ID] AND ep.[RoleID] = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1' AND ep.[Type] = N'Allow'
+  );
+GO
+
+-- 2e-ter. Seed UI RLS-scoped EntityPermissions for MJ: Project Record Links & MJ: AI Agent User Policy Projects
+-- (matching metadata/entity-permissions/.cross-app-projects-permissions.json so post-migrate RLS reconciliation creates policies immediately)
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 1,
+    ep.[ReadRLSFilterID] = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777',
+    ep.[CreateRLSFilterID] = '2C6EFA2F-56D6-4CD5-8450-251041AD204F',
+    ep.[UpdateRLSFilterID] = '2C6EFA2F-56D6-4CD5-8450-251041AD204F',
+    ep.[DeleteRLSFilterID] = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ep.[EntityID]
+WHERE e.[Name] = N'MJ: Project Record Links'
+  AND ep.[RoleID] = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'
+  AND ep.[Type] = N'Allow';
+
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] (
+    [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete],
+    [ReadRLSFilterID], [CreateRLSFilterID], [UpdateRLSFilterID], [DeleteRLSFilterID]
+)
+SELECT e.[ID], 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E', N'Allow', 1, 1, 1, 1,
+       '0FD335B5-533F-4F43-AA3C-2A2DE03D4777',
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F',
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F',
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F'
+FROM [${flyway:defaultSchema}].[Entity] e
+WHERE e.[Name] = N'MJ: Project Record Links'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = e.[ID] AND ep.[RoleID] = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AND ep.[Type] = N'Allow'
+  );
+
+UPDATE ep
+SET ep.[CanRead] = 1, ep.[CanCreate] = 1, ep.[CanUpdate] = 1, ep.[CanDelete] = 1,
+    ep.[ReadRLSFilterID] = 'E8841EA6-E586-46C4-8482-382092078295',
+    ep.[CreateRLSFilterID] = 'E8841EA6-E586-46C4-8482-382092078295',
+    ep.[UpdateRLSFilterID] = 'E8841EA6-E586-46C4-8482-382092078295',
+    ep.[DeleteRLSFilterID] = 'E8841EA6-E586-46C4-8482-382092078295'
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ep.[EntityID]
+WHERE e.[Name] = N'MJ: AI Agent User Policy Projects'
+  AND ep.[RoleID] = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'
+  AND ep.[Type] = N'Allow';
+
+INSERT INTO [${flyway:defaultSchema}].[EntityPermission] (
+    [EntityID], [RoleID], [Type], [CanRead], [CanCreate], [CanUpdate], [CanDelete],
+    [ReadRLSFilterID], [CreateRLSFilterID], [UpdateRLSFilterID], [DeleteRLSFilterID]
+)
+SELECT e.[ID], 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E', N'Allow', 1, 1, 1, 1,
+       'E8841EA6-E586-46C4-8482-382092078295',
+       'E8841EA6-E586-46C4-8482-382092078295',
+       'E8841EA6-E586-46C4-8482-382092078295',
+       'E8841EA6-E586-46C4-8482-382092078295'
+FROM [${flyway:defaultSchema}].[Entity] e
+WHERE e.[Name] = N'MJ: AI Agent User Policy Projects'
+  AND NOT EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[EntityPermission] ep
+      WHERE ep.[EntityID] = e.[ID] AND ep.[RoleID] = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E' AND ep.[Type] = N'Allow'
+  );
+
+-- Align Widget Guest ReadRLSFilterID on the 4 user-owned tables with committed metadata
+-- (Magic Link: Own Non-Anonymous Rows by UserID) so post-migrate RLS policies match metadata with zero drift.
+UPDATE ep
+SET ep.[ReadRLSFilterID] = '5171E177-5260-48BF-AA97-E30E5A9E54E5'
+FROM [${flyway:defaultSchema}].[EntityPermission] ep
+INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ep.[EntityID]
+WHERE e.[Name] IN (
+    N'MJ: User Notifications',
+    N'MJ: User Notification Preferences',
+    N'MJ: User Record Logs',
+    N'MJ: User Settings'
+)
+  AND ep.[RoleID] = '4B790B85-FEBA-4AA2-ACE4-E4A70EB9C292'
+  AND ep.[Type] = N'Allow'
+  AND EXISTS (
+      SELECT 1 FROM [${flyway:defaultSchema}].[RowLevelSecurityFilter]
+      WHERE [ID] = '5171E177-5260-48BF-AA97-E30E5A9E54E5'
   );
 GO
 
@@ -914,14 +1086,17 @@ GO
 -- 7. Least-Privilege DB Role Grant Cleanup (L4, F-41, M1, F-07..F-09)
 -- =============================================================================
 
--- L4: Revoke stale SELECT on vwCredentials and secret-store views from cdp_UI
+-- L4: Revoke stale SELECT on vwCredentials and secret-store views/procs from cdp_UI
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwCredentials] FROM PUBLIC, [cdp_UI];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwOAuthTokens] FROM PUBLIC, [cdp_UI];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateOAuthToken] FROM PUBLIC, [cdp_UI];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateOAuthToken] FROM PUBLIC, [cdp_UI];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteOAuthToken] FROM PUBLIC, [cdp_UI];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentCredentials] FROM PUBLIC, [cdp_UI];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAICredentialBindings] FROM PUBLIC, [cdp_UI];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwCompanyIntegrations] FROM PUBLIC, [cdp_UI];
 
--- F-07 / F-08 / F-09 / M1 / F-41 / M5: Revoke excess Developer/Integration grants on locked views & procs
+-- F-07 / F-08 / F-09 / F-10 / M1 / F-41 / F-42 / M5: Revoke excess Developer/Integration/UI grants on locked views & procs
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwProjects] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwProjectRecordLinks] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentUserPolicyProjects] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
@@ -930,6 +1105,18 @@ REVOKE SELECT ON [${flyway:defaultSchema}].[vwCalendarAvailabilityProjections] F
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentChannelPolicyRules] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentChannelRateLedgers] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentSessionBridges] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentSessionBridgeParticipants] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentSessionChannels] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentSessions] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwAIAgentNotes] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwConversationCompactionRuns] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwOAuthAuthorizationStates] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserNotificationPreferences] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserNotifications] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserPushDevices] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserRoutineRecipients] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserRoutineRuns] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwUserRoutines] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateCalendarAvailabilityAccount] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateCalendarAvailabilityAccount] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
@@ -946,12 +1133,68 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentChannelPolicyRule] F
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentSessionBridge] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentSessionBridge] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentSessionBridge] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentSessionBridgeParticipant] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentSessionBridgeParticipant] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentSessionBridgeParticipant] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentSessionChannel] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentSessionChannel] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentSessionChannel] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentSession] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentSession] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentSession] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentNote] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentNote] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentNote] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentRequest] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateConversationCompactionRun] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateConversationCompactionRun] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteConversationCompactionRun] FROM PUBLIC, [cdp_UI], [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateOAuthAuthorizationState] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateOAuthAuthorizationState] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteOAuthAuthorizationState] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateProjectRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateProjectRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteProjectRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyProject] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserNotificationPreference] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserNotificationPreference] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserNotificationPreference] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserNotification] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserNotification] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserNotification] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserPushDevice] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserPushDevice] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserPushDevice] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserRoutineRecipient] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserRoutineRecipient] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserRoutineRecipient] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserRoutineRun] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserRoutineRun] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserRoutineRun] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateUserRoutine] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateUserRoutine] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteUserRoutine] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+
+-- F-42: Revoke write/delete CRUD procs from Developer & Integration on read-only / no-delete Artifact & File tables
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateArtifactRendition] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateArtifactRendition] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactRendition] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactVersionAttribute] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactVersion] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateFileEntityRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateFileEntityRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteFileEntityRecordLink] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateFile] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateFile] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteFile] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 GO
 
 -- =============================================================================

@@ -37,8 +37,8 @@ const ENTITY_OAUTH_AUTHORIZATION_STATES = 'MJ: O Auth Authorization States';
 /** Browser-binding cookie name for MCP OAuth flows (HttpOnly; SameSite=Lax; Secure on HTTPS). */
 export const MCP_OAUTH_BINDING_COOKIE_NAME = 'mj_mcp_oauth_cb';
 
-/** StateParameter prefix stamped by cookie-bound `POST /oauth/initiate` flows. */
-export const MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX = 'cb1.';
+/** StateParameter prefix stamped by browser-bound `POST /oauth/initiate` flows. */
+export const MCP_BROWSER_BOUND_STATE_PREFIX = 'cb1.';
 
 /** Cookie TTL in seconds matching the 5-minute MCP OAuth authorization state window. */
 const MCP_OAUTH_COOKIE_MAX_AGE_SECONDS = 5 * 60; // 300s matching DEFAULT_AUTH_TIMEOUT_MINUTES
@@ -316,7 +316,7 @@ export class OAuthCallbackHandler {
             // stamped with `cb1.` prefix and `mj_mcp_oauth_cb` cookie) from server-initiated flows
             // (MCPResolver.InitiateMCPOAuth / OAuthManager.GetAccessToken) where external IdP redirects
             // hit the pre-auth callbackRouter without an Authorization header or browser-binding cookie.
-            const isCookieBoundFlow = state.startsWith(MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX);
+            const isCookieBoundFlow = state.startsWith(MCP_BROWSER_BOUND_STATE_PREFIX);
             const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
             const attachedUser = this.resolveAttachedRequestUser(req);
 
@@ -714,7 +714,7 @@ export class OAuthCallbackHandler {
 
             // Cookie-bound flows (`cb1.`) MUST always present an exact matching browser-binding cookie
             // (fail closed if missing or mismatched); non-`cb1.` flows verify the cookie whenever present (P1-9).
-            const isCookieBoundFlow = state.startsWith(MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX);
+            const isCookieBoundFlow = state.startsWith(MCP_BROWSER_BOUND_STATE_PREFIX);
             const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
             if (isCookieBoundFlow || cookieValue !== null) {
                 this.clearBrowserBindingCookie(req, res);
@@ -813,14 +813,20 @@ export class OAuthCallbackHandler {
         return contextUser;
     }
 
-    /** Computes the HKDF/HMAC-SHA256 browser-binding cookie token for a specific MCP OAuth state. */
-    private computeBrowserBindingToken(stateParameter: string, userId: string, connectionId: string): string {
+    /**
+     * Computes the HKDF/HMAC-SHA256 browser-binding MAC for a specific high-entropy CSPRNG state
+     * correlation nonce (256-bit random CSRF nonce, never a user password).
+     */
+    private computeBrowserBindingToken(correlationNonce: string, userId: string, connectionId: string): string {
         const masterKey = ResolveStateHmacSecret(this.options.StateHmacSecret, this.options.publicUrl);
-        const derivedKey = Buffer.from(
+        const derivedMacKey = Buffer.from(
             crypto.hkdfSync('sha256', masterKey, Buffer.alloc(0), MCP_COOKIE_BINDING_HKDF_INFO, DERIVED_KEY_BYTE_LENGTH)
         );
-        const bindingInput = `${stateParameter}|${userId.trim().toLowerCase()}|${connectionId.trim().toLowerCase()}`;
-        return crypto.createHmac('sha256', derivedKey).update(bindingInput, 'utf8').digest('base64url');
+        const bindingPayload = Buffer.from(
+            `${correlationNonce}|${userId.trim().toLowerCase()}|${connectionId.trim().toLowerCase()}`,
+            'utf8'
+        );
+        return crypto.createHmac('sha256', derivedMacKey).update(bindingPayload).digest('base64url');
     }
 
     /** Constant-time verification of the browser-binding cookie value against the expected HMAC token. */

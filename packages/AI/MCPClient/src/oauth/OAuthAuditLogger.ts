@@ -118,6 +118,16 @@ export class OAuthAuditLogger {
     private mcpConnectionEntityId: string | null = null;
 
     /**
+     * Computes a truncated SHA-256 correlation tag for a high-entropy CSPRNG state nonce
+     * (256-bit random value, never a user password) so audit logs can correlate events without
+     * persisting the raw CSRF state parameter.
+     */
+    private computeCorrelationTag(nonce: string): string {
+        const digest = crypto.createHash('sha256').update(Buffer.from(nonce, 'utf8')).digest('hex');
+        return digest.slice(0, 16);
+    }
+
+    /**
      * Logs an OAuth authorization initiated event.
      * T047: Implement audit logging for OAuth authorization initiated event
      */
@@ -126,7 +136,7 @@ export class OAuthAuditLogger {
         contextUser: UserInfo
     ): Promise<void> {
         const stateHash = details.stateParameter
-            ? crypto.createHash('sha256').update(details.stateParameter, 'utf8').digest('hex').slice(0, 16)
+            ? this.computeCorrelationTag(details.stateParameter)
             : undefined;
         await this.logEvent(
             AUDIT_LOG_TYPE_NAMES.AUTHORIZATION_INITIATED,

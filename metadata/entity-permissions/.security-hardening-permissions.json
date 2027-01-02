@@ -320,10 +320,13 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Requests",
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "Type": "Allow",
-      "CanRead": false,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Requests&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
@@ -334,10 +337,13 @@
       "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Requests",
       "RoleID": "@lookup:MJ: Roles.Name=Integration",
       "Type": "Allow",
-      "CanRead": false,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own AI Agent Requests"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Requests&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"

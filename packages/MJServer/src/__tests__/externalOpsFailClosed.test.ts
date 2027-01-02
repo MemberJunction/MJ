@@ -14,7 +14,11 @@ const mockConfig = vi.hoisted(() => ({
 
 vi.mock('../config.js', () => mockConfig);
 
-import { CreateDisabledExternalOpsHandler, MountExternalOpsRESTRoute } from '../coreRoutes.js';
+import {
+    CreateDisabledExternalOpsHandler,
+    IsAllowedPrimaryGraphQLSubpath,
+    MountExternalOpsRESTRoute,
+} from '../coreRoutes.js';
 import { SetupRESTEndpoints } from '../rest/setupRESTEndpoints.js';
 
 async function request(
@@ -68,7 +72,7 @@ describe('White Hat OPS-GQL-ISOLATION-01 & OPS-REST fail-closed routing', () => 
             '/',
             CreateGraphQLRoute(
                 (req, _res, next) => {
-                    if (req.path !== '/' && req.path !== '') {
+                    if (!IsAllowedPrimaryGraphQLSubpath(req.path, '/')) {
                         next('router');
                         return;
                     }
@@ -95,10 +99,20 @@ describe('White Hat OPS-GQL-ISOLATION-01 & OPS-REST fail-closed routing', () => 
         expect(bogusRes.status).toBe(404);
         expect(primaryGraphqlCalled).toBe(false);
 
-        // Exact primary GraphQL path still succeeds
+        // Exact primary GraphQL path and `/graphql` alias (when mounted at `/`) both succeed
         const rootRes = await request(app, 'POST', '/', undefined, '{"query":"{ __typename }"}');
         expect(rootRes.status).toBe(200);
         expect(primaryGraphqlCalled).toBe(true);
+
+        primaryGraphqlCalled = false;
+        const graphqlAliasRes = await request(app, 'POST', '/graphql', undefined, '{"query":"{ __typename }"}');
+        expect(graphqlAliasRes.status).toBe(200);
+        expect(primaryGraphqlCalled).toBe(true);
+
+        // When graphqlRootPath is already `/graphql`, nested `/graphql/graphql` is refused
+        expect(IsAllowedPrimaryGraphQLSubpath('/', '/graphql')).toBe(true);
+        expect(IsAllowedPrimaryGraphQLSubpath('/graphql', '/graphql')).toBe(false);
+        expect(IsAllowedPrimaryGraphQLSubpath('/ops', '/graphql')).toBe(false);
     });
 
     it('OPS-REST: returns 404 for GET and cross-origin POST /api/v1/ops/:opName when disabled instead of falling through to /api/v1/:entity/:id', async () => {

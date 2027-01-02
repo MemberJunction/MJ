@@ -151,7 +151,8 @@ function extractContextAgentId(context: unknown): string | undefined {
 }
 
 function isOtherUsersPrivateAgent(agent: MJAIAgentEntityExtended, contextUser: UserInfo | undefined): boolean {
-    if (!agent.OwnerUserID) {
+    const isPersonalDerived = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
+    if (!isPersonalDerived) {
         return false;
     }
     if (!contextUser?.ID) {
@@ -381,12 +382,8 @@ export class OpenAgentChannelAction extends BaseAction {
 
             // P0-4: Never pivot targetAgent.OwnerUserID into a cross-user peer target from a private agent.
             // Same-user sibling channels (e.g., Pepper <-> Cato) require the target agent to belong to
-            // contextUser (or be a shared agent with no other OwnerUserID).
-            if (
-                targetUserIds.length === 0 &&
-                targetAgent.OwnerUserID &&
-                !UUIDsEqual(targetAgent.OwnerUserID, contextUser.ID)
-            ) {
+            // contextUser or be a shared/root agent (never another user's private derived agent).
+            if (targetUserIds.length === 0 && isOtherUsersPrivateAgent(targetAgent, contextUser)) {
                 return {
                     Success: false,
                     ResultCode: 'POLICY_DENIED',

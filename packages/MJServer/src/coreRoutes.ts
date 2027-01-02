@@ -573,6 +573,26 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
 }
 
 /**
+ * Determines whether an Express `req.path` relative to the primary GraphQL mount (`graphqlRootPath`)
+ * is an exact allowed GraphQL endpoint path (White Hat OPS-GQL-ISOLATION-01).
+ *
+ * Always admits the mount root (`''` or `'/'`). When `graphqlRootPath` does not already end with
+ * `/graphql` (e.g., default `'/'` or `'/api'`), also admits the standard exact `'/graphql'` (and
+ * `'/graphql/'`) alias used by HTTP GraphQL clients while strictly rejecting `/graphql/ops`,
+ * `/graphql/ops/*`, `/graphql/<other>`, and every other subpath.
+ */
+export function IsAllowedPrimaryGraphQLSubpath(reqPath: string, graphqlRootPath: string): boolean {
+    if (reqPath === '' || reqPath === '/') {
+        return true;
+    }
+    const mountedAtGraphQL = /\/graphql\/?$/i.test(graphqlRootPath);
+    if (!mountedAtGraphQL && (reqPath === '/graphql' || reqPath === '/graphql/')) {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Creates a fail-closed HTTP 404 handler for disabled external Remote Operations surfaces
  * (`/graphql/ops` and `/api/v1/ops`). Mounted before the primary GraphQL and generic REST
  * routers so requests never fall through into the internal Apollo schema or generic entity

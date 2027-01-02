@@ -708,9 +708,13 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
   });
 
   it('fences previous user loader when Angular updates CurrentUserID before Callbacks on user switch', async () => {
+    // Anchor the sample event inside the current Mon-Fri workweek so the default 5-day Week view
+    // renders it deterministically even when tests run on Saturday or Sunday.
     const now = new Date();
-    const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0).toISOString();
-    const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 0, 0, 0).toISOString();
+    const weekdayOffset = now.getDay() === 0 ? -2 : now.getDay() === 6 ? -1 : 0;
+    const anchorDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + weekdayOffset, 10, 0, 0, 0);
+    const eventStart = anchorDay.toISOString();
+    const eventEnd = new Date(anchorDay.getTime() + 60 * 60 * 1000).toISOString();
     const userASource = {
       SourceID: 'acct-a::primary',
       AccountID: 'acct-a',

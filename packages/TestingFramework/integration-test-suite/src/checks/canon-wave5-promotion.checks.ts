@@ -1417,7 +1417,7 @@ async function verifyW5P1PreA42AuditWithdrawal(
     tracker: Wave5TeardownTracker,
 ): Promise<void> {
     const assignee = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', 'W5P1 AuditAssignee', suffix, tracker);
-    const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', raiser);
+    const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
     req.NewRecord();
     req.AgentID = CANON_REVIEWER_AGENT_ID;
     req.RequestTypeID = CANON_AUDIT_REQUEST_TYPE_ID;

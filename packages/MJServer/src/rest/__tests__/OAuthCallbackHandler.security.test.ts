@@ -107,7 +107,7 @@ import { CreateOAuthCorsMiddleware } from '../../coreRoutes.js';
 import {
     OAuthCallbackHandler,
     MCP_OAUTH_BINDING_COOKIE_NAME,
-    MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX,
+    MCP_BROWSER_BOUND_STATE_PREFIX,
     type OAuthCallbackHandlerOptions,
 } from '../OAuthCallbackHandler.js';
 
@@ -245,7 +245,7 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
 
         it('rejects GET /callback when the browser-binding cookie is missing on a cb1. flow (Login CSRF) without calling completeAuthorizationFlow', async () => {
             const handler = makeHandler();
-            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}state-csrf-test`;
+            const boundState = `${MCP_BROWSER_BOUND_STATE_PREFIX}state-csrf-test`;
             runViewMock.mockResolvedValueOnce({
                 Success: true,
                 Results: [{
@@ -457,7 +457,7 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
 
         it('P1-9: rejects POST /exchange when state starts with cb1. and browser-binding cookie is missing, and succeeds with matching cookie', async () => {
             const handler = makeHandler();
-            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}exchange-state-1`;
+            const boundState = `${MCP_BROWSER_BOUND_STATE_PREFIX}exchange-state-1`;
             const pendingRow = {
                 MCPServerConnectionID: CONN_ID,
                 UserID: ALICE_ID,
@@ -629,7 +629,7 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
     describe('P1-5: Cookie-bound vs server-initiated (cookie-less) callback flows', () => {
         it('cookie-bound state (cb1.) fails closed without matching cookie even if req.userPayload matches Alice', async () => {
             const handler = makeHandler();
-            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}state-bound-1`;
+            const boundState = `${MCP_BROWSER_BOUND_STATE_PREFIX}state-bound-1`;
             runViewMock.mockResolvedValueOnce({
                 Success: true,
                 Results: [{

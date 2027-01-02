@@ -611,6 +611,35 @@ describe('Wave C — P0-4: OpenAgentChannelAction hardening', () => {
         expect(byNameRes.ResultCode).toBe('AGENT_NOT_FOUND');
     });
 
+    it('COSW3: resolves seeded root Chief of Staff agent owned by System user for regular UI callers while still hiding another user’s derived agent', async () => {
+        const systemOwnedRootCos = {
+            ID: ROOT_COS_ID,
+            Name: 'Chief of Staff',
+            BaseAgentID: null,
+            ParentID: null,
+            OwnerUserID: SYSTEM_ID,
+            Status: 'Active',
+        };
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([systemOwnedRootCos, bobDerivedCos] as never);
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValueOnce({
+            status: 'none',
+            policy: null,
+        });
+
+        // Must resolve the root agent (NOT AGENT_NOT_FOUND) and reach sender policy validation
+        const res = await invoke(new OpenAgentChannelAction(), {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Filters: [],
+            Params: [
+                { Name: 'Topic', Type: 'Input', Value: 'COSW3 Root CoS' },
+                { Name: 'InitialMessage', Type: 'Input', Value: 'Hello' },
+                { Name: 'TargetUserID', Type: 'Input', Value: BOB_ID },
+            ],
+        });
+        expect(res.ResultCode).toBe('POLICY_DENIED');
+    });
+
     it('enforces CanUserViewAgent and CanUserRunAgent asynchronously for resolved agents', async () => {
         vi.spyOn(AIEngine.Instance, 'CanUserViewAgent').mockResolvedValueOnce(false);
         const deniedView = await invoke(new OpenAgentChannelAction(), {

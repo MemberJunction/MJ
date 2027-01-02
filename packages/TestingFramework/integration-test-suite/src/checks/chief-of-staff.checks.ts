@@ -447,58 +447,90 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
             pol.Status = 'Active';
             Assert(await pol.Save(), `updating policy to Autonomous failed: ${pol.LatestResult?.CompleteMessage}`);
 
-            const openRes = await runAction(ctx, 'Open Agent Channel', ctx.User, [
-                input('Topic', `COS11 Channel ${TAG}`),
-                input('TargetUserIDs', other.ID),
-                input('InitialMessage', 'Opening coordination check from IT157.'),
-                input('MaxConsecutiveAgentTurns', 1),
-            ]);
-            Assert(openRes.Success, `Open Agent Channel failed: ${openRes.Message}`);
-            const opened = JSON.parse(openRes.Message ?? '{}') as { ChannelID?: string };
-            Assert(!!opened.ChannelID, 'Open Agent Channel must return ChannelID');
-            const channelId = opened.ChannelID!;
-            fx().CreatedChannelIds.push(channelId);
+            // P0-4: Open Agent Channel requires target colleagues to have an active policy accepting inter-agent channels
+            const existingPolB = await new RunView().RunView<{ ID: string }>({
+                EntityName: 'MJ: AI Agent User Policies',
+                ExtraFilter: `AgentID='${EscapeSQLString(fx().AgentID)}' AND UserID='${EscapeSQLString(other.ID)}'`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true,
+            }, ctx.User);
+            let createdPolBId: string | null = null;
+            if (!(existingPolB.Success && existingPolB.Results.length > 0)) {
+                const polB = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
+                polB.NewRecord();
+                polB.AgentID = fx().AgentID;
+                polB.UserID = other.ID;
+                polB.Status = 'Active';
+                polB.CoordinationMode = 'Autonomous';
+                polB.AllowInterAgentCoordination = true;
+                Assert(await polB.Save(), `creating temporary User B policy for COS11 failed: ${polB.LatestResult?.CompleteMessage}`);
+                createdPolBId = polB.ID;
+            }
 
-            // Simulate two agent turns hitting MaxConsecutiveAgentTurns = 1 → Paused For Human
-            const agentReplyRun = new RunActionParams();
-            agentReplyRun.Action = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Reply In Agent Channel')!;
-            agentReplyRun.ContextUser = ctx.User;
-            agentReplyRun.Context = { AgentID: fx().AgentID };
-            agentReplyRun.Filters = [];
-            agentReplyRun.Params = [
-                input('ChannelID', channelId),
-                input('Message', 'Agent turn 1'),
-            ];
-            const turn1 = await ActionEngineServer.Instance.RunAction(agentReplyRun);
-            Assert(turn1.Success, `Agent turn 1 failed: ${turn1.Message}`);
+            try {
+                const openRes = await runAction(ctx, 'Open Agent Channel', ctx.User, [
+                    input('Topic', `COS11 Channel ${TAG}`),
+                    input('TargetUserIDs', other.ID),
+                    input('InitialMessage', 'Opening coordination check from IT157.'),
+                    input('MaxConsecutiveAgentTurns', 1),
+                ]);
+                Assert(openRes.Success, `Open Agent Channel failed: ${openRes.Message}`);
+                const opened = JSON.parse(openRes.Message ?? '{}') as { ChannelID?: string };
+                Assert(!!opened.ChannelID, 'Open Agent Channel must return ChannelID');
+                const channelId = opened.ChannelID!;
+                fx().CreatedChannelIds.push(channelId);
 
-            const agentReplyRun2 = new RunActionParams();
-            agentReplyRun2.Action = agentReplyRun.Action;
-            agentReplyRun2.ContextUser = ctx.User;
-            agentReplyRun2.Context = { AgentID: fx().AgentID };
-            agentReplyRun2.Filters = [];
-            agentReplyRun2.Params = [
-                input('ChannelID', channelId),
-                input('Message', 'Agent turn 2 triggers loop guard'),
-            ];
-            const turn2 = await ActionEngineServer.Instance.RunAction(agentReplyRun2);
-            const turn2Code = turn2.Result?.ResultCode ?? turn2.ResultCode;
-            AssertEqual(turn2Code, 'CHANNEL_PAUSED_LOOP_GUARD', `expected CHANNEL_PAUSED_LOOP_GUARD, got ${turn2Code}`);
+                // Simulate two agent turns hitting MaxConsecutiveAgentTurns = 1 → Paused For Human
+                const agentReplyRun = new RunActionParams();
+                agentReplyRun.Action = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Reply In Agent Channel')!;
+                agentReplyRun.ContextUser = ctx.User;
+                agentReplyRun.Context = { AgentID: fx().AgentID };
+                agentReplyRun.Filters = [];
+                agentReplyRun.Params = [
+                    input('ChannelID', channelId),
+                    input('Message', 'Agent turn 1'),
+                ];
+                const turn1 = await ActionEngineServer.Instance.RunAction(agentReplyRun);
+                Assert(turn1.Success, `Agent turn 1 failed: ${turn1.Message}`);
 
-            // Direct human reply via ConversationDetail must reset ConsecutiveAgentTurns = 0 and re-open channel
-            const humanDetail = await prov(ctx).GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
-            humanDetail.NewRecord();
-            humanDetail.ConversationID = channelId;
-            humanDetail.UserID = ctx.User.ID;
-            humanDetail.AgentID = null;
-            humanDetail.Role = 'User';
-            humanDetail.Message = 'Human stepping in to resume coordination.';
-            Assert(await humanDetail.Save(), `human ConversationDetail save failed: ${humanDetail.LatestResult?.CompleteMessage}`);
+                const agentReplyRun2 = new RunActionParams();
+                agentReplyRun2.Action = agentReplyRun.Action;
+                agentReplyRun2.ContextUser = ctx.User;
+                agentReplyRun2.Context = { AgentID: fx().AgentID };
+                agentReplyRun2.Filters = [];
+                agentReplyRun2.Params = [
+                    input('ChannelID', channelId),
+                    input('Message', 'Agent turn 2 triggers loop guard'),
+                ];
+                const turn2 = await ActionEngineServer.Instance.RunAction(agentReplyRun2);
+                const turn2Code = turn2.Result?.ResultCode ?? turn2.ResultCode;
+                AssertEqual(turn2Code, 'CHANNEL_PAUSED_LOOP_GUARD', `expected CHANNEL_PAUSED_LOOP_GUARD, got ${turn2Code}`);
 
-            const reloaded = await prov(ctx).GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', ctx.User);
-            Assert(await reloaded.Load(channelId), 'could not reload Agent Channel');
-            AssertEqual(reloaded.ChannelStatus, 'Open', 'Human reply must re-open Paused For Human channel');
-            AssertEqual(reloaded.ConsecutiveAgentTurns, 0, 'Human reply must reset ConsecutiveAgentTurns to 0');
+                // Direct human reply via ConversationDetail must reset ConsecutiveAgentTurns = 0 and re-open channel
+                const humanDetail = await prov(ctx).GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+                humanDetail.NewRecord();
+                humanDetail.ConversationID = channelId;
+                humanDetail.UserID = ctx.User.ID;
+                humanDetail.AgentID = null;
+                humanDetail.Role = 'User';
+                humanDetail.Message = 'Human stepping in to resume coordination.';
+                Assert(await humanDetail.Save(), `human ConversationDetail save failed: ${humanDetail.LatestResult?.CompleteMessage}`);
+
+                const reloaded = await prov(ctx).GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', ctx.User);
+                Assert(await reloaded.Load(channelId), 'could not reload Agent Channel');
+                AssertEqual(reloaded.ChannelStatus, 'Open', 'Human reply must re-open Paused For Human channel');
+                AssertEqual(reloaded.ConsecutiveAgentTurns, 0, 'Human reply must reset ConsecutiveAgentTurns to 0');
+            } finally {
+                if (createdPolBId) {
+                    try {
+                        const e = await prov(ctx).GetEntityObject<BaseEntity>('MJ: AI Agent User Policies', ctx.User);
+                        if (await e.InnerLoad(CompositeKey.FromID(createdPolBId))) {
+                            await e.Delete();
+                        }
+                    } catch { /* best-effort teardown */ }
+                }
+            }
         }
     },
     {
@@ -575,12 +607,24 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                 const agentRequestId = String(
                     sendRes.Params?.find((p) => p.Name === 'AgentRequestID')?.Value ?? ''
                 );
-                const deliveryMode = String(
-                    sendRes.Params?.find((p) => p.Name === 'DeliveryMode')?.Value ?? ''
+                const receiptStatus = String(
+                    sendRes.Params?.find((p) => p.Name === 'ReceiptStatus')?.Value ?? ''
                 );
                 Assert(agentRequestId.length > 0, 'Send Inter-Agent Request must output AgentRequestID');
-                AssertEqual(deliveryMode, 'InterAgent', 'DeliveryMode must be InterAgent when target user has an active policy');
+                // F-23: Action output receipt is opaque ('Queued') and never leaks DeliveryMode;
+                // verify DeliveryMode='InterAgent' on the persisted server-side request envelope instead.
+                AssertEqual(receiptStatus, 'Queued', 'Send Inter-Agent Request must return opaque ReceiptStatus=Queued');
+                AssertEqual(
+                    sendRes.Params?.find((p) => p.Name === 'DeliveryMode'),
+                    undefined,
+                    'Send Inter-Agent Request output params must not disclose recipient DeliveryMode (F-23)'
+                );
                 fx().CreatedRequestIds.push(agentRequestId);
+
+                const persistedReq = await prov(ctx).GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(await persistedReq.Load(agentRequestId), 'could not load persisted inter-agent request envelope');
+                const envelope = SafeJSONParse<{ deliveryMode?: string }>(persistedReq.Comments ?? '') ?? {};
+                AssertEqual(envelope.deliveryMode, 'InterAgent', 'Persisted envelope deliveryMode must be InterAgent when target user has an active policy');
 
                 // Step 2: Observe User B's incoming AgentWake routine scheduled asynchronously by MJAIAgentRequestEntityServer
                 const bobWake = await waitForWakeRoutine(other.ID, fx().AgentID, workstreamKey, ctx.User);

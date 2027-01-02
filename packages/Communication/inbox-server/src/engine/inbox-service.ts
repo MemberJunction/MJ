@@ -8965,11 +8965,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         // R4-H01: Fence ingestion metadata writes inside the active DB transaction so a stale worker
         // suspended past lease replacement rolls back with zero stale writes.
         if (options?.LeaseGuard) {
+          const leaseUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
           const held = options.LeaseGuard.AssertLeaseHeldInTransaction
             ? await options.LeaseGuard.AssertLeaseHeldInTransaction()
             : await AssertAccountSyncLeaseHeldInTransaction(
                 provider,
-                user,
+                leaseUser,
                 options.LeaseGuard.AccountID,
                 options.LeaseGuard.LeaseOwner,
               );
@@ -9698,10 +9699,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const leaseOwner =
       options?.LeaseOwner?.trim() ||
       CreateAccountSyncLeaseOwner(mode === 'background' ? 'bg-sync' : mode === 'auto_foreground' ? 'auto-fg' : 'fg-sync');
+    const leaseUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
     const leaseRun = await RunWithAccountSyncLease(
       {
         Provider: provider,
-        ContextUser: user,
+        ContextUser: leaseUser,
         AccountID: preAccount.ID,
         LeaseOwner: leaseOwner,
         LeaseDurationSeconds: options?.LeaseDurationSeconds,
@@ -9998,11 +10000,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ResolveOrgMaxSyncLookbackDays(provider, user),
       ]);
 
+      const leaseCheckUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
       const assertLeaseHeldInTx = async (): Promise<boolean> => {
         if (leaseHandle.IsLeaseLost()) return false;
         const held = await AssertAccountSyncLeaseHeldInTransaction(
           provider,
-          user,
+          leaseCheckUser,
           account.ID,
           leaseHandle.LeaseOwner,
           nowFn().getTime(),
@@ -10047,11 +10050,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       // fetch failure, with full transactional lease fencing enabled!
       if (!leaseHandle.IsLeaseLost()) {
         try {
+          const offlineLeaseUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
           const offlineAssertLeaseHeld = async (): Promise<boolean> => {
             if (leaseHandle.IsLeaseLost()) return false;
             const held = await AssertAccountSyncLeaseHeldInTransaction(
               provider,
-              user,
+              offlineLeaseUser,
               account.ID,
               leaseHandle.LeaseOwner,
               nowFn().getTime(),
@@ -10124,11 +10128,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
 
     // R2-H04 / R4-H01: Run full post-sync ingestion with transactional lease fencing BEFORE advancing NextCursorJSON!
+    const ingestionLeaseUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
     const ingestionAssertLeaseHeld = async (): Promise<boolean> => {
       if (leaseHandle.IsLeaseLost()) return false;
       const held = await AssertAccountSyncLeaseHeldInTransaction(
         provider,
-        user,
+        ingestionLeaseUser,
         account.ID,
         leaseHandle.LeaseOwner,
         nowFn().getTime(),
@@ -22373,11 +22378,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (pipelineOptions?.AbortSignal?.aborted) {
         throw new InboxAccountSyncLeaseLostError(ingestionLeaseGuard.AccountID, ingestionLeaseGuard.LeaseOwner);
       }
+      const leaseUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
       const held = ingestionLeaseGuard.AssertLeaseHeldInTransaction
         ? await ingestionLeaseGuard.AssertLeaseHeldInTransaction()
         : await AssertAccountSyncLeaseHeldInTransaction(
             provider,
-            user,
+            leaseUser,
             ingestionLeaseGuard.AccountID,
             ingestionLeaseGuard.LeaseOwner,
           );

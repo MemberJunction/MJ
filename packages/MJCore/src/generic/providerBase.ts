@@ -3894,6 +3894,15 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // Default no-op; overridden by GenericDatabaseProvider.
     }
 
+    /**
+     * Async hook called before {@link ComputeRunViewCacheFingerprint} when RunView caching is
+     * engaged so database providers can lazy-load the live RLS view dependency graph (F-25)
+     * without falsely failing closed to per-user cache keys on unprotected catalog/metadata views.
+     */
+    protected async PrepareRunViewCache(_params: RunViewParams | RunViewParams[], _user?: UserInfo): Promise<void> {
+        // Default no-op; overridden by GenericDatabaseProvider.
+    }
+
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         // Shallow-clone for symmetry with RunView — pipeline must never mutate caller objects
         params = { ...params };
@@ -5088,6 +5097,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this.cacheDeniedForViewOnlyRequest(params, contextUser);
 
         if (canReadFromCache && !cacheReadDenied && LocalCacheManager.Instance.IsInitialized) {
+            await this.PrepareRunViewCache(params, contextUser);
             fingerprint = this.ComputeRunViewCacheFingerprint(params, contextUser);
             const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
             if (cached) {
@@ -5258,6 +5268,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      */
     private async runBatchHooksAndPredicateGate(params: RunViewParams[], contextUser?: UserInfo): Promise<Map<number, RunViewResult> | undefined> {
         let refused: Map<number, RunViewResult> | undefined;
+        if (LocalCacheManager.Instance.IsInitialized) {
+            await this.PrepareRunViewCache(params, contextUser);
+        }
+
         for (let i = 0; i < params.length; i++) {
             params[i] = await this.RunPreRunViewHooks(params[i], contextUser);
             await this.PrepareRunViewProperties(params[i], contextUser);
@@ -5314,6 +5328,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uncachedParams: RunViewParams[] = [];
         const cachedResults: (RunViewResult | null)[] = [];
         let allCached = true;
+
+        if (LocalCacheManager.Instance.IsInitialized) {
+            await this.PrepareRunViewCache(params, contextUser);
+        }
 
         for (let i = 0; i < params.length; i++) {
             const param = params[i];
@@ -5456,6 +5474,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // and fingerprint computation. None of this touches storage; do it serially
         // so we have the full fingerprint list ready to issue ONE batched IDB read.
         const cacheable: { paramIndex: number; fingerprint: string }[] = [];
+        if (LocalCacheManager.Instance.IsInitialized) {
+            await this.PrepareRunViewCache(params, contextUser);
+        }
+
         for (let i = 0; i < params.length; i++) {
             const param = params[i];
             await this.EntityStatusCheck(param, 'PreRunViews', contextUser);
@@ -5970,6 +5992,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // Server-side auto-cache: small, unfiltered, unsorted results are
             // automatically cached even without explicit CacheLocal. These are
             // safe for in-place upsert on entity changes (no filter to evaluate).
+            if (!preResult.fingerprint) {
+                await this.PrepareRunViewCache(params, contextUser);
+            }
             const fingerprint = preResult.fingerprint || this.ComputeRunViewCacheFingerprint(params, contextUser);
             const maxUpdatedAt = this.extractMaxUpdatedAt(result.Results);
             await LocalCacheManager.Instance.SetRunViewResult(
@@ -6075,6 +6100,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             // The fingerprint includes the row filter. Reuse it when available and only
             // construct a missing key if a writer or a change subscriber needs it.
+            if (!preResult.fingerprintMap?.has(i) && (writeSlot || autoCache)) {
+                await this.PrepareRunViewCache(params[i], contextUser);
+            }
             const fingerprint = preResult.fingerprintMap?.get(i)
                 ?? this.ComputeRunViewCacheFingerprint(params[i], contextUser);
             if (writeSlot || autoCache) {

@@ -30,6 +30,7 @@ import {
     type MJSchedulingEventTypeEntity,
     type MJSchedulingHostPoolEntity,
     type MJSchedulingHostPoolMemberEntity,
+    type MJUserConnectedAccountEntity,
     type MJUserEntity,
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
@@ -106,6 +107,7 @@ interface FixtureWorld {
     CreatedScheduleIDs: string[];
     CreatedProjectionIDs: string[];
     CreatedAccountIDs: string[];
+    CreatedUserConnectedAccountIDs?: string[];
     CreatedUserRoleIDs: string[];
     CreatedMeetingIDs?: string[];
     CreatedCalendarEventLinkIDs?: string[];
@@ -470,6 +472,7 @@ async function cleanupWorld(ctx: IntegrationCheckContext, world: FixtureWorld): 
     await delAll('MJ: Scheduling Host Pools', world.CreatedPoolIDs);
     await delAll('MJ: Calendar Availability Projections', world.CreatedProjectionIDs);
     await delAll('MJ: Calendar Availability Accounts', world.CreatedAccountIDs);
+    await delAll('MJ: User Connected Accounts', world.CreatedUserConnectedAccountIDs ?? []);
     await delAll('MJ: Availability Schedules', world.CreatedScheduleIDs);
     await delAll('MJ: Communication Providers', world.CreatedCommunicationProviderIDs ?? []);
     await delAll('MJ: User Roles', world.CreatedUserRoleIDs);
@@ -1128,10 +1131,64 @@ const usb4CyberAgentActionsConsentAndZeroLeak: NamedCheck = {
             Assert(Boolean(uiAvailRes.Success && uiAvailRes.Output?.Success), `USB4 (H3): UI-role Inbox.GetUnifiedAvailability failed: ${uiAvailRes.ErrorMessage ?? uiAvailRes.Output?.ErrorMessage ?? ''}`);
 
             const roSaveAcct = new InboxSaveCalendarAvailabilityAccountOperation();
-            const uiSaveRes = await roSaveAcct.Execute(
+            // Security (F-04): UI-role user MUST be refused LocalJson provider (admin-only)
+            const uiLocalJsonRes = await roSaveAcct.Execute(
                 {
                     ProviderKey: 'LocalJson',
                     AccountIdentifier: `claire-ui-${suffix}@unified-sched.test`,
+                    DisplayName: 'Claire UI LocalJson Rejected',
+                    IncludeInFreeBusy: true,
+                    AvailabilityScope: 'Both',
+                    ConflictCheckOnly: false,
+                    IsDefaultWriteTarget: false,
+                },
+                { provider: ctx.Provider, user: world.ClaireUser },
+            );
+            AssertEqual(
+                Boolean(uiLocalJsonRes.Output?.Success),
+                false,
+                'USB4 (F-04): UI-role Inbox.SaveCalendarAvailabilityAccount must reject LocalJson provider',
+            );
+
+            // UI-role user CAN save an external calendar account backed by their own verified Connected Account
+            const rvUca = RunView.FromMetadataProvider(ctx.Provider);
+            const msTypeRes = await rvUca.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: User Connected Account Types',
+                    ExtraFilter: `Code = 'microsoft365'`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                world.SysUser,
+            );
+            Assert(
+                msTypeRes.Success && msTypeRes.Results.length === 1,
+                'USB4 (H3): seeded microsoft365 MJ: User Connected Account Types row must exist',
+            );
+            const claireEmail = `claire-ui-${suffix}@unified-sched.test`;
+            const claireUca = await ctx.Provider.GetEntityObject<MJUserConnectedAccountEntity>(
+                'MJ: User Connected Accounts',
+                world.SysUser,
+            );
+            claireUca.NewRecord();
+            claireUca.UserID = world.ClaireUser.ID;
+            claireUca.TypeID = msTypeRes.Results[0].ID;
+            claireUca.Label = 'Claire UI Calendar';
+            claireUca.ExternalAccountID = `ms-claire-${suffix}`;
+            claireUca.ExternalEmail = claireEmail;
+            claireUca.Status = 'Connected';
+            Assert(
+                await claireUca.Save(),
+                `USB4 (H3): failed seeding Claire connected account: ${claireUca.LatestResult?.CompleteMessage ?? ''}`,
+            );
+            world.CreatedUserConnectedAccountIDs = world.CreatedUserConnectedAccountIDs ?? [];
+            world.CreatedUserConnectedAccountIDs.push(claireUca.ID);
+
+            const uiSaveRes = await roSaveAcct.Execute(
+                {
+                    ProviderKey: 'MSGraph',
+                    AccountIdentifier: claireEmail,
                     DisplayName: 'Claire UI Role Account',
                     IncludeInFreeBusy: true,
                     AvailabilityScope: 'Both',

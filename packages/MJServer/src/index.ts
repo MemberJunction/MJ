@@ -213,7 +213,7 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { CreateDisabledExternalOpsHandler, MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes, MountExternalOpsRESTRoute } from './coreRoutes.js';
+import { CreateDisabledExternalOpsHandler, IsAllowedPrimaryGraphQLSubpath, MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes, MountExternalOpsRESTRoute } from './coreRoutes.js';
 import { InstallRemoteOperationServerGovernance } from './operations/RemoteOperationServerGovernance.js';
 import { CreateExternalOpsAuthMiddleware, CreateExternalOpsGraphQLMiddleware, EXTERNAL_OPS_GRAPHQL_MOUNT_PATH } from './externalOps/index.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
@@ -2427,9 +2427,10 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger', 'Server-Timing', 'ETag'],
       }),
       // White Hat OPS-GQL-ISOLATION-01: refuse unexpected subpaths (e.g. `/graphql/ops` or `/graphql/<subpath>`)
-      // on the primary GraphQL mount so Express prefix-matching can never route subpaths into Apollo.
+      // on the primary GraphQL mount so Express prefix-matching can never route subpaths into Apollo,
+      // while preserving exact `/graphql` when graphqlRootPath defaults to `/`.
       (req, _res, next) => {
-        if (req.path !== '/' && req.path !== '') {
+        if (!IsAllowedPrimaryGraphQLSubpath(req.path, graphqlRootPath)) {
           next('router');
           return;
         }

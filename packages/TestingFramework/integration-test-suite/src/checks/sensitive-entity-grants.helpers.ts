@@ -62,6 +62,9 @@ const SYSTEM_ONLY_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Recording Shards',
     'MJ: User Connected Account Tokens',
     'MJ: Communication Subscriptions',
+    'MJ: Calendar Availability Accounts',
+    'MJ: Calendar Availability Projections',
+    'MJ: AI Agent Channel Rate Ledgers',
 ]);
 
 /**
@@ -84,6 +87,7 @@ const NO_UI_READ_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Magic Link Invites',
     'MJ: O Auth Authorization States',
     'MJ: O Auth Client Registrations',
+    'MJ: O Auth Tokens',
 ]);
 
 /**
@@ -109,11 +113,13 @@ const NO_UI_DELETE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Agent Session Channels',
     'MJ: AI Agent Sessions',
     'MJ: API Keys',
+    'MJ: Artifact Renditions',
     'MJ: Artifact Versions',
     'MJ: Artifact Version Attributes',
     'MJ: Audit Logs',
     'MJ: Communication Logs',
     'MJ: Communication Runs',
+    'MJ: Conversation Compaction Runs',
     'MJ: File Entity Record Links',
     'MJ: Files',
     'MJ: Identity Claims',
@@ -135,8 +141,10 @@ const NO_UI_CREATE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Action Execution Logs',
     'MJ: AI Agent Session Bridge Participants',
     'MJ: API Keys',
+    'MJ: Artifact Renditions',
     'MJ: Communication Logs',
     'MJ: Communication Runs',
+    'MJ: Conversation Compaction Runs',
     'MJ: File Entity Record Links',
     'MJ: Files',
     'MJ: Identity Claims',
@@ -153,9 +161,11 @@ const NO_UI_UPDATE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: Action Execution Logs',
     'MJ: AI Agent Session Bridge Participants',
     'MJ: API Keys',
+    'MJ: Artifact Renditions',
     'MJ: Audit Logs',
     'MJ: Communication Logs',
     'MJ: Communication Runs',
+    'MJ: Conversation Compaction Runs',
     'MJ: File Entity Record Links',
     'MJ: Files',
     'MJ: Identity Claims',

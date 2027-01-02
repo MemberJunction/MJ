@@ -106,6 +106,17 @@ export type CalendarAccountHandleResolver = (
   channelType: MJInboxChannelTypeEntity,
 ) => Promise<ResolvedCalendarAccountHandle | null>;
 
+/** Optional server-side configuration for {@link InboxCalendarService}. */
+export interface InboxCalendarServiceOptions {
+  /** Custom handle resolver for unit tests. */
+  CustomResolver?: CalendarAccountHandleResolver;
+  /**
+   * Trusted server-injected root directory for `LocalJson` / `LocalJsonMultiSource` calendar
+   * fixtures (used by deterministic tests without mutating process env; never read from DB).
+   */
+  LocalJsonMockDir?: string;
+}
+
 /** Input for `InboxCalendarService.ListEvents`. */
 export interface CalendarListEventsInput {
   WindowStartIso: string;
@@ -277,13 +288,19 @@ export function BuildCalendarSourceID(accountId: string, calendarId: string): st
  */
 export class InboxCalendarService {
   private readonly customResolver?: CalendarAccountHandleResolver;
+  private readonly localJsonMockDir?: string;
   private readonly authorizedCalendarCache = new Map<string, AuthorizedCalendarCacheEntry>();
   private readonly discoveryGenerationByAccount = new Map<string, number>();
   private nextDiscoverySeq = 0;
   private cacheClearEpoch = 0;
 
-  constructor(customResolver?: CalendarAccountHandleResolver) {
-    this.customResolver = customResolver;
+  constructor(resolverOrOptions?: CalendarAccountHandleResolver | InboxCalendarServiceOptions) {
+    if (typeof resolverOrOptions === 'function') {
+      this.customResolver = resolverOrOptions;
+    } else if (resolverOrOptions) {
+      this.customResolver = resolverOrOptions.CustomResolver;
+      this.localJsonMockDir = resolverOrOptions.LocalJsonMockDir;
+    }
   }
 
   /** Clears the per-account authorized calendar ID cache and invalidates in-flight discovery writes. */
@@ -1575,9 +1592,10 @@ export class InboxCalendarService {
     }
     if (driverClass === 'LocalJson' || driverClass === 'LocalJsonMultiSource') {
       // Security (F-16 / N-2): Reuse LocalJsonMultiSourceInboxProvider confinement — require
-      // server MJ_MOCK_COMM_DIR, NEVER read MockDir/FixtureFilePath from user-writable SyncPolicyJSON,
-      // parse via ParseSafeLocalJsonSyncPolicy, and reject path traversal in AddressOrHandle.
-      const configuredDir = process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
+      // server-injected LocalJsonMockDir or MJ_MOCK_COMM_DIR, NEVER read MockDir/FixtureFilePath
+      // from user-writable SyncPolicyJSON, parse via ParseSafeLocalJsonSyncPolicy, and reject
+      // path traversal in AddressOrHandle.
+      const configuredDir = this.localJsonMockDir?.trim() || process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
       if (!configuredDir) {
         return null;
       }

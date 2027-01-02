@@ -39,7 +39,7 @@ const SEALED_PKCE_PREFIX = 'enc1:';
 /** Sentinel written into CodeVerifier after single-use consumption so no verifier lingers in the DB. */
 export const CONSUMED_PKCE_VERIFIER_SENTINEL = '[CONSUMED]';
 /** StateParameter prefix marking flows initiated via `POST /oauth/initiate` that carry a browser-binding cookie. */
-export const MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX = 'cb1.';
+export const MCP_BROWSER_BOUND_STATE_PREFIX = 'cb1.';
 /** HKDF domain separation info string for sealing MCP OAuth PKCE code verifiers. */
 const PKCE_SEALING_HKDF_INFO = 'mj-mcp-oauth-pkce-verifier-v1';
 

@@ -140,6 +140,61 @@ SET "Description" = 'Restricts raw UI reads and writes of Inbox Entity Links str
     "PlatformVariants" = '{"FilterText":{"postgresql":"(\"ResolvedForUserID\" = ''{{UserID}}'' AND EXISTS (SELECT 1 FROM \"__mj\".\"InboxThread\" t INNER JOIN \"__mj\".\"InboxAccount\" a ON a.\"ID\" = t.\"AccountID\" WHERE t.\"ID\" = \"ThreadID\" AND t.\"OwnerUserID\" = ''{{UserID}}'' AND a.\"OwnerUserID\" = ''{{UserID}}'' AND a.\"AccountScope\" <> ''Org Shared''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
 WHERE "ID" = '38C18DD1-A2C4-416C-92A8-91237263B8F4'::uuid;
 
+-- 1i. Seed Cross-App Projects RLS filters so post-migrate RLS reconciliation compiles native policies immediately
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Project Record Links - Readable Projects',
+    "Description" = 'Allows reading MJ: Project Record Links for projects the current user owns, shares via RecordAccessGrant, or can read as Public/Everyone.',
+    "FilterText" = '([ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ProjectID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N''Public'' OR ([rag_b].[PrincipalType] = N''Everyone'' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = ''{{UserID}}'' AND [eu].[ID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}''))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanRead\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())) OR \"ProjectID\" IN (SELECT rag_b.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag_b WHERE rag_b.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag_b.\"RecordUUID\" IS NOT NULL AND rag_b.\"CanRead\" = TRUE AND (rag_b.\"ExpiresAt\" IS NULL OR rag_b.\"ExpiresAt\" > NOW()) AND (rag_b.\"PrincipalType\" = ''Public'' OR (rag_b.\"PrincipalType\" = ''Everyone'' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" AS eu WHERE eu.\"ID\" = ''{{UserID}}'' AND eu.\"ID\" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'::uuid,
+    'UI: Project Record Links - Readable Projects',
+    'Allows reading MJ: Project Record Links for projects the current user owns, shares via RecordAccessGrant, or can read as Public/Everyone.',
+    '([ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ProjectID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N''Public'' OR ([rag_b].[PrincipalType] = N''Everyone'' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = ''{{UserID}}'' AND [eu].[ID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}''))',
+    '{"FilterText":{"postgresql":"(\"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanRead\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())) OR \"ProjectID\" IN (SELECT rag_b.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag_b WHERE rag_b.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag_b.\"RecordUUID\" IS NOT NULL AND rag_b.\"CanRead\" = TRUE AND (rag_b.\"ExpiresAt\" IS NULL OR rag_b.\"ExpiresAt\" > NOW()) AND (rag_b.\"PrincipalType\" = ''Public'' OR (rag_b.\"PrincipalType\" = ''Everyone'' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" AS eu WHERE eu.\"ID\" = ''{{UserID}}'' AND eu.\"ID\" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')))) OR EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'::uuid
+);
+
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Project Record Links - Editable Projects',
+    "Description" = 'Restricts creating, updating, or deleting MJ: Project Record Links to projects the current user owns or holds Edit/Owner RecordAccessGrant on.',
+    "FilterText" = '(EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}'') OR [ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanUpdate] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}'') OR \"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanUpdate\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid,
+    'UI: Project Record Links - Editable Projects',
+    'Restricts creating, updating, or deleting MJ: Project Record Links to projects the current user owns or holds Edit/Owner RecordAccessGrant on.',
+    '(EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = ''{{UserID}}'') OR [ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = ''{{UserID}}'' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanUpdate] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())))',
+    '{"FilterText":{"postgresql":"(EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = ''{{UserID}}'') OR \"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = ''B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A'' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = ''{{UserID}}'' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanUpdate\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid
+);
+
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Agent User Policy Projects - Own Policy Rows Only',
+    "Description" = 'Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify project scope entries on their own agent user policies.',
+    "FilterText" = 'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AIAgentUserPolicyID] AND [p].[UserID] = ''{{UserID}}'')',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicy\" p WHERE p.\"ID\" = \"AIAgentUserPolicyID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+    'UI: Agent User Policy Projects - Own Policy Rows Only',
+    'Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify project scope entries on their own agent user policies.',
+    'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AIAgentUserPolicyID] AND [p].[UserID] = ''{{UserID}}'')',
+    '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicy\" p WHERE p.\"ID\" = \"AIAgentUserPolicyID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid
+);
+
 -- ============================================================================
 -- 2. EntityPermission Hardening
 -- ============================================================================
@@ -280,7 +335,6 @@ WHERE e."ID" = ep."EntityID"
     'MJ: User Routines',
     'MJ: User Routine Runs',
     'MJ: User Routine Recipients',
-    'MJ: AI Agent Requests',
     'MJ: AI Agent Sessions',
     'MJ: AI Agent Session Channels',
     'MJ: AI Agent Session Bridge Participants',
@@ -313,7 +367,6 @@ WHERE e."Name" IN (
     'MJ: User Routines',
     'MJ: User Routine Runs',
     'MJ: User Routine Recipients',
-    'MJ: AI Agent Requests',
     'MJ: AI Agent Sessions',
     'MJ: AI Agent Session Channels',
     'MJ: AI Agent Session Bridge Participants',
@@ -330,6 +383,42 @@ WHERE e."Name" IN (
       WHERE ep."EntityID" = e."ID" AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
   );
 
+-- 2e-bis. F-10: Scope Developer & Integration on MJ: AI Agent Requests with UI: Own AI Agent Requests (RCU-, no Delete)
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = FALSE,
+    "ReadRLSFilterID" = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+    "CreateRLSFilterID" = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+    "UpdateRLSFilterID" = 'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+    "DeleteRLSFilterID" = NULL
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: AI Agent Requests'
+  AND ep."RoleID" IN (
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  )
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", r."ID", 'Allow', TRUE, TRUE, TRUE, FALSE,
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+       'E37CB99C-C0EB-453C-9A4F-3FAC186C295A'::uuid,
+       NULL
+FROM "__mj"."Entity" AS e
+INNER JOIN "__mj"."Role" AS r ON r."ID" IN (
+    'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+)
+WHERE e."Name" = 'MJ: AI Agent Requests'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
 -- Ensure System role has full CRUD on all newly hardened entities
 INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
 SELECT e."ID", 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE
@@ -341,12 +430,89 @@ WHERE e."Name" IN (
     'MJ: AI Agent Channel Rate Ledgers',
     'MJ: AI Agent Session Bridges',
     'MJ: Resource Permissions',
-    'MJ: Conversation Compaction Runs'
+    'MJ: Conversation Compaction Runs',
+    'MJ: Project Record Links',
+    'MJ: AI Agent User Policy Projects'
 )
   AND EXISTS (SELECT 1 FROM "__mj"."Role" WHERE "ID" = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid)
   AND NOT EXISTS (
       SELECT 1 FROM "__mj"."EntityPermission" AS ep
       WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2e-ter. Seed UI RLS-scoped EntityPermissions for MJ: Project Record Links & MJ: AI Agent User Policy Projects
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = TRUE,
+    "ReadRLSFilterID" = '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'::uuid,
+    "CreateRLSFilterID" = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid,
+    "UpdateRLSFilterID" = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid,
+    "DeleteRLSFilterID" = '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Project Record Links'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE,
+       '0FD335B5-533F-4F43-AA3C-2A2DE03D4777'::uuid,
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid,
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid,
+       '2C6EFA2F-56D6-4CD5-8450-251041AD204F'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."Name" = 'MJ: Project Record Links'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = TRUE,
+    "ReadRLSFilterID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+    "CreateRLSFilterID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+    "UpdateRLSFilterID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+    "DeleteRLSFilterID" = 'E8841EA6-E586-46C4-8482-382092078295'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: AI Agent User Policy Projects'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE,
+       'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+       'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+       'E8841EA6-E586-46C4-8482-382092078295'::uuid,
+       'E8841EA6-E586-46C4-8482-382092078295'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."Name" = 'MJ: AI Agent User Policy Projects'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- Align Widget Guest ReadRLSFilterID on the 4 user-owned tables with committed metadata
+UPDATE "__mj"."EntityPermission" AS ep
+SET "ReadRLSFilterID" = '5171E177-5260-48BF-AA97-E30E5A9E54E5'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" IN (
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Record Logs',
+    'MJ: User Settings'
+  )
+  AND ep."RoleID" = '4B790B85-FEBA-4AA2-ACE4-E4A70EB9C292'::uuid
+  AND ep."Type" = 'Allow'
+  AND EXISTS (
+      SELECT 1 FROM "__mj"."RowLevelSecurityFilter"
+      WHERE "ID" = '5171E177-5260-48BF-AA97-E30E5A9E54E5'::uuid
   );
 
 -- 2f. F-15: Align MJ: Inbox Messages CreateRLSFilterID to UI: Own Non-Shared Inbox Rows
@@ -963,19 +1129,19 @@ DECLARE
     v_role TEXT;
     r RECORD;
 BEGIN
-    -- L4: Revoke stale SELECT on secret-store views from cdp_UI & PUBLIC
+    -- L4: Revoke stale SELECT/DML on secret-store views/tables from cdp_UI & PUBLIC
     FOREACH v_rel IN ARRAY ARRAY[
         'vwCredentials',
-        'vwOAuthTokens',
+        'vwOAuthTokens', 'OAuthToken',
         'vwAIAgentCredentials',
         'vwAICredentialBindings',
         'vwCompanyIntegrations'
     ]
     LOOP
         IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
-            EXECUTE format('REVOKE SELECT ON "__mj".%I FROM PUBLIC', v_rel);
+            EXECUTE format('REVOKE ALL ON "__mj".%I FROM PUBLIC', v_rel);
             IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-                EXECUTE format('REVOKE SELECT ON "__mj".%I FROM "cdp_UI"', v_rel);
+                EXECUTE format('REVOKE ALL ON "__mj".%I FROM "cdp_UI"', v_rel);
             END IF;
         END IF;
     END LOOP;
@@ -986,7 +1152,19 @@ BEGIN
         'vwProjectRecordLinks', 'ProjectRecordLink',
         'vwAIAgentUserPolicyProjects', 'AIAgentUserPolicyProject',
         'vwAIAgentChannelPolicyRules', 'AIAgentChannelPolicyRule',
-        'vwAIAgentSessionBridges', 'AIAgentSessionBridge'
+        'vwAIAgentSessionBridges', 'AIAgentSessionBridge',
+        'vwAIAgentSessionBridgeParticipants', 'AIAgentSessionBridgeParticipant',
+        'vwAIAgentSessionChannels', 'AIAgentSessionChannel',
+        'vwAIAgentSessions', 'AIAgentSession',
+        'vwAIAgentNotes', 'AIAgentNote',
+        'vwConversationCompactionRuns', 'ConversationCompactionRun',
+        'vwOAuthAuthorizationStates', 'OAuthAuthorizationState',
+        'vwUserNotificationPreferences', 'UserNotificationPreference',
+        'vwUserNotifications', 'UserNotification',
+        'vwUserPushDevices', 'UserPushDevice',
+        'vwUserRoutineRecipients', 'UserRoutineRecipient',
+        'vwUserRoutineRuns', 'UserRoutineRun',
+        'vwUserRoutines', 'UserRoutine'
     ]
     LOOP
         IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
@@ -995,6 +1173,50 @@ BEGIN
             LOOP
                 IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
                     EXECUTE format('REVOKE ALL ON "__mj".%I FROM %I', v_rel, v_role);
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    -- Revoke INSERT/UPDATE/DELETE on read-only base tables from Developer & Integration (and UI on ConversationCompactionRun)
+    FOREACH v_rel IN ARRAY ARRAY[
+        'ArtifactRendition',
+        'FileEntityRecordLink',
+        'File',
+        'RecordArtifact'
+    ]
+    LOOP
+        IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON "__mj".%I FROM PUBLIC', v_rel);
+            FOREACH v_role IN ARRAY ARRAY['cdp_Developer', 'cdp_Integration']
+            LOOP
+                IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                    EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON "__mj".%I FROM %I', v_rel, v_role);
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    IF to_regclass('__mj."ConversationCompactionRun"') IS NOT NULL THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."ConversationCompactionRun" FROM PUBLIC';
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."ConversationCompactionRun" FROM "cdp_UI"';
+        END IF;
+    END IF;
+
+    -- Revoke DELETE on no-delete base tables from Developer & Integration
+    FOREACH v_rel IN ARRAY ARRAY[
+        'AIAgentRequest',
+        'ArtifactVersion',
+        'ArtifactVersionAttribute'
+    ]
+    LOOP
+        IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE DELETE ON "__mj".%I FROM PUBLIC', v_rel);
+            FOREACH v_role IN ARRAY ARRAY['cdp_Developer', 'cdp_Integration']
+            LOOP
+                IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                    EXECUTE format('REVOKE DELETE ON "__mj".%I FROM %I', v_rel, v_role);
                 END IF;
             END LOOP;
         END IF;
@@ -1030,8 +1252,28 @@ BEGIN
               'spCreateAIAgentChannelRateLedger', 'spUpdateAIAgentChannelRateLedger', 'spDeleteAIAgentChannelRateLedger',
               'spCreateAIAgentChannelPolicyRule', 'spUpdateAIAgentChannelPolicyRule', 'spDeleteAIAgentChannelPolicyRule',
               'spCreateAIAgentSessionBridge', 'spUpdateAIAgentSessionBridge', 'spDeleteAIAgentSessionBridge',
+              'spCreateAIAgentSessionBridgeParticipant', 'spUpdateAIAgentSessionBridgeParticipant', 'spDeleteAIAgentSessionBridgeParticipant',
+              'spCreateAIAgentSessionChannel', 'spUpdateAIAgentSessionChannel', 'spDeleteAIAgentSessionChannel',
+              'spCreateAIAgentSession', 'spUpdateAIAgentSession', 'spDeleteAIAgentSession',
+              'spCreateAIAgentNote', 'spUpdateAIAgentNote', 'spDeleteAIAgentNote',
+              'spDeleteAIAgentRequest',
+              'spCreateConversationCompactionRun', 'spUpdateConversationCompactionRun', 'spDeleteConversationCompactionRun',
+              'spCreateOAuthAuthorizationState', 'spUpdateOAuthAuthorizationState', 'spDeleteOAuthAuthorizationState',
+              'spCreateProject', 'spUpdateProject', 'spDeleteProject',
               'spCreateProjectRecordLink', 'spUpdateProjectRecordLink', 'spDeleteProjectRecordLink',
-              'spCreateAIAgentUserPolicyProject', 'spUpdateAIAgentUserPolicyProject', 'spDeleteAIAgentUserPolicyProject'
+              'spCreateAIAgentUserPolicyProject', 'spUpdateAIAgentUserPolicyProject', 'spDeleteAIAgentUserPolicyProject',
+              'spCreateUserNotificationPreference', 'spUpdateUserNotificationPreference', 'spDeleteUserNotificationPreference',
+              'spCreateUserNotification', 'spUpdateUserNotification', 'spDeleteUserNotification',
+              'spCreateUserPushDevice', 'spUpdateUserPushDevice', 'spDeleteUserPushDevice',
+              'spCreateUserRoutineRecipient', 'spUpdateUserRoutineRecipient', 'spDeleteUserRoutineRecipient',
+              'spCreateUserRoutineRun', 'spUpdateUserRoutineRun', 'spDeleteUserRoutineRun',
+              'spCreateUserRoutine', 'spUpdateUserRoutine', 'spDeleteUserRoutine',
+              'spCreateArtifactRendition', 'spUpdateArtifactRendition', 'spDeleteArtifactRendition',
+              'spDeleteArtifactVersionAttribute',
+              'spDeleteArtifactVersion',
+              'spCreateFileEntityRecordLink', 'spUpdateFileEntityRecordLink', 'spDeleteFileEntityRecordLink',
+              'spCreateFile', 'spUpdateFile', 'spDeleteFile',
+              'spCreateRecordArtifact', 'spUpdateRecordArtifact', 'spDeleteRecordArtifact'
           )
           AND p.prokind IN ('f', 'p')
     LOOP
@@ -1042,10 +1284,27 @@ BEGIN
                 EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, v_role);
             END IF;
         END LOOP;
-        IF r.proname LIKE '%CalendarAvailability%' OR r.proname LIKE '%AIAgentChannelRateLedger%' THEN
+        IF r.proname LIKE '%CalendarAvailability%'
+           OR r.proname LIKE '%AIAgentChannelRateLedger%'
+           OR r.proname LIKE '%ConversationCompactionRun%' THEN
             IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
                 EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig);
             END IF;
+        END IF;
+    END LOOP;
+
+    -- Revoke OAuthToken write/delete routines from cdp_UI & PUBLIC
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN ('spCreateOAuthToken', 'spUpdateOAuthToken', 'spDeleteOAuthToken')
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig);
         END IF;
     END LOOP;
 END $$;
@@ -1156,7 +1415,6 @@ DECLARE
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
         BEGIN
             EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
         EXCEPTION
@@ -1270,7 +1528,6 @@ DECLARE
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
         EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
-        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
         BEGIN
             EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
         EXCEPTION

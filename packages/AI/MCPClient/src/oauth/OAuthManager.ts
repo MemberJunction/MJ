@@ -18,7 +18,7 @@ import { OAuthErrorMessages } from './ErrorMessages.js';
 import {
     CONSUMED_PKCE_VERIFIER_SENTINEL,
     IsAllowedMCPOAuthRedirectUrl,
-    MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX,
+    MCP_BROWSER_BOUND_STATE_PREFIX,
     ResolveOAuthStorageUser,
     SafeOAuthHttpFetch,
     SealPKCECodeVerifier,
@@ -373,10 +373,10 @@ export class OAuthManager {
             // Generate PKCE challenge
             const pkce = this.pkceGenerator.generate();
 
-            // Generate state parameter (stamped with cb1. marker when initiated via cookie-bound REST /oauth/initiate)
+            // Generate state parameter (stamped with cb1. marker when initiated via browser-bound REST /oauth/initiate)
             const rawState = this.pkceGenerator.generateState();
             const stateParameter = options?.cookieBound === true
-                ? `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}${rawState}`
+                ? `${MCP_BROWSER_BOUND_STATE_PREFIX}${rawState}`
                 : rawState;
 
             // Build authorization URL
