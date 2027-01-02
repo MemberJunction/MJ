@@ -180,8 +180,12 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
     const visibleFields = this.GetVisibleFields();
-    const filtered = this.GetFilteredRecords().filter((rec) => {
+    const filtered = this.FilterRecords(records).filter((rec) => {
       if (this.hiddenClusters.size === 0) return true;
       const cid = Number(rec[this.clusterIdField]);
       return !Number.isFinite(cid) || !this.hiddenClusters.has(cid);

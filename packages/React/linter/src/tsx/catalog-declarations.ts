@@ -392,8 +392,8 @@ interface MJDisplayWidgetProps {
   RenderTooltip?: (context: MJDisplayTooltipContext) => MJReactNode;
   OnBeforeSelectionChange?: (args: MJCancellableDisplayEvent & { NextKeys?: readonly string[]; PreviousKeys?: readonly string[] }) => void;
   OnAfterSelectionChange?: (args: { SelectedKeys: readonly string[] }) => void;
-  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' }) => void;
-  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg'; Payload: string }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
   OnStateChange?: (args: { State?: Record<string, MJJsonValue> }) => void;
   OnAnnouncement?: (message: string) => void;
 }
@@ -648,6 +648,8 @@ interface MJDisplayUserViewViewerProps {
   OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
 }
 
 interface MJDisplayQueryViewerProps {
@@ -681,6 +683,8 @@ interface MJDisplayQueryViewerProps {
   OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
 }
 
 type MJExportColumnType = 'string' | 'number' | 'boolean' | 'date' | 'currency' | 'percent';

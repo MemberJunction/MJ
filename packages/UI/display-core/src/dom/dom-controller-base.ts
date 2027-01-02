@@ -794,16 +794,44 @@ export abstract class BaseDisplayController<
     return false;
   }
 
+  /** Filters an arbitrary record list through the active client-side filter predicate (if any). */
+  protected FilterRecords(records: readonly DisplayRecord[]): DisplayRecord[] {
+    if (!this.filterPredicate) return [...records];
+    const pred = this.filterPredicate;
+    return records.filter((rec, i) => pred(rec, i));
+  }
+
   /**
    * Returns ordered visible columns and currently visible filtered/sorted records
    * (with FLS-denied fields stripped) for CSV and Excel exports.
    */
   public GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  /**
+   * Projects an arbitrary set of records (for example full server-fetched rows in paged viewers)
+   * through this widget's active filter, visibility, sort, and aggregation rules.
+   */
+  public GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
     const visibleFields = this.GetVisibleFields();
     return {
       Columns: SchemaFieldsToExportColumns(visibleFields),
-      Rows: this.GetFilteredRecords().map((r) => this.StripDeniedFields(r)),
+      Rows: this.FilterRecords(records).map((r) => this.StripDeniedFields(r)),
     };
+  }
+
+  /** Emits the cancelable `BeforeExport` lifecycle event for any format (`csv`, `xlsx`, `png`, etc.). */
+  public EmitBeforeExport(format: DisplayExportFormat): boolean {
+    if (this.destroyed) return false;
+    const before = new BeforeExportEventArgs(this, format);
+    return this.EmitBefore('BeforeExport', before as TEventMap['BeforeExport']);
+  }
+
+  /** Emits the `AfterExport` notification event after a download or serialized export completes. */
+  public EmitAfterExport(format: DisplayExportFormat, outputLength: number): void {
+    if (this.destroyed) return;
+    this.EmitAfter('AfterExport', new AfterExportEventArgs(this, format, outputLength) as TEventMap['AfterExport']);
   }
 
   /**
@@ -851,16 +879,21 @@ export abstract class BaseDisplayController<
     return output;
   }
 
-  /** Exports the widget's current snapshot as a typed `.xlsx` workbook buffer. */
+  /** Exports the widget's current snapshot as a typed `.xlsx` workbook buffer; cancelable via `BeforeExport`. */
   public ExportXlsx(): Uint8Array {
     if (this.destroyed) return new Uint8Array(0);
+    if (!this.EmitBeforeExport('xlsx')) {
+      return new Uint8Array(0);
+    }
     const snapshot = this.GetExportSnapshot();
-    return ExportTabularToXlsx(snapshot.Rows, snapshot.Columns, { SheetName: this.ExportTitle });
+    const bytes = ExportTabularToXlsx(snapshot.Rows, snapshot.Columns, { SheetName: this.ExportTitle });
+    this.EmitAfterExport('xlsx', bytes.byteLength);
+    return bytes;
   }
 
-  /** Captures the widget's primary chart `<svg>` or `<canvas>` as a PNG `Blob`. */
+  /** Captures the widget's primary chart `<svg>` or `<canvas>` as a PNG `Blob`; returns `null` when in table view. */
   public async ExportImageBlob(): Promise<Blob | null> {
-    if (this.destroyed || !this.rootElement) return null;
+    if (this.destroyed || !this.rootElement || this.isTableViewActive) return null;
     return CoerceImageResultToPngBlob(this.rootElement, this.rootElement.ownerDocument);
   }
 

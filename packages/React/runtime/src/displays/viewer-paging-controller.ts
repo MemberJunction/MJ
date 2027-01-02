@@ -796,6 +796,7 @@ export function UseAdaptivePagedDataset<TMeta>(
       const collected: DisplayRecord[] = [];
       let offset = 0;
       let knownTotal = totalRowCountRef.current;
+      let stoppedEarly = false;
       const sortToUse = activeSortRef.current;
 
       while (collected.length < limit) {
@@ -814,6 +815,9 @@ export function UseAdaptivePagedDataset<TMeta>(
           knownTotal = Math.max(knownTotal, page.TotalRowCount);
         }
         if (page.Rows.length === 0) {
+          if (knownTotal > 0 && collected.length < Math.min(knownTotal, limit)) {
+            stoppedEarly = true;
+          }
           break;
         }
         const space = limit - collected.length;
@@ -837,11 +841,16 @@ export function UseAdaptivePagedDataset<TMeta>(
 
       const effectiveTotal = Math.max(knownTotal, collected.length);
       const truncated = effectiveTotal > limit;
+      const note = truncated
+        ? FormatExportLimitNotice(effectiveTotal, limit, source)
+        : stoppedEarly
+          ? `Export stopped early: downloaded ${collected.length.toLocaleString()} of ${effectiveTotal.toLocaleString()} expected rows because the server returned no more rows.`
+          : undefined;
       return {
         Rows: collected,
         TotalRowCount: effectiveTotal,
         Truncated: truncated,
-        ...(truncated ? { Note: FormatExportLimitNotice(effectiveTotal, limit, source) } : {}),
+        ...(note ? { Note: note } : {}),
       };
     },
     [],

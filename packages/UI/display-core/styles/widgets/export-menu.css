@@ -1,6 +1,8 @@
 /* Shared User-Facing Display Export Menu & <Exportable> Wrapper Styles */
 
 .mj-display-export-slot {
+  position: relative;
+  z-index: 1100;
   display: flex;
   justify-content: flex-end;
   align-items: center;
@@ -10,6 +12,7 @@
 
 .mj-export-menu {
   position: relative;
+  z-index: 1100;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -30,7 +33,7 @@
   cursor: pointer;
 }
 
-.mj-export-trigger:hover:not(:disabled) {
+.mj-export-trigger:hover:not(:disabled):not([aria-disabled='true']) {
   border-color: var(--mj-display-accent);
   color: var(--mj-display-accent);
 }
@@ -40,7 +43,8 @@
   outline-offset: 2px;
 }
 
-.mj-export-trigger:disabled {
+.mj-export-trigger:disabled,
+.mj-export-trigger[aria-disabled='true'] {
   opacity: 0.6;
   cursor: wait;
 }
@@ -49,7 +53,7 @@
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  z-index: 40;
+  z-index: 1100;
   min-width: 170px;
   padding: 4px;
   display: flex;

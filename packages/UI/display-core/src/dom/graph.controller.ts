@@ -20,6 +20,7 @@ import {
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import {
   SchemaFieldsToExportColumns,
+  type ExportColumnSpec,
   type TabularExportSnapshot,
 } from '../utils/export-workbook.util.js';
 import type { GraphLayoutMode, GraphViewConfigSpec } from '../types/display-config.js';
@@ -395,21 +396,63 @@ export class MJGraphController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    if (this.explicitNodes && this.explicitNodes.length > 0) {
+      const rawEdges = this.explicitEdges ?? [];
+      let visibleNodes = this.explicitNodes.filter(
+        (n) => !n.Category || !this.hiddenCategories.has(n.Category),
+      );
+      const visibleNodeIds = new Set(visibleNodes.map((n) => n.ID));
+      let visibleEdges = rawEdges.filter(
+        (e) => visibleNodeIds.has(e.SourceID) && visibleNodeIds.has(e.TargetID),
+      );
+      if (this.focusNodeId && visibleNodeIds.has(this.focusNodeId)) {
+        const hood = GraphLayoutEngine.FilterNeighborhood(
+          visibleNodes,
+          visibleEdges,
+          this.focusNodeId,
+          this.maxHops,
+        );
+        visibleNodes = hood.Nodes;
+        visibleEdges = hood.Edges;
+      }
+      const degreeById = new Map<string, number>();
+      for (const edge of visibleEdges) {
+        degreeById.set(edge.SourceID, (degreeById.get(edge.SourceID) ?? 0) + 1);
+        degreeById.set(edge.TargetID, (degreeById.get(edge.TargetID) ?? 0) + 1);
+      }
+      const columns: ExportColumnSpec[] = [
+        { Name: 'ID', Header: 'ID', Type: 'string' },
+        { Name: 'Label', Header: 'Label', Type: 'string' },
+        { Name: 'Category', Header: 'Category', Type: 'string' },
+        { Name: 'Weight', Header: 'Weight', Type: 'number' },
+        { Name: 'Degree', Header: 'Connections', Type: 'number' },
+      ];
+      const rows: DisplayRecord[] = visibleNodes.map((node) => ({
+        ID: node.ID,
+        Label: node.Label,
+        Category: node.Category ?? null,
+        Weight: node.Weight ?? null,
+        Degree: degreeById.get(node.ID) ?? 0,
+      }));
+      return { Columns: columns, Rows: rows };
+    }
+
     const visibleFields = this.GetVisibleFields();
-    const q = this.searchQuery.trim().toLowerCase();
     const categoryField = this.config.nodeCategoryField;
-    const filtered = this.GetFilteredRecords().filter((rec) => {
+    // Search in GraphDisplay only highlights/dims nodes without removing them from view,
+    // so export preserves every visible (non-hidden-category) record.
+    const filtered = this.FilterRecords(records).filter((rec) => {
       if (this.hiddenCategories.size > 0 && categoryField) {
         const cat = rec[categoryField];
         if (cat !== null && cat !== undefined && this.hiddenCategories.has(String(cat))) {
           return false;
         }
       }
-      if (!q) return true;
-      return visibleFields.some((f) => {
-        const val = this.GetAllowedFieldValue(rec, f.Name);
-        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
-      });
+      return true;
     });
     return {
       Columns: SchemaFieldsToExportColumns(visibleFields),

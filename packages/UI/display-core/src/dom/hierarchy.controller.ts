@@ -322,18 +322,16 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    // Search in HierarchyTree highlights matches and auto-expands ancestor paths without hiding nodes,
+    // so export preserves every visible record on screen.
     const visibleFields = this.GetVisibleFields();
-    const q = this.searchQuery.trim().toLowerCase();
-    const filtered = this.GetFilteredRecords().filter((rec) => {
-      if (!q) return true;
-      return visibleFields.some((f) => {
-        const val = this.GetAllowedFieldValue(rec, f.Name);
-        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
-      });
-    });
     return {
       Columns: SchemaFieldsToExportColumns(visibleFields),
-      Rows: filtered.map((r) => this.StripDeniedFields(r)),
+      Rows: this.FilterRecords(records).map((r) => this.StripDeniedFields(r)),
     };
   }
 

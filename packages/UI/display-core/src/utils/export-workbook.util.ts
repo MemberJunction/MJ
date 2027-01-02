@@ -23,6 +23,10 @@ export interface ExportColumnSpec {
   readonly Header?: string;
   /** Optional explicit cell type (inferred from value when omitted). */
   readonly Type?: ExportColumnType;
+  /** Optional ISO 4217 currency code (e.g. `'EUR'`, `'GBP'`, `'USD'`) for `currency` columns. */
+  readonly CurrencyCode?: string;
+  /** Optional scale for `percent` columns (`'fraction'` for `0..1`, `'whole'` for `0..100`). */
+  readonly PercentScale?: 'fraction' | 'whole';
 }
 
 /** Snapshot of visible columns in display order and active filtered/sorted rows for export. */
@@ -40,6 +44,7 @@ export interface ExportXlsxOptions {
 const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/; // OWASP spreadsheet formula-injection leading characters
 const INVALID_XML_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g; // Disallowed XML 1.0 control characters
 const MAX_SHEET_NAME_LENGTH = 31; // Excel worksheet tab name length ceiling
+const MAX_CELL_TEXT_LENGTH = 32_767; // Excel per-cell character limit
 const MIN_COL_WIDTH = 10; // Minimum auto-fitted Excel column width in characters
 const MAX_COL_WIDTH = 50; // Maximum auto-fitted Excel column width in characters
 const COL_WIDTH_PADDING = 3; // Breathing room added to measured column content width
@@ -51,8 +56,24 @@ const STYLE_GENERAL = 0; // Default cell xf index
 const STYLE_HEADER = 1; // Bold header cell xf index
 const STYLE_DATE = 2; // yyyy-mm-dd date xf index
 const STYLE_DATETIME = 3; // yyyy-mm-dd hh:mm:ss datetime xf index
-const STYLE_CURRENCY = 4; // Currency number format xf index
+const STYLE_CURRENCY = 4; // Default USD currency number format xf index
 const STYLE_PERCENT = 5; // Percentage number format xf index
+const BASE_STYLE_COUNT = 6; // Fixed base cellXfs entries before any dynamic currency styles
+const BASE_NUMFMT_COUNT = 4; // Fixed custom numFmt entries (164..167) before dynamic currency numFmts
+const DYNAMIC_NUMFMT_START_ID = 168; // Starting OOXML numFmtId for non-USD currency codes
+const PERCENT_WHOLE_DIVISOR = 100; // Converts 0..100 whole-percent values into Excel 0..1 fraction
+
+const CURRENCY_FORMAT_BY_CODE: Readonly<Record<string, string>> = {
+  USD: '$#,##0.00',
+  EUR: '€#,##0.00',
+  GBP: '£#,##0.00',
+  JPY: '¥#,##0',
+  CAD: 'CA$#,##0.00',
+  AUD: 'A$#,##0.00',
+  CHF: '"CHF "#,##0.00',
+  CNY: '¥#,##0.00',
+  INR: '₹#,##0.00',
+};
 
 const CRC32_POLYNOMIAL = 0xedb88320; // Reflected IEEE 802.3 CRC-32 polynomial
 const CRC32_TABLE_SIZE = 256; // Single-byte lookup table length for CRC-32
@@ -122,11 +143,33 @@ export function MapFieldDataTypeToExportType(dataType?: string | null): ExportCo
 
 /** Converts visible schema fields into ordered {@link ExportColumnSpec} descriptors. */
 export function SchemaFieldsToExportColumns(fields: readonly IDataFieldSchema[]): ExportColumnSpec[] {
-  return fields.map((field) => ({
-    Name: field.Name,
-    Header: field.DisplayName && field.DisplayName.trim().length > 0 ? field.DisplayName : field.Name,
-    Type: MapFieldDataTypeToExportType(field.DataType),
-  }));
+  return fields.map((field) => {
+    const formatKind = field.Format?.Kind;
+    let exportType: ExportColumnType;
+    if (formatKind === 'currency' || field.SemanticRole === 'currency') {
+      exportType = 'currency';
+    } else if (formatKind === 'percent') {
+      exportType = 'percent';
+    } else if (formatKind === 'date' || formatKind === 'datetime') {
+      exportType = 'date';
+    } else if (formatKind === 'integer' || formatKind === 'decimal') {
+      exportType = 'number';
+    } else {
+      exportType = MapFieldDataTypeToExportType(field.DataType);
+    }
+
+    return {
+      Name: field.Name,
+      Header: field.DisplayName && field.DisplayName.trim().length > 0 ? field.DisplayName : field.Name,
+      Type: exportType,
+      ...(exportType === 'currency' && field.Format?.CurrencyCode
+        ? { CurrencyCode: field.Format.CurrencyCode }
+        : {}),
+      ...(exportType === 'percent' && field.Format?.Scale
+        ? { PercentScale: field.Format.Scale }
+        : {}),
+    };
+  });
 }
 
 /** Infers ordered {@link ExportColumnSpec} entries from row keys when explicit columns are omitted. */
@@ -176,13 +219,13 @@ export function BuildExportFileName(
   const raw = (title ?? '').trim();
   const slug = raw
     .replace(/[/\\:*?"<>|]+/g, ' ')
-    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
   const safeBase = slug.length > 0 ? slug : 'export';
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(date.getUTCDate()).padStart(2, '0');
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${safeBase}-${year}-${month}-${day}.${extension}`;
 }
 
@@ -215,13 +258,30 @@ function escapeXmlForXlsx(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function trimOuterApostrophes(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && (text[start] === "'" || text[start] === ' ')) start++;
+  while (end > start && (text[end - 1] === "'" || text[end - 1] === ' ')) end--;
+  return text.slice(start, end);
+}
+
 function sanitizeSheetName(raw: string | undefined): string {
-  const cleaned = (raw ?? 'Export')
+  const collapsed = (raw ?? 'Export')
     .replace(/[\\/*?:[\]]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (cleaned.length === 0) return 'Export';
-  return cleaned.length > MAX_SHEET_NAME_LENGTH ? cleaned.slice(0, MAX_SHEET_NAME_LENGTH).trim() || 'Export' : cleaned;
+  const stripped = trimOuterApostrophes(collapsed);
+  if (stripped.length === 0) return 'Export';
+  const truncated =
+    stripped.length > MAX_SHEET_NAME_LENGTH
+      ? trimOuterApostrophes(stripped.slice(0, MAX_SHEET_NAME_LENGTH)) || 'Export'
+      : stripped;
+  // Excel reserves the sheet name "History" (case-insensitive) for internal tracking.
+  if (truncated.toLowerCase() === 'history') {
+    return 'History Data';
+  }
+  return truncated;
 }
 
 /** Converts a 0-based column index into an Excel A1 column reference (`0 -> A`, `25 -> Z`, `26 -> AA`). */
@@ -287,22 +347,73 @@ function parseBooleanValue(value: unknown): boolean | null {
   return null;
 }
 
+function truncateXlsxText(text: string): string {
+  return text.length > MAX_CELL_TEXT_LENGTH ? text.slice(0, MAX_CELL_TEXT_LENGTH) : text;
+}
+
 function formatTextForXlsxCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString();
   if (typeof value === 'object') {
     try {
-      return NeutralizeSpreadsheetFormula(JSON.stringify(value));
+      return truncateXlsxText(NeutralizeSpreadsheetFormula(JSON.stringify(value)));
     } catch {
       return '[Object]';
     }
   }
-  return NeutralizeSpreadsheetFormula(String(value));
+  return truncateXlsxText(NeutralizeSpreadsheetFormula(String(value)));
 }
 
-function serializeXlsxCellXml(colRef: string, rowNum: number, value: unknown, colType?: ExportColumnType): string {
+interface DynamicCurrencyStyle {
+  readonly Code: string;
+  readonly NumFmtId: number;
+  readonly StyleIdx: number;
+  readonly FormatCode: string;
+}
+
+function resolveCurrencyFormatCode(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (CURRENCY_FORMAT_BY_CODE[upper]) {
+    return CURRENCY_FORMAT_BY_CODE[upper]!;
+  }
+  const safeIso = upper.replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  return safeIso.length > 0 ? `"${safeIso} "#,##0.00` : CURRENCY_FORMAT_BY_CODE.USD!;
+}
+
+function buildCurrencyStyles(columns: readonly ExportColumnSpec[]): {
+  readonly StyleIdxByCode: ReadonlyMap<string, number>;
+  readonly CustomStyles: readonly DynamicCurrencyStyle[];
+} {
+  const styleIdxByCode = new Map<string, number>();
+  const customStyles: DynamicCurrencyStyle[] = [];
+  for (const col of columns) {
+    if (col.Type !== 'currency' || !col.CurrencyCode) continue;
+    const upper = col.CurrencyCode.trim().toUpperCase();
+    if (!upper || upper === 'USD' || styleIdxByCode.has(upper)) continue;
+    const idx = customStyles.length;
+    const styleIdx = BASE_STYLE_COUNT + idx;
+    const numFmtId = DYNAMIC_NUMFMT_START_ID + idx;
+    styleIdxByCode.set(upper, styleIdx);
+    customStyles.push({
+      Code: upper,
+      NumFmtId: numFmtId,
+      StyleIdx: styleIdx,
+      FormatCode: resolveCurrencyFormatCode(upper),
+    });
+  }
+  return { StyleIdxByCode: styleIdxByCode, CustomStyles: customStyles };
+}
+
+function serializeXlsxCellXml(
+  colRef: string,
+  rowNum: number,
+  value: unknown,
+  col: ExportColumnSpec,
+  currencyStyleByCode: ReadonlyMap<string, number>,
+): string {
   if (value === null || value === undefined) return '';
   const cellRef = `${colRef}${rowNum}`;
+  const colType = col.Type;
 
   if (colType === 'boolean' || (colType === undefined && typeof value === 'boolean')) {
     const boolVal = parseBooleanValue(value);
@@ -328,13 +439,16 @@ function serializeXlsxCellXml(colRef: string, rowNum: number, value: unknown, co
   ) {
     const numVal = parseNumericValue(value);
     if (numVal !== null) {
-      const styleAttr =
-        colType === 'currency'
-          ? ` s="${STYLE_CURRENCY}"`
-          : colType === 'percent'
-            ? ` s="${STYLE_PERCENT}"`
-            : '';
-      return `<c r="${cellRef}" t="n"${styleAttr}><v>${numVal}</v></c>`;
+      if (colType === 'currency') {
+        const upperCode = col.CurrencyCode?.trim().toUpperCase();
+        const styleIdx = (upperCode ? currencyStyleByCode.get(upperCode) : undefined) ?? STYLE_CURRENCY;
+        return `<c r="${cellRef}" t="n" s="${styleIdx}"><v>${numVal}</v></c>`;
+      }
+      if (colType === 'percent') {
+        const scaled = col.PercentScale === 'whole' ? numVal / PERCENT_WHOLE_DIVISOR : numVal;
+        return `<c r="${cellRef}" t="n" s="${STYLE_PERCENT}"><v>${scaled}</v></c>`;
+      }
+      return `<c r="${cellRef}" t="n"><v>${numVal}</v></c>`;
     }
   }
 
@@ -359,7 +473,11 @@ function computeColumnWidths(rows: readonly DisplayRecord[], columns: readonly E
   return widths;
 }
 
-function buildWorksheetXml(rows: readonly DisplayRecord[], columns: readonly ExportColumnSpec[]): string {
+function buildWorksheetXml(
+  rows: readonly DisplayRecord[],
+  columns: readonly ExportColumnSpec[],
+  currencyStyleByCode: ReadonlyMap<string, number>,
+): string {
   const colRefs = columns.map((_, idx) => columnIndexToRef(idx));
   const widths = computeColumnWidths(rows, columns);
 
@@ -385,7 +503,7 @@ function buildWorksheetXml(rows: readonly DisplayRecord[], columns: readonly Exp
   parts.push('<row r="1">');
   for (let c = 0; c < columns.length; c++) {
     const col = columns[c]!;
-    const safeHeader = escapeXmlForXlsx(NeutralizeSpreadsheetFormula(col.Header ?? col.Name));
+    const safeHeader = escapeXmlForXlsx(truncateXlsxText(NeutralizeSpreadsheetFormula(col.Header ?? col.Name)));
     parts.push(
       `<c r="${colRefs[c]}1" s="${STYLE_HEADER}" t="inlineStr"><is><t xml:space="preserve">${safeHeader}</t></is></c>`,
     );
@@ -399,7 +517,7 @@ function buildWorksheetXml(rows: readonly DisplayRecord[], columns: readonly Exp
     parts.push(`<row r="${rowNum}">`);
     for (let c = 0; c < columns.length; c++) {
       const col = columns[c]!;
-      const cellXml = serializeXlsxCellXml(colRefs[c]!, rowNum, rec[col.Name], col.Type);
+      const cellXml = serializeXlsxCellXml(colRefs[c]!, rowNum, rec[col.Name], col, currencyStyleByCode);
       if (cellXml.length > 0) {
         parts.push(cellXml);
       }
@@ -411,15 +529,24 @@ function buildWorksheetXml(rows: readonly DisplayRecord[], columns: readonly Exp
   return parts.join('');
 }
 
-function buildStylesXml(): string {
+function buildStylesXml(customCurrencyStyles: readonly DynamicCurrencyStyle[]): string {
+  const numFmtCount = BASE_NUMFMT_COUNT + customCurrencyStyles.length;
+  const cellXfCount = BASE_STYLE_COUNT + customCurrencyStyles.length;
+  const extraNumFmts = customCurrencyStyles.map(
+    (s) => `<numFmt numFmtId="${s.NumFmtId}" formatCode="${escapeXmlForXlsx(s.FormatCode)}"/>`,
+  );
+  const extraXfs = customCurrencyStyles.map(
+    (s) => `<xf numFmtId="${s.NumFmtId}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`,
+  );
   return [
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
-    '<numFmts count="4">',
+    `<numFmts count="${numFmtCount}">`,
     '<numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>',
     '<numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/>',
     '<numFmt numFmtId="166" formatCode="$#,##0.00"/>',
     '<numFmt numFmtId="167" formatCode="0.0%"/>',
+    ...extraNumFmts,
     '</numFmts>',
     '<fonts count="2">',
     '<font><sz val="11"/><name val="Calibri"/></font>',
@@ -431,13 +558,14 @@ function buildStylesXml(): string {
     '</fills>',
     '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>',
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
-    '<cellXfs count="6">',
+    `<cellXfs count="${cellXfCount}">`,
     `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`, // 0: STYLE_GENERAL
     `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>`, // 1: STYLE_HEADER
     `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`, // 2: STYLE_DATE
     `<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`, // 3: STYLE_DATETIME
     `<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`, // 4: STYLE_CURRENCY
     `<xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`, // 5: STYLE_PERCENT
+    ...extraXfs,
     '</cellXfs>',
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
     '</styleSheet>',
@@ -593,13 +721,14 @@ export function ExportTabularToXlsx(
   options: ExportXlsxOptions = {},
 ): Uint8Array {
   const effectiveCols = columns.length > 0 ? columns : InferExportColumnsFromRows(rows);
+  const { StyleIdxByCode, CustomStyles } = buildCurrencyStyles(effectiveCols);
   const encoder = new TextEncoder();
   return buildZipArchive([
     { Path: '[Content_Types].xml', Data: encoder.encode(buildContentTypesXml()) },
     { Path: '_rels/.rels', Data: encoder.encode(buildRootRelsXml()) },
     { Path: 'xl/workbook.xml', Data: encoder.encode(buildWorkbookXml(options.SheetName ?? 'Export')) },
     { Path: 'xl/_rels/workbook.xml.rels', Data: encoder.encode(buildWorkbookRelsXml()) },
-    { Path: 'xl/styles.xml', Data: encoder.encode(buildStylesXml()) },
-    { Path: 'xl/worksheets/sheet1.xml', Data: encoder.encode(buildWorksheetXml(rows, effectiveCols)) },
+    { Path: 'xl/styles.xml', Data: encoder.encode(buildStylesXml(CustomStyles)) },
+    { Path: 'xl/worksheets/sheet1.xml', Data: encoder.encode(buildWorksheetXml(rows, effectiveCols, StyleIdxByCode)) },
   ]);
 }

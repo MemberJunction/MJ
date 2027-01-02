@@ -161,6 +161,28 @@ export class AfterViewTypeChangeEventArgs extends MJEventArgs<string> {
   }
 }
 
+/** Cancelable event fired synchronously before `<DataViewer>` exports data or an image. */
+export class BeforeViewerExportEventArgs extends MJCancellableEventArgs<string> {
+  public readonly Format: ExportMenuFormat;
+
+  constructor(source: string, format: ExportMenuFormat) {
+    super(source);
+    this.Format = format;
+  }
+}
+
+/** Notification event fired after `<DataViewer>` completes a user-facing export download. */
+export class AfterViewerExportEventArgs extends MJEventArgs<string> {
+  public readonly Format: ExportMenuFormat;
+  public readonly Payload: string;
+
+  constructor(source: string, format: ExportMenuFormat, payload: string) {
+    super(source);
+    this.Format = format;
+    this.Payload = payload;
+  }
+}
+
 /** Pure L1R display widget map passed into {@link CreateMJDisplayRegistry}. */
 export interface PureDisplayWidgetMap {
   readonly DataGrid: DisplayComponentFn;
@@ -237,6 +259,8 @@ export interface MJDataViewerProps {
   OnAfterCardActivate?: (args: MJEventArgs<string> & { CardKey?: string; Record?: DisplayRecord }) => void;
   OnBeforeCardMove?: (args: MJCancellableEventArgs<string>) => void;
   OnAfterCardMove?: (args: MJEventArgs<string>) => void;
+  OnBeforeExport?: (args: MJCancellableEventArgs<string> & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: MJEventArgs<string> & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
   OnStateChange?: (args: MJEventArgs<string> & { State?: Record<string, unknown> }) => void;
 }
 
@@ -280,6 +304,8 @@ export interface MJUserViewViewerProps {
   OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
   OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
   OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
+  OnBeforeExport?: MJDataViewerProps['OnBeforeExport'];
+  OnAfterExport?: MJDataViewerProps['OnAfterExport'];
 }
 
 /** Props accepted by the L3R `<QueryViewer>` composite component. */
@@ -320,6 +346,8 @@ export interface MJQueryViewerProps {
   OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
   OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
   OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
+  OnBeforeExport?: MJDataViewerProps['OnBeforeExport'];
+  OnAfterExport?: MJDataViewerProps['OnAfterExport'];
 }
 
 /** Complete `props.displays` registry injected into React/Skip components. */
@@ -625,6 +653,8 @@ function createDataViewerComponent(
       OnAfterCardActivate,
       OnBeforeCardMove,
       OnAfterCardMove,
+      OnBeforeExport,
+      OnAfterExport,
       OnStateChange,
     } = props;
 
@@ -733,32 +763,75 @@ function createDataViewerComponent(
     };
 
     const handleViewerExport = async (format: ExportMenuFormat): Promise<{ Note?: string } | void> => {
+      if (OnBeforeExport) {
+        const beforeArgs = new BeforeViewerExportEventArgs('DataViewer', format);
+        OnBeforeExport(beforeArgs);
+        if (beforeArgs.Cancel) {
+          AnnounceLive(beforeArgs.CancelReason?.trim() || `Export ${format.toUpperCase()} canceled.`, 'polite');
+          return;
+        }
+      }
+
       const hostEl = viewerHostRef.current;
       const doc = hostEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
       const liveProvider = GetDisplayExportProvider(hostEl);
 
       if (format === 'png') {
-        const source = liveProvider ? ((await liveProvider.ExportImageBlob()) ?? hostEl) : hostEl;
+        const source = liveProvider ? await liveProvider.ExportImageBlob() : hostEl;
         await ExecuteImageExportDownload(doc, source, resolvedExportTitle);
+        OnAfterExport?.(new AfterViewerExportEventArgs('DataViewer', 'png', ''));
         return;
       }
+
+      const scrubSnapshot = (snap: { readonly Columns: readonly ExportColumnSpec[]; readonly Rows: readonly DisplayRecord[] }) => {
+        if (deniedFields.size === 0) return snap;
+        return {
+          Columns: snap.Columns.filter((c) => !deniedFields.has(c.Name.trim().toLowerCase())),
+          Rows: scrubRowsByDeniedSet(snap.Rows, deniedFields),
+        };
+      };
 
       if (GetExportRows) {
         const fetched = await GetExportRows();
         const scrubbedRows = scrubRowsByDeniedSet(fetched.Rows, deniedFields);
-        const liveSnapshot = liveProvider?.GetExportSnapshot();
-        const columns =
-          liveSnapshot && liveSnapshot.Columns.length > 0
-            ? liveSnapshot.Columns
-            : resolveFallbackColumns(scrubbedRows);
-        ExecuteTabularExportDownload(doc, format, { Columns: columns, Rows: scrubbedRows }, resolvedExportTitle);
+        const projected = liveProvider?.GetExportSnapshotForRecords
+          ? liveProvider.GetExportSnapshotForRecords(scrubbedRows)
+          : null;
+        const snapshot = scrubSnapshot(
+          projected && projected.Columns.length > 0
+            ? projected
+            : {
+                Columns:
+                  liveProvider && liveProvider.GetExportSnapshot().Columns.length > 0
+                    ? liveProvider.GetExportSnapshot().Columns
+                    : resolveFallbackColumns(scrubbedRows),
+                Rows: scrubbedRows,
+              },
+        );
+        const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedExportTitle);
+        OnAfterExport?.(
+          new AfterViewerExportEventArgs(
+            'DataViewer',
+            format,
+            typeof payload.Content === 'string' ? payload.Content : '',
+          ),
+        );
         return fetched.Note ? { Note: fetched.Note } : undefined;
       }
 
-      const snapshot = liveProvider
-        ? liveProvider.GetExportSnapshot()
-        : { Columns: resolveFallbackColumns(safeData), Rows: safeData };
-      ExecuteTabularExportDownload(doc, format, snapshot, resolvedExportTitle);
+      const snapshot = scrubSnapshot(
+        liveProvider
+          ? liveProvider.GetExportSnapshot()
+          : { Columns: resolveFallbackColumns(safeData), Rows: safeData },
+      );
+      const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedExportTitle);
+      OnAfterExport?.(
+        new AfterViewerExportEventArgs(
+          'DataViewer',
+          format,
+          typeof payload.Content === 'string' ? payload.Content : '',
+        ),
+      );
     };
 
     const switcherNode = ShowViewTypeSwitcher && availableTypes.length > 1
@@ -863,6 +936,7 @@ function createDataViewerComponent(
     const widgetElement = h(TargetWidget, {
       Data: safeData,
       Schema: resolvedSchema,
+      ...(deniedFields.size > 0 ? { DeniedFields: deniedFields } : {}),
       Config: activeConfig,
       ReadOnly,
       SelectedKeys,
@@ -954,6 +1028,8 @@ function createUserViewViewerComponent(
       OnAfterRowActivate,
       OnBeforeCardActivate,
       OnAfterCardActivate,
+      OnBeforeExport,
+      OnAfterExport,
     } = props;
 
     const savedSettingViewType =
@@ -1421,6 +1497,8 @@ function createUserViewViewerComponent(
         OnAfterRowActivate,
         OnBeforeCardActivate,
         OnAfterCardActivate,
+        OnBeforeExport,
+        OnAfterExport,
       }),
     );
   };
@@ -1466,6 +1544,8 @@ function createQueryViewerComponent(
       OnAfterRowActivate,
       OnBeforeCardActivate,
       OnAfterCardActivate,
+      OnBeforeExport,
+      OnAfterExport,
     } = props;
 
     const savedSettingViewType =
@@ -1813,6 +1893,8 @@ function createQueryViewerComponent(
         OnAfterRowActivate,
         OnBeforeCardActivate,
         OnAfterCardActivate,
+        OnBeforeExport,
+        OnAfterExport,
       }),
     );
   };

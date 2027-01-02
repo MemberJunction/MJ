@@ -18,7 +18,7 @@ import type {
 import type { GanttDependencyType } from '../engines/gantt-cpm.engine.js';
 
 /** Supported export formats across L1 DOM display controllers. */
-export type DisplayExportFormat = 'csv' | 'json' | 'tsv' | 'svg';
+export type DisplayExportFormat = 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png';
 
 /** Synchronous event listener signature for display controller events. */
 export type DisplayEventHandler<TArgs extends MJEventArgs = MJEventArgs> = (args: TArgs) => void;

@@ -835,7 +835,11 @@ export class MJGanttController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
-    const wbs = this.filterVisibleWbsNodes(this.computeProjectModel(this.GetFilteredRecords()).WbsNodes);
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const wbs = this.filterVisibleWbsNodes(this.computeProjectModel(this.FilterRecords(records)).WbsNodes);
     const columns: ExportColumnSpec[] = [
       { Name: 'ID', Header: 'ID', Type: 'string' },
       { Name: 'Name', Header: 'Task', Type: 'string' },
@@ -849,8 +853,8 @@ export class MJGanttController extends BaseDisplayController<
     const rows: DisplayRecord[] = wbs.map((node) => ({
       ID: node.ID,
       Name: node.Name,
-      StartDate: node.StartDate,
-      EndDate: node.EndDate,
+      StartDate: FormatIsoDateLocal(node.StartDate),
+      EndDate: FormatIsoDateLocal(node.EndDate),
       DurationDays: node.DurationDays,
       ProgressPct: node.ProgressPct,
       IsCritical: node.IsCritical,

@@ -3,9 +3,10 @@
  * all display widgets, composite viewers, and the `<Exportable>` hand-built UI wrapper.
  *
  * Implements WCAG 2.1 AA menu button semantics (`aria-haspopup="menu"`, `aria-expanded`,
- * Escape / ArrowUp / ArrowDown / Home / End keyboard navigation, click-outside dismissal)
- * and renders optional post-export status notices (e.g. `EXPORT_MAX_RECORDS` truncation or
- * custom `GetRows` notes) without adding per-widget `aria-live` nodes at rest.
+ * focus entry into the menu on open, ArrowUp / ArrowDown / Home / End / Escape / Tab
+ * keyboard navigation, focus retention on the trigger via `aria-disabled`, and
+ * click-outside dismissal) and renders optional post-export status notices without
+ * adding per-widget `aria-live` nodes at rest.
  */
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
@@ -54,6 +55,17 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingFocusTargetRef = useRef<'first' | 'last' | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const target = pendingFocusTargetRef.current;
+    if (target && Formats.length > 0) {
+      pendingFocusTargetRef.current = null;
+      const idx = target === 'last' ? Formats.length - 1 : 0;
+      itemRefs.current[idx]?.focus();
+    }
+  }, [open, Formats.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -71,26 +83,82 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
         triggerRef.current?.focus();
       }
     };
+    const handleFocusIn = (event: FocusEvent) => {
+      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
     doc.addEventListener('mousedown', handlePointerDown);
     doc.addEventListener('keydown', handleKeyDown);
+    doc.addEventListener('focusin', handleFocusIn);
     return () => {
       doc.removeEventListener('mousedown', handlePointerDown);
       doc.removeEventListener('keydown', handleKeyDown);
+      doc.removeEventListener('focusin', handleFocusIn);
     };
   }, [open]);
 
-  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
-      if (!open) {
-        event.preventDefault();
-        setOpen(true);
-      }
+  const handleTriggerClick = () => {
+    if (busy) return;
+    if (!open) {
+      pendingFocusTargetRef.current = 'first';
+      setOpen(true);
+    } else {
+      pendingFocusTargetRef.current = null;
+      setOpen(false);
     }
   };
 
-  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>, idx: number) => {
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (busy) return;
     const count = Formats.length;
     if (count === 0) return;
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!open) {
+        pendingFocusTargetRef.current = 'first';
+        setOpen(true);
+      } else {
+        itemRefs.current[0]?.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) {
+        pendingFocusTargetRef.current = 'last';
+        setOpen(true);
+      } else {
+        itemRefs.current[count - 1]?.focus();
+      }
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (!open) {
+        event.preventDefault();
+        pendingFocusTargetRef.current = 'first';
+        setOpen(true);
+      }
+      return;
+    }
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      setOpen(false);
+      return;
+    }
+    if (event.key === 'Tab' && open) {
+      setOpen(false);
+    }
+  };
+
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const count = Formats.length;
+    if (count === 0) return;
+    if (event.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
     let nextIdx = -1;
     if (event.key === 'ArrowDown') nextIdx = (idx + 1) % count;
     else if (event.key === 'ArrowUp') nextIdx = (idx - 1 + count) % count;
@@ -110,7 +178,9 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
 
   const handleSelectFormat = async (format: ExportMenuFormat) => {
     if (busy) return;
+    pendingFocusTargetRef.current = null;
     setOpen(false);
+    triggerRef.current?.focus();
     setBusy(true);
     setInternalNotice(null);
     try {
@@ -146,7 +216,10 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
             type="button"
             className="mj-export-notice-dismiss"
             aria-label="Dismiss export notice"
-            onClick={() => setInternalNotice(null)}
+            onClick={() => {
+              setInternalNotice(null);
+              triggerRef.current?.focus();
+            }}
           >
             ✕
           </button>
@@ -160,11 +233,11 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
+        aria-disabled={busy || undefined}
         aria-label={`Export ${resolvedLabel}`}
         title={`Export ${resolvedLabel}`}
         data-testid="mj-export-trigger"
-        disabled={busy}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
       >
         <span>{busy ? 'Exporting…' : 'Export'}</span>
@@ -185,13 +258,14 @@ export function DisplayExportMenu(props: DisplayExportMenuProps) {
               }}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="mj-export-item"
               data-testid={`mj-export-${fmt}`}
               data-mj-export-format={fmt}
               onClick={() => {
                 void handleSelectFormat(fmt);
               }}
-              onKeyDown={(ev) => handleMenuKeyDown(ev as unknown as KeyboardEvent<HTMLDivElement>, idx)}
+              onKeyDown={(ev) => handleMenuKeyDown(ev, idx)}
             >
               {FORMAT_LABELS[fmt]}
             </button>

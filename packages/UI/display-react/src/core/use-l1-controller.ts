@@ -504,6 +504,8 @@ export function UseL1Controller<
   const handleWidgetExport = async (format: ExportMenuFormat): Promise<void> => {
     const ctrl = controllerRef.current;
     if (!ctrl || ctrl.IsDestroyed) return;
+    if (!ctrl.EmitBeforeExport(format)) return;
+
     const doc = hostRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     const resolvedTitle =
       commonRef.current.ExportTitle?.trim() ||
@@ -511,22 +513,25 @@ export function UseL1Controller<
       exportTitle;
 
     if (format === 'png') {
-      const blob = (await ctrl.ExportImageBlob()) ?? ctrl.RootElement;
-      await ExecuteImageExportDownload(doc, blob, resolvedTitle);
+      const blob = await ctrl.ExportImageBlob();
+      const payload = await ExecuteImageExportDownload(doc, blob, resolvedTitle);
+      const byteLen = payload.Content instanceof Blob ? payload.Content.size : 0;
+      ctrl.EmitAfterExport('png', byteLen);
+      commonRef.current.OnAfterExport?.(new AfterExportEventArgs(sourceName, 'png', ''));
       return;
-    }
-
-    if (format === 'csv') {
-      const before = new BeforeExportEventArgs(sourceName, 'csv');
-      commonRef.current.OnBeforeExport?.(before);
-      if (before.Cancel) return;
     }
 
     const snapshot = ctrl.GetExportSnapshot();
     const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedTitle);
-    if (format === 'csv' && typeof payload.Content === 'string') {
-      commonRef.current.OnAfterExport?.(new AfterExportEventArgs(sourceName, 'csv', payload.Content));
-    }
+    const payloadText = typeof payload.Content === 'string' ? payload.Content : '';
+    const outputLen =
+      typeof payload.Content === 'string'
+        ? payload.Content.length
+        : payload.Content instanceof Uint8Array
+          ? payload.Content.byteLength
+          : payload.Content.size;
+    ctrl.EmitAfterExport(format, outputLen);
+    commonRef.current.OnAfterExport?.(new AfterExportEventArgs(sourceName, format, payloadText));
   };
 
   const exportMenuPortal =

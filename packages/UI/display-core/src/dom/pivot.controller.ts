@@ -228,7 +228,11 @@ export class MJPivotController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
-    const projection = this.buildProjection(this.GetFilteredRecords());
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const projection = this.buildProjection(this.FilterRecords(records));
     const matrix = PivotAggregatorEngine.FlattenToExportMatrix(projection);
     const rowFieldCount = Math.max(1, (this.config.rowFields ?? []).length);
     const columns: ExportColumnSpec[] = matrix.Headers.map((header, idx) => ({

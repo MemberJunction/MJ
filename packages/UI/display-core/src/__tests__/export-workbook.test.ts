@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { IDataFieldSchema } from '../types/dataset-schema.js';
 import {
   BuildExportFileName,
   EXPORT_MAX_RECORDS,
@@ -6,6 +7,7 @@ import {
   ExportTabularToXlsx,
   FormatExportLimitNotice,
   NeutralizeSpreadsheetFormula,
+  SchemaFieldsToExportColumns,
   type ExportColumnSpec,
 } from '../utils/export-workbook.util.js';
 
@@ -36,12 +38,14 @@ function readStoredZipEntries(bytes: Uint8Array): Map<string, string> {
 }
 
 describe('MJ#8312 — L0 Tabular Export Workbook Engine (CSV & OOXML .xlsx)', () => {
-  it('builds deterministic filenames from title and YYYY-MM-DD date', () => {
-    const fixedDate = new Date('2026-12-30T15:30:00.000Z');
+  it('builds deterministic filenames from title and local YYYY-MM-DD date while preserving Unicode titles', () => {
+    const fixedDate = new Date(2026, 11, 30, 23, 45, 0); // Late local evening to catch UTC rollover bugs
     expect(BuildExportFileName('Active Deals / Q4', 'csv', fixedDate)).toBe('Active-Deals-Q4-2026-12-30.csv');
     expect(BuildExportFileName('Revenue: North America', 'xlsx', fixedDate)).toBe('Revenue-North-America-2026-12-30.xlsx');
     expect(BuildExportFileName('Pipeline Chart', 'png', fixedDate)).toBe('Pipeline-Chart-2026-12-30.png');
     expect(BuildExportFileName('   ', 'csv', fixedDate)).toBe('export-2026-12-30.csv');
+    expect(BuildExportFileName('売上レポート', 'csv', fixedDate)).toBe('売上レポート-2026-12-30.csv');
+    expect(BuildExportFileName('Résumé', 'xlsx', fixedDate)).toBe('Résumé-2026-12-30.xlsx');
   });
 
   it('matches Angular EXPORT_MAX_RECORDS ceiling constant and messages', () => {
@@ -175,5 +179,78 @@ describe('MJ#8312 — L0 Tabular Export Workbook Engine (CSV & OOXML .xlsx)', ()
       expect(NeutralizeSpreadsheetFormula(`${prefix}PAYLOAD`)).toBe(`'${prefix}PAYLOAD`);
     }
     expect(NeutralizeSpreadsheetFormula('Safe Text')).toBe('Safe Text');
+  });
+
+  it('escapes XML special characters (&, <, >, ", apostrophe) in headers and cells and handles Excel limits', () => {
+    const columns: ExportColumnSpec[] = [
+      { Name: 'Label', Header: 'R&D <Dept> "A"', Type: 'string' },
+      { Name: 'Notes', Header: 'Long Notes', Type: 'string' },
+      { Name: 'BadDate', Header: 'Bad Date', Type: 'date' },
+    ];
+    const hugeText = 'x'.repeat(40_000);
+    const invalidDate = new Date('not-a-valid-date');
+    const rows = [
+      { Label: 'AT&T <Corp> "East" & Co\'s', Notes: hugeText, BadDate: invalidDate },
+    ];
+
+    // CSV must not throw on invalid Date
+    const csv = ExportTabularToCsv(rows, columns);
+    expect(csv).toContain('AT&T <Corp> ""East"" & Co\'s');
+
+    // Excel: reserved "History" sheet name renamed
+    const historyEntries = readStoredZipEntries(ExportTabularToXlsx(rows, columns, { SheetName: 'History' }));
+    expect(historyEntries.get('xl/workbook.xml')).toContain('name="History Data"');
+    const lowerHistoryEntries = readStoredZipEntries(ExportTabularToXlsx(rows, columns, { SheetName: 'history' }));
+    expect(lowerHistoryEntries.get('xl/workbook.xml')).toContain('name="History Data"');
+
+    // Excel: leading/trailing apostrophes stripped (including after 31-char truncation)
+    const quoteEntries = readStoredZipEntries(ExportTabularToXlsx(rows, columns, { SheetName: "'Quarterly Report'" }));
+    expect(quoteEntries.get('xl/workbook.xml')).toContain('name="Quarterly Report"');
+    const longQuoteTitle = `${'A'.repeat(30)}'extra`;
+    const longQuoteEntries = readStoredZipEntries(ExportTabularToXlsx(rows, columns, { SheetName: longQuoteTitle }));
+    expect(longQuoteEntries.get('xl/workbook.xml')).toContain(`name="${'A'.repeat(30)}"`);
+
+    // XML escaping & 32,767 cell text limit & invalid Date handled safely
+    const sheetXml = historyEntries.get('xl/worksheets/sheet1.xml')!;
+    expect(sheetXml).toContain('R&amp;D &lt;Dept&gt; &quot;A&quot;');
+    expect(sheetXml).toContain('AT&amp;T &lt;Corp&gt; &quot;East&quot; &amp; Co&apos;s');
+    // Assert zero unescaped ampersands anywhere in worksheet XML
+    expect(sheetXml.replace(/&(amp|lt|gt|quot|apos);/g, '')).not.toContain('&');
+
+    // Cell B2 text length capped at Excel's 32,767 char ceiling
+    const b2Match = sheetXml.match(/<c r="B2" t="inlineStr"><is><t xml:space="preserve">([^<]*)<\/t><\/is><\/c>/);
+    expect(b2Match).not.toBeNull();
+    expect(b2Match![1]!.length).toBe(32_767);
+
+    // Invalid Date serialized as empty string without throwing
+    expect(sheetXml).toContain('<c r="C2" t="inlineStr"><is><t xml:space="preserve"></t></is></c>');
+  });
+
+  it('maps field.Format currency/percent with CurrencyCode and PercentScale into typed Excel styles', () => {
+    const fields: IDataFieldSchema[] = [
+      { Name: 'Name', DisplayName: 'Name', DataType: 'string' },
+      { Name: 'RevenueEur', DisplayName: 'Revenue (EUR)', DataType: 'number', Format: { Kind: 'currency', CurrencyCode: 'EUR' } },
+      { Name: 'RevenueUsd', DisplayName: 'Revenue (USD)', DataType: 'number', Format: { Kind: 'currency', CurrencyCode: 'USD' } },
+      { Name: 'WinRate', DisplayName: 'Win Rate', DataType: 'number', Format: { Kind: 'percent', Scale: 'whole' } },
+    ];
+    const cols = SchemaFieldsToExportColumns(fields);
+    expect(cols[1]).toEqual({ Name: 'RevenueEur', Header: 'Revenue (EUR)', Type: 'currency', CurrencyCode: 'EUR' });
+    expect(cols[2]).toEqual({ Name: 'RevenueUsd', Header: 'Revenue (USD)', Type: 'currency', CurrencyCode: 'USD' });
+    expect(cols[3]).toEqual({ Name: 'WinRate', Header: 'Win Rate', Type: 'percent', PercentScale: 'whole' });
+
+    const entries = readStoredZipEntries(
+      ExportTabularToXlsx(
+        [{ Name: 'EMEA', RevenueEur: 4500.25, RevenueUsd: 5000, WinRate: 42.5 }],
+        cols,
+        { SheetName: 'Regional' },
+      ),
+    );
+    const stylesXml = entries.get('xl/styles.xml')!;
+    const sheetXml = entries.get('xl/worksheets/sheet1.xml')!;
+    expect(stylesXml).toContain('numFmtId="168" formatCode="€#,##0.00"');
+    expect(sheetXml).toContain('<c r="B2" t="n" s="6"><v>4500.25</v></c>');
+    expect(sheetXml).toContain('<c r="C2" t="n" s="4"><v>5000</v></c>');
+    // Whole percent 42.5 scaled to 0.425 so Excel 0.0% renders 42.5%
+    expect(sheetXml).toContain('<c r="D2" t="n" s="5"><v>0.425</v></c>');
   });
 });

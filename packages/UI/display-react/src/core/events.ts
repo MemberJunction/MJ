@@ -17,8 +17,8 @@ import {
   type SortState,
 } from '@memberjunction/display-core';
 
-/** Export format supported by {@link DisplayWidgetHandle.Export}. */
-export type DisplayExportFormat = 'csv' | 'json' | 'tsv' | 'svg';
+/** Export format supported by {@link DisplayWidgetHandle.Export} and user-facing export menus. */
+export type DisplayExportFormat = 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png';
 
 // ── Shared lifecycle events ──────────────────────────────────────────────────
 

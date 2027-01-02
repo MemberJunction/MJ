@@ -238,9 +238,13 @@ export class MJChartController extends BaseDisplayController<
   }
 
   public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
     const visibleFields = this.GetVisibleFields();
     const seriesField = this.config.seriesField;
-    const filtered = this.GetFilteredRecords().filter((rec) => {
+    const filtered = this.FilterRecords(records).filter((rec) => {
       if (this.hiddenSeries.size === 0 || !seriesField) return true;
       const raw = rec[seriesField];
       const seriesKey = raw === null || raw === undefined ? '' : String(raw);

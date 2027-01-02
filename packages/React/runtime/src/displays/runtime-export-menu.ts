@@ -1,8 +1,9 @@
 /**
  * @fileoverview Host-React-agnostic export menu and `<Exportable>` fallback components
  * for `@memberjunction/react-runtime`. Uses the host's injected `DisplayReactRuntime`
- * (zero bundled React copy) and shares the identical DOM contract, ARIA semantics, CSS classes,
- * `data-testid`s, and `@memberjunction/display-core/export` engine with `@memberjunction/display-react`.
+ * (zero bundled React copy) and shares the identical DOM contract, WCAG 2.1 AA ARIA/keyboard
+ * semantics, CSS classes, `data-testid`s, and `@memberjunction/display-core/export` engine
+ * with `@memberjunction/display-react`.
  */
 
 import {
@@ -56,6 +57,11 @@ export interface MJExportableProps {
   children?: DisplayReactChild | readonly DisplayReactChild[];
 }
 
+interface KeyboardEventLike {
+  key: string;
+  preventDefault: () => void;
+}
+
 const FORMAT_LABELS: Readonly<Record<ExportMenuFormat, string>> = {
   csv: 'Export CSV (.csv)',
   xlsx: 'Export Excel (.xlsx)',
@@ -90,6 +96,19 @@ export function CreateRuntimeExportMenuComponent(
 
     const rootRef = useStableRef<HTMLElement | null>(reactLib, null);
     const triggerRef = useStableRef<HTMLButtonElement | null>(reactLib, null);
+    const itemRefs = useStableRef<Array<HTMLButtonElement | null>>(reactLib, []);
+    const pendingFocusTargetRef = useStableRef<'first' | 'last' | null>(reactLib, null);
+    const formatCount = Formats ? Formats.length : 0;
+
+    reactLib.useEffect(() => {
+      if (!open) return;
+      const target = pendingFocusTargetRef.current;
+      if (target && formatCount > 0) {
+        pendingFocusTargetRef.current = null;
+        const idx = target === 'last' ? formatCount - 1 : 0;
+        itemRefs.current[idx]?.focus();
+      }
+    }, [open, formatCount]);
 
     reactLib.useEffect(() => {
       if (!open) return;
@@ -107,11 +126,18 @@ export function CreateRuntimeExportMenuComponent(
           triggerRef.current?.focus();
         }
       };
+      const onFocusIn = (ev: FocusEvent) => {
+        if (rootRef.current && ev.target instanceof Node && !rootRef.current.contains(ev.target)) {
+          setOpen(false);
+        }
+      };
       doc.addEventListener('mousedown', onMouseDown);
       doc.addEventListener('keydown', onKeyDown);
+      doc.addEventListener('focusin', onFocusIn);
       return () => {
         doc.removeEventListener('mousedown', onMouseDown);
         doc.removeEventListener('keydown', onKeyDown);
+        doc.removeEventListener('focusin', onFocusIn);
       };
     }, [open]);
 
@@ -122,9 +148,89 @@ export function CreateRuntimeExportMenuComponent(
     const resolvedLabel = (Label ?? '').trim() || 'Data';
     const activeNotice = Notice ?? internalNotice;
 
+    const handleTriggerClick = (): void => {
+      if (busy) return;
+      if (!open) {
+        pendingFocusTargetRef.current = 'first';
+        setOpen(true);
+      } else {
+        pendingFocusTargetRef.current = null;
+        setOpen(false);
+      }
+    };
+
+    const handleTriggerKeyDown = (ev: KeyboardEventLike): void => {
+      if (busy) return;
+      const count = Formats.length;
+      if (count === 0) return;
+
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (!open) {
+          pendingFocusTargetRef.current = 'first';
+          setOpen(true);
+        } else {
+          itemRefs.current[0]?.focus();
+        }
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (!open) {
+          pendingFocusTargetRef.current = 'last';
+          setOpen(true);
+        } else {
+          itemRefs.current[count - 1]?.focus();
+        }
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        if (!open) {
+          ev.preventDefault();
+          pendingFocusTargetRef.current = 'first';
+          setOpen(true);
+        }
+        return;
+      }
+      if (ev.key === 'Escape' && open) {
+        ev.preventDefault();
+        setOpen(false);
+        return;
+      }
+      if (ev.key === 'Tab' && open) {
+        setOpen(false);
+      }
+    };
+
+    const handleMenuKeyDown = (ev: KeyboardEventLike, idx: number): void => {
+      const count = Formats.length;
+      if (count === 0) return;
+      if (ev.key === 'Tab') {
+        setOpen(false);
+        return;
+      }
+      let nextIdx = -1;
+      if (ev.key === 'ArrowDown') nextIdx = (idx + 1) % count;
+      else if (ev.key === 'ArrowUp') nextIdx = (idx - 1 + count) % count;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = count - 1;
+      else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        itemRefs.current[nextIdx]?.focus();
+      }
+    };
+
     const handleSelect = async (fmt: ExportMenuFormat): Promise<void> => {
       if (busy) return;
+      pendingFocusTargetRef.current = null;
       setOpen(false);
+      triggerRef.current?.focus();
       setBusy(true);
       setInternalNotice(null);
       try {
@@ -154,7 +260,10 @@ export function CreateRuntimeExportMenuComponent(
               type: 'button',
               className: 'mj-export-notice-dismiss',
               'aria-label': 'Dismiss export notice',
-              onClick: () => setInternalNotice(null),
+              onClick: () => {
+                setInternalNotice(null);
+                triggerRef.current?.focus();
+              },
             },
             '✕',
           ),
@@ -173,11 +282,12 @@ export function CreateRuntimeExportMenuComponent(
         'aria-haspopup': 'menu',
         'aria-expanded': open,
         ...(open ? { 'aria-controls': menuId } : {}),
+        ...(busy ? { 'aria-disabled': true } : {}),
         'aria-label': `Export ${resolvedLabel}`,
         title: `Export ${resolvedLabel}`,
         'data-testid': 'mj-export-trigger',
-        disabled: busy,
-        onClick: () => setOpen((prev) => !prev),
+        onClick: handleTriggerClick,
+        onKeyDown: handleTriggerKeyDown,
       },
       h('span', null, busy ? 'Exporting…' : 'Export'),
     );
@@ -192,19 +302,24 @@ export function CreateRuntimeExportMenuComponent(
             className: 'mj-export-dropdown',
             'data-testid': 'mj-export-menu',
           },
-          ...Formats.map((fmt) =>
+          ...Formats.map((fmt, idx) =>
             h(
               'button',
               {
                 key: fmt,
+                ref: (el: HTMLButtonElement | null) => {
+                  itemRefs.current[idx] = el;
+                },
                 type: 'button',
                 role: 'menuitem',
+                tabIndex: -1,
                 className: 'mj-export-item',
                 'data-testid': `mj-export-${fmt}`,
                 'data-mj-export-format': fmt,
                 onClick: () => {
                   void handleSelect(fmt);
                 },
+                onKeyDown: (ev: KeyboardEventLike) => handleMenuKeyDown(ev, idx),
               },
               FORMAT_LABELS[fmt],
             ),
@@ -322,6 +437,17 @@ export function CreateRuntimeExportableComponent(
         ? [children]
         : [];
 
+    const contentNode = h(
+      'div',
+      {
+        ref: (el: HTMLElement | null) => {
+          contentRef.current = el;
+        },
+        className: 'mj-exportable-content',
+      },
+      ...childList,
+    );
+
     return h(
       'section',
       {
@@ -339,16 +465,7 @@ export function CreateRuntimeExportableComponent(
       },
       toolbarNode,
       overlayNode,
-      h(
-        'div',
-        {
-          ref: (el: HTMLElement | null) => {
-            contentRef.current = el;
-          },
-          className: 'mj-exportable-content',
-        },
-        ...childList,
-      ),
+      contentNode,
     );
   };
 }
