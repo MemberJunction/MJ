@@ -670,6 +670,7 @@ jobs:
             INSERT INTO __mj.[UserRole] (ID, UserID, RoleID)
             SELECT NEWID(), @uid, ID FROM __mj.[Role] WHERE Name IN ('Developer', 'Integration', 'UI');
           END
+          GO
           SQL
           (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' MJ_DEV_AUTH_ENABLED="${{ steps.prereq.outputs.AUTH_MODE == 'local' && 'true' || 'false' }}" MJ_DEV_AUTH_DEFAULT_EMAIL='admin@memberjunction.org' INBOX_HMAC_SECRET='ci-ephemeral-inbox-hmac-secret-32bytes-min' MJ_BASE_ENCRYPTION_KEY='cmVsY2VydC1lcGhlbWVyYWwtYWVzMjU2LWtleS0zMmI=' NODE_ENV=development node dist/index.js &> /tmp/mjapi.log &)
           for i in $(seq 1 60); do
