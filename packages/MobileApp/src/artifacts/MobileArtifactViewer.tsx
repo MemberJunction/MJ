@@ -119,14 +119,29 @@ export function MobileArtifactViewerBody({
 
     const versions = activeArtifact?.Versions ?? [];
     const hasMultipleVersions = versions.length > 1;
-    const copyableText = useMemo(() => {
+    // Compute copy/share eligibility cheaply without eagerly serializing large workbooks during render.
+    const canCopyOrShare = useMemo(() => {
         if (
             !activeArtifact ||
             activeArtifact.kind === 'desktop-fallback' ||
             activeArtifact.kind === 'user-view'
         ) {
-            return '';
+            return false;
         }
+        if (activeArtifact.kind === 'spreadsheet') {
+            return Boolean(activeArtifact.Workbook?.Sheets.some((s) => s.PopulatedCellCount > 0));
+        }
+        if (activeArtifact.kind === 'rich-doc') {
+            return Boolean(activeArtifact.RichDoc && activeArtifact.RichDoc.PlainText.trim().length > 0);
+        }
+        if (activeArtifact.kind === 'slide-deck') {
+            return Boolean(activeArtifact.SlideDeck && activeArtifact.SlideDeck.Slides.length > 0);
+        }
+        return activeArtifact.content.trim().length > 0;
+    }, [activeArtifact]);
+
+    const resolveCopyableText = useCallback((): string => {
+        if (!activeArtifact) return '';
         return ExtractCopyableArtifactText({
             Name: activeArtifact.name,
             TypeName: activeArtifact.TypeName,
@@ -136,7 +151,6 @@ export function MobileArtifactViewerBody({
         });
     }, [activeArtifact, activeSheetIndex]);
 
-    const canCopyOrShare = copyableText.trim().length > 0;
     const cleanDescription = useMemo(() => {
         if (!activeArtifact?.description) return '';
         // When a rich document's description stores raw JSON (often mirroring the document body),
@@ -148,6 +162,7 @@ export function MobileArtifactViewerBody({
     }, [activeArtifact]);
 
     const handleCopy = useCallback(async () => {
+        const copyableText = resolveCopyableText();
         if (!copyableText) return;
         try {
             await Clipboard.setStringAsync(copyableText);
@@ -162,9 +177,10 @@ export function MobileArtifactViewerBody({
         } catch {
             // Non-fatal clipboard failure.
         }
-    }, [copyableText]);
+    }, [resolveCopyableText]);
 
     const handleShare = useCallback(async () => {
+        const copyableText = resolveCopyableText();
         if (!activeArtifact || !copyableText) return;
         try {
             await Share.share({
@@ -174,7 +190,7 @@ export function MobileArtifactViewerBody({
         } catch {
             // User dismissed share sheet or platform unsupported.
         }
-    }, [activeArtifact, copyableText]);
+    }, [activeArtifact, resolveCopyableText]);
 
     return (
         <SafeAreaView

@@ -506,10 +506,16 @@ export function FormatWorksheetAsTsv(sheet: ParsedWorksheet): string {
     }
 
     return sheet.Rows.map((row) => {
-        const rowMaxCol = row.Cells.reduce((m, c) => (c.ColumnIndex > m ? c.ColumnIndex : m), 0);
-        const width = Math.max(rowMaxCol, sheet.Columns.length);
+        // Emit only up to this row's rightmost populated column so uneven wide sheets never emit thousands of trailing tabs.
+        let rightmostCol = 0;
+        for (const c of row.Cells) {
+            if ((c.DisplayValue.length > 0 || c.Formula) && c.ColumnIndex > rightmostCol) {
+                rightmostCol = c.ColumnIndex;
+            }
+        }
+        if (rightmostCol === 0) return '';
         const values: string[] = [];
-        for (let c = 1; c <= width; c++) {
+        for (let c = 1; c <= rightmostCol; c++) {
             const cell = row.CellsByColumn ? row.CellsByColumn.get(c) : row.Cells[c - 1];
             values.push(cell?.DisplayValue ?? '');
         }

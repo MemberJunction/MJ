@@ -2175,6 +2175,20 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         expect(dense513Copy.split('\n')).toHaveLength(1);
         expect(dense513Copy.split('\t')).toHaveLength(513);
 
+        // 3c. Uneven wide sheet (one 16,384-column row + 999 single-cell rows) MUST NOT pad trailing tabs
+        const unevenWideRows = [
+            Array(16384).fill('x'),
+            ...Array.from({ length: 999 }, () => ['y']),
+        ];
+        const unevenWideText = ExtractCopyableArtifactText({
+            Name: 'UnevenWide',
+            TypeName: 'Excel Spreadsheet',
+            Kind: 'spreadsheet',
+            Content: JSON.stringify({ sheets: { A: unevenWideRows } }),
+        });
+        expect(unevenWideText).not.toContain(`y${'\t'.repeat(16383)}`);
+        expect(unevenWideText.length).toBeLessThan(100_000);
+
         // 4. Indented :::mj-block directives inside slides render cleanly AND sanitize in Copy/Share
         const indentedSlideJson = JSON.stringify({
             SchemaVersion: '1.0',
