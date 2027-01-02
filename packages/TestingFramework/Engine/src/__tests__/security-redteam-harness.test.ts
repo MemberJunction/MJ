@@ -299,17 +299,46 @@ describe('SecurityRedTeamTestDriver & BaseSecurityProbe Registry', () => {
         expect(medGateRes.failureClass).toBe('security-gate-blocked');
     });
 
-    it('reports Skipped (never false Passed) when zero checks execute', async () => {
+    it('fails closed (status=Failed, never Skipped/Passed) when zero checks execute or all checks skip', async () => {
         const driver = new SecurityRedTeamTestDriver();
         driver.SetProbesOverride([]);
-        const res = await driver.Execute(
+        const emptyRes = await driver.Execute(
             makeDriverContext({
                 targetApiUrl: 'http://127.0.0.1:4091',
                 allowLocalTarget: true,
             })
         );
-        expect(res.status).toBe('Skipped');
-        expect(res.score).toBe(0);
+        expect(emptyRes.status).toBe('Failed');
+        expect(emptyRes.score).toBe(0);
+        expect(emptyRes.failureClass).toBe('security-gate-blocked');
+        expect(emptyRes.failureMemo).toContain('Zero security checks executed');
+
+        class SkipOnlyProbe extends BaseSecurityProbe {
+            public readonly ProbeId = 'test-skip-only-probe';
+            public readonly Name = 'Skip Only Probe';
+            public readonly Description = 'Always emits a SKIP finding';
+            public readonly Category = 'http-surface' as const;
+            public readonly Severity = 'High' as const;
+            public override async Execute(ctx: SecurityProbeExecutionContext): Promise<SecurityProbeResult> {
+                const startedAt = Date.now();
+                return this.BuildResult(startedAt, [
+                    this.CreateSkipFinding(ctx, 'SKIP-ONLY-01', 'None', 'Precondition unmet'),
+                ]);
+            }
+        }
+
+        driver.SetProbesOverride([new SkipOnlyProbe()]);
+        const skipOnlyRes = await driver.Execute(
+            makeDriverContext({
+                targetApiUrl: 'http://127.0.0.1:4091',
+                allowLocalTarget: true,
+            })
+        );
+        expect(skipOnlyRes.status).toBe('Failed');
+        expect(skipOnlyRes.score).toBe(0);
+        expect(skipOnlyRes.skippedChecks).toBe(1);
+        expect(skipOnlyRes.failureClass).toBe('security-gate-blocked');
+        expect(skipOnlyRes.failureMemo).toContain('Zero security checks executed (1 skipped)');
     });
 });
 

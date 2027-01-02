@@ -192,7 +192,7 @@ Every run generates a versioned `SecurityScorecard` (`SchemaVersion: "1.0.0"`):
 
 - **`CommitSha`**: Git commit SHA under verification.
 - **`ScorecardSha256`**: Deterministic SHA-256 digest computed over the canonical sorted-key JSON payload (excluding `ScorecardSha256` itself) so certification artifacts are tamper-evident and commit-bound.
-- **`SeverityGate` & `GatePassed`**: Default threshold is `High`. Any failing check with severity `>= SeverityGate` sets `GatePassed: false` and exits non-zero. If **zero** checks execute, `GatePassed` is always `false` and the driver records `Status: 'Skipped'` (preventing silent green passes).
+- **`SeverityGate` & `GatePassed`**: Default threshold is `High`. Any failing check with severity `>= SeverityGate` sets `GatePassed: false` and exits non-zero. If **zero** checks execute (or all live probes skip), `GatePassed` is always `false` and the driver records `Status: 'Failed'` (failing closed so `mj test run` and `mj test suite` never exit green on unexecuted verification).
 - **`Summary.BySeverity` & `Categories`**: Rollups by severity (`Critical`, `High`, `Medium`, `Low`, `Info`) and probe category.
 - **`SurfaceAudit`**: Live GraphQL field counts, HTTP header notes, discovered BizApps schemas/entities/remote ops, and any excluded demo schemas observed.
 - **Public CI Artifact Hygiene (`MJ_SECURITY_SUMMARY_ONLY=true`)**: When enabled (such as in `.github/workflows/live-security-verification.yml`), only aggregate counts, `GatePassed`, `CommitSha`, and `ScorecardSha256` are written — zero response bodies or detailed findings leak to public CI logs.

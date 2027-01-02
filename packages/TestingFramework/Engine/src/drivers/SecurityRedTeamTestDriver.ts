@@ -420,11 +420,12 @@ export class SecurityRedTeamTestDriver extends BaseTestDriver {
         let status: DriverExecutionResult['status'];
         if (scorecard.Aborted) {
             status = 'Error';
-        } else if (executedChecks === 0) {
-            status = 'Skipped';
         } else if (scorecard.GatePassed) {
             status = 'Passed';
         } else {
+            // Fail closed whenever the scorecard gate fails — including zero executed checks or
+            // all-skipped live probes — so `mj test run` and `mj test suite` never exit 0 on
+            // unexecuted security verification.
             status = 'Failed';
         }
 
@@ -495,7 +496,15 @@ export class SecurityRedTeamTestDriver extends BaseTestDriver {
                               .map((f) => `${f.CheckId} (${f.Severity})`)
                               .join(', ')}`,
                       }
-                    : {}),
+                    : !scorecard.GatePassed
+                        ? {
+                              failureClass: 'security-gate-blocked',
+                              failureMemo:
+                                  executedChecks === 0
+                                      ? `Zero security checks executed (${scorecard.Summary.Skipped} skipped) — failing closed so unexecuted verification never exits green.`
+                                      : `Zero live-target security checks executed (${scorecard.Summary.Skipped} skipped) — failing closed so local self-tests cannot mask skipped live probes.`,
+                          }
+                        : {}),
         };
     }
 
