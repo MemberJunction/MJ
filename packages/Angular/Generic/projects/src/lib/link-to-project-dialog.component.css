@@ -230,3 +230,22 @@
   color: var(--mj-text-primary);
   cursor: pointer;
 }
+
+@media (max-width: 640px) {
+  .mj-ltp-section-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mj-ltp-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .mj-ltp-row {
+    min-height: 44px;
+  }
+
+  .mj-ltp-target {
+    flex-wrap: wrap;
+  }
+}

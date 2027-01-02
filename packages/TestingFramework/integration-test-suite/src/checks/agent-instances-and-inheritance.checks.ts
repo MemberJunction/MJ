@@ -147,6 +147,30 @@ async function createAgentRow(
     return agent;
 }
 
+/** Lets a role view and run an agent, and optionally create its own copies of it. The row is removed in teardown. */
+async function grantRoleViewAndRun(
+    ctx: IntegrationCheckContext,
+    agentID: string,
+    roleID: string,
+    label: string,
+    canInstantiate: boolean = false
+): Promise<void> {
+    const f = fx();
+    const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+    perm.NewRecord();
+    perm.AgentID = agentID;
+    perm.Type = 'Role';
+    perm.RoleID = roleID;
+    perm.CanView = true;
+    perm.CanRun = true;
+    perm.CanEdit = false;
+    perm.CanDelete = false;
+    perm.CanInstantiate = canInstantiate;
+    const saved = await perm.Save();
+    Assert(saved, `${label}: failed to save the permission: ${perm.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    f.CreatedPermIDs.push(perm.ID);
+}
+
 async function checkAii1ThreeLevelHierarchyAndViewColumns(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const l0 = await createAgentRow(ctx, ctx.User, {
@@ -305,18 +329,10 @@ async function checkAii3TwoByTwoRbacAncestorInvariantAndRls(ctx: IntegrationChec
     const f = fx();
     Assert(Boolean(f.L0_ID && f.L1_ID && f.L2_ID), 'AII3 requires AII1 fixtures');
 
-    // Restrict L1 to SalesRole only
-    const perm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
-    perm.NewRecord();
-    perm.AgentID = f.L1_ID!;
-    perm.Type = 'Role';
-    perm.RoleID = f.SalesRoleID;
-    perm.CanView = true;
-    perm.CanRun = true;
-    perm.CanEdit = false;
-    perm.CanDelete = false;
-    Assert(await perm.Save(), `AII3: failed to create SalesRole permission on L1`);
-    f.CreatedPermIDs.push(perm.ID);
+    // Every agent in the chain needs its own grant: an agent with no permission rows is private to its
+    // owner. L0 is open to the UI role, so the revocation check below can only fail on L1's SalesRole grant.
+    await grantRoleViewAndRun(ctx, f.L0_ID!, f.UI_RoleID, 'AII3: L0 to the UI role');
+    await grantRoleViewAndRun(ctx, f.L1_ID!, f.SalesRoleID, 'AII3: L1 to SalesRole');
 
     await AIEngine.Instance.Config(true, ctx.User);
 
@@ -376,6 +392,9 @@ async function checkAii4MultipleInstancesPolicyCeilingAndNoteIsolation(ctx: Inte
         Name: `${f.Prefix}-MultiRoot`,
         InstantiationMode: 'Optional',
     });
+    // Alice has the UI role. Without a grant the template is private to its owner, so she couldn't derive from it.
+    await grantRoleViewAndRun(ctx, multiRoot.ID, f.UI_RoleID, 'AII4: MultiRoot to the UI role', true);
+    await AIEngine.Instance.Config(true, ctx.User);
 
     // Create two sibling instances for Alice under multiRoot: Pepper (first -> auto primary) and Cato
     const pepper = await createAgentRow(ctx, f.AliceUser, {

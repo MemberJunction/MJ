@@ -118,7 +118,7 @@
 .mj-proj-hover-card {
   --mj-proj-accent: var(--mj-brand-primary);
   position: fixed;
-  width: 312px;
+  width: min(312px, calc(100vw - 24px));
   z-index: var(--mj-z-tour-popover, 1150);
   background: var(--mj-bg-surface-elevated);
   border: 1px solid var(--mj-border-strong);
@@ -477,6 +477,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 10px 16px;
   background: var(--mj-bg-surface-card);
@@ -510,6 +511,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -551,6 +553,12 @@
   padding: 6px 12px 0;
   border-bottom: 1px solid var(--mj-border-default);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mj-proj-minihub__tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .mj-proj-minihub__tab {
@@ -670,4 +678,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .mj-proj-card__body {
+    padding: 12px 14px;
+  }
+
+  .mj-proj-card__footer {
+    padding: 10px 14px;
+  }
+
+  .mj-proj-pin-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mj-proj-action-btn {
+    min-height: 34px;
+    padding: 0 11px;
+  }
+
+  .mj-proj-minihub__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }

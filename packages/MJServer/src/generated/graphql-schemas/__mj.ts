@@ -19570,7 +19570,7 @@ export class MJAIVendorAgreementTerm_ {
     @MaxLength(36)
     ModelID?: string;
         
-    @Field(() => Boolean, {nullable: true, description: "When true on a Model Developer's Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption."}) 
+    @Field(() => Boolean, {nullable: true, description: "When true on a Model Developer's Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., third-party cloud hosting platforms) unless overridden by a Custom model-specific exemption."}) 
     AppliesOnAllPlatforms?: boolean;
         
     @Field(() => Int, {nullable: true, description: "Maximum days prompts and outputs may be retained after response completion. 0 means zero data retention (ZDR). NULL means unknown."}) 
@@ -19801,7 +19801,7 @@ export class MJAIVendorAgreement_ {
     @MaxLength(36)
     VendorID?: string;
         
-    @Field({nullable: true, description: "Human-readable name of the vendor agreement (e.g., \"AWS Bedrock standard terms\" or \"Anthropic Enterprise ZDR 2027\")."}) 
+    @Field({nullable: true, description: "Human-readable name of the vendor agreement (e.g., \"Standard API Terms\" or \"Enterprise ZDR Addendum 2027\")."}) 
     @MaxLength(255)
     Name?: string;
         

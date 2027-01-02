@@ -1,4 +1,4 @@
-import { Component, EventEmitter, OnInit, Output, ChangeDetectorRef, inject } from '@angular/core';
+import { Component, EventEmitter, Input, OnInit, Output, ChangeDetectorRef, inject } from '@angular/core';
 import { FileStorageEngineBase, StorageAccountWithProvider, MJFileStorageAccountEntity } from '@memberjunction/core-entities';
 import { Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -33,6 +33,19 @@ export class StorageProvidersListComponent implements OnInit {
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() accountSelected = this.AccountSelected;
+
+  /**
+   * When true, delegates rendering of `<mj-storage-admin-dialog>` to the host
+   * (e.g. `FileBrowserComponent`) via {@link AdminDialogRequested} so fixed-position
+   * modals are never trapped inside a transformed or collapsed slide-over drawer.
+   */
+  @Input() public ExternalAdminDialog: boolean = false;
+
+  /**
+   * Emits when the user clicks to open the Storage Administration dialog while
+   * {@link ExternalAdminDialog} is enabled.
+   */
+  @Output() public AdminDialogRequested = new EventEmitter<StorageAdminTab>();
 
   /**
    * All available storage accounts with their provider details.
@@ -273,6 +286,10 @@ export class StorageProvidersListComponent implements OnInit {
   public OpenAdminDialog(tab: StorageAdminTab = 'accounts', account?: MJFileStorageAccountEntity | null): void {
     this.AdminDialogTab = tab;
     this.AccountToEdit = account ?? null;
+    if (this.ExternalAdminDialog) {
+      this.AdminDialogRequested.emit(tab);
+      return;
+    }
     this.IsManageDialogOpen = true;
     this.cdr.markForCheck();
   }

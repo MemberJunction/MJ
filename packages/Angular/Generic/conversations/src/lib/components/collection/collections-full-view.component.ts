@@ -236,13 +236,24 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
       <!-- Body: navigator pane (#6) + content -->
       <div class="collections-body">
         @if (showNavigator) {
-          <div class="collections-navigator">
-            <div class="nav-header">Collections</div>
+          <div class="collections-nav-backdrop" (click)="CloseNavigatorOnNarrow()" aria-hidden="true"></div>
+          <div class="collections-navigator" role="navigation" aria-label="Collections navigation">
+            <div class="nav-header">
+              <span>Collections</span>
+              <button
+                type="button"
+                class="nav-drawer-close"
+                (click)="CloseNavigatorOnNarrow()"
+                aria-label="Close collections panel"
+                title="Close">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+              </button>
+            </div>
             <div class="nav-list">
               <button class="nav-row"
                 [class.active]="!currentCollectionId"
                 [class.drag-over]="dragOverTargetId === 'root'"
-                (click)="navigateToRoot()"
+                (click)="navigateToRoot(); CloseNavigatorOnNarrow()"
                 (dragover)="onCrumbDragOver(null, $event)"
                 (dragleave)="onDragLeave('root')"
                 (drop)="onCrumbDrop(null, $event)">
@@ -740,9 +751,10 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     .collections-header {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       padding: 12px 20px;
       border-bottom: 1px solid var(--mj-border-default);
-      gap: 16px;
+      gap: 12px;
       background: var(--mj-bg-surface);
     }
 
@@ -799,6 +811,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     .collections-actions {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 8px;
     }
 
@@ -1069,7 +1082,7 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     /* Grid view */
     .unified-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
       gap: 16px;
       padding: 4px;
       flex-shrink: 0;
@@ -1279,7 +1292,8 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
       background: var(--mj-bg-surface);
       border: 1px solid var(--mj-border-default);
       border-radius: 8px;
-      overflow: hidden;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
       flex-shrink: 0;
     }
 
@@ -1604,6 +1618,10 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
       flex-direction: row;
       min-height: 0;
       overflow: hidden;
+      position: relative;
+    }
+    .collections-nav-backdrop {
+      display: none;
     }
     .collections-navigator {
       width: 240px;
@@ -1621,6 +1639,25 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--mj-text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nav-drawer-close {
+      display: none;
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .nav-drawer-close:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
     }
     .nav-list { display: flex; flex-direction: column; padding: 0 6px 12px; gap: 1px; }
     .nav-row {
@@ -1735,6 +1772,87 @@ import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
     }
     .btn-toolbar.btn-primary-toolbar:hover:not(:disabled) { background: var(--mj-brand-primary-hover); }
     .btn-toolbar:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    @media (max-width: 960px) {
+      .collections-header {
+        padding: 10px 12px;
+      }
+
+      .collections-actions {
+        width: 100%;
+      }
+
+      .search-container {
+        flex: 1 1 160px;
+        min-width: 0;
+      }
+
+      .collections-nav-backdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: var(--mj-z-drawer, 1000);
+        background: var(--mj-bg-overlay);
+      }
+
+      .collections-navigator {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(296px, 84vw);
+        z-index: calc(var(--mj-z-drawer, 1000) + 1);
+        box-shadow: var(--mj-shadow-lg);
+      }
+
+      .nav-drawer-close {
+        display: inline-flex;
+      }
+
+      .nav-row {
+        min-height: 40px;
+      }
+
+      .selection-toolbar,
+      .staging-shelf,
+      .pagination-bar {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 12px;
+      }
+
+      .selection-actions,
+      .shelf-actions {
+        flex-wrap: wrap;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .collections-content {
+        padding: 12px;
+      }
+
+      .col-name {
+        min-width: 180px;
+      }
+
+      .col-modified,
+      .col-owner {
+        display: none;
+      }
+
+      .btn-icon {
+        min-width: 36px;
+        min-height: 36px;
+      }
+    }
+
+    @media (hover: none), (max-width: 960px) {
+      .item-checkbox,
+      .list-item .col-checkbox i {
+        opacity: 1;
+      }
+    }
   `]
 })
 export class CollectionsFullViewComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
@@ -2177,6 +2295,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   public set navigatorNodes(value: Array<{ collection: MJCollectionEntity; depth: number }>) {
     this.NavigatorNodes = value;
   }
+  public static readonly DRAWER_BREAKPOINT_PX = 960; // Viewport width at or below which the collections navigator renders as a slide-over drawer
   public ShowNavigator: boolean = true;
 
   /** @deprecated Use {@link ShowNavigator}. */
@@ -2218,6 +2337,9 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   super();}
 
   ngOnInit() {
+    if (typeof window !== 'undefined' && window.innerWidth <= CollectionsFullViewComponent.DRAWER_BREAKPOINT_PX) {
+      this.ShowNavigator = false;
+    }
     // Bind provider-aware services to this component's provider.
     const p = this.ProviderToUse;
     this.artifactState.Provider = p;
@@ -4313,6 +4435,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
   public ToggleNavigator(): void {
     this.ShowNavigator = !this.ShowNavigator;
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link ToggleNavigator}. */
@@ -4320,8 +4443,28 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     return this.ToggleNavigator();
   }
 
+  public CloseNavigatorOnNarrow(): void {
+    if (typeof window !== 'undefined' && window.innerWidth <= CollectionsFullViewComponent.DRAWER_BREAKPOINT_PX) {
+      this.ShowNavigator = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  @HostListener('document:keydown.escape')
+  public OnEscapeCloseNarrowNavigator(): void {
+    if (
+      this.ShowNavigator &&
+      !this.IsFormModalOpen &&
+      !this.IsArtifactModalOpen &&
+      !this.IsShareModalOpen
+    ) {
+      this.CloseNavigatorOnNarrow();
+    }
+  }
+
   public NavigatorClick(collection: MJCollectionEntity): void {
     void this.NavigateToCollectionById(collection.ID);
+    this.CloseNavigatorOnNarrow();
   }
 
   /** @deprecated Use {@link NavigatorClick}. */

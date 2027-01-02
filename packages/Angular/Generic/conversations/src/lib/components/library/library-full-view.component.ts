@@ -125,9 +125,10 @@ import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/glob
     .collections-header {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       padding: 16px 24px;
       border-bottom: 1px solid var(--mj-border-default);
-      gap: 16px;
+      gap: 12px;
     }
 
     .collections-breadcrumb {
@@ -187,7 +188,8 @@ import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/glob
       border: 1px solid var(--mj-border-default);
       border-radius: 6px;
       padding: 8px 12px;
-      min-width: 300px;
+      min-width: 0;
+      flex: 0 1 300px;
     }
 
     .collections-search i {
@@ -249,7 +251,7 @@ import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/glob
 
     .library-folders {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
       gap: 16px;
     }
 
@@ -321,6 +323,29 @@ import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/glob
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
+    }
+
+    @media (max-width: 640px) {
+      .collections-header {
+        padding: 12px 14px;
+      }
+
+      .collections-search {
+        flex: 1 1 100%;
+      }
+
+      .collections-content {
+        padding: 14px;
+      }
+
+      .library-folders {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+
+      .library-folder {
+        padding: 14px;
+      }
     }
   `]
 })
