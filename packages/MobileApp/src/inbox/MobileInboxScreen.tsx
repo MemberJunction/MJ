@@ -350,6 +350,10 @@ export function MobileInboxScreen({
 
     const handleArchive = useCallback(
         (threadKey: string) => {
+            const target = state.Threads.find((t) => UUIDsEqual(t.ThreadKey, threadKey));
+            if (target?.Capabilities && target.Capabilities.SupportsArchive === false) {
+                return;
+            }
             if (openThreadKey && UUIDsEqual(openThreadKey, threadKey)) {
                 setOpenThreadKey(null);
             }
@@ -359,7 +363,7 @@ export function MobileInboxScreen({
                 MobileInboxStore.Instance.ApplyTriage(threadKey, 'archive', Date.now());
             }
         },
-        [isFixtureMode, openThreadKey],
+        [isFixtureMode, openThreadKey, state.Threads],
     );
 
     const handleSnooze = useCallback(

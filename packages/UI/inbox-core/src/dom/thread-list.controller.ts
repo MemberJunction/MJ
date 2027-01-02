@@ -210,6 +210,14 @@ export interface InboxThreadListControllerOptions {
   ) => boolean | void;
   /** Add or remove a tag across the multi-selected threads from the Bulk Action Bar. */
   OnBulkSetTag?: (tag: string, mode: 'add' | 'remove') => void;
+  /** Invoked when a row hover quick-action icon is clicked (`MarkRead`, `MarkUnread`, `Archive`, `Reopen`, `Delete`, `Restore`, `PermanentDelete`). */
+  OnRowQuickAction?: (threadID: string, action: InboxThreadActionKind) => void;
+  /** True when `Empty Deleted` should be displayed in the header of the `Deleted` (`trash`) view. */
+  CanEmptyTrash?: boolean;
+  /** True while an `Empty Deleted` request is currently in flight. */
+  IsEmptyingTrash?: boolean;
+  /** Invoked when the user clicks `Empty Deleted` in the `Deleted` view header. */
+  OnEmptyTrash?: () => void;
 }
 
 /** Standalone L1 Vanilla DOM Thread List controller. */
@@ -240,6 +248,7 @@ export class MJInboxThreadListController {
   private filterStatusEl: HTMLElement | null = null;
   private attachmentsBtnEl: HTMLButtonElement | null = null;
   private densityBtnEl: HTMLButtonElement | null = null;
+  private emptyTrashBtnEl: HTMLButtonElement | null = null;
   private isListFilterOpen = false;
   private listEl: HTMLElement | null = null;
   private emptyStateEl: HTMLElement | null = null;
@@ -475,6 +484,7 @@ export class MJInboxThreadListController {
     this.filterStatusEl = null;
     this.attachmentsBtnEl = null;
     this.densityBtnEl = null;
+    this.emptyTrashBtnEl = null;
     this.listEl = null;
     this.emptyStateEl = null;
     this.emptyStateSubEl = null;
@@ -549,6 +559,7 @@ export class MJInboxThreadListController {
       Boolean(this.options.CanMarkAllNotificationsRead),
       Boolean(this.options.OnBatchTriageUnread),
       Boolean(this.options.OnListFilterQueryChange),
+      Boolean(this.options.CanEmptyTrash && this.options.OnEmptyTrash),
       this.isMultiSelectEnabled(),
       Boolean(this.options.OnResolveParticipantAvatar),
     ]);
@@ -577,6 +588,9 @@ export class MJInboxThreadListController {
           t.ChannelDisplayName ?? '',
           t.SourceChannelKind ?? '',
           caps.SupportsArchive ? 1 : 0,
+          caps.SupportsDelete ? 1 : 0,
+          caps.SupportsTrash ? 1 : 0,
+          caps.SupportsRestoreFromTrash ? 1 : 0,
           caps.SupportsSnooze ? 1 : 0,
           caps.SupportsStar ? 1 : 0,
           caps.SupportsTags ? 1 : 0,
@@ -606,15 +620,17 @@ export class MJInboxThreadListController {
 
   private computeRowFingerprintWithRegistry(thread: InboxThreadModel, threshold: number): string {
     const base = ComputeInboxThreadRowFingerprint(thread, threshold);
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const capBits = `c${caps.SupportsArchive ? 1 : 0}${caps.SupportsDelete ? 1 : 0}${caps.SupportsTrash ? 1 : 0}${caps.SupportsRestoreFromTrash ? 1 : 0}`;
     const registry = this.getProviderRendererRegistry();
     const hasCustom = registry.HasRowRenderer(thread.ChannelDriverClass);
     const cacheKey = registry.GetCacheKey();
     if (hasCustom) {
       const isSelected = InboxIdsEqual(this.options.SelectedThreadID, thread.ID);
       const isMulti = this.getSelectedThreadKeySet().has(this.normalizeRowKey(thread.ID));
-      return `${base}|customRow:${cacheKey}:s${isSelected ? 1 : 0}:m${isMulti ? 1 : 0}:d${this.options.Density}`;
+      return `${base}|${capBits}|customRow:${cacheKey}:s${isSelected ? 1 : 0}:m${isMulti ? 1 : 0}:d${this.options.Density}`;
     }
-    return `${base}|defaultRow:${cacheKey}`;
+    return `${base}|${capBits}|defaultRow:${cacheKey}`;
   }
 
   private computeRenderFingerprint(): string {
@@ -720,6 +736,15 @@ export class MJInboxThreadListController {
         this.densityBtnEl.setAttribute('aria-pressed', pressed);
       }
       if (this.densityBtnEl.title !== title) this.densityBtnEl.title = title;
+    }
+    if (this.emptyTrashBtnEl) {
+      const isDisabled = this.options.Threads.length === 0 || Boolean(this.options.IsEmptyingTrash);
+      this.emptyTrashBtnEl.disabled = isDisabled;
+      const labelEl = this.emptyTrashBtnEl.querySelector<HTMLElement>('.mj-inbox-empty-trash-label');
+      const nextLabel = this.options.IsEmptyingTrash ? 'Emptying…' : 'Empty Deleted';
+      if (labelEl && labelEl.textContent !== nextLabel) {
+        labelEl.textContent = nextLabel;
+      }
     }
     if (this.listEl && this.listEl.dataset['density'] !== this.options.Density) {
       this.listEl.dataset['density'] = this.options.Density;
@@ -1161,6 +1186,33 @@ export class MJInboxThreadListController {
     });
 
     controls.append(unreadBtn);
+    if (this.options.ActiveView === 'trash' && this.options.CanEmptyTrash && this.options.OnEmptyTrash) {
+      const emptyTrashBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-btn-danger-subtle',
+        '',
+        'inbox-empty-trash-btn',
+      );
+      emptyTrashBtn.dataset['skipAutoMarkRead'] = 'true';
+      emptyTrashBtn.title = 'Permanently delete all items in Deleted';
+      emptyTrashBtn.disabled = this.options.Threads.length === 0 || Boolean(this.options.IsEmptyingTrash);
+      const trashIcon = CreateEl(doc, 'i', 'fa-solid fa-trash-can');
+      trashIcon.setAttribute('aria-hidden', 'true');
+      const trashLabel = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-empty-trash-label',
+        this.options.IsEmptyingTrash ? 'Emptying…' : 'Empty Deleted',
+      );
+      emptyTrashBtn.append(trashIcon, trashLabel);
+      this.emptyTrashBtnEl = emptyTrashBtn;
+      this.listeners.Add(emptyTrashBtn, 'click', () => {
+        if (!emptyTrashBtn.disabled) {
+          this.options.OnEmptyTrash?.();
+        }
+      });
+      controls.appendChild(emptyTrashBtn);
+    }
     if (this.options.OnMarkAllNotificationsRead) {
       const markAllBtn = CreateBtn(
         doc,
@@ -1599,28 +1651,99 @@ export class MJInboxThreadListController {
       }),
     );
 
+    if (this.options.ActiveView === 'trash' || (threads.length > 0 && threads.every((t) => t.Status === 'Trash'))) {
+      const restoreElig = EvaluateBulkActionEligibility(threads, 'Restore', channelTypes);
+      if (restoreElig.CanExecute) {
+        actionsRow.appendChild(
+          this.buildBulkActionBtn(doc, {
+            TestId: 'inbox-bulk-restore-btn',
+            IconClass: 'fa-solid fa-rotate-left',
+            Label: 'Restore',
+            Tooltip: restoreElig.PartialSupportNote ?? 'Restore selected items to Inbox',
+            Disabled: pending || !restoreElig.CanExecute,
+            PartialBadge:
+              restoreElig.UnsupportedThreads.length > 0 && restoreElig.CanExecute
+                ? `${restoreElig.EligibleThreads.length}/${threads.length}`
+                : null,
+            OnClick: () => {
+              this.bulkPopoverMode = 'none';
+              this.options.OnBulkThreadAction?.('Restore');
+            },
+          }),
+        );
+      }
+
+      const permDeleteElig = EvaluateBulkActionEligibility(threads, 'PermanentDelete', channelTypes);
+      if (permDeleteElig.CanExecute) {
+        actionsRow.appendChild(
+          this.buildBulkActionBtn(doc, {
+            TestId: 'inbox-bulk-permanent-delete-btn',
+            IconClass: 'fa-solid fa-trash-can',
+            Label: 'Delete Permanently',
+            Tooltip: permDeleteElig.PartialSupportNote ?? 'Permanently delete selected items',
+            Disabled: pending || !permDeleteElig.CanExecute,
+            PartialBadge:
+              permDeleteElig.UnsupportedThreads.length > 0 && permDeleteElig.CanExecute
+                ? `${permDeleteElig.EligibleThreads.length}/${threads.length}`
+                : null,
+            OnClick: () => {
+              this.bulkPopoverMode = 'none';
+              this.options.OnBulkThreadAction?.('PermanentDelete');
+            },
+          }),
+        );
+      }
+      return actionsRow;
+    }
+
     const archiveAction = ResolveBulkToggleAction(threads, 'archive', channelTypes);
     const archiveElig = EvaluateBulkActionEligibility(threads, archiveAction, channelTypes);
-    actionsRow.appendChild(
-      this.buildBulkActionBtn(doc, {
-        TestId: 'inbox-bulk-archive-btn',
-        IconClass: archiveAction === 'Archive' ? 'fa-solid fa-box-archive' : 'fa-solid fa-box-open',
-        Label: archiveAction === 'Archive' ? 'Archive' : 'Reopen',
-        Tooltip:
-          archiveElig.DisabledReason ??
-          archiveElig.PartialSupportNote ??
-          (archiveAction === 'Archive' ? 'Archive selected threads' : 'Reopen selected threads'),
-        Disabled: pending || !archiveElig.CanExecute,
-        PartialBadge:
-          archiveElig.UnsupportedThreads.length > 0 && archiveElig.CanExecute
-            ? `${archiveElig.EligibleThreads.length}/${threads.length}`
-            : null,
-        OnClick: () => {
-          this.bulkPopoverMode = 'none';
-          this.options.OnBulkThreadAction?.(archiveAction);
-        },
-      }),
-    );
+    if (archiveElig.CanExecute) {
+      actionsRow.appendChild(
+        this.buildBulkActionBtn(doc, {
+          TestId: 'inbox-bulk-archive-btn',
+          IconClass: archiveAction === 'Archive' ? 'fa-solid fa-box-archive' : 'fa-solid fa-box-open',
+          Label: archiveAction === 'Archive' ? 'Archive' : 'Reopen',
+          Tooltip:
+            archiveElig.DisabledReason ??
+            archiveElig.PartialSupportNote ??
+            (archiveAction === 'Archive' ? 'Archive selected threads' : 'Reopen selected threads'),
+          Disabled: pending || !archiveElig.CanExecute,
+          PartialBadge:
+            archiveElig.UnsupportedThreads.length > 0 && archiveElig.CanExecute
+              ? `${archiveElig.EligibleThreads.length}/${threads.length}`
+              : null,
+          OnClick: () => {
+            this.bulkPopoverMode = 'none';
+            this.options.OnBulkThreadAction?.(archiveAction);
+          },
+        }),
+      );
+    }
+
+    const deleteElig = EvaluateBulkActionEligibility(threads, 'Delete', channelTypes);
+    if (deleteElig.CanExecute) {
+      actionsRow.appendChild(
+        this.buildBulkActionBtn(doc, {
+          TestId: 'inbox-bulk-delete-btn',
+          IconClass: 'fa-regular fa-trash-can',
+          Label: 'Delete',
+          Tooltip:
+            deleteElig.DisabledReason ??
+            deleteElig.PartialSupportNote ??
+            'Delete selected threads',
+          Disabled: pending || !deleteElig.CanExecute,
+          PartialBadge:
+            deleteElig.UnsupportedThreads.length > 0 && deleteElig.CanExecute
+              ? `${deleteElig.EligibleThreads.length}/${threads.length}`
+              : null,
+          OnClick: () => {
+            this.bulkPopoverMode = 'none';
+            this.options.OnBulkThreadAction?.('Delete');
+          },
+        }),
+      );
+    }
 
     const snoozeElig = EvaluateBulkActionEligibility(threads, 'Snooze', channelTypes);
     actionsRow.appendChild(
@@ -1873,6 +1996,17 @@ export class MJInboxThreadListController {
       if (!row || !list.contains(row)) return;
       const threadId = row.dataset['threadId'];
       if (!threadId) return;
+
+      const hoverActionHit = target.closest<HTMLElement>('.mj-inbox-row-hover-btn[data-row-action]');
+      if (hoverActionHit && this.options.OnRowQuickAction) {
+        const actionKind = hoverActionHit.dataset['rowAction'] as InboxThreadActionKind | undefined;
+        if (actionKind) {
+          mouseEvt.preventDefault();
+          mouseEvt.stopPropagation();
+          this.options.OnRowQuickAction(threadId, actionKind);
+          return;
+        }
+      }
 
       const checkboxHit = target.closest('.mj-inbox-thread-checkbox');
       if (checkboxHit && this.isMultiSelectEnabled()) {
@@ -2164,7 +2298,12 @@ export class MJInboxThreadListController {
     // (2) Author avatar with crisp `#` badge + clean post title (no `(Team / #Channel)` clutter)
     // (3) `Author: preview snippet...` + only non-redundant status/tag chips
     if (IsChannelThreadedModel(caps) && !IsNotificationThread(thread)) {
-      return this.buildChannelThreadRow(doc, row, thread, threshold, isMultiSelected, channelCtx);
+      const channelRow = this.buildChannelThreadRow(doc, row, thread, threshold, isMultiSelected, channelCtx);
+      const hoverActions = this.buildRowHoverActions(doc, thread, caps);
+      if (hoverActions) {
+        channelRow.appendChild(hoverActions);
+      }
+      return channelRow;
     }
 
     const isGroupConversation = isMultiPartyConversationThread(thread, this.options.ChannelTypes);
@@ -2178,6 +2317,7 @@ export class MJInboxThreadListController {
     const meetingPreview = this.buildThreadMeetingPreview(doc, thread);
     const snippet = this.buildThreadSnippet(doc, thread, isGroupConversation);
     const meta = this.buildThreadMetaChips(doc, thread, threshold);
+    const hoverActions = this.buildRowHoverActions(doc, thread, caps);
 
     if (isGroupConversation) {
       if (meetingPreview) {
@@ -2193,7 +2333,79 @@ export class MJInboxThreadListController {
         row.append(top, subject, snippet, meta);
       }
     }
+    if (hoverActions) {
+      row.appendChild(hoverActions);
+    }
     return row;
+  }
+
+  private buildRowHoverActions(
+    doc: Document,
+    thread: InboxThreadModel,
+    caps: ReturnType<typeof ResolveThreadCapabilities>,
+  ): HTMLElement | null {
+    if (!this.options.OnRowQuickAction || IsNotificationThread(thread)) {
+      return null;
+    }
+    const bar = CreateEl(doc, 'span', 'mj-inbox-row-hover-actions');
+    bar.dataset['testid'] = `inbox-row-hover-actions-${thread.ID}`;
+    bar.setAttribute('aria-hidden', 'true');
+
+    const appendAction = (
+      action: InboxThreadActionKind,
+      iconClass: string,
+      title: string,
+      testIdPrefix: string,
+      isDanger = false,
+    ): void => {
+      const btn = CreateEl(
+        doc,
+        isDanger ? 'span' : 'span',
+        isDanger ? 'mj-inbox-row-hover-btn mj-inbox-row-hover-btn--danger' : 'mj-inbox-row-hover-btn',
+      );
+      btn.dataset['rowAction'] = action;
+      btn.dataset['testid'] = `${testIdPrefix}-${thread.ID}`;
+      btn.title = title;
+      const icon = CreateEl(doc, 'i', iconClass);
+      icon.setAttribute('aria-hidden', 'true');
+      btn.appendChild(icon);
+      bar.appendChild(btn);
+    };
+
+    if (thread.Status === 'Trash') {
+      if (caps.SupportsRestoreFromTrash) {
+        appendAction('Restore', 'fa-solid fa-rotate-left', 'Restore to Inbox', 'inbox-row-hover-restore');
+      }
+      if (caps.SupportsDelete || caps.SupportsTrash) {
+        appendAction(
+          'PermanentDelete',
+          'fa-solid fa-trash-can',
+          'Delete Permanently',
+          'inbox-row-hover-permanent-delete',
+          true,
+        );
+      }
+    } else {
+      appendAction(
+        thread.IsRead ? 'MarkUnread' : 'MarkRead',
+        thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
+        thread.IsRead ? 'Mark as Unread' : 'Mark as Read',
+        'inbox-row-hover-read',
+      );
+      if (caps.SupportsArchive) {
+        appendAction(
+          thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+          thread.Status === 'Archived' ? 'fa-solid fa-box-open' : 'fa-solid fa-box-archive',
+          thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+          'inbox-row-hover-archive',
+        );
+      }
+      if (caps.SupportsDelete) {
+        appendAction('Delete', 'fa-regular fa-trash-can', 'Delete', 'inbox-row-hover-delete', true);
+      }
+    }
+
+    return bar.childElementCount > 0 ? bar : null;
   }
 
   private buildChannelThreadRow(

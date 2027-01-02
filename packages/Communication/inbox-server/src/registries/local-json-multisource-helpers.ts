@@ -158,6 +158,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: false,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Teams':
       return {
@@ -185,6 +190,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: false,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Calendar':
       return {
@@ -212,6 +222,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: true,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Email':
     default:
@@ -244,6 +259,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
         SupportsSnoozeFolderMirror: true,
+        SupportsArchive: true,
+        SupportsDelete: true,
+        SupportsTrash: true,
+        SupportsRestoreFromTrash: true,
+        SupportsEmptyTrash: true,
       };
   }
 }

@@ -1229,6 +1229,28 @@ export interface InboxViewCountsSummary {
   Archive: number;
   Sent: number;
   Attachments: number;
+  /** Count of active threads currently in Deleted (`Status = 'Trash'`). */
+  Trash: number;
+}
+
+/** Per-account outcome entry returned by {@link InboxService.EmptyTrash}. */
+export interface InboxEmptyTrashAccountResult {
+  AccountID: string;
+  DisplayLabel: string;
+  ProviderName: string;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  Success: boolean;
+  ErrorMessage?: string;
+}
+
+/** Aggregated result returned by {@link InboxService.EmptyTrash}. */
+export interface InboxEmptyTrashResult {
+  Success: boolean;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  EmptiedAccounts: InboxEmptyTrashAccountResult[];
+  ErrorMessage?: string;
 }
 
 export interface InboxThreadSummary {
@@ -11465,6 +11487,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Archive: 0,
       Sent: 0,
       Attachments: 0,
+      Trash: 0,
     };
     if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
       return empty;
@@ -11553,6 +11576,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const openClause = buildThreadStatusFilterClause('Open', nowIso);
     const snoozedClause = buildThreadStatusFilterClause('Snoozed', nowIso);
     const archivedClause = buildThreadStatusFilterClause('Archived', nowIso);
+    const trashClause = buildThreadStatusFilterClause('Trash', nowIso);
 
     const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
@@ -11561,6 +11585,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       { Key: 'Starred', Extra: `IsStarred = 1 AND Status <> 'Trash'` },
       { Key: 'Snoozed', Extra: snoozedClause },
       { Key: 'Archive', Extra: archivedClause },
+      { Key: 'Trash', Extra: trashClause },
     ];
 
     const [rawSentThreadIds, rawAttachmentThreadIds] = await Promise.all([
@@ -19218,6 +19243,465 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Resolve the effective provider capabilities for a thread's owning account & channel type.
+   */
+  public async ResolveCapabilitiesForThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: Pick<MJInboxThreadEntity, 'AccountID' | 'ProviderThreadID'>,
+  ): Promise<InboxChannelCapabilities | null> {
+    const account = await this.loadAccount(provider, user, thread.AccountID);
+    if (!account) return null;
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType) return null;
+    const sourceKind = ResolveSourceChannelKind({
+      ThreadProviderID: thread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+    return this.ResolveProviderCapabilitiesForDriver(channelType.DriverClass, sourceKind);
+  }
+
+  /**
+   * Check whether a thread's provider supports archiving before applying an API Archive/Reopen request.
+   */
+  public async CanArchiveThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Allowed: boolean; ErrorMessage?: string }> {
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Allowed: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Allowed: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, gated.Thread);
+    if (caps && caps.SupportsArchive === false) {
+      return { Allowed: false, ErrorMessage: 'Archiving is not supported by this channel provider.' };
+    }
+    return { Allowed: true };
+  }
+
+  /**
+   * Soft-delete a thread (moves to Deleted / Trash for trash-capable providers, or marks
+   * `DeletionState = 'Deleted'` for delete-only providers) and propagates to the external provider
+   * strictly when the provider declares `SupportsDelete: true`.
+   */
+  public async DeleteThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    if (!caps || caps.SupportsDelete !== true) {
+      return { Success: false, ErrorMessage: 'Deleting messages is not supported by this channel provider.' };
+    }
+
+    const supportsTrash = Boolean(caps.SupportsTrash);
+    const previousStatus = thread.Status;
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Trash';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      if (!supportsTrash) {
+        record.DeletionState = 'Purged';
+      }
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    let writeOutcome: { Success: boolean; ErrorMessage?: string };
+    if (isNonOwner || IsSharedGrant) {
+      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    } else {
+      applyPatch(thread);
+      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+        ? { Success: true }
+        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to delete thread.' };
+    }
+    if (writeOutcome.Success) {
+      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        Status: 'Trash',
+        ExplicitAction: 'Delete',
+        PreviousStatus: previousStatus,
+      });
+    }
+    return writeOutcome;
+  }
+
+  /**
+   * Restore a deleted thread from Trash back to Inbox (`Status = 'Open'`) and propagate
+   * `Restore` to the external provider when `SupportsRestoreFromTrash ?? SupportsTrash` is true.
+   */
+  public async RestoreThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    const canRestore = Boolean(caps && (caps.SupportsRestoreFromTrash ?? caps.SupportsTrash));
+    if (!canRestore) {
+      return { Success: false, ErrorMessage: 'Restoring deleted items is not supported by this channel provider.' };
+    }
+
+    const previousStatus = thread.Status;
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Open';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      record.DeletionState = 'Active';
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    let writeOutcome: { Success: boolean; ErrorMessage?: string };
+    if (isNonOwner || IsSharedGrant) {
+      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    } else {
+      applyPatch(thread);
+      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+        ? { Success: true }
+        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to restore thread.' };
+    }
+    if (writeOutcome.Success) {
+      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        Status: 'Open',
+        ExplicitAction: 'Restore',
+        PreviousStatus: previousStatus,
+      });
+    }
+    return writeOutcome;
+  }
+
+  /**
+   * Permanently delete a thread (`DeletionState = 'Deleted'`) and propagate `PermanentDelete`
+   * to the source provider when `SupportsTrash || SupportsDelete` is true.
+   */
+  public async PermanentDeleteThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    if (!caps || (!caps.SupportsTrash && !caps.SupportsDelete)) {
+      return { Success: false, ErrorMessage: 'Permanent deletion is not supported by this channel provider.' };
+    }
+
+    const previousStatus = thread.Status;
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Trash';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      record.DeletionState = 'Purged';
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    let writeOutcome: { Success: boolean; ErrorMessage?: string };
+    if (isNonOwner || IsSharedGrant) {
+      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    } else {
+      applyPatch(thread);
+      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+        ? { Success: true }
+        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to permanently delete thread.' };
+    }
+    if (writeOutcome.Success) {
+      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        Status: 'Trash',
+        ExplicitAction: 'PermanentDelete',
+        PreviousStatus: previousStatus,
+      });
+    }
+    return writeOutcome;
+  }
+
+  /**
+   * Resolve active accessible accounts matching optional `AccountID`/`ChannelTypeID` filters
+   * whose provider declares the requested capability (`SupportsTrash` or `SupportsEmptyTrash`).
+   */
+  private async resolveTrashCapableAccounts(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      RequireEmptyTrash?: boolean;
+    },
+  ): Promise<
+    Array<{
+      Account: MJInboxAccountEntity;
+      ChannelType: MJInboxChannelTypeEntity;
+      Driver: BaseInboxChannelProvider;
+    }>
+  > {
+    const channelsData = await this.ListChannels(provider, user, false);
+    const channelById = new UUIDMap<MJInboxChannelTypeEntity>();
+    for (const ct of channelsData.ChannelTypes) {
+      if (ct.IsActive) channelById.Set(ct.ID, ct);
+    }
+    const results: Array<{
+      Account: MJInboxAccountEntity;
+      ChannelType: MJInboxChannelTypeEntity;
+      Driver: BaseInboxChannelProvider;
+    }> = [];
+    for (const acct of channelsData.Accounts) {
+      if (!acct.IsActive) continue;
+      if (acct.AgentID && !filters.AccountID) continue;
+      if (filters.AccountID && !UUIDsEqual(acct.ID, filters.AccountID)) continue;
+      if (filters.ChannelTypeID && !UUIDsEqual(acct.ChannelTypeID, filters.ChannelTypeID)) continue;
+      const channelType = channelById.Get(acct.ChannelTypeID);
+      if (!channelType) continue;
+      let driver: BaseInboxChannelProvider;
+      try {
+        driver = this.ChannelRegistry.ResolveDriver(channelType);
+      } catch {
+        continue;
+      }
+      const caps = this.ResolveProviderCapabilitiesForDriver(channelType.DriverClass);
+      const eligible = filters.RequireEmptyTrash
+        ? Boolean(caps?.SupportsEmptyTrash)
+        : Boolean(caps?.SupportsTrash);
+      if (!eligible) continue;
+      results.push({ Account: acct, ChannelType: channelType, Driver: driver });
+    }
+    return results;
+  }
+
+  /**
+   * Aggregate Deleted (`Trash`) items across all active connected accounts whose provider
+   * declares `SupportsTrash: true`, respecting optional `AccountID` and `ChannelTypeID` filters.
+   * Optionally refreshes provider-side Deleted Items / Trash folders before returning the unified list.
+   */
+  public async ListDeletedItems(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      StartRow?: number;
+      Limit?: number;
+      IncludeViewCounts?: boolean;
+      SyncFromProvider?: boolean;
+    } = {},
+  ): Promise<{
+    Threads: MJInboxThreadEntity[];
+    ThreadSummaries: InboxThreadSummary[];
+    TotalCount: number;
+    ViewCounts?: InboxViewCountsSummary;
+  }> {
+    const eligible = await this.resolveTrashCapableAccounts(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      RequireEmptyTrash: false,
+    });
+    if (eligible.length === 0) {
+      const viewCounts = filters.IncludeViewCounts
+        ? await this.GetViewCounts(provider, user, {
+            AccountID: filters.AccountID,
+            ChannelTypeID: filters.ChannelTypeID,
+          })
+        : undefined;
+      return {
+        Threads: [],
+        ThreadSummaries: [],
+        TotalCount: 0,
+        ...(viewCounts ? { ViewCounts: viewCounts } : {}),
+      };
+    }
+
+    if (filters.SyncFromProvider !== false && (filters.StartRow ?? 0) === 0) {
+      await Promise.all(
+        eligible.map(async ({ Account, ChannelType, Driver }) => {
+          try {
+            const ctx = this.buildChannelContext(provider, user, ChannelType, Account);
+            await Driver.ListDeletedItems(ctx, { Limit: filters.Limit ?? DEFAULT_THREAD_LIMIT });
+          } catch (err) {
+            LogError(
+              `InboxService.ListDeletedItems provider refresh skipped for account '${Account.ID}': ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }),
+      );
+    }
+
+    const eligibleAccountSet = new UUIDSet(eligible.map((e) => e.Account.ID));
+    const listed = await this.ListThreads(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      Status: 'Trash',
+      StartRow: filters.StartRow,
+      Limit: filters.Limit,
+      IncludeViewCounts: filters.IncludeViewCounts,
+    });
+    const trashThreads = listed.Threads.filter((t) => eligibleAccountSet.Has(t.AccountID));
+    const keptIds = new UUIDSet(trashThreads.map((t) => t.ID));
+    const trashSummaries = listed.ThreadSummaries.filter((s) => keptIds.Has(s.ThreadID));
+    const filteredTotal =
+      trashThreads.length < listed.Threads.length
+        ? Math.max(trashThreads.length, listed.TotalCount - (listed.Threads.length - trashThreads.length))
+        : listed.TotalCount;
+    return {
+      Threads: trashThreads,
+      ThreadSummaries: trashSummaries,
+      TotalCount: filteredTotal,
+      ...(listed.ViewCounts ? { ViewCounts: listed.ViewCounts } : {}),
+    };
+  }
+
+  /**
+   * Permanently empty Deleted (`Trash`) items across all active connected accounts matching
+   * optional `AccountID`/`ChannelTypeID` filters whose provider declares `SupportsEmptyTrash: true`.
+   */
+  public async EmptyTrash(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+    } = {},
+  ): Promise<InboxEmptyTrashResult> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: 'Caller lacks update permission on Inbox Threads.',
+      };
+    }
+
+    const eligible = await this.resolveTrashCapableAccounts(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      RequireEmptyTrash: true,
+    });
+    if (eligible.length === 0) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: 'No connected accounts support emptying Deleted items.',
+      };
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const emptiedAccounts: InboxEmptyTrashAccountResult[] = [];
+    let totalDeleted = 0;
+    let totalProviderDeleted = 0;
+    const errors: string[] = [];
+
+    for (const { Account, ChannelType, Driver } of eligible) {
+      let providerDeletedCount = 0;
+      let providerError: string | undefined;
+
+      const resolvedPolicy =
+        Account.AccountScope === 'Org Shared'
+          ? await LoadAndResolveOrgInboxPolicy(provider, user)
+          : await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      if (resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        try {
+          const ctx = this.buildChannelContext(provider, user, ChannelType, Account);
+          const providerRes = await Driver.EmptyTrash(ctx);
+          providerDeletedCount = providerRes.DeletedCount ?? 0;
+          if (!providerRes.Success && providerRes.ErrorMessage) {
+            providerError = providerRes.ErrorMessage;
+          }
+        } catch (err) {
+          providerError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      let localDeletedCount = 0;
+      // Fail closed: if provider writeback was attempted and failed, do NOT hide un-emptied remote items locally.
+      if (!providerError) {
+        const writeUser =
+          Account.AccountScope === 'Org Shared'
+            ? await this.resolveSystemUser(provider, user)
+            : user;
+        const localTrashRes = await rv.RunView<MJInboxThreadEntity>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            ExtraFilter: `AccountID = '${EscapeSQLString(Account.ID)}' AND Status = 'Trash' AND DeletionState = 'Active'`,
+            IgnoreMaxRows: true,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          writeUser,
+        );
+        if (localTrashRes.Success && Array.isArray(localTrashRes.Results)) {
+          for (const thread of localTrashRes.Results) {
+            thread.DeletionState = 'Purged';
+            const saved = await RunInInboxServerWriteScope(writeUser.ID, ['MJ: Inbox Threads'], () => thread.Save());
+            if (saved) {
+              localDeletedCount++;
+            } else {
+              const msg = thread.LatestResult?.CompleteMessage ?? `Failed to delete thread '${thread.ID}'`;
+              providerError = providerError ? `${providerError}; ${msg}` : msg;
+            }
+          }
+        }
+      }
+
+      const effectiveCount = Math.max(localDeletedCount, providerDeletedCount);
+      totalDeleted += effectiveCount;
+      totalProviderDeleted += providerDeletedCount;
+      if (providerError) {
+        errors.push(`${Account.DisplayLabel || ChannelType.DisplayName}: ${providerError}`);
+      }
+      emptiedAccounts.push({
+        AccountID: Account.ID,
+        DisplayLabel: Account.DisplayLabel || Account.AddressOrHandle || ChannelType.DisplayName,
+        ProviderName: ChannelType.DisplayName || ChannelType.Name,
+        DeletedCount: effectiveCount,
+        ProviderDeletedCount: providerDeletedCount,
+        Success: !providerError,
+        ...(providerError ? { ErrorMessage: providerError } : {}),
+      });
+    }
+
+    return {
+      Success: errors.length === 0,
+      DeletedCount: totalDeleted,
+      ProviderDeletedCount: totalProviderDeleted,
+      EmptiedAccounts: emptiedAccounts,
+      ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+    };
+  }
+
+  /**
    * Keep `MJ: Inbox Messages.IsRead` aligned with local thread-level `MarkRead` / `MarkUnread`
    * actions so subsequent sync read-state recalculations never resurrect stale unread counts.
    */
@@ -19439,24 +19923,31 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IsStarred?: boolean;
       SnoozedUntil?: Date | null;
       PreviousStatus?: MJInboxThreadEntity['Status'];
+      ExplicitAction?: 'Delete' | 'Restore' | 'PermanentDelete';
     },
   ): Promise<void> {
     const actions: Array<{
-      Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar';
+      Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar' | 'Delete' | 'Restore' | 'PermanentDelete';
       SnoozedUntil?: Date | null;
     }> = [];
-    if (patch.IsRead !== undefined) {
-      actions.push({ Action: patch.IsRead ? 'MarkRead' : 'MarkUnread' });
-    }
-    if (patch.IsStarred !== undefined) {
-      actions.push({ Action: patch.IsStarred ? 'Star' : 'Unstar' });
-    }
-    if (patch.Status === 'Archived' || patch.IsArchived === true) {
-      actions.push({ Action: 'Archive' });
-    } else if (patch.Status === 'Snoozed') {
-      actions.push({ Action: 'Snooze', SnoozedUntil: patch.SnoozedUntil ?? null });
-    } else if (patch.Status === 'Open') {
-      actions.push({ Action: 'Reopen' });
+    if (patch.ExplicitAction) {
+      actions.push({ Action: patch.ExplicitAction });
+    } else {
+      if (patch.IsRead !== undefined) {
+        actions.push({ Action: patch.IsRead ? 'MarkRead' : 'MarkUnread' });
+      }
+      if (patch.IsStarred !== undefined) {
+        actions.push({ Action: patch.IsStarred ? 'Star' : 'Unstar' });
+      }
+      if (patch.Status === 'Archived' || patch.IsArchived === true) {
+        actions.push({ Action: 'Archive' });
+      } else if (patch.Status === 'Snoozed') {
+        actions.push({ Action: 'Snooze', SnoozedUntil: patch.SnoozedUntil ?? null });
+      } else if (patch.Status === 'Trash') {
+        actions.push({ Action: 'Delete' });
+      } else if (patch.Status === 'Open') {
+        actions.push({ Action: patch.PreviousStatus === 'Trash' ? 'Restore' : 'Reopen' });
+      }
     }
     if (actions.length === 0) {
       return;

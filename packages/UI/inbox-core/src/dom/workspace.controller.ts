@@ -12,6 +12,10 @@
  */
 
 import {
+  FormatEmptyTrashConfirmationMessage,
+  GetEmptyTrashCapableAccounts,
+  GetTrashCapableAccounts,
+  HasTrashCapableAccount,
   IsChannelThreadedModel,
   IsChatConversationModel,
   IsReplyModeSupported,
@@ -101,6 +105,8 @@ import {
   IsNotificationsChannelID,
   IsNotificationThread,
   type InboxAccountModel,
+  type InboxEmptyTrashRequest,
+  type InboxEmptyTrashResult,
   type InboxApplyTriagePlanRequest,
   type InboxApplyTriagePlanResult,
   type InboxAttachmentContentResult,
@@ -305,6 +311,8 @@ export interface InboxWorkspaceControllerCallbacks {
     action: InboxThreadActionKind,
     options?: InboxThreadActionOptions,
   ) => Promise<boolean> | boolean;
+  /** Empties Deleted (Trash) across trash-capable connected accounts (respecting optional AccountID / ChannelTypeID filter). */
+  OnEmptyTrash?: (request: InboxEmptyTrashRequest) => Promise<InboxEmptyTrashResult>;
   OnBeforeSendMessage?: (args: BeforeSendMessageEventArgs) => void;
   OnAfterSendMessage?: (args: AfterSendMessageEventArgs) => void;
   OnSendMessage?: (payload: InboxComposeSubmission) => Promise<InboxSendResultModel>;
@@ -628,6 +636,9 @@ export class MJInboxWorkspaceController {
   private autoMarkReadPendingThreadId: string | null = null;
   private readonly manuallyMarkedUnreadThreadIds = new Set<string>();
   private readonly autoMarkReadInFlight = new Map<string, Promise<void>>();
+  private isEmptyingTrash = false;
+  private emptyTrashConfirmBackdropEl: HTMLElement | null = null;
+  private readonly emptyTrashConfirmListeners = new InboxDomListenerBag();
   private readonly pendingInteractionMarkReadThreadIds = new Set<string>();
   private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingOutboxSettlements = new Map<
@@ -1493,6 +1504,9 @@ export class MJInboxWorkspaceController {
           t.Status,
           (t.Tags ?? []).join(','),
           caps.SupportsArchive ? 1 : 0,
+          caps.SupportsDelete ? 1 : 0,
+          caps.SupportsTrash ? 1 : 0,
+          caps.SupportsRestoreFromTrash ? 1 : 0,
           caps.SupportsSnooze ? 1 : 0,
           caps.SupportsStar ? 1 : 0,
           caps.SupportsTags ? 1 : 0,
@@ -1626,6 +1640,7 @@ export class MJInboxWorkspaceController {
     this.isBulkActionPending = false;
     this.isBulkContextMenuOpen = false;
     this.mediaPlaybackCoordinator.Clear();
+    this.closeEmptyTrashConfirmModal();
     this.teardownChildren();
     this.topbarListeners.Clear();
     this.topbarRightListeners.Clear();
@@ -2448,6 +2463,14 @@ export class MJInboxWorkspaceController {
     }
     this.syncCalendarControllers();
 
+    // Fall back to Inbox if user was viewing Deleted and no trash-capable accounts remain.
+    if (
+      this.streamState.ActiveView === 'trash' &&
+      !HasTrashCapableAccount(this.data.Accounts, this.data.ChannelTypes)
+    ) {
+      this.streamState = { ...this.streamState, ActiveView: 'inbox' };
+    }
+
     // Update left rail, collapsed list strip, and splitter dimensions
     this.renderLeftRail(doc);
     this.renderCollapsedListStrip(doc);
@@ -2578,6 +2601,19 @@ export class MJInboxWorkspaceController {
         if (targets.length > 0) {
           void this.executeBulkSetTag(targets, tag, mode);
         }
+      },
+      OnRowQuickAction: (threadID, action) => {
+        void this.executeThreadAction(threadID, action);
+      },
+      CanEmptyTrash:
+        this.streamState.ActiveView === 'trash' &&
+        GetEmptyTrashCapableAccounts(this.data.Accounts, this.data.ChannelTypes, {
+          AccountID: this.streamState.AccountID,
+          ChannelTypeID: this.streamState.ChannelTypeID,
+        }).length > 0,
+      IsEmptyingTrash: this.isEmptyingTrash,
+      OnEmptyTrash: () => {
+        this.openEmptyTrashConfirmModal();
       },
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
@@ -3997,11 +4033,15 @@ export class MJInboxWorkspaceController {
 
   private buildViews(doc: Document): HTMLElement {
     const counts = this.getEffectiveViewCounts();
+    const hasTrashCapableAccount = HasTrashCapableAccount(this.data.Accounts, this.data.ChannelTypes);
 
     // Views section
     const viewsWrap = CreateEl(doc, 'div');
     const viewsList = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
     for (const viewKey of INBOX_VIEW_ORDER) {
+      if (viewKey === 'trash' && !hasTrashCapableAccount) {
+        continue;
+      }
       const li = CreateEl(doc, 'li');
       const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
       const activeCustomId = this.streamState.ActiveUserViewID ?? null;
@@ -4009,10 +4049,12 @@ export class MJInboxWorkspaceController {
         (v) => v.IsStandard && v.StandardViewKey === viewKey,
       );
       const isActiveStandard =
-        !this.streamState.ChannelTypeID &&
-        !this.streamState.AccountID &&
-        ((activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID)) ||
-          (!activeCustomId && this.streamState.ActiveView === viewKey));
+        (viewKey === 'trash'
+          ? this.streamState.ActiveView === 'trash'
+          : !this.streamState.ChannelTypeID &&
+            !this.streamState.AccountID &&
+            ((activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID)) ||
+              (!activeCustomId && this.streamState.ActiveView === viewKey)));
       if (isActiveStandard) {
         btn.setAttribute('aria-current', 'page');
       }
@@ -4020,7 +4062,15 @@ export class MJInboxWorkspaceController {
       if (badge.Title) {
         btn.title = badge.Title;
       }
-      btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
+      if (viewKey === 'trash') {
+        const nameWrap = CreateEl(doc, 'span', 'mj-inbox-rail-item-name mj-inbox-rail-item-name--with-icon');
+        const trashIcon = CreateEl(doc, 'i', 'fa-regular fa-trash-can mj-inbox-rail-view-icon');
+        trashIcon.setAttribute('aria-hidden', 'true');
+        nameWrap.append(trashIcon, doc.createTextNode(INBOX_VIEW_LABELS[viewKey]));
+        btn.appendChild(nameWrap);
+      } else {
+        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
+      }
       if (badge.BadgeCount !== null) {
         const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(badge.BadgeCount));
         if (badge.Emphasize) {
@@ -4032,19 +4082,32 @@ export class MJInboxWorkspaceController {
         this.hasUserChangedView = true;
         this.pendingSelectedThreadID = null;
         const nextUserViewId = matchingStdView?.ID ?? null;
+        let nextChannelId: string | null = null;
+        let nextAccountId: string | null = null;
+        if (viewKey === 'trash' && (this.streamState.ChannelTypeID || this.streamState.AccountID)) {
+          const keepsFilter =
+            GetTrashCapableAccounts(this.data.Accounts, this.data.ChannelTypes, {
+              AccountID: this.streamState.AccountID,
+              ChannelTypeID: this.streamState.ChannelTypeID,
+            }).length > 0;
+          if (keepsFilter) {
+            nextChannelId = this.streamState.ChannelTypeID;
+            nextAccountId = this.streamState.AccountID;
+          }
+        }
         this.streamState = {
           ...this.streamState,
           ActiveView: viewKey,
           ActiveUserViewID: nextUserViewId,
           ActiveUserViewIsCustom: false,
-          ChannelTypeID: null,
-          AccountID: null,
+          ChannelTypeID: nextChannelId,
+          AccountID: nextAccountId,
           HasAttachmentsOnly: false,
         };
         this.persistStreamPrefs({
           ActiveView: viewKey,
           ActiveUserViewID: nextUserViewId,
-          ChannelTypeID: null,
+          ChannelTypeID: nextChannelId,
           HasAttachmentsOnly: false,
         });
         if (matchingStdView) {
@@ -4263,6 +4326,10 @@ export class MJInboxWorkspaceController {
     unread.setAttribute('aria-pressed', String(state.UnreadOnly));
     flagged.setAttribute('aria-pressed', String(state.ActiveView === 'starred'));
     attachments.setAttribute('aria-pressed', String(state.ActiveView === 'attachments'));
+    if (HasTrashCapableAccount(this.data.Accounts, this.data.ChannelTypes)) {
+      const trash = action('trash', 'trash-can', 'Deleted', () => select('trash', false));
+      trash.setAttribute('aria-pressed', String(state.ActiveView === 'trash'));
+    }
     this.addSlimFlyouts(doc, rail, icons);
     const slimChannels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.IsActive),
@@ -6032,123 +6099,186 @@ export class MJInboxWorkspaceController {
       });
     };
 
-    const items: InboxContextMenuItem[] = [
-      {
-        Kind: 'action',
-        ID: 'toggle-read',
-        Label: thread.IsRead ? 'Mark as Unread' : 'Mark as Read',
-        IconClass: thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
-        ShortcutHint: 'u',
-        TestId: 'inbox-ctx-thread-toggle-read',
-        OnSelect: () => {
-          void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead').then(() => {
-            this.refocusThreadRow(thread.ID);
-          });
-        },
-      },
-      {
-        Kind: 'action',
-        ID: 'toggle-star',
-        Label: thread.IsStarred ? 'Unstar' : 'Star',
-        IconClass: thread.IsStarred ? 'fa-solid fa-star' : 'fa-regular fa-star',
-        Disabled: !caps.SupportsStar,
-        BadgeText: !caps.SupportsStar ? 'Unsupported' : undefined,
-        Tooltip: !caps.SupportsStar ? 'Starring is not supported by this channel.' : undefined,
-        TestId: 'inbox-ctx-thread-toggle-star',
-        OnSelect: () => {
-          void this.executeThreadAction(thread.ID, thread.IsStarred ? 'Unstar' : 'Star').then(() => {
-            this.refocusThreadRow(thread.ID);
-          });
-        },
-      },
-      {
-        Kind: 'action',
-        ID: 'toggle-archive',
-        Label: thread.Status === 'Archived' ? 'Reopen' : 'Archive',
-        IconClass: thread.Status === 'Archived' ? 'fa-solid fa-box-open' : 'fa-solid fa-box-archive',
-        ShortcutHint: 'e',
-        Disabled: !caps.SupportsArchive,
-        BadgeText: !caps.SupportsArchive ? 'Unsupported' : undefined,
-        Tooltip: !caps.SupportsArchive ? 'Archiving is not supported by this channel.' : undefined,
-        TestId: 'inbox-ctx-thread-toggle-archive',
-        OnSelect: () => {
-          void this.executeThreadAction(
-            thread.ID,
-            thread.Status === 'Archived' ? 'Reopen' : 'Archive',
-          );
-        },
-      },
-      ...(this.callbacks.OnSetThreadTags
+    const items: InboxContextMenuItem[] =
+      thread.Status === 'Trash'
         ? [
             {
-              Kind: 'action' as const,
-              ID: 'edit-tags',
-              Label: 'Add / Edit Tags',
-              IconClass: 'fa-solid fa-tag',
-              ShortcutHint: 'l',
-              Disabled: !caps.SupportsTags,
-              BadgeText: !caps.SupportsTags ? 'Unsupported' : undefined,
-              Tooltip: !caps.SupportsTags ? 'Tagging is not supported by this channel.' : undefined,
-              TestId: 'inbox-ctx-thread-edit-tags',
+              Kind: 'action',
+              ID: 'toggle-read',
+              Label: thread.IsRead ? 'Mark as Unread' : 'Mark as Read',
+              IconClass: thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
+              ShortcutHint: 'u',
+              TestId: 'inbox-ctx-thread-toggle-read',
               OnSelect: () => {
-                if (!InboxIdsEqual(this.streamState.SelectedThreadID, thread.ID)) {
-                  this.streamState = { ...this.streamState, SelectedThreadID: thread.ID };
-                  this.syncView(true);
-                }
-                this.threadDetailCtrl?.OpenTagPicker();
+                void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead').then(() => {
+                  this.refocusThreadRow(thread.ID);
+                });
               },
             },
+            ...(caps.SupportsRestoreFromTrash
+              ? [
+                  {
+                    Kind: 'action' as const,
+                    ID: 'restore-from-trash',
+                    Label: 'Restore to Inbox',
+                    IconClass: 'fa-solid fa-rotate-left',
+                    TestId: 'inbox-ctx-thread-restore',
+                    OnSelect: () => {
+                      void this.executeThreadAction(thread.ID, 'Restore');
+                    },
+                  },
+                ]
+              : []),
+            ...(caps.SupportsDelete || caps.SupportsTrash
+              ? [
+                  {
+                    Kind: 'action' as const,
+                    ID: 'permanent-delete',
+                    Label: 'Delete Permanently',
+                    IconClass: 'fa-solid fa-trash-can',
+                    Tone: 'danger' as const,
+                    TestId: 'inbox-ctx-thread-permanent-delete',
+                    OnSelect: () => {
+                      void this.executeThreadAction(thread.ID, 'PermanentDelete');
+                    },
+                  },
+                ]
+              : []),
           ]
-        : []),
-      {
-        Kind: 'submenu',
-        ID: 'snooze',
-        Label: 'Snooze',
-        IconClass: 'fa-regular fa-clock',
-        Disabled: !caps.SupportsSnooze,
-        BadgeText: !caps.SupportsSnooze ? 'Unsupported' : undefined,
-        Tooltip: !caps.SupportsSnooze ? 'Snoozing is not supported by this channel.' : undefined,
-        TestId: 'inbox-ctx-thread-snooze',
-        Items: [
-          {
-            Kind: 'action',
-            ID: 'snooze-later-today',
-            Label: 'Later Today',
-            IconClass: 'fa-regular fa-sun',
-            TestId: 'inbox-ctx-snooze-later-today',
-            OnSelect: () => snoozeWithPreset('laterToday', 'Later Today'),
-          },
-          {
-            Kind: 'action',
-            ID: 'snooze-tomorrow',
-            Label: 'Tomorrow 9 AM',
-            IconClass: 'fa-regular fa-calendar',
-            TestId: 'inbox-ctx-snooze-tomorrow',
-            OnSelect: () => snoozeWithPreset('tomorrowMorning', 'Tomorrow 9:00 AM'),
-          },
-          {
-            Kind: 'action',
-            ID: 'snooze-next-week',
-            Label: 'Next Week',
-            IconClass: 'fa-solid fa-calendar-week',
-            TestId: 'inbox-ctx-snooze-next-week',
-            OnSelect: () => snoozeWithPreset('nextWeek', 'Next Monday 9:00 AM'),
-          },
-        ],
-      },
-      { Kind: 'separator', ID: 'sep-ai' },
-      {
-        Kind: 'action',
-        ID: 'ai-triage',
-        Label: 'AI Triage',
-        IconClass: 'fa-solid fa-wand-magic-sparkles',
-        Disabled: !this.callbacks.OnTriageThread,
-        TestId: 'inbox-ctx-thread-ai-triage',
-        OnSelect: () => {
-          void this.runTriageForThread(thread.ID);
-        },
-      },
-    ];
+        : [
+            {
+              Kind: 'action',
+              ID: 'toggle-read',
+              Label: thread.IsRead ? 'Mark as Unread' : 'Mark as Read',
+              IconClass: thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
+              ShortcutHint: 'u',
+              TestId: 'inbox-ctx-thread-toggle-read',
+              OnSelect: () => {
+                void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead').then(() => {
+                  this.refocusThreadRow(thread.ID);
+                });
+              },
+            },
+            {
+              Kind: 'action',
+              ID: 'toggle-star',
+              Label: thread.IsStarred ? 'Unstar' : 'Star',
+              IconClass: thread.IsStarred ? 'fa-solid fa-star' : 'fa-regular fa-star',
+              Disabled: !caps.SupportsStar,
+              BadgeText: !caps.SupportsStar ? 'Unsupported' : undefined,
+              Tooltip: !caps.SupportsStar ? 'Starring is not supported by this channel.' : undefined,
+              TestId: 'inbox-ctx-thread-toggle-star',
+              OnSelect: () => {
+                void this.executeThreadAction(thread.ID, thread.IsStarred ? 'Unstar' : 'Star').then(() => {
+                  this.refocusThreadRow(thread.ID);
+                });
+              },
+            },
+            ...(caps.SupportsArchive
+              ? [
+                  {
+                    Kind: 'action' as const,
+                    ID: 'toggle-archive',
+                    Label: thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+                    IconClass:
+                      thread.Status === 'Archived' ? 'fa-solid fa-box-open' : 'fa-solid fa-box-archive',
+                    ShortcutHint: 'e',
+                    TestId: 'inbox-ctx-thread-toggle-archive',
+                    OnSelect: () => {
+                      void this.executeThreadAction(
+                        thread.ID,
+                        thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+                      );
+                    },
+                  },
+                ]
+              : []),
+            ...(caps.SupportsDelete
+              ? [
+                  {
+                    Kind: 'action' as const,
+                    ID: 'delete-thread',
+                    Label: 'Delete',
+                    IconClass: 'fa-regular fa-trash-can',
+                    Tone: 'danger' as const,
+                    TestId: 'inbox-ctx-thread-delete',
+                    OnSelect: () => {
+                      void this.executeThreadAction(thread.ID, 'Delete');
+                    },
+                  },
+                ]
+              : []),
+            ...(this.callbacks.OnSetThreadTags
+              ? [
+                  {
+                    Kind: 'action' as const,
+                    ID: 'edit-tags',
+                    Label: 'Add / Edit Tags',
+                    IconClass: 'fa-solid fa-tag',
+                    ShortcutHint: 'l',
+                    Disabled: !caps.SupportsTags,
+                    BadgeText: !caps.SupportsTags ? 'Unsupported' : undefined,
+                    Tooltip: !caps.SupportsTags ? 'Tagging is not supported by this channel.' : undefined,
+                    TestId: 'inbox-ctx-thread-edit-tags',
+                    OnSelect: () => {
+                      if (!InboxIdsEqual(this.streamState.SelectedThreadID, thread.ID)) {
+                        this.streamState = { ...this.streamState, SelectedThreadID: thread.ID };
+                        this.syncView(true);
+                      }
+                      this.threadDetailCtrl?.OpenTagPicker();
+                    },
+                  },
+                ]
+              : []),
+            {
+              Kind: 'submenu',
+              ID: 'snooze',
+              Label: 'Snooze',
+              IconClass: 'fa-regular fa-clock',
+              Disabled: !caps.SupportsSnooze,
+              BadgeText: !caps.SupportsSnooze ? 'Unsupported' : undefined,
+              Tooltip: !caps.SupportsSnooze ? 'Snoozing is not supported by this channel.' : undefined,
+              TestId: 'inbox-ctx-thread-snooze',
+              Items: [
+                {
+                  Kind: 'action',
+                  ID: 'snooze-later-today',
+                  Label: 'Later Today',
+                  IconClass: 'fa-regular fa-sun',
+                  TestId: 'inbox-ctx-snooze-later-today',
+                  OnSelect: () => snoozeWithPreset('laterToday', 'Later Today'),
+                },
+                {
+                  Kind: 'action',
+                  ID: 'snooze-tomorrow',
+                  Label: 'Tomorrow 9 AM',
+                  IconClass: 'fa-regular fa-calendar',
+                  TestId: 'inbox-ctx-snooze-tomorrow',
+                  OnSelect: () => snoozeWithPreset('tomorrowMorning', 'Tomorrow 9:00 AM'),
+                },
+                {
+                  Kind: 'action',
+                  ID: 'snooze-next-week',
+                  Label: 'Next Week',
+                  IconClass: 'fa-solid fa-calendar-week',
+                  TestId: 'inbox-ctx-snooze-next-week',
+                  OnSelect: () => snoozeWithPreset('nextWeek', 'Next Monday 9:00 AM'),
+                },
+              ],
+            },
+            { Kind: 'separator', ID: 'sep-ai' },
+            {
+              Kind: 'action',
+              ID: 'ai-triage',
+              Label: 'AI Triage',
+              IconClass: 'fa-solid fa-wand-magic-sparkles',
+              Disabled: !this.callbacks.OnTriageThread,
+              TestId: 'inbox-ctx-thread-ai-triage',
+              OnSelect: () => {
+                void this.runTriageForThread(thread.ID);
+              },
+            },
+          ];
 
     const rowEl =
       event.target instanceof Element
@@ -6245,102 +6375,160 @@ export class MJInboxWorkspaceController {
       });
     }
 
-    items.push(
-      {
-        Kind: 'action',
-        ID: 'bulk-archive',
-        Label: archiveAction === 'Archive' ? 'Archive' : 'Reopen',
-        IconClass: archiveAction === 'Archive' ? 'fa-solid fa-box-archive' : 'fa-solid fa-box-open',
-        ShortcutHint: 'e',
-        Disabled: !archiveElig.CanExecute,
-        BadgeText: formatBadge(archiveElig),
-        Tooltip: archiveElig.DisabledReason ?? archiveElig.PartialSupportNote ?? undefined,
-        TestId: 'inbox-ctx-bulk-archive',
-        OnSelect: () => {
-          runWithLiveTargets((live) => {
-            void this.executeBulkThreadAction(live, archiveAction);
-          });
+    const allTrash = targets.length > 0 && targets.every((t) => t.Status === 'Trash');
+    if (allTrash) {
+      const restoreElig = EvaluateBulkActionEligibility(targets, 'Restore', channelTypes);
+      const permDeleteElig = EvaluateBulkActionEligibility(targets, 'PermanentDelete', channelTypes);
+      if (restoreElig.CanExecute) {
+        items.push({
+          Kind: 'action',
+          ID: 'bulk-restore',
+          Label: 'Restore to Inbox',
+          IconClass: 'fa-solid fa-rotate-left',
+          BadgeText: formatBadge(restoreElig),
+          Tooltip: restoreElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-restore',
+          OnSelect: () => {
+            runWithLiveTargets((live) => {
+              void this.executeBulkThreadAction(live, 'Restore');
+            });
+          },
+        });
+      }
+      if (permDeleteElig.CanExecute) {
+        items.push({
+          Kind: 'action',
+          ID: 'bulk-permanent-delete',
+          Label: 'Delete Permanently',
+          IconClass: 'fa-solid fa-trash-can',
+          Tone: 'danger',
+          BadgeText: formatBadge(permDeleteElig),
+          Tooltip: permDeleteElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-permanent-delete',
+          OnSelect: () => {
+            runWithLiveTargets((live) => {
+              void this.executeBulkThreadAction(live, 'PermanentDelete');
+            });
+          },
+        });
+      }
+    } else {
+      if (archiveElig.CanExecute) {
+        items.push({
+          Kind: 'action',
+          ID: 'bulk-archive',
+          Label: archiveAction === 'Archive' ? 'Archive' : 'Reopen',
+          IconClass: archiveAction === 'Archive' ? 'fa-solid fa-box-archive' : 'fa-solid fa-box-open',
+          ShortcutHint: 'e',
+          BadgeText: formatBadge(archiveElig),
+          Tooltip: archiveElig.DisabledReason ?? archiveElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-archive',
+          OnSelect: () => {
+            runWithLiveTargets((live) => {
+              void this.executeBulkThreadAction(live, archiveAction);
+            });
+          },
+        });
+      }
+      const deleteElig = EvaluateBulkActionEligibility(targets, 'Delete', channelTypes);
+      if (deleteElig.CanExecute) {
+        items.push({
+          Kind: 'action',
+          ID: 'bulk-delete',
+          Label: 'Delete',
+          IconClass: 'fa-regular fa-trash-can',
+          Tone: 'danger',
+          BadgeText: formatBadge(deleteElig),
+          Tooltip: deleteElig.DisabledReason ?? deleteElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-delete',
+          OnSelect: () => {
+            runWithLiveTargets((live) => {
+              void this.executeBulkThreadAction(live, 'Delete');
+            });
+          },
+        });
+      }
+      items.push(
+        {
+          Kind: 'submenu',
+          ID: 'bulk-snooze',
+          Label: 'Snooze',
+          IconClass: 'fa-regular fa-clock',
+          Disabled: !snoozeElig.CanExecute,
+          BadgeText: formatBadge(snoozeElig),
+          Tooltip: snoozeElig.DisabledReason ?? snoozeElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-snooze',
+          Items: [
+            {
+              Kind: 'action',
+              ID: 'bulk-snooze-later-today',
+              Label: 'Later Today',
+              IconClass: 'fa-regular fa-sun',
+              TestId: 'inbox-ctx-snooze-later-today',
+              OnSelect: () => {
+                runWithLiveTargets((live) => {
+                  void this.executeBulkThreadAction(
+                    live,
+                    'Snooze',
+                    { SnoozedUntil: ComputeSnoozePresetIso('laterToday') },
+                    'Later Today',
+                  );
+                });
+              },
+            },
+            {
+              Kind: 'action',
+              ID: 'bulk-snooze-tomorrow',
+              Label: 'Tomorrow 9 AM',
+              IconClass: 'fa-regular fa-calendar',
+              TestId: 'inbox-ctx-snooze-tomorrow',
+              OnSelect: () => {
+                runWithLiveTargets((live) => {
+                  void this.executeBulkThreadAction(
+                    live,
+                    'Snooze',
+                    { SnoozedUntil: ComputeSnoozePresetIso('tomorrowMorning') },
+                    'Tomorrow 9:00 AM',
+                  );
+                });
+              },
+            },
+            {
+              Kind: 'action',
+              ID: 'bulk-snooze-next-week',
+              Label: 'Next Week',
+              IconClass: 'fa-solid fa-calendar-week',
+              TestId: 'inbox-ctx-snooze-next-week',
+              OnSelect: () => {
+                runWithLiveTargets((live) => {
+                  void this.executeBulkThreadAction(
+                    live,
+                    'Snooze',
+                    { SnoozedUntil: ComputeSnoozePresetIso('nextWeek') },
+                    'Next Monday 9:00 AM',
+                  );
+                });
+              },
+            },
+          ],
         },
-      },
-      {
-        Kind: 'submenu',
-        ID: 'bulk-snooze',
-        Label: 'Snooze',
-        IconClass: 'fa-regular fa-clock',
-        Disabled: !snoozeElig.CanExecute,
-        BadgeText: formatBadge(snoozeElig),
-        Tooltip: snoozeElig.DisabledReason ?? snoozeElig.PartialSupportNote ?? undefined,
-        TestId: 'inbox-ctx-bulk-snooze',
-        Items: [
-          {
-            Kind: 'action',
-            ID: 'bulk-snooze-later-today',
-            Label: 'Later Today',
-            IconClass: 'fa-regular fa-sun',
-            TestId: 'inbox-ctx-snooze-later-today',
-            OnSelect: () => {
-              runWithLiveTargets((live) => {
-                void this.executeBulkThreadAction(
-                  live,
-                  'Snooze',
-                  { SnoozedUntil: ComputeSnoozePresetIso('laterToday') },
-                  'Later Today',
-                );
-              });
-            },
+        {
+          Kind: 'action',
+          ID: 'bulk-star',
+          Label: starAction === 'Star' ? 'Star' : 'Unstar',
+          IconClass: starAction === 'Star' ? 'fa-regular fa-star' : 'fa-solid fa-star',
+          Disabled: !starElig.CanExecute,
+          BadgeText: formatBadge(starElig),
+          Tooltip: starElig.DisabledReason ?? starElig.PartialSupportNote ?? undefined,
+          TestId: 'inbox-ctx-bulk-star',
+          OnSelect: () => {
+            runWithLiveTargets((live) => {
+              void this.executeBulkThreadAction(live, starAction);
+            });
           },
-          {
-            Kind: 'action',
-            ID: 'bulk-snooze-tomorrow',
-            Label: 'Tomorrow 9 AM',
-            IconClass: 'fa-regular fa-calendar',
-            TestId: 'inbox-ctx-snooze-tomorrow',
-            OnSelect: () => {
-              runWithLiveTargets((live) => {
-                void this.executeBulkThreadAction(
-                  live,
-                  'Snooze',
-                  { SnoozedUntil: ComputeSnoozePresetIso('tomorrowMorning') },
-                  'Tomorrow 9:00 AM',
-                );
-              });
-            },
-          },
-          {
-            Kind: 'action',
-            ID: 'bulk-snooze-next-week',
-            Label: 'Next Week',
-            IconClass: 'fa-solid fa-calendar-week',
-            TestId: 'inbox-ctx-snooze-next-week',
-            OnSelect: () => {
-              runWithLiveTargets((live) => {
-                void this.executeBulkThreadAction(
-                  live,
-                  'Snooze',
-                  { SnoozedUntil: ComputeSnoozePresetIso('nextWeek') },
-                  'Next Monday 9:00 AM',
-                );
-              });
-            },
-          },
-        ],
-      },
-      {
-        Kind: 'action',
-        ID: 'bulk-star',
-        Label: starAction === 'Star' ? 'Star' : 'Unstar',
-        IconClass: starAction === 'Star' ? 'fa-regular fa-star' : 'fa-solid fa-star',
-        Disabled: !starElig.CanExecute,
-        BadgeText: formatBadge(starElig),
-        Tooltip: starElig.DisabledReason ?? starElig.PartialSupportNote ?? undefined,
-        TestId: 'inbox-ctx-bulk-star',
-        OnSelect: () => {
-          runWithLiveTargets((live) => {
-            void this.executeBulkThreadAction(live, starAction);
-          });
         },
-      },
-    );
+      );
+    }
 
     const tagStates = CollectBulkTagStates(tagElig.EligibleThreads, this.collectAvailableWorkspaceTags());
     const tagSubmenuItems: InboxContextMenuItem[] = tagStates.map((st) => {
@@ -6576,6 +6764,21 @@ export class MJInboxWorkspaceController {
       action !== 'MarkUnread'
     ) {
       return { Ok: false, ErrorMessage: null };
+    }
+    if (targetForAction) {
+      const caps = ResolveThreadCapabilities(targetForAction, this.data.ChannelTypes);
+      if ((action === 'Archive' || action === 'Reopen') && !caps.SupportsArchive) {
+        return { Ok: false, ErrorMessage: 'Archiving is not supported by this channel.' };
+      }
+      if (action === 'Delete' && !caps.SupportsDelete) {
+        return { Ok: false, ErrorMessage: 'Deleting is not supported by this channel.' };
+      }
+      if (action === 'Restore' && !caps.SupportsRestoreFromTrash) {
+        return { Ok: false, ErrorMessage: 'Restoring deleted items is not supported by this channel.' };
+      }
+      if (action === 'PermanentDelete' && !caps.SupportsTrash && !caps.SupportsDelete) {
+        return { Ok: false, ErrorMessage: 'Permanent deletion is not supported by this channel.' };
+      }
     }
     const before = new BeforeThreadActionEventArgs(threadID, action, options?.SnoozedUntil);
     this.callbacks.OnBeforeThreadAction?.(before);
@@ -6905,52 +7108,244 @@ export class MJInboxWorkspaceController {
     const prevSelected = this.streamState.SelectedThreadID;
     let prevThread: InboxThreadModel | undefined;
     let nextThread: InboxThreadModel | undefined;
-    this.data.Threads = this.data.Threads.map((t) => {
-      if (!InboxIdsEqual(t.ID, threadID)) return t;
+    let removeThread = false;
+    this.data.Threads = this.data.Threads.reduce<InboxThreadModel[]>((acc, t) => {
+      if (!InboxIdsEqual(t.ID, threadID)) {
+        acc.push(t);
+        return acc;
+      }
       prevThread = t;
+      const caps = ResolveThreadCapabilities(t, this.data.ChannelTypes);
       switch (action) {
         case 'MarkRead':
           nextThread = { ...t, IsRead: true, UnreadCount: 0 };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'MarkUnread':
           nextThread = { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Archive':
           nextThread = { ...t, Status: 'Archived' };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Reopen':
+        case 'Restore':
           nextThread = { ...t, Status: 'Open', SnoozedUntil: null };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
+        case 'Delete':
+          if (caps.SupportsTrash) {
+            nextThread = { ...t, Status: 'Trash', SnoozedUntil: null };
+            acc.push(nextThread);
+          } else {
+            removeThread = true;
+          }
+          return acc;
+        case 'PermanentDelete':
+          removeThread = true;
+          return acc;
         case 'Snooze':
           nextThread = {
             ...t,
             Status: 'Snoozed',
             SnoozedUntil: options?.SnoozedUntil ?? t.SnoozedUntil ?? null,
           };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Star':
           nextThread = { ...t, IsStarred: true };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Unstar':
           nextThread = { ...t, IsStarred: false };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         default:
           nextThread = t;
-          return t;
+          acc.push(t);
+          return acc;
       }
-    });
+    }, []);
     const mutatedAccount = prevThread
       ? this.data.Accounts.find((a) => InboxIdsEqual(a.ID, (prevThread as InboxThreadModel).AccountID))
       : null;
-    if (this.data.ViewCounts && prevThread && nextThread && !IsAgentOwnedAccount(mutatedAccount)) {
+    if (this.data.ViewCounts && prevThread && (nextThread || removeThread) && !IsAgentOwnedAccount(mutatedAccount)) {
       this.data.ViewCounts = {
         ...this.data.ViewCounts,
-        ...ApplyThreadMutationToViewCounts(this.data.ViewCounts, prevThread, nextThread),
+        ...ApplyThreadMutationToViewCounts(this.data.ViewCounts, prevThread, removeThread ? null : nextThread),
       };
     }
     if (!skipSyncView) {
       this.ensureValidSelection();
       this.syncView(prevSelected !== this.streamState.SelectedThreadID);
+    }
+  }
+
+  private openEmptyTrashConfirmModal(): void {
+    if (this.isDestroyed || this.isEmptyingTrash || !this.container) return;
+    this.closeEmptyTrashConfirmModal();
+    const doc = this.container.ownerDocument;
+    const scopeFilters = {
+      AccountID: this.streamState.AccountID,
+      ChannelTypeID: this.streamState.ChannelTypeID,
+    };
+    const confirmationText = FormatEmptyTrashConfirmationMessage(
+      this.data.Accounts,
+      this.data.ChannelTypes,
+      scopeFilters,
+    );
+
+    const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop');
+    backdrop.dataset['testid'] = 'inbox-empty-trash-confirm-backdrop';
+    const dialog = CreateEl(doc, 'div', 'mj-inbox-modal mj-inbox-confirm-modal');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', 'Empty Deleted');
+    dialog.dataset['testid'] = 'inbox-empty-trash-confirm-modal';
+
+    const header = CreateEl(doc, 'div', 'mj-inbox-modal-header');
+    header.appendChild(CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'Empty Deleted'));
+    const closeBtn = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close', 'inbox-empty-trash-close-btn');
+    this.emptyTrashConfirmListeners.Add(closeBtn, 'click', () => this.closeEmptyTrashConfirmModal());
+    header.appendChild(closeBtn);
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
+    const msg = CreateEl(doc, 'p', 'mj-inbox-confirm-message', confirmationText);
+    msg.dataset['testid'] = 'inbox-empty-trash-confirm-message';
+    body.appendChild(msg);
+
+    const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
+    const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+    // MJ Convention: Confirm/destructive action on the LEFT, Cancel on the RIGHT
+    const confirmBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-danger',
+      'Empty Deleted',
+      'inbox-empty-trash-confirm-btn',
+    );
+    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Cancel', 'inbox-empty-trash-cancel-btn');
+    this.emptyTrashConfirmListeners.Add(cancelBtn, 'click', () => this.closeEmptyTrashConfirmModal());
+    this.emptyTrashConfirmListeners.Add(confirmBtn, 'click', () => {
+      void this.executeEmptyTrash(scopeFilters);
+    });
+    this.emptyTrashConfirmListeners.Add(backdrop, 'click', (evt) => {
+      if (evt.target === backdrop) {
+        this.closeEmptyTrashConfirmModal();
+      }
+    });
+    this.emptyTrashConfirmListeners.Add(doc, 'keydown', (evt) => {
+      if ((evt as KeyboardEvent).key === 'Escape') {
+        this.closeEmptyTrashConfirmModal();
+      }
+    });
+
+    actions.append(confirmBtn, cancelBtn);
+    footer.appendChild(actions);
+    dialog.append(header, body, footer);
+    backdrop.appendChild(dialog);
+    this.container.appendChild(backdrop);
+    this.emptyTrashConfirmBackdropEl = backdrop;
+    confirmBtn.focus();
+  }
+
+  private closeEmptyTrashConfirmModal(): void {
+    this.emptyTrashConfirmListeners.Clear();
+    if (this.emptyTrashConfirmBackdropEl) {
+      this.emptyTrashConfirmBackdropEl.remove();
+      this.emptyTrashConfirmBackdropEl = null;
+    }
+  }
+
+  private async executeEmptyTrash(filters: { AccountID: string | null; ChannelTypeID: string | null }): Promise<void> {
+    if (this.isEmptyingTrash || this.isDestroyed) return;
+    this.closeEmptyTrashConfirmModal();
+    const targetedAccounts = GetEmptyTrashCapableAccounts(this.data.Accounts, this.data.ChannelTypes, filters);
+    if (targetedAccounts.length === 0) {
+      this.pushToast('No connected accounts support emptying Deleted items.', 'info');
+      return;
+    }
+
+    this.isEmptyingTrash = true;
+    this.syncView(false);
+    try {
+      let result: InboxEmptyTrashResult;
+      if (this.callbacks.OnEmptyTrash) {
+        result = await this.callbacks.OnEmptyTrash({
+          AccountID: filters.AccountID,
+          ChannelTypeID: filters.ChannelTypeID,
+        });
+      } else {
+        const targetedIds = new Set(targetedAccounts.map((a) => a.ID.trim().toLowerCase()));
+        const removed = this.data.Threads.filter(
+          (t) => t.Status === 'Trash' && targetedIds.has(t.AccountID.trim().toLowerCase()),
+        );
+        result = {
+          Success: true,
+          DeletedCount: removed.length,
+          EmptiedAccounts: targetedAccounts.map((a) => ({
+            AccountID: a.ID,
+            DisplayLabel: a.DisplayLabel,
+            ProviderName: a.ChannelTypeName,
+            DeletedCount: removed.filter((t) => InboxIdsEqual(t.AccountID, a.ID)).length,
+            Success: true,
+          })),
+        };
+      }
+
+      if (this.isDestroyed) return;
+
+      const succeededAccountKeys = new Set(
+        (result.EmptiedAccounts ?? [])
+          .filter((a) => a.Success)
+          .map((a) => a.AccountID.trim().toLowerCase()),
+      );
+      if (succeededAccountKeys.size === 0 && result.Success) {
+        for (const a of targetedAccounts) {
+          succeededAccountKeys.add(a.ID.trim().toLowerCase());
+        }
+      }
+
+      if (succeededAccountKeys.size > 0) {
+        const prevTrashCount = this.data.Threads.filter(
+          (t) => t.Status === 'Trash' && succeededAccountKeys.has(t.AccountID.trim().toLowerCase()),
+        ).length;
+        this.data.Threads = this.data.Threads.filter(
+          (t) => !(t.Status === 'Trash' && succeededAccountKeys.has(t.AccountID.trim().toLowerCase())),
+        );
+        if (this.data.ViewCounts && typeof this.data.ViewCounts.Trash === 'number') {
+          this.data.ViewCounts = {
+            ...this.data.ViewCounts,
+            Trash: Math.max(0, this.data.ViewCounts.Trash - prevTrashCount),
+          };
+        }
+        this.ClearMultiSelection();
+        this.ensureValidSelection();
+      }
+
+      if (result.Success) {
+        const noun = result.DeletedCount === 1 ? 'item' : 'items';
+        this.pushToast(
+          result.DeletedCount > 0
+            ? `Permanently deleted ${result.DeletedCount} ${noun} from Deleted.`
+            : 'Deleted is now empty.',
+          'info',
+        );
+      } else {
+        this.pushToast(result.ErrorMessage || 'Could not empty Deleted items.', 'error');
+      }
+    } catch (err) {
+      if (!this.isDestroyed) {
+        this.pushToast(
+          err instanceof Error ? err.message : 'Could not empty Deleted items.',
+          'error',
+        );
+      }
+    } finally {
+      this.isEmptyingTrash = false;
+      if (!this.isDestroyed) {
+        this.syncView(true);
+      }
     }
   }
 
@@ -8210,10 +8605,21 @@ export class MJInboxWorkspaceController {
         const bulkTargets = this.getSelectedVisibleThreads(visible);
         if (bulkTargets.length >= 1) {
           const archiveAction = ResolveBulkToggleAction(bulkTargets, 'archive', this.data.ChannelTypes);
+          const archiveElig = EvaluateBulkActionEligibility(bulkTargets, archiveAction, this.data.ChannelTypes);
+          if (!archiveElig.CanExecute) {
+            break;
+          }
           void this.executeBulkThreadAction(bulkTargets, archiveAction);
         } else if (current) {
           if (IsNotificationThread(current)) {
             this.pushToast('Notifications cannot be archived — mark as done or read instead.', 'info');
+            break;
+          }
+          if (current.Status === 'Trash') {
+            break;
+          }
+          const caps = ResolveThreadCapabilities(current, this.data.ChannelTypes);
+          if (!caps.SupportsArchive) {
             break;
           }
           void this.executeThreadAction(current.ID, current.Status === 'Archived' ? 'Reopen' : 'Archive');

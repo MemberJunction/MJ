@@ -139,6 +139,7 @@ describe('L0 Stream State Engine', () => {
       Archive: 1,
       Sent: 1,
       Attachments: 0,
+      Trash: 1,
     });
 
     // Standard Outlook/Gmail/Superhuman left-rail badge semantics

@@ -91,6 +91,9 @@ import {
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
+  type InboxEmptyTrashAccountOutcome,
+  type InboxEmptyTrashRequest,
+  type InboxEmptyTrashResult,
   type InboxDiscoverableChannelModel,
   type InboxListDiscoverableChannelsResult,
   type InboxUpdateChannelSubscriptionRequest,
@@ -490,6 +493,10 @@ interface ParsedCapabilities {
   SupportsRichHtml?: boolean;
   SupportsRichFormatting?: boolean;
   SupportsArchive?: boolean;
+  SupportsDelete?: boolean;
+  SupportsTrash?: boolean;
+  SupportsRestoreFromTrash?: boolean;
+  SupportsEmptyTrash?: boolean;
   SupportsSnooze?: boolean;
   SupportsStar?: boolean;
   SupportsTags?: boolean;
@@ -1065,6 +1072,64 @@ class InboxGetViewCountsClientOperation extends BaseRemotableOperation<
   { Success: boolean; ViewCountsJSON: string; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Inbox.GetViewCounts';
+}
+
+/** Lightweight client proxy for `Inbox.ListDeletedItems` server operation. */
+class InboxListDeletedItemsClientOperation extends BaseRemotableOperation<
+  {
+    AccountID?: string;
+    ChannelTypeID?: string;
+    StartRow?: number;
+    Limit?: number;
+    IncludeViewCounts?: boolean;
+    SyncFromProvider?: boolean;
+  },
+  {
+    ThreadsJSON: string;
+    ThreadSummariesJSON: string;
+    TotalCount: number;
+    ViewCountsJSON?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ListDeletedItems';
+}
+
+/** Lightweight client proxy for `Inbox.DeleteThread` server operation. */
+class InboxDeleteThreadClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.DeleteThread';
+}
+
+/** Lightweight client proxy for `Inbox.RestoreThread` server operation. */
+class InboxRestoreThreadClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.RestoreThread';
+}
+
+/** Lightweight client proxy for `Inbox.PermanentDeleteThread` server operation. */
+class InboxPermanentDeleteThreadClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  { Success: boolean; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.PermanentDeleteThread';
+}
+
+/** Lightweight client proxy for `Inbox.EmptyTrash` server operation. */
+class InboxEmptyTrashClientOperation extends BaseRemotableOperation<
+  { AccountID?: string; ChannelTypeID?: string },
+  {
+    Success: boolean;
+    DeletedCount: number;
+    ProviderDeletedCount: number;
+    EmptiedAccountsJSON: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.EmptyTrash';
 }
 
 /** Lightweight client proxy for `Inbox.SearchRecipients` provider-scoped smart autocomplete. */
@@ -1884,13 +1949,16 @@ export class InboxRemoteDataAdapter {
           typeof parsed.Attachments === 'number' && Number.isFinite(parsed.Attachments)
             ? Math.max(0, parsed.Attachments)
             : 0,
+        ...(typeof parsed.Trash === 'number' && Number.isFinite(parsed.Trash)
+          ? { Trash: Math.max(0, parsed.Trash) }
+          : {}),
       };
     } catch {
       return null;
     }
   }
 
-  /** Fetch a page of threads for a specific view / channel filter via `Inbox.ListThreads`. */
+  /** Fetch a page of threads for a specific view / channel filter via `Inbox.ListThreads` (or `Inbox.ListDeletedItems` for Deleted). */
   public async ListThreadsForView(
     view: InboxViewKey,
     channelTypeID: string | null,
@@ -1902,6 +1970,32 @@ export class InboxRemoteDataAdapter {
     hasAttachmentsOnly = false,
     accountID: string | null = null,
   ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
+    if (view === 'trash') {
+      const trashRes = await new InboxListDeletedItemsClientOperation().Execute(
+        {
+          ChannelTypeID: channelTypeID ?? undefined,
+          AccountID: accountID ?? undefined,
+          StartRow: startRow > 0 ? startRow : undefined,
+          Limit: limit,
+          ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
+          SyncFromProvider: startRow === 0,
+        },
+        { provider: this.provider },
+      );
+      if (trashRes.Success && trashRes.Output) {
+        const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+        const summaryByThreadId = this.indexThreadSummaries(trashRes.Output.ThreadSummariesJSON);
+        const rawThreads = safeParseArray<InboxThreadRow>(trashRes.Output.ThreadsJSON);
+        return {
+          Threads: rawThreads.map((row) =>
+            this.mapThreadRow(row, accountById, channelById, summaryByThreadId.Get(row.ID)),
+          ),
+          TotalCount: trashRes.Output.TotalCount ?? rawThreads.length,
+          ...(includeViewCounts ? { ViewCounts: this.parseViewCountsJson(trashRes.Output.ViewCountsJSON) } : {}),
+        };
+      }
+    }
+
     const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
@@ -3330,7 +3424,75 @@ export class InboxRemoteDataAdapter {
       );
       return Boolean(res.Success && res.Output?.Success);
     }
+    if (action === 'Delete') {
+      const res = await new InboxDeleteThreadClientOperation().Execute(
+        { ThreadID: threadID },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output) {
+        return Boolean(res.Output.Success);
+      }
+      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
+        { ThreadID: threadID, Operation: 'Delete' },
+        { provider: this.provider },
+      );
+      return Boolean(fallback.Success && fallback.Output?.Success);
+    }
+    if (action === 'Restore') {
+      const res = await new InboxRestoreThreadClientOperation().Execute(
+        { ThreadID: threadID },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output) {
+        return Boolean(res.Output.Success);
+      }
+      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
+        { ThreadID: threadID, Operation: 'Restore' },
+        { provider: this.provider },
+      );
+      return Boolean(fallback.Success && fallback.Output?.Success);
+    }
+    if (action === 'PermanentDelete') {
+      const res = await new InboxPermanentDeleteThreadClientOperation().Execute(
+        { ThreadID: threadID },
+        { provider: this.provider },
+      );
+      if (res.Success && res.Output) {
+        return Boolean(res.Output.Success);
+      }
+      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
+        { ThreadID: threadID, Operation: 'PermanentDelete' },
+        { provider: this.provider },
+      );
+      return Boolean(fallback.Success && fallback.Output?.Success);
+    }
     return false;
+  }
+
+  /** Permanently empty Deleted items across all trash-capable accounts (or the active AccountID/ChannelTypeID filter). */
+  public async EmptyTrash(request: InboxEmptyTrashRequest = {}): Promise<InboxEmptyTrashResult> {
+    const res = await new InboxEmptyTrashClientOperation().Execute(
+      {
+        ...(request.AccountID ? { AccountID: request.AccountID } : {}),
+        ...(request.ChannelTypeID ? { ChannelTypeID: request.ChannelTypeID } : {}),
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: res.ErrorMessage ?? 'Failed to empty Deleted items.',
+      };
+    }
+    const emptiedAccounts = safeParseArray<InboxEmptyTrashAccountOutcome>(res.Output.EmptiedAccountsJSON);
+    return {
+      Success: Boolean(res.Output.Success),
+      DeletedCount: typeof res.Output.DeletedCount === 'number' ? res.Output.DeletedCount : 0,
+      EmptiedAccounts: emptiedAccounts,
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** Queue a brand-new Compose message through `Inbox.SendMessage` with attachments & server AudienceHash only. */
@@ -4432,15 +4594,17 @@ export class InboxRemoteDataAdapter {
       Status:
         view === 'archive'
           ? 'Archived'
-          : view === 'snoozed'
-            ? 'Snoozed'
-            : view === 'inbox' ||
-                view === 'needsReply' ||
-                view === 'needsYou' ||
-                view === 'unread' ||
-                view === 'notifications'
-              ? 'Open'
-              : undefined,
+          : view === 'trash'
+            ? 'Trash'
+            : view === 'snoozed'
+              ? 'Snoozed'
+              : view === 'inbox' ||
+                  view === 'needsReply' ||
+                  view === 'needsYou' ||
+                  view === 'unread' ||
+                  view === 'notifications'
+                ? 'Open'
+                : undefined,
       NeedsReplyOnly: view === 'needsReply' || view === 'needsYou' ? true : undefined,
       UnreadOnly: view === 'unread' ? true : undefined,
       StarredOnly: view === 'starred' ? true : undefined,
@@ -5351,6 +5515,18 @@ export class InboxRemoteDataAdapter {
           : {}),
         ...(typeof caps.SupportsArchive === 'boolean'
           ? { SupportsArchive: caps.SupportsArchive }
+          : {}),
+        ...(typeof caps.SupportsDelete === 'boolean'
+          ? { SupportsDelete: caps.SupportsDelete }
+          : {}),
+        ...(typeof caps.SupportsTrash === 'boolean'
+          ? { SupportsTrash: caps.SupportsTrash }
+          : {}),
+        ...(typeof caps.SupportsRestoreFromTrash === 'boolean'
+          ? { SupportsRestoreFromTrash: caps.SupportsRestoreFromTrash }
+          : {}),
+        ...(typeof caps.SupportsEmptyTrash === 'boolean'
+          ? { SupportsEmptyTrash: caps.SupportsEmptyTrash }
           : {}),
         ...(typeof caps.SupportsSnooze === 'boolean'
           ? { SupportsSnooze: caps.SupportsSnooze }

@@ -753,25 +753,39 @@ export class InboxArchiveOrSnoozeServerOperation extends InboxArchiveOrSnoozeOpe
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
+    const service = getSharedInboxService();
     if (input.Operation === 'Archive') {
-      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      const capCheck = await service.CanArchiveThread(provider, user, input.ThreadID);
+      if (!capCheck.Allowed) {
+        return { Success: false, ErrorMessage: capCheck.ErrorMessage ?? 'Archiving is not supported by this channel.' };
+      }
+      return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
         Status: 'Archived',
         IsArchived: true,
         SnoozedUntil: null,
       });
+    }
+    if (input.Operation === 'Delete') {
+      return await service.DeleteThread(provider, user, input.ThreadID);
+    }
+    if (input.Operation === 'Restore') {
+      return await service.RestoreThread(provider, user, input.ThreadID);
+    }
+    if (input.Operation === 'PermanentDelete') {
+      return await service.PermanentDeleteThread(provider, user, input.ThreadID);
     }
     if (input.Operation === 'Snooze') {
       const validation = ParseAndValidateSnoozeUntil(input.SnoozedUntil);
       if (!validation.Success || !validation.Date) {
         return { Success: false, ErrorMessage: validation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.' };
       }
-      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
         Status: 'Snoozed',
         IsArchived: false,
         SnoozedUntil: validation.Date,
       });
     }
-    return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+    return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
       Status: 'Open',
       IsArchived: false,
       SnoozedUntil: null,
@@ -2418,5 +2432,135 @@ export class InboxSendTestNotificationEmailServerOperation extends InboxSendTest
     user: UserInfo,
   ): Promise<InboxSendTestNotificationEmailOutput> {
     return GetSharedUnifiedFeedService().SendTestNotificationEmail(provider, user, input);
+  }
+}
+
+export interface InboxListDeletedItemsOpInput {
+  AccountID?: string;
+  ChannelTypeID?: string;
+  StartRow?: number;
+  Limit?: number;
+  IncludeViewCounts?: boolean;
+  SyncFromProvider?: boolean;
+}
+
+export interface InboxListDeletedItemsOpOutput extends InboxListThreadsOutput {
+  ViewCountsJSON?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListDeletedItems')
+export class InboxListDeletedItemsServerOperation extends BaseRemotableOperation<
+  InboxListDeletedItemsOpInput,
+  InboxListDeletedItemsOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ListDeletedItems';
+
+  protected override async InternalExecute(
+    input: InboxListDeletedItemsOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListDeletedItemsOpOutput> {
+    const res = await getSharedInboxService().ListDeletedItems(provider, user, input);
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
+    return {
+      ThreadsJSON: JSON.stringify(safeRows),
+      ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
+      TotalCount: res.TotalCount,
+      ...(res.ViewCounts ? { ViewCountsJSON: JSON.stringify(res.ViewCounts) } : {}),
+    };
+  }
+}
+
+export interface InboxThreadIdOpInput {
+  ThreadID: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.DeleteThread')
+export class InboxDeleteThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.DeleteThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().DeleteThread(provider, user, input.ThreadID);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.RestoreThread')
+export class InboxRestoreThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.RestoreThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().RestoreThread(provider, user, input.ThreadID);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.PermanentDeleteThread')
+export class InboxPermanentDeleteThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.PermanentDeleteThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().PermanentDeleteThread(provider, user, input.ThreadID);
+  }
+}
+
+export interface InboxEmptyTrashOpInput {
+  AccountID?: string;
+  ChannelTypeID?: string;
+}
+
+export interface InboxEmptyTrashOpOutput {
+  Success: boolean;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  EmptiedAccountsJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.EmptyTrash')
+export class InboxEmptyTrashServerOperation extends BaseRemotableOperation<
+  InboxEmptyTrashOpInput,
+  InboxEmptyTrashOpOutput
+> {
+  public readonly OperationKey = 'Inbox.EmptyTrash';
+
+  protected override async InternalExecute(
+    input: InboxEmptyTrashOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxEmptyTrashOpOutput> {
+    const res = await getSharedInboxService().EmptyTrash(provider, user, {
+      AccountID: input.AccountID,
+      ChannelTypeID: input.ChannelTypeID,
+    });
+    return {
+      Success: res.Success,
+      DeletedCount: res.DeletedCount,
+      ProviderDeletedCount: res.ProviderDeletedCount,
+      EmptiedAccountsJSON: JSON.stringify(res.EmptiedAccounts),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
   }
 }

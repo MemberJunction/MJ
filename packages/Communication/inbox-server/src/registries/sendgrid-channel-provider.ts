@@ -195,6 +195,11 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
         SupportsSourceTags: false,
         SupportsSourceCorrelationMetadata: false,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: true,
+        SupportsDelete: true,
+        SupportsTrash: true,
+        SupportsRestoreFromTrash: true,
+        SupportsEmptyTrash: true,
     };
 
     /**

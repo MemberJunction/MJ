@@ -81,6 +81,15 @@ export interface InboxThreadMeetingInvite {
     readonly CanRespond?: boolean;
 }
 
+/** Provider-declared capability flags attached to a Mobile Inbox thread (zero hardcoded vendor checks). */
+export interface InboxThreadCapabilities {
+    readonly SupportsArchive: boolean;
+    readonly SupportsDelete?: boolean;
+    readonly SupportsTrash?: boolean;
+    readonly SupportsRestoreFromTrash?: boolean;
+    readonly SupportsEmptyTrash?: boolean;
+}
+
 /** One triageable inbox thread item (backed by `MJ: Inbox Threads` or `MJ: User Notifications`). */
 export interface InboxThreadItem {
     readonly ThreadKey: string;
@@ -115,6 +124,32 @@ export interface InboxThreadItem {
     readonly MeetingInvite?: InboxThreadMeetingInvite | null;
     /** Optional attachment preview items surfaced in the thread reader. */
     readonly Attachments?: readonly InboxAttachmentPreviewItem[];
+    /** Provider-declared capability flags controlling Archive/Delete/Trash affordances. */
+    readonly Capabilities?: InboxThreadCapabilities;
+}
+
+/**
+ * Returns `true` when the thread's provider capability metadata permits archiving.
+ * Strictly capability-driven (zero hardcoded provider names).
+ */
+export function CanArchiveInboxThread(
+    thread: Pick<InboxThreadItem, 'Capabilities'> | null | undefined,
+): boolean {
+    if (!thread) return false;
+    if (thread.Capabilities && typeof thread.Capabilities.SupportsArchive === 'boolean') {
+        return thread.Capabilities.SupportsArchive;
+    }
+    return true;
+}
+
+/**
+ * Returns `true` when the thread's provider capability metadata permits deleting.
+ * Fails closed (`false`) unless the provider explicitly declares `SupportsDelete: true`.
+ */
+export function CanDeleteInboxThread(
+    thread: Pick<InboxThreadItem, 'Capabilities'> | null | undefined,
+): boolean {
+    return Boolean(thread?.Capabilities?.SupportsDelete === true);
 }
 
 /** One message inside an `MJ: Inbox Threads` conversation (`MJ: Inbox Messages`). */

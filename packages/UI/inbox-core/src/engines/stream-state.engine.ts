@@ -137,6 +137,7 @@ export interface InboxViewCounts {
   Archive: number;
   Sent: number;
   Attachments: number;
+  Trash?: number;
 }
 
 /** Resolved left-rail badge presentation for a standard Inbox view. */
@@ -161,10 +162,11 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   archive: 'Archive',
   sent: 'Sent',
   attachments: 'Attachments',
+  trash: 'Deleted',
   calendar: 'Calendar',
 };
 
-/** Ordered list of views displayed in the left navigation rail. */
+/** Ordered list of views displayed in the left navigation rail (`trash` is shown conditionally when 1+ trash-capable account exists). */
 export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'inbox',
   'needsYou',
@@ -175,6 +177,7 @@ export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'archive',
   'sent',
   'attachments',
+  'trash',
 ];
 
 /** Create a default initial stream filter state. */
@@ -314,6 +317,8 @@ export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey):
       return thread.Status === 'Snoozed';
     case 'archive':
       return thread.Status === 'Archived';
+    case 'trash':
+      return thread.Status === 'Trash';
     case 'sent':
       return thread.HasSentMessage && thread.Status !== 'Trash';
     case 'attachments':
@@ -475,6 +480,7 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     Archive: 0,
     Sent: 0,
     Attachments: 0,
+    Trash: 0,
   };
   for (const thread of threads) {
     if (ThreadMatchesView(thread, 'inbox')) {
@@ -487,6 +493,7 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     if (ThreadMatchesView(thread, 'archive')) counts.Archive++;
     if (ThreadMatchesView(thread, 'sent')) counts.Sent++;
     if (ThreadMatchesView(thread, 'attachments')) counts.Attachments++;
+    if (ThreadMatchesView(thread, 'trash')) counts.Trash = (counts.Trash ?? 0) + 1;
   }
   counts.InboxUnread = inboxUnread;
   return counts;
@@ -547,6 +554,10 @@ export function ResolveRailViewBadge(
     }
     case 'snoozed': {
       const count = Math.max(0, counts.Snoozed);
+      return { BadgeCount: count > 0 ? count : null, Emphasize: false, Title: null };
+    }
+    case 'trash': {
+      const count = Math.max(0, counts.Trash ?? 0);
       return { BadgeCount: count > 0 ? count : null, Emphasize: false, Title: null };
     }
     case 'archive':
@@ -614,6 +625,9 @@ export function ApplyThreadMutationToViewCounts(
     Archive: Math.max(0, counts.Archive + delta('archive')),
     Sent: Math.max(0, counts.Sent + delta('sent')),
     Attachments: Math.max(0, (counts.Attachments ?? 0) + delta('attachments')),
+    ...(typeof counts.Trash === 'number'
+      ? { Trash: Math.max(0, counts.Trash + delta('trash')) }
+      : {}),
   };
 }
 
@@ -851,12 +865,14 @@ export function ParseInboxViewKey(raw: string | null | undefined): InboxViewKey 
     case 'archive':
     case 'sent':
     case 'attachments':
+    case 'trash':
     case 'calendar':
       return raw;
     default:
       if (raw?.trim().toLowerCase() === 'needsyou') return 'needsYou';
       if (raw?.trim().toLowerCase() === 'notifications') return 'notifications';
       if (raw?.trim().toLowerCase() === 'unread') return 'unread';
+      if (raw?.trim().toLowerCase() === 'deleted') return 'trash';
       return 'inbox';
   }
 }

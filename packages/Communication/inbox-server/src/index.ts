@@ -81,6 +81,11 @@ import {
   GetSharedInboxService,
   InboxGetNotificationServerOperation,
   InboxGetViewCountsServerOperation,
+  InboxListDeletedItemsServerOperation,
+  InboxDeleteThreadServerOperation,
+  InboxRestoreThreadServerOperation,
+  InboxPermanentDeleteThreadServerOperation,
+  InboxEmptyTrashServerOperation,
   InboxCheckAgentEmailAvailabilityServerOperation,
   InboxListDiscoverableChannelsServerOperation,
   InboxUpdateChannelSubscriptionServerOperation,
@@ -193,6 +198,11 @@ export function LoadInboxServer(): void {
   void LinkThreadToProjectMessageAction;
   LoadInboxCalendarOperations();
   void InboxGetViewCountsServerOperation;
+  void InboxListDeletedItemsServerOperation;
+  void InboxDeleteThreadServerOperation;
+  void InboxRestoreThreadServerOperation;
+  void InboxPermanentDeleteThreadServerOperation;
+  void InboxEmptyTrashServerOperation;
   void InboxCheckAgentEmailAvailabilityServerOperation;
   void InboxListDiscoverableChannelsServerOperation;
   void InboxUpdateChannelSubscriptionServerOperation;
