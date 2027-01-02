@@ -16,12 +16,14 @@ import {
     ServerOperationScopeManager,
     UserInfo,
     UserRoleInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     FormatNeutralProposalReviewRequestText,
     GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
     RecordCanonProposal,
     WithdrawCanonGovernanceRequest,
     WithdrawCanonProposal,
@@ -34,7 +36,6 @@ import {
     type MJAIAgentRunEntity,
     type MJConversationDetailEntity,
     type MJConversationEntity,
-    type MJEntityPermissionEntity,
     type MJGraphConceptEntity,
     type MJGraphDecisionClassEntity,
     type MJGraphEdgeEntity,
@@ -55,6 +56,7 @@ import {
     DeleteRecordChangesForEntityRecord,
     DeleteRecordChangesForUser,
     ExecDialectSQL,
+    GrantTemporaryEntityPermissions,
     QuoteIdent,
     QuoteTable,
     type SecurityCleanupFn,
@@ -77,7 +79,6 @@ export interface Wave5Lookups {
     readonly GraphsEntityID: string;
     readonly ConceptsEntityID: string;
     readonly ChunksEntityID: string;
-    readonly NotesEntityID: string;
     readonly ConversationDetailsEntityID: string;
     readonly AgentRunsEntityID: string;
     readonly DeveloperRoleID: string;
@@ -166,7 +167,6 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
     const graphsEntityID = ctx.Provider.EntityByName('MJ: Graphs')?.ID;
     const conceptsEntityID = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
     const chunksEntityID = ctx.Provider.EntityByName('MJ: Content Item Chunks')?.ID;
-    const notesEntityID = ctx.Provider.EntityByName('MJ: AI Agent Notes')?.ID;
     const conversationDetailsEntityID = ctx.Provider.EntityByName('MJ: Conversation Details')?.ID;
     const agentRunsEntityID = ctx.Provider.EntityByName('MJ: AI Agent Runs')?.ID;
 
@@ -198,7 +198,6 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
                 graphsEntityID &&
                 conceptsEntityID &&
                 chunksEntityID &&
-                notesEntityID &&
                 conversationDetailsEntityID &&
                 agentRunsEntityID &&
                 artifactTypeID &&
@@ -224,7 +223,6 @@ export async function ResolveWave5Lookups(ctx: IntegrationCheckContext): Promise
         GraphsEntityID: graphsEntityID!,
         ConceptsEntityID: conceptsEntityID!,
         ChunksEntityID: chunksEntityID!,
-        NotesEntityID: notesEntityID!,
         ConversationDetailsEntityID: conversationDetailsEntityID!,
         AgentRunsEntityID: agentRunsEntityID!,
         DeveloperRoleID: developerRoleID!,
@@ -291,24 +289,17 @@ export async function CreateWave5User(
                 `${uidCol} = '${EscapeSQLString(userEntity.ID)}' AND ${delCol} IS NOT NULL`,
             );
         }
+        // Review requests can notify a fixture user. Only System can delete those rows under inbox RLS.
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.User);
+        await ExecDialectSQL(
+            { ...ctx, User: systemUser },
+            `DELETE FROM ${QuoteTable(ctx, 'UserNotification')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
+        );
         await DeleteRecordChangesForUser(ctx, userEntity.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
         Assert(
             await userEntity.Delete(),
             `Teardown failed deleting MJ: Users '${userEntity.ID}' (${label}): ${userEntity.LatestResult?.CompleteMessage ?? ''}`,
-        );
-    });
-
-    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
-    userRole.NewRecord();
-    userRole.UserID = userEntity.ID;
-    userRole.RoleID = roleID;
-    Assert(await userRole.Save(), `Failed assigning role '${roleName}': ${userRole.LatestResult?.CompleteMessage ?? ''}`);
-    tracker.Cleanups.push(async () => {
-        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
-        Assert(
-            await userRole.Delete(),
-            `Teardown failed deleting MJ: User Roles '${userRole.ID}' (${roleName}): ${userRole.LatestResult?.CompleteMessage ?? ''}`,
         );
     });
 
@@ -320,8 +311,62 @@ export async function CreateWave5User(
         LastName: userEntity.LastName,
         Type: 'User',
         IsActive: true,
-        UserRoles: [new UserRoleInfo({ UserID: userEntity.ID, RoleID: roleID, Role: roleName })],
+        UserRoles: [await assignWave5Role(ctx, userEntity.ID, roleID, roleName, tracker)],
     });
+}
+
+async function assignWave5Role(
+    ctx: IntegrationCheckContext,
+    userID: string,
+    roleID: string,
+    roleName: string,
+    tracker: Wave5TeardownTracker,
+): Promise<UserRoleInfo> {
+    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    userRole.NewRecord();
+    userRole.UserID = userID;
+    userRole.RoleID = roleID;
+    Assert(await userRole.Save(), `Failed assigning role '${roleName}': ${userRole.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
+        Assert(
+            await userRole.Delete(),
+            `Teardown failed deleting MJ: User Roles '${userRole.ID}' (${roleName}): ${userRole.LatestResult?.CompleteMessage ?? ''}`,
+        );
+    });
+
+    return new UserRoleInfo({ UserID: userID, RoleID: roleID, Role: roleName });
+}
+
+/** Developer carries global Graph: Approve Edges. Keep UI's filtered reads and add only the creates W5P2 exercises. */
+export async function CreateW5P2NoteAuthor(
+    ctx: IntegrationCheckContext,
+    lookups: Wave5Lookups,
+    kind: 'Proposer' | 'SecondEmployee',
+    suffix: string,
+    tracker: Wave5TeardownTracker,
+): Promise<UserInfo> {
+    const user = await CreateWave5User(ctx, lookups.UIRoleID, 'UI', `W5P2 ${kind}`, suffix, tracker);
+    const role = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
+    role.NewRecord();
+    role.Name = `IT_W5P2_${kind}_${suffix}`;
+    Assert(await role.Save(), `Failed creating W5P2 author role: ${role.LatestResult?.CompleteMessage}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', role.ID);
+        Assert(await role.Delete(), `Failed deleting W5P2 author role: ${role.LatestResult?.CompleteMessage}`);
+        await ctx.Provider.Refresh();
+    });
+
+    const entities = ['MJ: AI Agent Notes'];
+    if (kind === 'Proposer') {
+        entities.push(PROPOSAL_LEDGER_ENTITY, PROPOSAL_SOURCE_ENTITY);
+    }
+    await GrantTemporaryEntityPermissions(ctx, tracker.Cleanups, role.ID,
+        entities.map(EntityName => ({ EntityName, CanCreate: true, CanRead: false })),
+    );
+    user.UserRoles.push(await assignWave5Role(ctx, user.ID, role.ID, role.Name, tracker));
+    await ctx.Provider.Refresh();
+    return user;
 }
 
 export async function GrantWave5GraphPermission(
@@ -659,32 +704,18 @@ export async function CreateWave5ThrowawayAgentAndNote(
         await agent.Delete();
     });
 
-    // MJ: AI Agent Notes restricts write DML to System (Developer/Integration/UI have CanCreate=false);
-    // save the fixture note as ctx.User (System) and, when simulating a distinct human creator for
-    // D61 RecordChanges author attribution, stamp the Create RecordChange row to creatorUser.ID.
-    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', creatorUser);
     note.NewRecord();
     note.AgentID = agent.ID;
     note.AgentNoteTypeID = lookups.AiNoteTypeID;
     note.Type = 'Context';
     note.Status = noteStatus;
     note.IsCanonical = false;
-    note.UserID = authorUserId ?? null;
+    note.UserID = creatorUser.ID;
     note.PrimaryScopeEntityID = lookups.GraphsEntityID;
     note.PrimaryScopeRecordID = graphID;
     note.Note = `W5P2 candidate canonical note for D54/D61 ${suffix}`;
     Assert(await note.Save(), `Failed creating candidate agent note: ${note.LatestResult?.CompleteMessage ?? ''}`);
-    if (creatorUser && !UUIDsEqual(creatorUser.ID, ctx.User.ID)) {
-        const lowerNoteId = EscapeSQLString(note.ID.trim().toLowerCase());
-        await ExecDialectSQL(
-            ctx,
-            `UPDATE ${QuoteTable(ctx, 'RecordChange')} ` +
-                `SET ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(creatorUser.ID)}' ` +
-                `WHERE ${QuoteIdent(ctx, 'EntityID')} = '${EscapeSQLString(lookups.NotesEntityID)}' ` +
-                `AND ${QuoteIdent(ctx, 'Type')} = 'Create' ` +
-                `AND LOWER(${QuoteIdent(ctx, 'RecordID')}) IN ('${lowerNoteId}', 'id|${lowerNoteId}')`,
-        );
-    }
     tracker.NoteIDs.push(note.ID);
     tracker.Cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agent Notes', note.ID);
@@ -694,6 +725,14 @@ export async function CreateWave5ThrowawayAgentAndNote(
         }
     });
 
+    // D61 varies the personal scope independently of the real Create author. Only System may reassign it.
+    if (authorUserId && !UUIDsEqual(authorUserId, creatorUser.ID)) {
+        const scoped = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+        Assert(await scoped.InnerLoad(CompositeKey.FromID(note.ID)), 'Failed reloading D61 note for scope change');
+        scoped.UserID = authorUserId;
+        Assert(await scoped.Save(), `Failed changing D61 note scope: ${scoped.LatestResult?.CompleteMessage}`);
+        return { Agent: agent, Note: scoped };
+    }
     return { Agent: agent, Note: note };
 }
 

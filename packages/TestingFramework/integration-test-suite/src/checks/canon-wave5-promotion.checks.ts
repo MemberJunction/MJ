@@ -104,6 +104,7 @@ import {
     CreateWave5Graph,
     CreateWave5TeardownTracker,
     CreateWave5User,
+    CreateW5P2NoteAuthor,
     GrantWave5GraphPermission,
     RecordConceptProposalWithRequest,
     ResolveWave5Lookups,
@@ -1698,10 +1699,12 @@ async function runW5P2Check(ctx: IntegrationCheckContext): Promise<void> {
 
     try {
         const graph = await CreateWave5Graph(ctx, lookups, `W5P2 Promotion Graph ${suffix}`, tracker);
-        const proposer = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5P2 Proposer', suffix, tracker);
+        const proposer = await CreateW5P2NoteAuthor(ctx, lookups, 'Proposer', suffix, tracker);
         const steward = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'W5P2 Steward', suffix, tracker);
         await GrantWave5GraphPermission(ctx, graph.ID, proposer.ID, 'Use', tracker);
         await GrantWave5GraphPermission(ctx, graph.ID, steward.ID, 'Approve', tracker);
+
+        Assert(await GraphEngine.Instance.CanUserUseGraph(proposer, graph.ID, ctx.Provider), 'W5P2 proposer needs graph Use');
 
         const readerFixture = await CreateRestrictedRoleAndUser(ctx, tracker.Cleanups, {
             Tag: `w5p2_reader_${suffix}`,

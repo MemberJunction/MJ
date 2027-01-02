@@ -36,6 +36,7 @@ import {
     CreateWave5Edge,
     CreateWave5ThrowawayAgentAndNote,
     CreateWave5User,
+    CreateW5P2NoteAuthor,
     GrantWave5GraphPermission,
     RecordConceptProposalWithRequest,
     SaveDecisionClassRow,
@@ -784,14 +785,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         'W5P2 precondition: Use-only proposer must NOT hold graph Approve authority',
     );
 
-    const secondEmployee = await CreateWave5User(
-        ctx,
-        lookups.DeveloperRoleID,
-        'Developer',
-        'W5P2 SecondEmployee',
-        suffix,
-        tracker,
-    );
+    const secondEmployee = await CreateW5P2NoteAuthor(ctx, lookups, 'SecondEmployee', suffix, tracker);
     // F-03 (UI: Accessible AI Agent Notes) restricts cross-user reads of personal notes to
     // Owner/System. Reuse the existing `ctx.User` (System) as the cross-user synthesizer caller
     // (avoiding creating any temporary Owner account that last-Owner delete guards could block),
