@@ -161,6 +161,13 @@ const SCENARIOS: Array<{ Name: string; Mutations: Record<number, StackMutation> 
 ];
 
 describe('BaseAgent prompt-step delta recording — resume rebuilds the live stack', () => {
+    it('preserves the agent conversation when a completed action reports a prompt between agent turns', () => {
+        const run = simulateRun();
+        const steps = [...run.DeltaSteps];
+        steps.splice(2, 0, { ...steps[1], StepNumber: 4, StepName: 'Prompt from action', InputData: null });
+        expect(resume(steps)).toEqual(expectedTurns(run));
+    });
+
     for (const scenario of SCENARIOS) {
         it(`${scenario.Name}: the resumed turns equal the live stack and the full-stack recording`, () => {
             const run = simulateRun(scenario.Mutations);

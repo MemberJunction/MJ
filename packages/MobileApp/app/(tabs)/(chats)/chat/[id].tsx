@@ -15,12 +15,20 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import * as Clipboard from 'expo-clipboard';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import { AgentAvatarStack } from '@/components/AgentAvatarStack';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
-import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
+import {
+    AdaptAgentRef,
+    AdaptConversation,
+    AdaptConversationToSummary,
+    type AdaptedAgentRef,
+    type AdaptedMessage,
+} from '@/data/adapt';
 import {
     GetCachedTargetAgent,
+    GetThinkingAgent,
     ResolveTargetAgent,
     SendMessage,
     type AgentOption,
@@ -107,13 +115,13 @@ export default function ChatThreadScreen() {
     const activeDefaultAgentId = defaultAgentIdRaw ?? GetDefaultAgentId();
     const activeDefaultAgentName = defaultAgentNameRaw ?? GetDefaultAgentName();
     const [resolvedTargetAgent, setResolvedTargetAgent] = useState<AgentOption | null>(() =>
-        GetCachedTargetAgent(activeDefaultAgentId),
+        GetCachedTargetAgent('', activeDefaultAgentId),
     );
     const [keyboardVisible, setKeyboardVisible] = useState(false);
 
     useEffect(() => {
         let cancelled = false;
-        setResolvedTargetAgent(GetCachedTargetAgent(activeDefaultAgentId));
+        setResolvedTargetAgent(GetCachedTargetAgent('', activeDefaultAgentId));
         void ResolveTargetAgent('', activeDefaultAgentId)
             .then((resolved) => {
                 if (!cancelled) {
@@ -140,6 +148,8 @@ export default function ChatThreadScreen() {
     }, []);
 
     const { attachmentUploadService } = UseMJ();
+    const [activeAgent, setActiveAgent] = useState<AgentOption | null>(null);
+    const activeTurn = useRef<symbol | null>(null);
     const [sending, setSending] = useState(false);
     const [stalled, setStalled] = useState(false);
     const [progress, setProgress] = useState<SendProgress | null>(null);
@@ -179,6 +189,8 @@ export default function ChatThreadScreen() {
     useEffect(() => {
         uploadAbortRef.current?.abort();
         uploadAbortRef.current = null;
+        activeTurn.current = null;
+        setActiveAgent(null);
         setSending(false);
         setStalled(false);
         setProgress(null);
@@ -203,6 +215,17 @@ export default function ChatThreadScreen() {
 
     const handleSend = useCallback(async (text: string, attachment: CapturedAttachment | null = null) => {
         if (!id || !text.trim()) return;
+        // Resolve alongside the send so a cold roster never delays saving the user's message.
+        const turn = Symbol();
+        activeTurn.current = turn;
+        const agentId = GetDefaultAgentId();
+        const cached = GetCachedTargetAgent(text, agentId);
+        setActiveAgent(cached);
+        if (!cached) {
+            void ResolveTargetAgent(text, agentId).then(agent => {
+                if (activeTurn.current === turn) setActiveAgent(agent);
+            }).catch(() => { /* SendMessage owns routing errors. */ });
+        }
         setSending(true);
         setSendError(null);
         setStalled(false);
@@ -214,7 +237,7 @@ export default function ChatThreadScreen() {
             const send = SendMessage({
                 conversationId: id,
                 text: text.trim(),
-                agentId: GetDefaultAgentId(),
+                agentId,
                 onProgress: (p) => setProgress(p),
                 onReplyAccepted: (aiId) => {
                     acceptedAiMessageId = aiId;
@@ -280,10 +303,14 @@ export default function ChatThreadScreen() {
         } catch (e) {
             setSendError(e instanceof Error ? e.message : String(e));
         } finally {
-            setSending(false);
-            setProgress(null);
-            setUploadProgress(null);
-            setPendingUserText(null);
+            if (activeTurn.current === turn) {
+                activeTurn.current = null;
+                setActiveAgent(null);
+                setSending(false);
+                setProgress(null);
+                setUploadProgress(null);
+                setPendingUserText(null);
+            }
         }
     }, [attachmentUploadService, id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
@@ -313,8 +340,20 @@ export default function ChatThreadScreen() {
             .slice(0, 5);
     }, [allConversations, id, Colors]);
 
-    const primaryAgent = view?.participants[0] ?? null;
+    const defaultAgent = useMemo(() => {
+        if (resolvedTargetAgent) {
+            return AdaptAgentRef(resolvedTargetAgent.id, resolvedTargetAgent.name, Colors, resolvedTargetAgent);
+        }
+        const cached = GetCachedTargetAgent('', activeDefaultAgentId);
+        const name = cached?.name ?? activeDefaultAgentName?.trim();
+        return name ? AdaptAgentRef(activeDefaultAgentId, name, Colors, cached ?? undefined) : null;
+    }, [resolvedTargetAgent, activeDefaultAgentId, activeDefaultAgentName, Colors]);
+    const respondingAgent = activeAgent ?? (sending ? GetThinkingAgent(streamedProgress ?? progress?.message) : null);
+    const primaryAgent = respondingAgent
+        ? AdaptAgentRef(respondingAgent.id, respondingAgent.name, Colors, respondingAgent)
+        : defaultAgent ?? view?.participants[0] ?? null;
     const composerRecipientName =
+        respondingAgent?.name ??
         resolvedTargetAgent?.name ??
         (activeDefaultAgentId ? activeDefaultAgentName?.trim() || null : null);
     const showRecentsStrip = ShouldShowChatQuickThreadSwitcher({
@@ -365,7 +404,7 @@ export default function ChatThreadScreen() {
                 <View style={styles.topChrome}>
                     <ChatHeader
                         title={view.title}
-                        participants={view.participants}
+                        participants={primaryAgent && (sending || !view.participants.length) ? [primaryAgent] : view.participants}
                         messageCount={view.messageCount}
                         live={view.live || sending}
                         isLandscape={viewport.IsLandscape}
@@ -440,9 +479,7 @@ export default function ChatThreadScreen() {
                     {sending ? (
                         <View style={styles.agentMsg}>
                             <View style={styles.agentLine}>
-                                <View style={[styles.agentAv, { backgroundColor: primaryAgent?.color ?? Colors.brand }]}>
-                                    <Text style={styles.agentAvText}>{primaryAgent?.initial ?? 'A'}</Text>
-                                </View>
+                                {primaryAgent ? <AgentAvatar agent={primaryAgent} size={26} /> : null}
                                 <Text style={styles.agentName}>{primaryAgent?.name ?? 'Assistant'}</Text>
                                 <View style={styles.livePill}>
                                     <View style={styles.livePillDot} />
@@ -710,9 +747,7 @@ function MessageRenderer({
     return (
         <View style={styles.agentMsg}>
             <View style={styles.agentLine}>
-                <View style={[styles.agentAv, { backgroundColor: message.Agent.color }]}>
-                    <Text style={styles.agentAvText}>{message.Agent.initial}</Text>
-                </View>
+                <AgentAvatar agent={message.Agent} size={26} />
                 <Text style={styles.agentName}>{message.Agent.name}</Text>
                 {metaParts.length > 0 ? (
                     <Text style={styles.agentMeta}>· {metaParts.join(' · ')}</Text>
@@ -960,8 +995,6 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
 
     agentMsg: { marginBottom: 22 },
     agentLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-    agentAv: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-    agentAvText: { color: Colors.inverse, fontSize: 11.5, fontWeight: '700' },
     agentName: { fontSize: 14, fontWeight: Type.semibold, color: Colors.ink },
     agentMeta: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.ink3 },
     livePill: {

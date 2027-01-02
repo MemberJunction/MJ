@@ -916,7 +916,7 @@ describe('P1-8: Composer recipient placeholder matches resolved SendMessage targ
         mocks.resolvedTargetAgent = { id: agentBId, name: 'Agent B', description: null };
 
         // Synchronous cache helper resolves Agent B directly
-        expect(GetCachedTargetAgent(agentBId)).toEqual({
+        expect(GetCachedTargetAgent('', agentBId)).toEqual({
             id: agentBId,
             name: 'Agent B',
             description: null,

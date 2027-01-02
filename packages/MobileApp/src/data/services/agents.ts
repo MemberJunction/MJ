@@ -18,13 +18,14 @@ import {
     type MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { GetDefaultAgentId, GetDefaultAgentName } from '@/data/preferences';
 
 /** Default Environment ID — matches the EnvironmentID column default on MJ: Conversations. */
 const DEFAULT_ENVIRONMENT_ID = 'F51358F3-9447-4176-B313-BF8025FD8D09';
 
 /** A selectable agent (from the `MJ: AI Agents` entity) the user can address. */
 export type AgentOption = {
+    LogoURL?: string | null;
+    IconClass?: string | null;
     id: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     description: string | null;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
@@ -45,48 +46,39 @@ export async function LoadAgents(contextUser?: UserInfo): Promise<AgentOption[]>
     // `run` grant for. Choosing one of those set it as the account default, and then every
     // subsequent turn routed to an agent the server would refuse.
     await MentionAutocomplete.Instance.initialize(user);
-    return MentionAutocomplete.Instance.getAvailableAgents().map((a) => ({
-        id: a.ID,
-        name: a.Name ?? '(unnamed agent)',
-        description: a.Description,
-    }));
+    return MentionAutocomplete.Instance.getAvailableAgents().map(agentOption);
 }
 
-/**
- * Synchronously resolves the default/preferred target agent from the already-loaded
- * `MentionAutocomplete` roster or cached preference (`GetDefaultAgentId` / `GetDefaultAgentName`)
- * without performing network I/O. Matches the exact recipient `SendMessage` routes unmentioned
- * messages to when `preferredAgentId` (or `GetDefaultAgentId()`) is set.
- */
-export function GetCachedTargetAgent(preferredAgentId?: string): AgentOption | null {
-    const targetId = preferredAgentId?.trim() || GetDefaultAgentId()?.trim() || undefined;
+function agentOption(agent: MJAIAgentEntity): AgentOption {
+    return {
+        id: agent.ID,
+        name: agent.Name ?? '(unnamed agent)',
+        description: agent.Description ?? null,
+        LogoURL: agent.LogoURL,
+        IconClass: agent.IconClass,
+    };
+}
+
+/** Synchronous first paint for an explicit mention or preference in the warm roster. */
+export function GetCachedTargetAgent(text: string, preferredAgentId?: string): AgentOption | null {
     try {
-        const availableAgents = MentionAutocomplete.Instance.getAvailableAgents();
-        if (targetId && availableAgents.length > 0) {
-            const matched = availableAgents.find((a) => UUIDsEqual(a.ID, targetId));
-            if (matched) {
-                return {
-                    id: matched.ID,
-                    name: matched.Name ?? '(unnamed agent)',
-                    description: matched.Description,
-                };
-            }
-        }
+        const roster = MentionAutocomplete.Instance.getAvailableAgents();
+        const mention = text ? ConversationsRuntime.Instance.Mentions.parseMentions(text, roster, undefined).agentMention : null;
+        const id = mention?.id ?? preferredAgentId?.trim();
+        const match = id && roster.find(agent => UUIDsEqual(agent.ID, id));
+        return match ? agentOption(match) : null;
     } catch {
         // MentionAutocomplete may not be initialized yet
+        return null;
     }
+}
 
-    const cachedDefaultId = GetDefaultAgentId()?.trim();
-    const cachedDefaultName = GetDefaultAgentName()?.trim();
-    if (targetId && cachedDefaultId && UUIDsEqual(targetId, cachedDefaultId) && cachedDefaultName) {
-        return {
-            id: cachedDefaultId,
-            name: cachedDefaultName,
-            description: null,
-        };
-    }
-
-    return null;
+/** Last resort while the default resolver is loading, using the runtime's root progress label. */
+export function GetThinkingAgent(progress?: string | null): AgentOption | null {
+    const name = progress?.match(/^(.+?) is thinking(?: through the next steps)?(?:\.\.\.|…)$/)?.[1];
+    if (!name) return null;
+    const match = MentionAutocomplete.Instance.getAvailableAgents().find(agent => agent.Name === name);
+    return match ? agentOption(match) : { id: 'unknown', name, description: null };
 }
 
 /**
@@ -116,22 +108,10 @@ export async function ResolveTargetAgent(
 
     await MentionAutocomplete.Instance.initialize(user);
     const availableAgents = MentionAutocomplete.Instance.getAvailableAgents();
-    const agents: AgentOption[] = availableAgents.map((a) => ({
-        id: a.ID,
-        name: a.Name ?? '(unnamed agent)',
-        description: a.Description,
-    }));
-    if (agents.length === 0) return null;
-
+    const agents = availableAgents.map(agentOption);
     const runtime = ConversationsRuntime.Instance;
-    if (messageText.trim().length > 0) {
-        const parsed = runtime.Mentions.parseMentions(messageText, availableAgents, undefined);
-        const mentionedId = parsed.agentMention?.id;
-        if (mentionedId) {
-            const matched = agents.find((a) => UUIDsEqual(a.id, mentionedId));
-            if (matched) return matched;
-        }
-    }
+    const mentioned = messageText.trim() && GetCachedTargetAgent(messageText);
+    if (mentioned) return mentioned;
 
     const resolver = runtime.DefaultAgent ?? new DefaultAgentResolver();
     try {
@@ -141,11 +121,7 @@ export async function ResolveTargetAgent(
         });
         const fromRoster = agents.find((a) => UUIDsEqual(a.id, resolved.ID));
         if (fromRoster) return fromRoster;
-        return {
-            id: resolved.ID,
-            name: resolved.Name ?? '(unnamed agent)',
-            description: resolved.Description ?? null,
-        };
+        return agentOption(resolved);
     } catch {
         // If DefaultAgentResolver cannot resolve (e.g., custom deployment with no configured
         // default), honor an explicit preferredAgentId in the roster before falling back.
@@ -153,7 +129,7 @@ export async function ResolveTargetAgent(
             const preferred = agents.find((a) => UUIDsEqual(a.id, preferredAgentId));
             if (preferred) return preferred;
         }
-        return agents[0];
+        return agents[0] ?? null;
     }
 }
 

@@ -326,7 +326,9 @@ export class AgentStoppedRunContinuationHelper {
         steps: StoppedRunStackStepRecord[],
         params: ExecuteAgentParams
     ): AgentChatMessage[] | null {
-        const prompts = steps.filter(s => s.StepType === 'Prompt');
+        // An action's child prompt records lineage only. It has no agent conversation stack
+        // and must not replace the agent's last decision or interrupt its message deltas.
+        const prompts = steps.filter(s => s.StepType === 'Prompt' && s.InputData);
         if (prompts.length === 0) {
             return null;
         }

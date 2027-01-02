@@ -1,4 +1,4 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { ActionPromptRun, ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { UserInfo } from "@memberjunction/core";
@@ -61,11 +61,12 @@ export class RunDecisionAction extends BaseAction {
                 return this.failure(RunDecisionResultCodes.PROMPT_NOT_ACTIVE, `AI Prompt '${inputs.promptName}' is not active (status: ${prompt.Status})`);
             }
             const result = await new AIDecisionRunner().ExecuteDecision(this.buildDecisionParams(params, prompt, inputs.state, inputs.questions));
+            const promptRuns = result.promptRun ? [new ActionPromptRun(result.promptRun)] : undefined;
             if (!result.success) {
-                return this.failure(RunDecisionResultCodes.DECISION_FAILED, result.errorMessage || "Decision execution failed");
+                return { ...this.failure(RunDecisionResultCodes.DECISION_FAILED, result.errorMessage || "Decision execution failed"), PromptRuns: promptRuns };
             }
             this.addOutputs(params, result);
-            return { Success: true, ResultCode: RunDecisionResultCodes.SUCCESS, Message: this.buildSummaryMessage(result.Answers) };
+            return { Success: true, ResultCode: RunDecisionResultCodes.SUCCESS, Message: this.buildSummaryMessage(result.Answers), PromptRuns: promptRuns };
         } catch (error) {
             return this.failure(RunDecisionResultCodes.EXECUTION_ERROR, error instanceof Error ? error.message : String(error));
         }
@@ -94,6 +95,7 @@ export class RunDecisionAction extends BaseAction {
         const decisionParams = new AIDecisionParams();
         decisionParams.prompt = prompt;
         decisionParams.contextUser = params.ContextUser;
+        decisionParams.provider = params.Provider;
         decisionParams.Questions = questions;
         decisionParams.State = state;
         if (params.AbortSignal) {
