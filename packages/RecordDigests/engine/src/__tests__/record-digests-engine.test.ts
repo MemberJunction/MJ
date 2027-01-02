@@ -838,3 +838,286 @@ describe('Wave 3 security, version-level authorization, CAS, and disambiguation 
         vi.restoreAllMocks();
     });
 });
+
+describe('RecordDigestEngine.GetStatus — caller IdempotencyKey resolution & access control', () => {
+    const OPAQUE_ERR = 'Record digest does not exist or you do not have access to it';
+    const DIGEST_ID = '11111111-1111-4111-8111-111111111111';
+    const OTHER_DIGEST_ID = '22222222-2222-4222-8222-222222222222';
+    const DOC_ID = '33333333-3333-4333-8333-333333333333';
+    const TYPE_ID = '44444444-4444-4444-8444-444444444444';
+    const CALLER_A_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const CALLER_B_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const OWNER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    interface MockStatusSetup {
+        digests: Record<string, Record<string, unknown>>;
+        requests: Array<{
+            ID: string;
+            RequestedByUserID: string;
+            IdempotencyKey: string;
+            RecordDigestID: string | null;
+            Status: string;
+        }>;
+        assertAccess?: (digest: Record<string, unknown>, caller: { ID: string }) => { Authorized: boolean; DenialReason?: string };
+    }
+
+    async function setupGetStatusHarness(setup: MockStatusSetup) {
+        const { vi } = await import('vitest');
+        const { WellKnownUserSource, RunView, UserInfo } = await import('@memberjunction/core');
+        const { RecordDigestEngine } = await import('../RecordDigestEngine.js');
+        const { RecordDigestSecurityService } = await import('../RecordDigestSecurityService.js');
+
+        const sysUser = new UserInfo(null, { ID: 'sys-user', Type: 'Owner', UserRoles: [] });
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        vi.spyOn(RecordDigestSecurityService, 'AssertDigestReadAccess').mockImplementation(async (digest, _dt, _doc, caller) => {
+            if (setup.assertAccess) {
+                return setup.assertAccess(digest as unknown as Record<string, unknown>, caller);
+            }
+            return { Authorized: true };
+        });
+
+        const runViewSpy = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Record Digest Requests') {
+                const filter = params.ExtraFilter ?? '';
+                const matched = setup.requests.filter(
+                    (r) =>
+                        filter.includes(`RequestedByUserID = '${r.RequestedByUserID}'`) &&
+                        filter.includes(`IdempotencyKey = '${r.IdempotencyKey}'`),
+                );
+                return { Success: true, Results: matched };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewSpy,
+        } as never);
+
+        const provider = {
+            ProviderType: 'Network',
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Record Digests') {
+                    const row: Record<string, unknown> = {};
+                    row['Load'] = async (id: string) => {
+                        const found = setup.digests[id.toLowerCase()];
+                        if (!found) return false;
+                        Object.assign(row, found);
+                        return true;
+                    };
+                    return row;
+                }
+                if (entityName === 'MJ: Record Digest Types') {
+                    return { ID: TYPE_ID, Status: 'Active', Load: async () => true };
+                }
+                if (entityName === 'MJ: Record Digest Documents') {
+                    return { ID: DOC_ID, Status: 'Active', Load: async () => true };
+                }
+                return { Load: async () => false };
+            }),
+        } as never;
+
+        return { vi, UserInfo, RecordDigestEngine, provider, runViewSpy };
+    }
+
+    it('resolves caller own Failed, Cancelled, Collecting, and Ready digests by IdempotencyKey', async () => {
+        const statuses: Array<{ status: string; cost: number; err: string | null; artifact: string | null }> = [
+            { status: 'Failed', cost: 0.27, err: 'Upstream provider timeout', artifact: null },
+            { status: 'Cancelled', cost: 0.05, err: null, artifact: null },
+            { status: 'Collecting', cost: 0.11, err: null, artifact: null },
+            { status: 'Ready', cost: 0.34, err: null, artifact: 'art-ver-1' },
+        ];
+
+        for (const s of statuses) {
+            const key = `idem-${s.status.toLowerCase()}`;
+            const { vi, UserInfo, RecordDigestEngine, provider } = await setupGetStatusHarness({
+                digests: {
+                    [DIGEST_ID]: {
+                        ID: DIGEST_ID,
+                        DocumentID: DOC_ID,
+                        RecordDigestTypeID: TYPE_ID,
+                        Status: s.status,
+                        LimitReason: 'None',
+                        RecordsExamined: 7,
+                        SourceCount: 3,
+                        ActualCostUSD: s.cost,
+                        ErrorMessage: s.err,
+                        ArtifactVersionID: s.artifact,
+                    },
+                },
+                requests: [
+                    {
+                        ID: 'req-1',
+                        RequestedByUserID: CALLER_A_ID,
+                        IdempotencyKey: key,
+                        RecordDigestID: DIGEST_ID,
+                        Status: s.status === 'Ready' ? 'Completed' : s.status,
+                    },
+                ],
+            });
+            const callerA = new UserInfo(null, { ID: CALLER_A_ID, Type: 'User', UserRoles: [] });
+            const out = await RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: key }, callerA, provider);
+            expect(out).toEqual({
+                RecordDigestID: DIGEST_ID,
+                Status: s.status,
+                LimitReason: 'None',
+                RecordsExamined: 7,
+                SourceCount: 3,
+                ActualCostUSD: s.cost,
+                ErrorMessage: s.err,
+                ArtifactVersionID: s.artifact,
+            });
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('joined build: returns shared build full ActualCostUSD when joining caller inspects own IdempotencyKey (safe over-count)', async () => {
+        const { vi, UserInfo, RecordDigestEngine, provider } = await setupGetStatusHarness({
+            digests: {
+                [DIGEST_ID]: {
+                    ID: DIGEST_ID,
+                    DocumentID: DOC_ID,
+                    RecordDigestTypeID: TYPE_ID,
+                    RequestedByUserID: CALLER_A_ID,
+                    Status: 'Failed',
+                    LimitReason: 'Cost Limit',
+                    RecordsExamined: 12,
+                    SourceCount: 4,
+                    ActualCostUSD: 0.39,
+                    ErrorMessage: 'Cost limit reached during synthesis',
+                    ArtifactVersionID: null,
+                },
+            },
+            requests: [
+                {
+                    ID: 'req-owner',
+                    RequestedByUserID: CALLER_A_ID,
+                    IdempotencyKey: 'owner-key',
+                    RecordDigestID: DIGEST_ID,
+                    Status: 'Failed',
+                },
+                {
+                    ID: 'req-joiner',
+                    RequestedByUserID: CALLER_B_ID,
+                    IdempotencyKey: 'joiner-key',
+                    RecordDigestID: DIGEST_ID,
+                    Status: 'Failed',
+                },
+            ],
+        });
+        const callerB = new UserInfo(null, { ID: CALLER_B_ID, Type: 'User', UserRoles: [] });
+        const out = await RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'joiner-key' }, callerB, provider);
+        expect(out.RecordDigestID).toBe(DIGEST_ID);
+        expect(out.Status).toBe('Failed');
+        expect(out.ActualCostUSD).toBe(0.39);
+        vi.restoreAllMocks();
+    });
+
+    it('rejects another user IdempotencyKey with the opaque error — even when caller is Owner', async () => {
+        const { vi, UserInfo, RecordDigestEngine, provider } = await setupGetStatusHarness({
+            digests: {
+                [DIGEST_ID]: {
+                    ID: DIGEST_ID,
+                    DocumentID: DOC_ID,
+                    RecordDigestTypeID: TYPE_ID,
+                    Status: 'Failed',
+                    ActualCostUSD: 0.22,
+                },
+            },
+            requests: [
+                {
+                    ID: 'req-a',
+                    RequestedByUserID: CALLER_A_ID,
+                    IdempotencyKey: 'secret-key-a',
+                    RecordDigestID: DIGEST_ID,
+                    Status: 'Failed',
+                },
+            ],
+        });
+        const callerB = new UserInfo(null, { ID: CALLER_B_ID, Type: 'User', UserRoles: [] });
+        const owner = new UserInfo(null, { ID: OWNER_ID, Type: 'Owner', UserRoles: [] });
+
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'secret-key-a' }, callerB, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'secret-key-a' }, owner, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        vi.restoreAllMocks();
+    });
+
+    it('rejects empty inputs, missing key, null RecordDigestID, mismatched pair, and AssertDigestReadAccess denial with the opaque error', async () => {
+        let allowRead = true;
+        const { vi, UserInfo, RecordDigestEngine, provider } = await setupGetStatusHarness({
+            digests: {
+                [DIGEST_ID]: {
+                    ID: DIGEST_ID,
+                    DocumentID: DOC_ID,
+                    RecordDigestTypeID: TYPE_ID,
+                    Status: 'Ready',
+                    LimitReason: 'None',
+                    RecordsExamined: 3,
+                    SourceCount: 1,
+                    ActualCostUSD: 0.12,
+                    ErrorMessage: null,
+                    ArtifactVersionID: 'av-1',
+                },
+            },
+            requests: [
+                {
+                    ID: 'req-ok',
+                    RequestedByUserID: CALLER_A_ID,
+                    IdempotencyKey: 'key-ok',
+                    RecordDigestID: DIGEST_ID,
+                    Status: 'Completed',
+                },
+                {
+                    ID: 'req-null-digest',
+                    RequestedByUserID: CALLER_A_ID,
+                    IdempotencyKey: 'key-no-digest',
+                    RecordDigestID: null,
+                    Status: 'Joined',
+                },
+            ],
+            assertAccess: () => (allowRead ? { Authorized: true } : { Authorized: false, DenialReason: 'RootRecordAccessDenied' }),
+        });
+        const callerA = new UserInfo(null, { ID: CALLER_A_ID, Type: 'User', UserRoles: [] });
+
+        // Neither identifier provided
+        await expect(RecordDigestEngine.Instance.GetStatus({}, callerA, provider)).rejects.toThrow(OPAQUE_ERR);
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ RecordDigestID: '   ', IdempotencyKey: '  ' }, callerA, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        // Unknown key
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'does-not-exist' }, callerA, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        // Request with null RecordDigestID
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'key-no-digest' }, callerA, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        // Mismatched RecordDigestID + IdempotencyKey
+        await expect(
+            RecordDigestEngine.Instance.GetStatus(
+                { RecordDigestID: OTHER_DIGEST_ID, IdempotencyKey: 'key-ok' },
+                callerA,
+                provider,
+            ),
+        ).rejects.toThrow(OPAQUE_ERR);
+        // Matching pair succeeds (case-insensitive UUID match via UUIDsEqual)
+        const matching = await RecordDigestEngine.Instance.GetStatus(
+            { RecordDigestID: DIGEST_ID.toUpperCase(), IdempotencyKey: 'key-ok' },
+            callerA,
+            provider,
+        );
+        expect(matching.RecordDigestID).toBe(DIGEST_ID);
+        // Existing RecordDigestID-only lookup still works
+        const direct = await RecordDigestEngine.Instance.GetStatus({ RecordDigestID: DIGEST_ID }, callerA, provider);
+        expect(direct.ActualCostUSD).toBe(0.12);
+        // AssertDigestReadAccess denial still blocks even caller's own IdempotencyKey
+        allowRead = false;
+        await expect(
+            RecordDigestEngine.Instance.GetStatus({ IdempotencyKey: 'key-ok' }, callerA, provider),
+        ).rejects.toThrow(OPAQUE_ERR);
+        vi.restoreAllMocks();
+    });
+});
