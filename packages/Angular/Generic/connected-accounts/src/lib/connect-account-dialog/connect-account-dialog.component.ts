@@ -100,6 +100,14 @@ const REQUIRED_IDENTITY_DEFAULT_SCOPES = new Set<string>([
     'user:read',
 ]);
 
+/** Google Chat OAuth scopes pre-selected on Step 2 when connecting Google from Unified Inbox with Google Chat org-enabled. */
+const GOOGLE_CHAT_INBOX_PREFILL_SCOPES: ReadonlyArray<string> = [
+    'https://www.googleapis.com/auth/chat.spaces.readonly',
+    'https://www.googleapis.com/auth/chat.messages',
+    'https://www.googleapis.com/auth/chat.messages.reactions',
+    'https://www.googleapis.com/auth/chat.memberships.readonly',
+];
+
 /**
  * Shared L2 Connect Account Dialog (`<mj-connect-account-dialog>`).
  *
@@ -842,11 +850,30 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
             ? buildInitialSecretValues(this.selectedType, this.existingAccount)
             : {};
         this.CurrentlyGrantedScopeKeys = extractGrantedScopeSet(this.existingAccount);
-        this.SelectedOAuthScopes =
+        const initialScopes =
             this.selectedType &&
             (this.selectedType.AuthFlow === 'OAuth2 PKCE' || this.selectedType.AuthFlow === 'OAuth2')
                 ? new Set(buildInitialOAuthScopes(this.selectedType, this.existingAccount))
                 : new Set<string>();
+        // When connecting a new Google account from Unified Inbox and Google Chat is org-enabled,
+        // pre-select Google Chat scopes so Gmail + Google Chat work in a single OAuth consent flow.
+        if (
+            this.defaultEnableInboxChannels &&
+            !this.existingAccount &&
+            this.selectedType &&
+            this.selectedType.Code.trim().toLowerCase() === 'google' &&
+            this.inboxChannelTypes.some((ct) => ct.DriverClass === 'GoogleChat' && ct.IsActive)
+        ) {
+            for (const wanted of GOOGLE_CHAT_INBOX_PREFILL_SCOPES) {
+                const match = this.selectedType.AvailableScopes.find(
+                    (opt) => opt.scope.trim().toLowerCase() === wanted.toLowerCase(),
+                );
+                if (match) {
+                    initialScopes.add(match.scope);
+                }
+            }
+        }
+        this.SelectedOAuthScopes = initialScopes;
     }
 
     private applyReconnectTarget(target: ConnectDialogReconnectTarget): void {

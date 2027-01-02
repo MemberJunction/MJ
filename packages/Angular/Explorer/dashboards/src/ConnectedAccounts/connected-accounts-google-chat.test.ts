@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { InboxChannelTypeLite } from '@memberjunction/connected-accounts-core';
 import type { ConnectedAccountTypeCatalogItem } from './connected-accounts-helpers';
 import { GroupAdminAccountTypeCards } from './connected-accounts-view-models';
-import { SetInboxChannelTypeOrgEnabled } from './connected-accounts-api';
+import { FetchConnectedAccountProviders, SetInboxChannelTypeOrgEnabled } from './connected-accounts-api';
 
 const GOOGLE_TYPE_ID = '152F51CD-B915-4F9A-8294-38B677A2BCBD';
 const GMAIL_CHANNEL_ID = 'C260BFB6-136E-483A-AB12-48CEDFC22B3F';
@@ -25,7 +25,7 @@ const GOOGLE_CATALOG_ITEM: ConnectedAccountTypeCatalogItem = {
     PolicyBlockedReason: null,
     ServerAvailabilityKnown: true,
     Status: 'Active',
-    DefaultScopes: 'openid email profile',
+    DefaultScopes: ['openid', 'email', 'profile'],
     AvailableScopes: [],
     FieldSchema: null,
     SetupHint: null,
@@ -51,7 +51,7 @@ const INBOX_CHANNEL_TYPES: InboxChannelTypeLite[] = [
 ];
 
 describe('Connected Accounts Admin Org Toggle for Google Chat', () => {
-    it('attaches both active Gmail and opt-in disabled Google Chat channels to the Google Organization Connector card', () => {
+    it('attaches ONLY opt-in channels (GoogleChat, not Gmail) to the Google Organization Connector card', () => {
         const groups = GroupAdminAccountTypeCards([GOOGLE_CATALOG_ITEM], [], {
             SearchText: '',
             CategoryFilter: 'all',
@@ -62,9 +62,35 @@ describe('Connected Accounts Admin Org Toggle for Google Chat', () => {
         const googleCard = groups[0]!.Cards[0]!;
         expect(googleCard.Type.Code).toBe('google');
         expect(googleCard.InboxChannels.map((c) => ({ DriverClass: c.DriverClass, IsActive: c.IsActive }))).toEqual([
-            { DriverClass: 'GmailOAuth', IsActive: true },
             { DriverClass: 'GoogleChat', IsActive: false },
         ]);
+    });
+
+    it('surfaces inboxChannelOrgEnabled from GET /oauth/connected-accounts/providers', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    providers: [{ typeId: GOOGLE_TYPE_ID, code: 'google', enabledForOrg: true, available: true }],
+                    inboxChannelOrgEnabled: { GoogleChat: true },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+        );
+        try {
+            let capturedSettings: Record<string, boolean> = {};
+            const map = await FetchConnectedAccountProviders(
+                { BaseUrl: 'https://api.example.com', Token: 'jwt-token' },
+                {
+                    OnInboxChannelOrgSettings: (settings) => {
+                        capturedSettings = settings;
+                    },
+                }
+            );
+            expect(map.Get(GOOGLE_TYPE_ID)?.code).toBe('google');
+            expect(capturedSettings).toEqual({ GoogleChat: true });
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 
     it('calls POST /oauth/connected-accounts/:typeCode/inbox-channels/:channelTypeId/org-enabled cleanly', async () => {

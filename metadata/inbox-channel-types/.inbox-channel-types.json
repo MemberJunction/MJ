@@ -447,7 +447,7 @@
         ],
         "SupportsRecipientEditing": false,
         "SupportsSubjectEditing": false,
-        "SupportsQuoteReply": true,
+        "SupportsQuoteReply": false,
         "SupportsRichHtml": false,
         "SupportsThreads": true,
         "ReadState": {
@@ -464,7 +464,7 @@
         "PushTransport": "PollOnly",
         "CachePolicy": "EncryptedBodyCache",
         "MaxCacheDays": 90,
-        "DeletionSemantics": "NativeSoftDelete",
+        "DeletionSemantics": "ProbeConfirmed",
         "ExternalAudienceAware": true,
         "SupportsProviderSearch": false,
         "SupportsReactions": true,
@@ -481,7 +481,7 @@
       "BrandToken": "--mj-inbox-channel-google-chat",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": false
+      "IsActive": true
     },
     "primaryKey": {
       "ID": "843A7F09-9048-4042-8C0C-C3691E73B71E"

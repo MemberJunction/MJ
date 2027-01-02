@@ -92,6 +92,9 @@ import {
   type InboxRecipientCandidate,
 } from '@memberjunction/inbox-core';
 import {
+  IsInboxChannelDriverEnabledForOrg,
+} from '../registries/google-chat-channel-provider.js';
+import {
   ClearInboxRecipientSearchCache,
   SearchInboxRecipients,
 } from './inbox-recipient-search.js';
@@ -2214,6 +2217,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { CreatedCount: 0, Accounts: accRes.Success ? accRes.Results : [], Errors: errors };
     }
 
+    const eligibleChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of chRes.Results) {
+      if (await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass)) {
+        eligibleChannelTypes.push(ct);
+      }
+    }
+
     const existingAccounts = [...accRes.Results];
     const existingPairs = new Set<string>(
       existingAccounts
@@ -2221,10 +2231,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         .map((a) => `${a.UserConnectedAccountID!.toLowerCase()}:${a.ChannelTypeID.toLowerCase()}`),
     );
     const channelTypesByUcaType = GroupByUUID(
-      chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
+      eligibleChannelTypes.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
-    const teamsChannelTypes = chRes.Results.filter(
+    const teamsChannelTypes = eligibleChannelTypes.filter(
       (ct) => ct.DriverClass === 'TeamsDelegatedChat' || ct.DriverClass === 'TeamsDelegatedChannels',
     );
     const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
@@ -9130,9 +9140,27 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         : ucaRes.Success
           ? ucaRes.Results
           : [];
+    const rawChannelTypes = chRes.Success ? chRes.Results : [];
+    const orgDisabledChannelTypeIds = new UUIDSet();
+    const effectiveChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of rawChannelTypes) {
+      const enabledForOrg = await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass);
+      if (!enabledForOrg) {
+        orgDisabledChannelTypeIds.Add(ct.ID);
+        if (!includeInactive) {
+          continue;
+        }
+      }
+      effectiveChannelTypes.push(ct);
+    }
+
+    const filteredAccounts = includeInactive
+      ? scopedAccounts
+      : scopedAccounts.filter((a) => !orgDisabledChannelTypeIds.Has(a.ChannelTypeID));
+
     return {
-      ChannelTypes: chRes.Success ? chRes.Results : [],
-      Accounts: scopedAccounts,
+      ChannelTypes: effectiveChannelTypes,
+      Accounts: filteredAccounts,
       ConnectedAccounts: scopedConnectedAccounts,
     };
   }

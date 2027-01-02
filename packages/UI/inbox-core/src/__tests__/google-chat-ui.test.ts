@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { IsChannelSubscriptionSupportedDriver } from '../engines/channel-subscription.engine.js';
-import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
+import { FormatProviderShortLabel, ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
 import { IsChatChannelThread } from '../engines/compose-reply.engine.js';
 import {
   CreateVendorChannelIcon,
@@ -75,6 +75,10 @@ describe('Google Chat Provider-Agnostic L0 & L1 UI Integration', () => {
     expect(GetChannelDeclaredActions({ DriverClass: 'GoogleChat' })).toEqual([
       expect.objectContaining({ ActionKey: 'googlechat.addReaction', SemanticAlias: 'React' }),
     ]);
+    expect(FormatProviderShortLabel('Google Chat')).toBe('Google Chat');
+    expect(FormatProviderShortLabel('Google Chat Spaces')).toBe('Google Chat');
+    expect(FormatProviderShortLabel('Teams Chat')).toBe('Teams');
+    expect(FormatProviderShortLabel('Teams Channels')).toBe('Teams');
   });
 
   it('renders Google Chat Spaces via provider-agnostic MJ#8654 channel-threaded context and DMs as chat-stream', () => {

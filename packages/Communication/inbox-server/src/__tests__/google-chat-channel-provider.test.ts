@@ -8,6 +8,7 @@ import {
   InboxChannelError,
   type InboxChannelProviderContext,
 } from '../registries/base-channel-provider.js';
+import { BuildComposeTargetProviderThreadId } from '../registries/local-json-multisource-helpers.js';
 import {
   BuildGoogleChatMessageProviderId,
   BuildGoogleChatThreadProviderId,
@@ -16,10 +17,12 @@ import {
   ExtractGoogleChatSpaceId,
   FormatGoogleChatSpaceLabel,
   GOOGLE_CHAT_API_BASE_URL,
+  GOOGLE_CHAT_ORG_ENABLED_SETTING,
   GOOGLE_CHAT_REACTIONS_SCOPE,
   GoogleChatApiError,
   GoogleChatInboxProvider,
   IsConsumerGoogleAccountEmail,
+  IsGoogleChatEnabledForOrg,
   ParseGoogleChatMessageProviderId,
   ParseGoogleChatSyncCursor,
   ParseGoogleChatThreadProviderId,
@@ -75,10 +78,15 @@ interface StoredMessageRow {
   SanitizerStatus?: string | null;
 }
 
-function createInMemoryInboxProvider() {
+function createInMemoryInboxProvider(options?: {
+  GoogleChatOrgEnabled?: boolean | null;
+  ExternalAccountID?: string | null;
+}) {
   const threads: StoredThreadRow[] = [];
   const messages: StoredMessageRow[] = [];
   let seq = 0;
+  const orgEnabled = options?.GoogleChatOrgEnabled === undefined ? true : options.GoogleChatOrgEnabled;
+  const externalAccountId = options?.ExternalAccountID === undefined ? '1001' : options.ExternalAccountID;
 
   const parseEq = (filter: string, field: string): string | null => {
     const match = new RegExp(`\\b${field}\\s*=\\s*'([^']*)'`, 'i').exec(filter);
@@ -140,7 +148,19 @@ function createInMemoryInboxProvider() {
         return { Success: true, Results: matched.map((r) => ({ ...r, Save: async () => true })) };
       }
       if (params.EntityName === 'MJ: User Connected Accounts') {
-        return { Success: true, Results: [{ ExternalAccountID: '1001' }] };
+        return {
+          Success: true,
+          Results: externalAccountId ? [{ ExternalAccountID: externalAccountId }] : [],
+        };
+      }
+      if (params.EntityName === 'MJ: Application Settings') {
+        if (orgEnabled === null) {
+          return { Success: true, Results: [] };
+        }
+        return {
+          Success: true,
+          Results: [{ Name: GOOGLE_CHAT_ORG_ENABLED_SETTING, Value: orgEnabled ? 'true' : 'false' }],
+        };
       }
       return { Success: true, Results: [] };
     }),
@@ -227,7 +247,7 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
   });
 
   describe('Metadata & Org-Level Opt-In Defaults', () => {
-    it('ships GoogleChat in .inbox-channel-types.json with IsActive=false (org opt-in), channel-threaded model, and full Unicode reactions', () => {
+    it('ships GoogleChat in .inbox-channel-types.json with IsActive=true (runtime gated by Application Settings), channel-threaded model, ProbeConfirmed deletion, and full Unicode reactions', () => {
       const filePath = path.resolve(process.cwd(), '../../../metadata/inbox-channel-types/.inbox-channel-types.json');
       const entries = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Array<{
         fields: Record<string, unknown>;
@@ -235,13 +255,15 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       }>;
       const gchat = entries.find((e) => e.fields['DriverClass'] === 'GoogleChat');
       expect(gchat).toBeDefined();
-      expect(gchat!.fields['IsActive']).toBe(false);
+      expect(gchat!.fields['IsActive']).toBe(true);
       expect(gchat!.fields['UserConnectedAccountTypeID']).toBe(
         '@lookup:MJ: User Connected Account Types.Code=google',
       );
       const caps = gchat!.fields['CapabilitiesJSON'] as Record<string, unknown>;
       expect(caps['Shape']).toBe('Conversation');
       expect(caps['ConversationModel']).toBe('channel-threaded');
+      expect(caps['SupportsQuoteReply']).toBe(false);
+      expect(caps['DeletionSemantics']).toBe('ProbeConfirmed');
       expect(caps['SupportsReactions']).toBe(true);
       expect(caps['ReactionCapabilities']).toEqual({
         Supported: true,
@@ -303,8 +325,8 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
           SpaceType: 'DIRECT_MESSAGE',
           DisplayName: null,
           Members: [
-            { UserID: 'users/self', DisplayName: 'Alice Rivera', Email: 'alice@meridian.example', AvatarUrl: null, IsBot: false },
-            { UserID: 'users/bob', DisplayName: 'Bob Chen', Email: 'bob@meridian.example', AvatarUrl: null, IsBot: false },
+            { UserID: 'users/self', DisplayName: 'Alice Rivera', Email: 'alice@meridian.example', DomainID: 'dom-1', AvatarUrl: null, IsBot: false },
+            { UserID: 'users/bob', DisplayName: 'Bob Chen', Email: 'bob@meridian.example', DomainID: 'dom-1', AvatarUrl: null, IsBot: false },
           ],
           SelfUserKey: 'self',
           SelfEmail: 'alice@meridian.example',
@@ -351,11 +373,28 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
   });
 
   describe('Org-Level Gating & Error Classification', () => {
-    it('fails closed when GoogleChat channel type is disabled at the org level (IsActive=false)', async () => {
-      const { provider } = createInMemoryInboxProvider();
+    it('fails closed when GoogleChat channel type is disabled at the org level (ChannelType.IsActive=false or Application Settings absent/false)', async () => {
       const driver = new GoogleChatInboxProvider();
-      const ctx = createContext(provider, { ChannelIsActive: false });
-      await expect(driver.SyncAccount(ctx, false)).rejects.toThrow(/disabled for this organization/i);
+
+      // 1. ChannelType.IsActive = false
+      const { provider: activeSettingProvider } = createInMemoryInboxProvider({ GoogleChatOrgEnabled: true });
+      await expect(driver.SyncAccount(createContext(activeSettingProvider, { ChannelIsActive: false }), false)).rejects.toThrow(
+        /disabled for this organization/i,
+      );
+
+      // 2. Application Settings row absent (default new install) -> fail closed even when ChannelType.IsActive = true
+      const { provider: missingSettingProvider } = createInMemoryInboxProvider({ GoogleChatOrgEnabled: null });
+      expect(await IsGoogleChatEnabledForOrg(missingSettingProvider, ALICE_USER)).toBe(false);
+      await expect(driver.SyncAccount(createContext(missingSettingProvider, { ChannelIsActive: true }), false)).rejects.toThrow(
+        /disabled for this organization/i,
+      );
+
+      // 3. Application Settings row explicitly 'false'
+      const { provider: disabledSettingProvider } = createInMemoryInboxProvider({ GoogleChatOrgEnabled: false });
+      expect(await IsGoogleChatEnabledForOrg(disabledSettingProvider, ALICE_USER)).toBe(false);
+      await expect(driver.SyncAccount(createContext(disabledSettingProvider, { ChannelIsActive: true }), false)).rejects.toThrow(
+        /disabled for this organization/i,
+      );
     });
 
     it('surfaces actionable UX message on personal @gmail.com accounts without calling Google Chat API', async () => {
@@ -438,6 +477,37 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       });
       expect(expired.Kind).toBe('reauth_required');
       expect(expired.HealthStatus).toBe('Reauth Required');
+
+      // Per-space 403 (not missing scopes / not disabled API) maps to permission_denied + Disconnected (never Reauth Required)
+      const perSpace403 = ClassifyGoogleChatApiError({
+        Status: 403,
+        Operation: 'spaces.messages.list',
+        Envelope: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Caller is not a member of this space.' } },
+        RawBody: '',
+        AccountEmail: 'alice@meridian.example',
+      });
+      expect(perSpace403.Kind).toBe('permission_denied');
+      expect(perSpace403.HealthStatus).toBe('Disconnected');
+
+      // Generic FAILED_PRECONDITION without workspace/consumer context does NOT misclassify as workspace_required
+      const unrelatedPrecondition = ClassifyGoogleChatApiError({
+        Status: 400,
+        Operation: 'spaces.messages.create',
+        Envelope: { error: { code: 400, status: 'FAILED_PRECONDITION', message: 'Space is currently read-only.' } },
+        RawBody: '',
+        AccountEmail: 'alice@meridian.example',
+      });
+      expect(unrelatedPrecondition.Kind).toBe('unknown');
+
+      // 404 reports Disconnected (never Healthy)
+      const notFound = ClassifyGoogleChatApiError({
+        Status: 404,
+        Operation: 'spaces.get',
+        Envelope: { error: { code: 404, status: 'NOT_FOUND', message: 'Space not found.' } },
+        RawBody: '',
+      });
+      expect(notFound.Kind).toBe('not_found');
+      expect(notFound.HealthStatus).toBe('Disconnected');
     });
   });
 
@@ -666,18 +736,17 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
         thread: { name: 'spaces/ENG1/threads/t1' },
       });
 
-      // 2. Brand-new post to a Space via ComposeTarget
+      // 2. Brand-new post to a Space via ComposeTarget with CorrelationMessageID -> requestId
       const newReceipt = await driver.DispatchMessage(ctx, {
-        MessageID: 'msg-local-2',
+        CorrelationMessageID: 'msg-corr-2',
         Recipients: [],
         Subject: 'New thread',
         BodyPlainText: 'Starting a new topic',
         MessageKind: 'Original',
         ComposeTarget: { Source: 'GoogleChat', SpaceID: 'spaces/ENG1' },
-        AudienceHash: 'hash',
       });
       expect(newReceipt.ProviderThreadID).toBe('gchat-ENG1::t1');
-      expect(calls[1]!.url).toBe(`${GOOGLE_CHAT_API_BASE_URL}/spaces/ENG1/messages`);
+      expect(calls[1]!.url).toBe(`${GOOGLE_CHAT_API_BASE_URL}/spaces/ENG1/messages?requestId=msg-corr-2`);
       expect(calls[1]!.body).toEqual({ text: 'Starting a new topic' });
 
       // 3. Reject unsupported Forward and outbound attachments
@@ -748,7 +817,344 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
         Emoji: '🦄',
       });
       expect(removeRes).toEqual({ Success: true, PropagatedToSource: true });
+      const listCall = methods.find((m) => m.method === 'GET' && m.url.includes('/reactions'));
+      expect(listCall?.url).toContain('user.name');
+      expect(listCall?.url).toContain('users%2F1001');
       expect(methods.some((m) => m.method === 'DELETE' && m.url.endsWith('/reactions/rxn-77'))).toBe(true);
+    });
+
+    it('detects external audiences on outbound replies via ExternalUserAllowed, cross-domain domainId, and marks unverified rosters fail-closed', async () => {
+      const { provider } = createInMemoryInboxProvider();
+      const driver = new GoogleChatInboxProvider();
+      const ctx = createContext(provider);
+
+      // 1. Space with externalUserAllowed: true triggers HasExternalRecipient: true
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `${GOOGLE_CHAT_API_BASE_URL}/spaces/EXT1`) {
+          return jsonResponse({ name: 'spaces/EXT1', spaceType: 'SPACE', displayName: 'Partners', externalUserAllowed: true });
+        }
+        if (url.includes('/spaces/EXT1/members')) {
+          return jsonResponse({
+            memberships: [
+              { member: { name: 'users/1001', displayName: 'Alice', domainId: 'dom-internal', type: 'HUMAN' } },
+              { member: { name: 'users/2002', displayName: 'Partner Bob', domainId: 'dom-external', type: 'HUMAN' } },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const extAudience = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: 'gchat-EXT1::t1',
+        MessageKind: 'Reply',
+      });
+      expect(extAudience.MemberRosterUnverified).toBeUndefined();
+      const resolvedExt = driver.ResolveReplyAudience(extAudience.Recipients, HMAC_SECRET, ['meridian.example']);
+      expect(resolvedExt.HasExternalRecipient).toBe(true);
+
+      // 2. Cross-domain member triggers external even if externalUserAllowed is omitted/false
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `${GOOGLE_CHAT_API_BASE_URL}/spaces/CROSS1`) {
+          return jsonResponse({ name: 'spaces/CROSS1', spaceType: 'SPACE', displayName: 'Cross', externalUserAllowed: false });
+        }
+        if (url.includes('/spaces/CROSS1/members')) {
+          return jsonResponse({
+            memberships: [
+              { member: { name: 'users/1001', displayName: 'Alice', domainId: 'dom-internal', type: 'HUMAN' } },
+              { member: { name: 'users/3003', displayName: 'Guest Carol', domainId: 'dom-other', type: 'HUMAN' } },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const crossAudience = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: 'gchat-CROSS1::t1',
+        MessageKind: 'Reply',
+      });
+      expect(driver.ResolveReplyAudience(crossAudience.Recipients, HMAC_SECRET, ['meridian.example']).HasExternalRecipient).toBe(true);
+
+      // 3. Member list failure (HTTP 500) sets MemberRosterUnverified: true (never fails open)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `${GOOGLE_CHAT_API_BASE_URL}/spaces/FAIL1`) {
+          return jsonResponse({ name: 'spaces/FAIL1', spaceType: 'SPACE', displayName: 'Internal', externalUserAllowed: false });
+        }
+        if (url.includes('/spaces/FAIL1/members')) {
+          return jsonResponse({ error: { code: 500, message: 'Backend failure' } }, 500);
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const failedRoster = await driver.ResolveConversationReplyAudience(ctx, {
+        ThreadProviderID: 'gchat-FAIL1::t1',
+        MessageKind: 'Reply',
+      });
+      expect(failedRoster.MemberRosterUnverified).toBe(true);
+    });
+
+    it('skips spaces.members.list on quiet spaces with zero new messages and isolates per-space 403 errors', async () => {
+      const { provider } = createInMemoryInboxProvider();
+      const memberCalls: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith(`${GOOGLE_CHAT_API_BASE_URL}/spaces?`)) {
+          return jsonResponse({
+            spaces: [
+              { name: 'spaces/QUIET1', spaceType: 'SPACE', displayName: 'Quiet Space' },
+              { name: 'spaces/RESTRICTED1', spaceType: 'SPACE', displayName: 'Restricted Space' },
+              { name: 'spaces/ACTIVE1', spaceType: 'SPACE', displayName: 'Active Space' },
+            ],
+          });
+        }
+        if (url.includes('/members')) {
+          memberCalls.push(url);
+          return jsonResponse({
+            memberships: [{ member: { name: 'users/2002', displayName: 'Bob', domainId: 'dom-1', type: 'HUMAN' } }],
+          });
+        }
+        if (url.includes('/spaces/QUIET1/messages')) {
+          return jsonResponse({ messages: [] });
+        }
+        if (url.includes('/spaces/RESTRICTED1/messages')) {
+          return jsonResponse(
+            { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Not a member of this space' } },
+            403,
+          );
+        }
+        if (url.includes('/spaces/ACTIVE1/messages')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/ACTIVE1/messages/m1',
+                createTime: '2026-12-30T10:00:00.000Z',
+                text: 'Active message',
+                sender: { name: 'users/2002', displayName: 'Bob', type: 'HUMAN' },
+                thread: { name: 'spaces/ACTIVE1/threads/t1' },
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const res = await driver.SyncAccount(createContext(provider), false);
+      expect(res.ErrorMessage).toBeUndefined();
+      expect(res.ErrorHealthStatus).toBeUndefined();
+      expect(res.SyncedMessages).toBe(1);
+      // Zero member lookups for QUIET1 or RESTRICTED1 — only ACTIVE1 fetched members!
+      expect(memberCalls).toHaveLength(1);
+      expect(memberCalls[0]).toContain('/spaces/ACTIVE1/members');
+    });
+
+    it('handles thread ID fallback, rejects invalid ComposeTarget.ThreadID, avoids split DM threads, and normalizes full thread names', async () => {
+      const { provider } = createInMemoryInboxProvider();
+      const driver = new GoogleChatInboxProvider();
+      const ctx = createContext(provider);
+
+      // 1. BuildComposeTargetProviderThreadId strips full spaces/x/threads/y
+      expect(
+        BuildComposeTargetProviderThreadId({
+          Source: 'GoogleChat',
+          SpaceID: 'spaces/ENG1',
+          ThreadID: 'spaces/ENG1/threads/thr-9',
+        }),
+      ).toBe('gchat-ENG1::thr-9');
+      expect(
+        BuildComposeTargetProviderThreadId({
+          Source: 'GoogleChat',
+          SpaceID: 'spaces/ENG1',
+          ThreadID: '../evil',
+        }),
+      ).toBeNull();
+
+      // 2. Invalid ComposeTarget.ThreadID is rejected instead of silently posting top-level
+      const invalidCheck = await driver.ValidateOutboundDispatch(ctx, {
+        MessageKind: 'Original',
+        Recipients: [],
+        ComposeTarget: { Source: 'GoogleChat', SpaceID: 'ENG1', ThreadID: '../bad' },
+      });
+      expect(invalidCheck.Valid).toBe(false);
+
+      // 3. REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD returns created.ThreadID instead of stale input ThreadProviderID
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        jsonResponse({
+          name: 'spaces/ENG1/messages/m-new',
+          createTime: '2026-12-30T12:00:00.000Z',
+          thread: { name: 'spaces/ENG1/threads/t-fallback-new' },
+          text: 'Fallback reply',
+        }),
+      );
+      const fallbackReceipt = await driver.DispatchMessage(ctx, {
+        ThreadProviderID: 'gchat-ENG1::t-deleted',
+        Recipients: [],
+        Subject: 'Reply',
+        BodyPlainText: 'Fallback reply',
+        MessageKind: 'Reply',
+      });
+      expect(fallbackReceipt.ProviderThreadID).toBe('gchat-ENG1::t-fallback-new');
+
+      // 4. First DM post via ComposeTarget returns gchat-<spaceId> (matching sync stream ID)
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        jsonResponse({
+          name: 'spaces/DM1/messages/m-dm1',
+          createTime: '2026-12-30T12:01:00.000Z',
+          space: { name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE' },
+          thread: { name: 'spaces/DM1/threads/dmt-1' },
+          text: 'Hey Bob',
+        }),
+      );
+      const dmReceipt = await driver.DispatchMessage(ctx, {
+        Recipients: [],
+        Subject: 'DM',
+        BodyPlainText: 'Hey Bob',
+        MessageKind: 'Original',
+        ComposeTarget: { Source: 'GoogleChat', SpaceID: 'spaces/DM1' },
+      });
+      expect(dmReceipt.ProviderThreadID).toBe('gchat-DM1');
+    });
+
+    it('fails closed on reaction removal when SelfUserKey is unknown or reaction list is truncated, and wraps AbortError timeouts', async () => {
+      const driver = new GoogleChatInboxProvider();
+
+      // 1. Unknown SelfUserKey refuses removal instead of deleting someone else's reaction
+      const { provider: noExtIdProvider } = createInMemoryInboxProvider({ ExternalAccountID: null });
+      const unknownSelfRes = await driver.RemoveMessageReaction(createContext(noExtIdProvider), {
+        ThreadProviderID: 'gchat-ENG1::t1',
+        ProviderMessageID: 'gchat-ENG1::msg::m1',
+        Emoji: '👍',
+      });
+      expect(unknownSelfRes.Success).toBe(false);
+      expect(unknownSelfRes.ErrorMessage).toMatch(/Google Chat user ID/i);
+
+      // 2. Truncated reactions list without own reaction returns Success: false
+      const { provider } = createInMemoryInboxProvider();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        jsonResponse({ reactions: [], nextPageToken: 'still-more' }),
+      );
+      const truncatedRes = await driver.RemoveMessageReaction(createContext(provider), {
+        ThreadProviderID: 'gchat-ENG1::t1',
+        ProviderMessageID: 'gchat-ENG1::msg::m1',
+        Emoji: '👍',
+      });
+      expect(truncatedRes.Success).toBe(false);
+      expect(truncatedRes.ErrorMessage).toMatch(/too many reactions/i);
+
+      // 3. AbortError timeout wraps cleanly into InboxChannelError with Ambiguity: 'Unknown'
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+      await expect(
+        driver.DispatchMessage(createContext(provider), {
+          ThreadProviderID: 'gchat-ENG1::t1',
+          Recipients: [],
+          Subject: 'Timeout test',
+          BodyPlainText: 'Hello',
+          MessageKind: 'Reply',
+        }),
+      ).rejects.toMatchObject({
+        name: 'InboxChannelError',
+        HealthStatus: 'Disconnected',
+        FailureKind: 'Unknown',
+      });
+    });
+
+    it('backfills earlier thread history in mentions_and_participating mode and saves ResumeFromSpaceID on mid-sweep abort', async () => {
+      const { provider, messages } = createInMemoryInboxProvider();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith(`${GOOGLE_CHAT_API_BASE_URL}/spaces?`)) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/ENG1', spaceType: 'SPACE', displayName: 'Engineering' }],
+          });
+        }
+        if (url.includes('/spaces/ENG1/members')) {
+          return jsonResponse({
+            memberships: [
+              { member: { name: 'users/1001', displayName: 'Alice', domainId: 'dom-1', type: 'HUMAN' } },
+              { member: { name: 'users/2002', displayName: 'Bob', domainId: 'dom-1', type: 'HUMAN' } },
+            ],
+          });
+        }
+        if (url.includes('thread.name')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/ENG1/messages/m-root',
+                createTime: '2026-12-29T09:00:00.000Z',
+                text: 'Original thread context before Alice was mentioned',
+                sender: { name: 'users/2002', displayName: 'Bob', type: 'HUMAN' },
+                thread: { name: 'spaces/ENG1/threads/t-hist' },
+              },
+              {
+                name: 'spaces/ENG1/messages/m-mention',
+                createTime: '2026-12-30T10:00:00.000Z',
+                text: '@Alice can you review this?',
+                sender: { name: 'users/2002', displayName: 'Bob', type: 'HUMAN' },
+                thread: { name: 'spaces/ENG1/threads/t-hist' },
+                annotations: [{ type: 'USER_MENTION', userMention: { user: { name: 'users/1001' } } }],
+              },
+            ],
+          });
+        }
+        if (url.includes('/spaces/ENG1/messages')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/ENG1/messages/m-mention',
+                createTime: '2026-12-30T10:00:00.000Z',
+                text: '@Alice can you review this?',
+                sender: { name: 'users/2002', displayName: 'Bob', type: 'HUMAN' },
+                thread: { name: 'spaces/ENG1/threads/t-hist' },
+                annotations: [{ type: 'USER_MENTION', userMention: { user: { name: 'users/1001' } } }],
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const ctx = createContext(provider, {
+        SyncPolicyJSON: JSON.stringify({
+          channelSubscription: {
+            Mode: 'all_except_suppressed',
+            SuppressedChannelIDs: [],
+            SelectedChannelIDs: [],
+            FilterMode: 'mentions_and_participating',
+          },
+        }),
+      });
+      const res = await driver.SyncAccount(ctx, false);
+      expect(res.SyncedMessages).toBe(2);
+      expect(messages.map((m) => m.ProviderMessageID)).toEqual([
+        'gchat-ENG1::msg::m-root',
+        'gchat-ENG1::msg::m-mention',
+      ]);
+
+      // Mid-sweep abort checkpoints ResumeFromSpaceID for the next space
+      const abortCtrl = new AbortController();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith(`${GOOGLE_CHAT_API_BASE_URL}/spaces?`)) {
+          return jsonResponse({
+            spaces: [
+              { name: 'spaces/S1', spaceType: 'SPACE', displayName: 'Space 1' },
+              { name: 'spaces/S2', spaceType: 'SPACE', displayName: 'Space 2' },
+            ],
+          });
+        }
+        if (url.includes('/spaces/S1/messages')) {
+          abortCtrl.abort();
+          return jsonResponse({ messages: [] });
+        }
+        return jsonResponse({}, 404);
+      });
+      const abortCtx = { ...createContext(provider), AbortSignal: abortCtrl.signal };
+      const abortRes = await driver.SyncAccount(abortCtx, false);
+      const abortCursor = ParseGoogleChatSyncCursor(abortRes.NextCursorJSON, false);
+      expect(abortCursor.ResumeFromSpaceID).toBe('S2');
     });
 
     it('returns actionable missing-scope guidance when chat.messages.reactions scope is missing', async () => {

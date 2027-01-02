@@ -1,5 +1,6 @@
 import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView, type RunViewParams } from '@memberjunction/core';
 import {
+    ApplyOptInInboxChannelOrgSettings,
     ValidateAllowedScopes,
     type BatchCommitResult,
     type BindingChangeOperation,
@@ -90,12 +91,15 @@ interface ConnectedAccountApiBody {
     error?: string;
     message?: string;
     providers?: RawConnectedAccountProviderAvailability[];
+    inboxChannelOrgEnabled?: Record<string, boolean>;
 }
 
 /** Options for {@link FetchConnectedAccountProviders}. */
 export interface FetchConnectedAccountProvidersOptions {
     /** Invoked with a sanitized, user-actionable diagnostic message if the provider catalog request fails. */
     OnError?: (message: string) => void;
+    /** Optional callback receiving server-evaluated org opt-in flags for Inbox channel drivers (e.g. `{ GoogleChat: true }`). */
+    OnInboxChannelOrgSettings?: (settings: Record<string, boolean>) => void;
 }
 
 /** Fetches live server readiness metadata from `GET /oauth/connected-accounts/providers`. Fails soft to empty map. */
@@ -136,6 +140,9 @@ export async function FetchConnectedAccountProviders(
             if (item.typeId) {
                 map.Set(item.typeId, item);
             }
+        }
+        if (body?.inboxChannelOrgEnabled) {
+            options?.OnInboxChannelOrgSettings?.(body.inboxChannelOrgEnabled);
         }
     } catch (error) {
         const detail =
@@ -379,7 +386,23 @@ function normalizeConnectedAccountApiBody(raw: ConnectedAccountApiBody): Connect
         error: optionalApiString(raw.error),
         message: optionalApiString(raw.message),
         providers: normalizeProviderAvailability(raw.providers),
+        inboxChannelOrgEnabled: normalizeInboxChannelOrgEnabled(raw.inboxChannelOrgEnabled),
     };
+}
+
+function normalizeInboxChannelOrgEnabled(
+    value: Record<string, boolean> | undefined
+): Record<string, boolean> | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return undefined;
+    }
+    const out: Record<string, boolean> = {};
+    for (const [driver, enabled] of Object.entries(value)) {
+        if (typeof enabled === 'boolean') {
+            out[driver] = enabled;
+        }
+    }
+    return out;
 }
 
 function optionalApiString(value: string | undefined): string | undefined {
@@ -640,14 +663,22 @@ export async function LoadConnectedAccountsDashboardData(
     });
 
     let providerCatalogError: string | null = null;
+    let inboxChannelOrgEnabled: Record<string, boolean> = {};
     const conn = ResolveConnectedAccountsApiConnection(md);
     const availabilityMap = conn
         ? await FetchConnectedAccountProviders(conn, {
               OnError: (message) => {
                   providerCatalogError = message;
               },
+              OnInboxChannelOrgSettings: (settings) => {
+                  inboxChannelOrgEnabled = settings;
+              },
           })
         : new UUIDMap<RawConnectedAccountProviderAvailability>();
+    const effectiveInboxChannelTypes = ApplyOptInInboxChannelOrgSettings(
+        inboxChannelTypes,
+        inboxChannelOrgEnabled
+    );
     return {
         AccountTypes: MergeConnectedAccountTypeCatalog(typeEntities, availabilityMap),
         ConnectedAccounts: connectedAccounts,
@@ -656,7 +687,7 @@ export async function LoadConnectedAccountsDashboardData(
         ApplicationTargets: targets.ApplicationTargets,
         WorkSurfaceTypes: workSurfaceTypes,
         WorkSurfacePreferences: workSurfacePreferences,
-        InboxChannelTypes: inboxChannelTypes,
+        InboxChannelTypes: effectiveInboxChannelTypes,
         InboxAccounts: inboxAccounts,
         ProviderCatalogError: providerCatalogError,
     };

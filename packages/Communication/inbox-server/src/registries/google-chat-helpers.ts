@@ -16,11 +16,14 @@ export const GOOGLE_CHAT_SPACE_AUDIENCE_PREFIX = 'gchat-space:';
 /** Strict allowlist for Google Chat resource ID segments (prevents path traversal or query injection). */
 const SAFE_GOOGLE_CHAT_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 
+/** Runtime-only `MJ: Application Settings.Name` controlling org-level opt-in for Google Chat. */
+export const GOOGLE_CHAT_ORG_ENABLED_SETTING = 'Inbox.GoogleChatEnabled';
+
 /** Consumer Google email domains that do not have access to the Google Workspace Chat REST API. */
 const CONSUMER_GOOGLE_DOMAINS: ReadonlySet<string> = new Set(['gmail.com', 'googlemail.com']);
 
-/** Maximum per-space pending backfill entries persisted in cursor JSON. */
-const MAX_GOOGLE_CHAT_CURSOR_SPACES = 500; // bounds persisted cursor JSON size for large Workspace deployments
+/** Maximum per-space watermarks and pending backfill entries retained in persisted cursor JSON. */
+const MAX_GOOGLE_CHAT_CURSOR_SPACES = 2000; // covers large Workspace deployments while bounding SyncCursorJSON size
 
 /** Maximum characters retained when deriving a thread subject from the first message body. */
 const MAX_DERIVED_THREAD_SUBJECT_CHARS = 90; // keeps middle-column thread list subjects crisp and scannable
@@ -69,11 +72,12 @@ export interface GoogleChatSyncCursorState {
   ResumeFromSpaceID?: string;
 }
 
-/** Minimal member shape used to label DMs/Group Chats and resolve sender metadata. */
+/** Minimal member shape used to label DMs/Group Chats, detect cross-domain guests, and resolve sender metadata. */
 export interface GoogleChatMemberIdentity {
   UserID: string;
   DisplayName: string | null;
   Email: string | null;
+  DomainID: string | null;
   AvatarUrl: string | null;
   IsBot: boolean;
 }

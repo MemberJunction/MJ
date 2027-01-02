@@ -28,16 +28,22 @@ export const GOOGLE_CHAT_API_BASE_URL = 'https://chat.googleapis.com/v1';
 const GOOGLE_CHAT_PAGE_SIZE = 100; // per Google Chat REST API v1 reference maximum pageSize
 
 /** Maximum `spaces.list` pages traversed per discovery or sync pass. */
-const GOOGLE_CHAT_MAX_SPACES_PAGES = 10; // covers up to 1,000 spaces per user while preventing runaway loops
+const GOOGLE_CHAT_MAX_SPACES_PAGES = 50; // covers up to 5,000 spaces per user while preventing runaway loops
 
 /** Maximum `spaces.members.list` pages traversed per space. */
-const GOOGLE_CHAT_MAX_MEMBER_PAGES = 10; // covers up to 1,000 members per space
+const GOOGLE_CHAT_MAX_MEMBER_PAGES = 10; // covers up to 1,000 members per space; sets Truncated=true if more remain
 
 /** Maximum `spaces.messages.list` pages fetched per space per sync sweep. */
 const GOOGLE_CHAT_MAX_MESSAGE_PAGES_PER_SWEEP = 5; // bounds per-sweep HTTP calls; resumes cleanly via PendingBackfills
 
+/** Maximum `spaces.messages.list` pages fetched when backfilling earlier history for a single mentioned thread. */
+const GOOGLE_CHAT_MAX_THREAD_BACKFILL_PAGES = 3; // covers up to 300 messages of prior thread context per mentioned thread
+
 /** Maximum `spaces.messages.reactions.list` pages scanned when locating a user's reaction for removal. */
-const GOOGLE_CHAT_MAX_REACTION_PAGES = 5; // bounds reaction lookup pagination on heavily reacted messages
+const GOOGLE_CHAT_MAX_REACTION_PAGES = 5; // bounds reaction lookup pagination; sets Truncated=true if more remain
+
+/** Maximum length permitted by Google Chat REST API v1 `spaces.messages.create` `requestId` query param. */
+const GOOGLE_CHAT_MAX_REQUEST_ID_LENGTH = 64; // per Google Chat API v1 specification for idempotency requestId
 
 /** HTTP request timeout in milliseconds for Google Chat REST API calls. */
 const GOOGLE_CHAT_FETCH_TIMEOUT_MS = 20_000; // prevents stalled requests from exhausting sync leases
@@ -179,6 +185,7 @@ export interface GoogleChatAttachment {
 export interface GoogleChatMessage {
   Name: string;
   SpaceID: string;
+  SpaceType: GoogleChatSpaceType | null;
   MessageID: string;
   ThreadName: string | null;
   ThreadID: string | null;
@@ -196,6 +203,20 @@ export interface GoogleChatMessage {
   ReactionSummaries: ReadonlyArray<GoogleChatRawReactionSummary>;
 }
 
+/** Paged `spaces.members.list` result carrying explicit completeness and failure signals for DLP. */
+export interface GoogleChatSpaceMembersResult {
+  Members: GoogleChatMemberIdentity[];
+  MissingMembershipScope: boolean;
+  Truncated: boolean;
+  Failed: boolean;
+}
+
+/** Paged `spaces.messages.reactions.list` result carrying explicit truncation status. */
+export interface GoogleChatReactionsListResult {
+  Reactions: GoogleChatDetailedReaction[];
+  Truncated: boolean;
+}
+
 /** Paged `spaces.messages.list` result with optional continuation token. */
 export interface GoogleChatMessagesPageResult {
   Messages: GoogleChatMessage[];
@@ -208,6 +229,7 @@ export type GoogleChatErrorKind =
   | 'workspace_required'
   | 'api_not_enabled'
   | 'missing_scopes'
+  | 'permission_denied'
   | 'reauth_required'
   | 'throttled'
   | 'not_found'
@@ -309,6 +331,7 @@ function mapWireMessage(raw: GoogleChatWireMessage, fallbackSpaceId: string): Go
   return {
     Name: raw.name?.trim() || `spaces/${spaceId}/messages/${msgId}`,
     SpaceID: spaceId,
+    SpaceType: raw.space?.spaceType ? normalizeSpaceType(raw.space.spaceType) : null,
     MessageID: msgId,
     ThreadName: threadName,
     ThreadID: threadId,
@@ -416,12 +439,18 @@ export function ClassifyGoogleChatApiError(params: {
     });
   }
 
-  const isWorkspaceAccountRequired =
-    reasons.has('FAILED_PRECONDITION') ||
-    lower.includes('google workspace') ||
-    lower.includes('consumer account') ||
-    lower.includes('not available for your account') ||
+  const isWorkspacePhrase =
+    lower.includes('requires a google workspace') ||
     lower.includes('only available to google workspace') ||
+    lower.includes('google workspace account') ||
+    lower.includes('google workspace user') ||
+    lower.includes('google workspace organization') ||
+    lower.includes('consumer account') ||
+    lower.includes('not available for your account');
+  const isWorkspaceAccountRequired =
+    isWorkspacePhrase ||
+    (reasons.has('FAILED_PRECONDITION') &&
+      (lower.includes('workspace') || lower.includes('consumer') || IsConsumerGoogleAccountEmail(params.AccountEmail))) ||
     (params.Status === 403 && IsConsumerGoogleAccountEmail(params.AccountEmail));
   if ((params.Status === 400 || params.Status === 403) && isWorkspaceAccountRequired) {
     return new GoogleChatApiError({
@@ -434,12 +463,21 @@ export function ClassifyGoogleChatApiError(params: {
     });
   }
 
+  if (params.Status === 403) {
+    return new GoogleChatApiError({
+      Message: `Google Chat permission denied (${params.Operation}): ${rawMessage}`,
+      StatusCode: 403,
+      Kind: 'permission_denied',
+      HealthStatus: 'Disconnected',
+    });
+  }
+
   if (params.Status === 404) {
     return new GoogleChatApiError({
       Message: `Google Chat resource not found (${params.Operation}): ${rawMessage}`,
       StatusCode: 404,
       Kind: 'not_found',
-      HealthStatus: 'Healthy',
+      HealthStatus: 'Disconnected',
     });
   }
 
@@ -456,7 +494,7 @@ export function ClassifyGoogleChatApiError(params: {
     Message: `Google Chat ${params.Operation} failed (HTTP ${params.Status}): ${rawMessage}`,
     StatusCode: params.Status,
     Kind: 'unknown',
-    HealthStatus: params.Status === 403 ? 'Reauth Required' : 'Disconnected',
+    HealthStatus: 'Disconnected',
   });
 }
 
@@ -524,6 +562,20 @@ async function fetchGoogleChatJson<T>(params: {
     }
 
     return parsed as T;
+  } catch (err) {
+    if (err instanceof InboxChannelError) {
+      throw err;
+    }
+    const isAbortOrTimeout =
+      err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    if (isAbortOrTimeout) {
+      throw new InboxChannelError(
+        `Google Chat ${params.Operation} timed out or was aborted.`,
+        'Disconnected',
+        'Unknown',
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timeoutHandle);
     params.AbortSignal?.removeEventListener('abort', onParentAbort);
@@ -560,8 +612,17 @@ export async function ListGoogleChatSpaces(
       }
     }
     const next = data.nextPageToken?.trim();
-    if (!next) break;
+    if (!next) {
+      pageToken = undefined;
+      break;
+    }
     pageToken = next;
+  }
+
+  if (pageToken && !options?.AbortSignal?.aborted) {
+    LogError(
+      `[GoogleChatApiClient] spaces.list reached pagination cap (${GOOGLE_CHAT_MAX_SPACES_PAGES} pages, ${spaces.length} spaces); remaining spaces were not enumerated.`,
+    );
   }
 
   return spaces;
@@ -589,23 +650,25 @@ export async function GetGoogleChatSpace(
 
 /**
  * List members of a Google Chat space via `spaces.members.list`.
- * Gracefully degrades to `{ Members: [], MissingMembershipScope: true }` if `chat.memberships.readonly`
- * was not granted so message syncing continues with sender display names from message payloads.
+ * Preserves `DomainID` for cross-domain DLP classification and reports `MissingMembershipScope`,
+ * `Truncated`, and `Failed` explicitly so outbound audience checks never fail open.
  */
 export async function ListGoogleChatSpaceMembers(
   accessToken: string,
   spaceId: string,
   options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
-): Promise<{ Members: GoogleChatMemberIdentity[]; MissingMembershipScope: boolean }> {
+): Promise<GoogleChatSpaceMembersResult> {
   const cleanId = ExtractGoogleChatSpaceId(spaceId);
-  if (!cleanId) return { Members: [], MissingMembershipScope: false };
+  if (!cleanId) return { Members: [], MissingMembershipScope: false, Truncated: false, Failed: false };
 
   const members: GoogleChatMemberIdentity[] = [];
   const seen = new Set<string>();
   let pageToken: string | undefined;
 
   for (let page = 0; page < GOOGLE_CHAT_MAX_MEMBER_PAGES; page++) {
-    if (options?.AbortSignal?.aborted) break;
+    if (options?.AbortSignal?.aborted) {
+      return { Members: members, MissingMembershipScope: false, Truncated: true, Failed: false };
+    }
     const qs = new URLSearchParams({ pageSize: String(GOOGLE_CHAT_PAGE_SIZE) });
     if (pageToken) qs.set('pageToken', pageToken);
     try {
@@ -626,25 +689,79 @@ export async function ListGoogleChatSpaceMembers(
           UserID: userId,
           DisplayName: m.member?.displayName?.trim() || null,
           Email: null,
+          DomainID: m.member?.domainId?.trim() || null,
           AvatarUrl: null,
           IsBot: (m.member?.type ?? '').trim().toUpperCase() === 'BOT',
         });
       }
       const next = data.nextPageToken?.trim();
-      if (!next) break;
+      if (!next) {
+        pageToken = undefined;
+        break;
+      }
       pageToken = next;
     } catch (err) {
       if (err instanceof GoogleChatApiError && err.Kind === 'missing_scopes') {
-        return { Members: [], MissingMembershipScope: true };
+        return { Members: [], MissingMembershipScope: true, Truncated: false, Failed: false };
       }
       LogError(
         `[GoogleChatApiClient] Non-fatal spaces.members.list failure for '${cleanId}': ${err instanceof Error ? err.message : String(err)}`,
       );
-      return { Members: members, MissingMembershipScope: false };
+      return { Members: members, MissingMembershipScope: false, Truncated: true, Failed: true };
     }
   }
 
-  return { Members: members, MissingMembershipScope: false };
+  return {
+    Members: members,
+    MissingMembershipScope: false,
+    Truncated: Boolean(pageToken),
+    Failed: false,
+  };
+}
+
+/** Fetch chronological messages belonging to a single Google Chat thread (`filter=thread.name=...`). */
+export async function ListGoogleChatThreadMessages(
+  accessToken: string,
+  spaceId: string,
+  threadId: string,
+  options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
+): Promise<GoogleChatMessage[]> {
+  const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
+  const cleanThread = ExtractGoogleChatThreadId(threadId);
+  if (!cleanSpace || !cleanThread) return [];
+
+  const messages: GoogleChatMessage[] = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < GOOGLE_CHAT_MAX_THREAD_BACKFILL_PAGES; page++) {
+    if (options?.AbortSignal?.aborted) break;
+    const qs = new URLSearchParams({
+      pageSize: String(GOOGLE_CHAT_PAGE_SIZE),
+      orderBy: 'createTime asc',
+      filter: `thread.name = "spaces/${cleanSpace}/threads/${cleanThread}"`,
+    });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const data = await fetchGoogleChatJson<GoogleChatWireMessagesListResponse>({
+      Url: `${GOOGLE_CHAT_API_BASE_URL}/spaces/${encodeURIComponent(cleanSpace)}/messages?${qs.toString()}`,
+      Method: 'GET',
+      AccessToken: accessToken,
+      Operation: 'spaces.messages.list',
+      AbortSignal: options?.AbortSignal,
+      AccountEmail: options?.AccountEmail,
+      RequiredScopes: GOOGLE_CHAT_READ_SCOPES,
+    });
+    for (const raw of data.messages ?? []) {
+      const mapped = mapWireMessage(raw, cleanSpace);
+      if (mapped && !mapped.IsDeleted) {
+        messages.push(mapped);
+      }
+    }
+    const next = data.nextPageToken?.trim();
+    if (!next) break;
+    pageToken = next;
+  }
+
+  return messages;
 }
 
 /** Fetch paginated messages from a Google Chat space ordered chronologically (`createTime asc`). */
@@ -711,6 +828,7 @@ export async function CreateGoogleChatMessage(
   payload: {
     Text: string;
     ThreadID?: string | null;
+    RequestID?: string | null;
     AbortSignal?: AbortSignal;
     AccountEmail?: string | null;
   },
@@ -719,12 +837,26 @@ export async function CreateGoogleChatMessage(
   if (!cleanSpaceId) {
     throw new InboxChannelError('Invalid Google Chat space ID.', 'Healthy', 'Definite');
   }
-  const cleanThreadId = payload.ThreadID ? ExtractGoogleChatThreadId(payload.ThreadID) : null;
+  const rawThreadId = payload.ThreadID?.trim() || '';
+  let cleanThreadId: string | null = null;
+  if (rawThreadId) {
+    cleanThreadId = ExtractGoogleChatThreadId(rawThreadId);
+    if (!cleanThreadId) {
+      throw new InboxChannelError('Invalid Google Chat thread ID.', 'Healthy', 'Definite');
+    }
+  }
   const qs = new URLSearchParams();
   const body: Record<string, unknown> = { text: payload.Text };
   if (cleanThreadId) {
     qs.set('messageReplyOption', 'REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD');
     body['thread'] = { name: `spaces/${cleanSpaceId}/threads/${cleanThreadId}` };
+  }
+  const rawReqId = payload.RequestID?.trim() || '';
+  if (rawReqId) {
+    const safeReqId = rawReqId.replace(/[^A-Za-z0-9._-]/g, '').slice(0, GOOGLE_CHAT_MAX_REQUEST_ID_LENGTH);
+    if (safeReqId) {
+      qs.set('requestId', safeReqId);
+    }
   }
   const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
   const raw = await fetchGoogleChatJson<GoogleChatWireMessage>({
@@ -776,26 +908,46 @@ export async function CreateGoogleChatReaction(
   };
 }
 
-/** List reactions on a Google Chat message (optionally filtered by Unicode emoji). */
+/** List reactions on a Google Chat message (optionally filtered by Unicode emoji and/or user resource name). */
 export async function ListGoogleChatReactions(
   accessToken: string,
   spaceId: string,
   messageId: string,
-  options?: { UnicodeEmoji?: string | null; AbortSignal?: AbortSignal; AccountEmail?: string | null },
-): Promise<GoogleChatDetailedReaction[]> {
+  options?: {
+    UnicodeEmoji?: string | null;
+    UserID?: string | null;
+    AbortSignal?: AbortSignal;
+    AccountEmail?: string | null;
+  },
+): Promise<GoogleChatReactionsListResult> {
   const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
   const cleanMsg = ExtractGoogleChatMessageId(messageId);
-  if (!cleanSpace || !cleanMsg) return [];
+  if (!cleanSpace || !cleanMsg) return { Reactions: [], Truncated: false };
 
   const out: GoogleChatDetailedReaction[] = [];
   let pageToken: string | undefined;
 
+  const filterParts: string[] = [];
+  if (options?.UnicodeEmoji?.trim()) {
+    const escaped = options.UnicodeEmoji.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    filterParts.push(`emoji.unicode = "${escaped}"`);
+  }
+  if (options?.UserID?.trim()) {
+    const rawUser = options.UserID.trim();
+    const userSegment = rawUser.startsWith('users/') ? rawUser.slice('users/'.length) : rawUser;
+    if (IsSafeGoogleChatSegment(userSegment)) {
+      filterParts.push(`user.name = "users/${userSegment}"`);
+    }
+  }
+  const combinedFilter = filterParts.join(' AND ');
+
   for (let page = 0; page < GOOGLE_CHAT_MAX_REACTION_PAGES; page++) {
-    if (options?.AbortSignal?.aborted) break;
+    if (options?.AbortSignal?.aborted) {
+      return { Reactions: out, Truncated: true };
+    }
     const qs = new URLSearchParams({ pageSize: String(GOOGLE_CHAT_PAGE_SIZE) });
-    if (options?.UnicodeEmoji?.trim()) {
-      const escaped = options.UnicodeEmoji.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      qs.set('filter', `emoji.unicode = "${escaped}"`);
+    if (combinedFilter) {
+      qs.set('filter', combinedFilter);
     }
     if (pageToken) qs.set('pageToken', pageToken);
     const data = await fetchGoogleChatJson<GoogleChatWireReactionsListResponse>({
@@ -819,11 +971,14 @@ export async function ListGoogleChatReactions(
       });
     }
     const next = data.nextPageToken?.trim();
-    if (!next) break;
+    if (!next) {
+      pageToken = undefined;
+      break;
+    }
     pageToken = next;
   }
 
-  return out;
+  return { Reactions: out, Truncated: Boolean(pageToken) };
 }
 
 /** Delete a Google Chat reaction by its validated resource name (`spaces/.../messages/.../reactions/...`). */

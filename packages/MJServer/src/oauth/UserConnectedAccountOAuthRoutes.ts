@@ -510,7 +510,10 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
         try {
-            const availability = await service.ListProviderAvailability();
+            const [availability, inboxChannelOrgEnabled] = await Promise.all([
+                service.ListProviderAvailability(),
+                service.GetOptInInboxChannelOrgSettings(),
+            ]);
             res.status(200).json({
                 providers: availability.map((item) => ({
                     typeId: item.TypeId,
@@ -533,6 +536,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                     defaultScopes: item.DefaultScopes ?? null,
                     availableScopes: item.AvailableScopes,
                 })),
+                inboxChannelOrgEnabled,
             });
         } catch (error) {
             handleRouteError(

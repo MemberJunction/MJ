@@ -319,7 +319,10 @@ export async function ExecuteSetInboxChannelTypeEnabledForOrgFlow(params: {
             'Updating organization Inbox channel enablement is not supported by this OAuth store.'
         );
     }
-    const saved = await Store.SetInboxChannelTypeEnabledForOrg(accountType.ID, ChannelTypeId, Enabled);
+    const saved = await Store.SetInboxChannelTypeEnabledForOrg(accountType.ID, ChannelTypeId, Enabled, User.ID);
+    LogStatus(
+        `[UserConnectedAccountOAuth] User ${User.ID} ${Enabled ? 'enabled' : 'disabled'} opt-in Inbox channel '${saved.DisplayName}' (${saved.DriverClass}, ID=${saved.ChannelTypeId}) for organization.`
+    );
     return {
         TypeId: accountType.ID,
         TypeCode: accountType.Code,

@@ -342,6 +342,7 @@ export function GroupAdminAccountTypeCards(
                   AccountTypeId: type.TypeId,
                   AccountTypeCode: type.Code,
                   ChannelTypes: options.InboxChannelTypes,
+                  OptInOnly: true,
               })
             : [];
         const bucket = cardsByCategory.get(type.Category) ?? [];

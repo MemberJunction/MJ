@@ -22,6 +22,10 @@ import {
   type InboxMeetingResponseStatus,
 } from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import {
+  ExtractGoogleChatSpaceId,
+  ExtractGoogleChatThreadId,
+} from './google-chat-helpers.js';
 import type { InboxChannelCapabilities, InboxComposeTarget, PersistedInboxAttachmentMetadata } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
@@ -800,11 +804,15 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     return teamId && channelId ? `teams-channel-${teamId}::${channelId}` : null;
   }
   if (target.Source === 'GoogleChat') {
-    const rawSpace = target.SpaceID.trim();
-    const bareSpace = rawSpace.startsWith('spaces/') ? rawSpace.slice('spaces/'.length) : rawSpace;
+    const bareSpace = ExtractGoogleChatSpaceId(target.SpaceID);
     if (!bareSpace) return null;
-    const threadId = target.ThreadID?.trim();
-    return threadId ? `gchat-${bareSpace}::${threadId}` : `gchat-${bareSpace}`;
+    const rawThread = target.ThreadID?.trim() || '';
+    if (rawThread) {
+      const bareThread = ExtractGoogleChatThreadId(rawThread);
+      if (!bareThread) return null;
+      return `gchat-${bareSpace}::${bareThread}`;
+    }
+    return `gchat-${bareSpace}`;
   }
   const chatId = target.ChatID.trim();
   return chatId ? `teams-${chatId}` : null;
