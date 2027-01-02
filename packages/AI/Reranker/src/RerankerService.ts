@@ -10,9 +10,9 @@
 
 import { IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, BaseSingleton } from '@memberjunction/global';
-import { AIEngine, ExampleMatchResult, NoteMatchResult } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError, ExampleMatchResult, NoteMatchResult } from '@memberjunction/aiengine';
 import { MJAIAgentExampleEntity, MJAIAgentNoteEntity } from '@memberjunction/core-entities';
-import { BaseReranker, RerankDocument, GetAIAPIKey } from '@memberjunction/ai';
+import { BaseReranker, RerankDocument, GetAIAPIKey, MarkDriverPrivacyVerified, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import type { RerankResponse } from '@memberjunction/ai';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
@@ -211,14 +211,7 @@ export class RerankerService extends BaseSingleton<RerankerService> {
         contextUser: UserInfo,
         promptID?: string
     ): Promise<BaseReranker | null> {
-        // Check cache first
-        const cacheKey = promptID ? `${modelID}:${promptID}` : modelID;
-        const cached = this._rerankerCache.get(cacheKey);
-        if (cached) {
-            return cached;
-        }
-
-        // Load model from AIEngine
+        // Load model from AIEngine FIRST so privacy compliance is always checked before any cache hit
         const model = AIEngine.Instance.Models.find(m => UUIDsEqual(m.ID, modelID));
         if (!model) {
             LogError(`RerankerService: Model not found with ID: ${modelID}`);
@@ -230,11 +223,37 @@ export class RerankerService extends BaseSingleton<RerankerService> {
             return null;
         }
 
-        // Get the driver class and API key
-        const { driverClass, apiKey, apiName } = await this.getModelDriverInfo(model, contextUser);
+        // Get the exact vendor, model-vendor row, driver class, and API key
+        const { driverClass, apiKey, apiName, vendorId, modelVendorId } = await this.getModelDriverInfo(model, contextUser);
         if (!driverClass) {
             LogError(`RerankerService: No driver class found for model ${model.Name}`);
             return null;
+        }
+
+        // Enforce AI privacy compliance BEFORE cache lookup or driver instantiation
+        const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
+            ? await AIEngine.Instance.AssertPrivacyCompliance({
+                Model: model,
+                VendorID: vendorId ?? undefined,
+                ModelVendorID: modelVendorId ?? undefined,
+                DriverClass: driverClass,
+                CredentialSource: IsPromptBackedReranker(driverClass) ? 'Keyless' : 'Environment',
+                Subsystem: 'RerankerService.GetReranker',
+                ContextUser: contextUser,
+            })
+            : { requirement: null, evaluation: null };
+        const reqIds = privacyResult.requirement?.SourceRequirements.map((r) => r.ID);
+        const expiresAtMs = privacyResult.evaluation
+            ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(privacyResult.evaluation.ResolvedTerms)
+            : undefined;
+
+        const cacheKey = promptID ? `${modelID}:${promptID}` : modelID;
+        const cached = this._rerankerCache.get(cacheKey);
+        if (cached) {
+            if (reqIds && reqIds.length > 0 && typeof MarkDriverPrivacyVerified === 'function') {
+                MarkDriverPrivacyVerified(cached, reqIds, expiresAtMs);
+            }
+            return cached;
         }
 
         // Create the reranker instance
@@ -248,13 +267,16 @@ export class RerankerService extends BaseSingleton<RerankerService> {
                     LogError(`RerankerService: ${driverClass} requires a promptID`);
                     return null;
                 }
-                reranker = MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
-                    BaseReranker,
-                    driverClass,
-                    '', // No API key for a prompt-backed reranker
-                    apiName || model.APIName || '',
-                    promptToRun,
-                    contextUser
+                reranker = RunWithAuthorizedPrivacyDriver(reqIds, () =>
+                    MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
+                        BaseReranker,
+                        driverClass,
+                        '', // No API key for a prompt-backed reranker
+                        apiName || model.APIName || '',
+                        promptToRun,
+                        contextUser
+                    ),
+                    expiresAtMs
                 );
             } else {
                 // Standard reranker (Cohere, etc.)
@@ -262,11 +284,14 @@ export class RerankerService extends BaseSingleton<RerankerService> {
                     LogError(`RerankerService: No API key available for ${driverClass}`);
                     return null;
                 }
-                reranker = MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
-                    BaseReranker,
-                    driverClass,
-                    apiKey,
-                    apiName || model.APIName || ''
+                reranker = RunWithAuthorizedPrivacyDriver(reqIds, () =>
+                    MJGlobal.Instance.ClassFactory.CreateInstance<BaseReranker>(
+                        BaseReranker,
+                        driverClass,
+                        apiKey,
+                        apiName || model.APIName || ''
+                    ),
+                    expiresAtMs
                 );
             }
 
@@ -319,7 +344,7 @@ export class RerankerService extends BaseSingleton<RerankerService> {
     private async getModelDriverInfo(
         model: MJAIModelEntityExtended,
         contextUser: UserInfo
-    ): Promise<{ driverClass: string | null; apiKey: string | null; apiName: string | null }> {
+    ): Promise<{ driverClass: string | null; apiKey: string | null; apiName: string | null; vendorId: string | null; modelVendorId: string | null }> {
         // Find the active model vendor relationship
         const modelVendors = AIEngine.Instance.ModelVendors.filter(
             mv => UUIDsEqual(mv.ModelID, model.ID) && mv.Status === 'Active'
@@ -331,14 +356,18 @@ export class RerankerService extends BaseSingleton<RerankerService> {
                 return {
                     driverClass: 'LLMReranker',
                     apiKey: null, // LLM reranker uses AI Prompts, no API key needed
-                    apiName: null
+                    apiName: null,
+                    vendorId: null,
+                    modelVendorId: null,
                 };
             }
             // No vendor found and not LLM reranker
             return {
                 driverClass: null,
                 apiKey: null,
-                apiName: null
+                apiName: null,
+                vendorId: null,
+                modelVendorId: null,
             };
         }
 
@@ -349,7 +378,9 @@ export class RerankerService extends BaseSingleton<RerankerService> {
         return {
             driverClass: primaryVendor.DriverClass || null,
             apiKey: this.getAPIKeyForDriver(primaryVendor.DriverClass || ''),
-            apiName: primaryVendor.APIName || null
+            apiName: primaryVendor.APIName || null,
+            vendorId: primaryVendor.VendorID || null,
+            modelVendorId: primaryVendor.ID || null,
         };
     }
 

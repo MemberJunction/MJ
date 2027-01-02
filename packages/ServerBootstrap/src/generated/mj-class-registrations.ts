@@ -344,7 +344,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (694 classes)
+// @memberjunction/core-entities (698 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -460,6 +460,7 @@ import {
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -474,6 +475,9 @@ import {
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -1085,10 +1089,13 @@ import {
     MJEntityDocumentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 
-// @memberjunction/ai-engine-base (8 classes)
+// @memberjunction/ai-engine-base (11 classes)
 import {
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -3122,6 +3129,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -3136,6 +3144,9 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -3263,14 +3274,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationArtifactPermissionEntity,
     MJConversationArtifactVersionEntity,
     MJConversationBranchEntity,
-    MJConversationBranchEntityExtended,
-    MJConversationCompactionRunEntity,
-    MJConversationDetailArtifactEntity,
-    MJConversationDetailAttachmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationBranchEntityExtended,
+    MJConversationCompactionRunEntity,
+    MJConversationDetailArtifactEntity,
+    MJConversationDetailAttachmentEntity,
     MJConversationDetailEntity,
     MJConversationDetailEntityExtended,
     MJConversationDetailRatingEntity,
@@ -3467,14 +3478,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMessagingAppEntityExtended,
     MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
-    MJNotetakerNoteEntity,
-    MJNotetakerRecordingShardEntity,
-    MJNotetakerSessionEntity,
-    MJNotetakerSessionParticipantEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJNotetakerNoteEntity,
+    MJNotetakerRecordingShardEntity,
+    MJNotetakerSessionEntity,
+    MJNotetakerSessionParticipantEntity,
     MJNotetakerTemplateEntity,
     MJNotetakerTypeEntity,
     MJNumberPoolEntity,
@@ -3671,14 +3682,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserViewCategoryEntity,
     MJUserViewEntity,
     MJUserViewEntityExtended,
-    MJUserViewRunDetailEntity,
-    MJUserViewRunEntity,
-    MJUserWorkSurfacePreferenceEntity,
-    MJVectorDatabaseEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJUserViewRunDetailEntity,
+    MJUserViewRunEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
@@ -3731,6 +3742,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJEntityDocumentEntityExtended,
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -3872,6 +3886,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TwitterScheduleTweetAction,
     TwitterSearchTweetsAction,
     YouTubeCreatePlaylistAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     YouTubeGetChannelAnalyticsAction,
     YouTubeGetChannelVideosAction,
     YouTubeGetCommentsAction,
@@ -3879,10 +3897,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     YouTubeScheduleVideoAction,
     YouTubeSearchVideosAction,
     YouTubeUpdateVideoMetadataAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     YouTubeUploadVideoAction,
     PDLEnrichPeopleAction,
     AWSKMSKeySource,
@@ -4076,6 +4090,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphSearchProvider,
     NoopReRanker,
     OpenAIReRanker,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     OpenSearchSearchProvider,
     ScopeDimensionResolver,
     SearchScopePermissionResolver,
@@ -4083,10 +4101,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TagSearchProvider,
     TypesenseSearchProvider,
     VectorSearchProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     VoyageReRanker,
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -4280,6 +4294,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     EmailUtilityMailboxExtension,
     HtmlArtifactFileExporter,
     HtmlArtifactPreviewer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ImageArtifactPreviewer,
     JsonArtifactFileExporter,
     JsonArtifactPreviewer,
@@ -4287,10 +4305,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MarkdownArtifactFileExporter,
     MarkdownArtifactPreviewer,
     PdfArtifactPreviewer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     PlainTextArtifactPreviewer,
     SlackMessagingExtension,
     SlideDeckArtifactFileExporter,
@@ -4484,6 +4498,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
@@ -4491,10 +4509,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
@@ -4688,6 +4702,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     Create_Conversation_Record_Action,
     DataGovernanceAutoMergeHighConfidenceAction,
     DataGovernanceEvaluateDuplicateMatchesAction,
@@ -4695,10 +4713,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DataGovernanceRouteStewardReviewAction,
     DataGovernanceRunDuplicateReviewWorkflowAction,
     DataMapperAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
@@ -4892,6 +4906,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnlinkRecordFromProjectAction,
@@ -4899,10 +4917,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     UpdateDashboardAction,
     UpdateListItemStatusAction,
     UpdateProjectInstructionsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     UpdateRecordAction,
     UpdateSavedQueryAction,
     UpdateUserViewAction,
@@ -5096,6 +5110,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CommsSendTestMessageServerOperation,
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_11: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
@@ -5103,10 +5121,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EngagementIngestWorkHandler,
     EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_11: any[] = [
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
     GraphConfirmRelatedContextServerOperation,
@@ -5172,7 +5186,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2243;
+export const CLASS_REGISTRATIONS_COUNT = 2250;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

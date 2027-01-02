@@ -1,6 +1,6 @@
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseEntitySaveQueue, Metadata } from '@memberjunction/core';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
 import {
   AIErrorInfo,
   BaseEmbeddings,
@@ -9,6 +9,7 @@ import {
   BaseResult,
   ErrorAnalyzer,
   ModelUsage,
+  RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
 import {
   MJAIPromptEntityExtended,
@@ -19,6 +20,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import {
   BaseModelRunner,
+  DriverCapabilities,
   ModelVendorCandidate,
   FailoverConfiguration,
 } from '../BaseModelRunner';
@@ -365,8 +367,10 @@ export class AIEmbeddingRunner extends BaseModelRunner {
     candidates: ModelVendorCandidate[],
     promptParams: AIPromptParams
   ): EmbeddingSelection | string {
-    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
       candidates,
+      prompt,
+      promptParams,
       c => this.HasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, promptParams),
       true
     );
@@ -380,10 +384,26 @@ export class AIEmbeddingRunner extends BaseModelRunner {
   }
 
   /**
+   * Resolves capability flags for a `BaseEmbeddings` driver class without instantiating it,
+   * so probing never triggers `BaseModel` constructor side effects or active L0 privacy guards.
+   * Supports both static `RequiresAPIKey = false` declarations and instance getter overrides
+   * on `BaseEmbeddings` subclasses (e.g. `LocalEmbedding`, `OllamaEmbedding`).
+   */
+  protected override GetDriverCapabilities(driverClass: string): DriverCapabilities {
+    const baseCaps = super.GetDriverCapabilities(driverClass);
+    if (!baseCaps.RequiresAPIKey) {
+      return baseCaps;
+    }
+    return {
+      RequiresAPIKey: this.driverRequiresAPIKey(driverClass),
+      RequiresExplicitVendorOptIn: baseCaps.RequiresExplicitVendorOptIn,
+    };
+  }
+
+  /**
    * A candidate whose driver needs no API key ({@link BaseEmbeddings.RequiresAPIKey} is `false`,
-   * e.g. `LocalEmbedding`) counts as credentialed with no key, binding or credential configured.
-   * Every other candidate goes through the base check. This is decided by the driver, not by the
-   * vendor's `CredentialTypeID`: several vendors that do need keys leave that column empty.
+   * e.g. `LocalEmbedding`) counts as credentialed with no key, binding or credential configured
+   * when Environment credential scope is allowed. Handled via {@link GetDriverCapabilities}.
    */
   protected override HasCredentialsAvailable(
     driverClass: string,
@@ -392,8 +412,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
     vendorId: string | undefined,
     params?: AIPromptParams
   ): boolean {
-    return super.HasCredentialsAvailable(driverClass, promptId, modelId, vendorId, params)
-      || !this.driverRequiresAPIKey(driverClass);
+    return super.HasCredentialsAvailable(driverClass, promptId, modelId, vendorId, params);
   }
 
   private driverRequiresAPIKey(driverClass: string): boolean {
@@ -406,15 +425,40 @@ export class AIEmbeddingRunner extends BaseModelRunner {
   }
 
   /**
-   * Builds the driver with no key, the way a keyless call would, and asks it. A driver that can't
-   * be resolved, or whose constructor throws without a key, is treated as needing one.
+   * Inspects the registered `BaseEmbeddings` subclass for `RequiresAPIKey` without invoking its
+   * constructor (checking static `RequiresAPIKey` first, then prototype getter/value descriptors).
+   * An unregistered driver or one whose getter cannot be evaluated without construction is treated
+   * as requiring an API key.
    */
   private probeDriverRequiresAPIKey(driverClass: string): boolean {
-    try {
-      return this.createDriver(driverClass, '')?.RequiresAPIKey ?? true;
-    } catch {
+    const registration = MJGlobal.Instance.ClassFactory?.GetRegistration?.(BaseEmbeddings, driverClass);
+    const subClass = registration?.SubClass as
+      | ((abstract new (...args: never[]) => BaseEmbeddings) & { RequiresAPIKey?: boolean })
+      | undefined;
+    if (!subClass) {
       return true;
     }
+    if (subClass.RequiresAPIKey === false) {
+      return false;
+    }
+    let proto: object | null = subClass.prototype as object | null;
+    while (proto && proto !== Object.prototype) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'RequiresAPIKey');
+      if (descriptor) {
+        if (typeof descriptor.get === 'function') {
+          try {
+            return Boolean(descriptor.get.call(Object.create(subClass.prototype as object)));
+          } catch {
+            return true;
+          }
+        }
+        if ('value' in descriptor) {
+          return descriptor.value !== false;
+        }
+      }
+      proto = Object.getPrototypeOf(proto) as object | null;
+    }
+    return true;
   }
 
   /** Creates the driver through the ClassFactory. Returns null when no subclass is registered for the key. */
@@ -575,15 +619,15 @@ export class AIEmbeddingRunner extends BaseModelRunner {
       return this.cancelledCall(startTime);
     }
     let apiKey = '';
+    let requirementIds: ReadonlyArray<string> | undefined;
     try {
-      apiKey = await this.ResolveCredentialForExecution(
-        candidate.driverClass,
-        prompt.ID,
-        candidate.model.ID,
-        candidate.vendorId,
-        promptParams
-      );
+      const verified = await this.ResolveAndVerifyDriverCredential(candidate, prompt, promptParams, true);
+      apiKey = verified.apiKey;
+      requirementIds = verified.requirementIds;
     } catch (err: unknown) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
+      }
       const error = err instanceof Error ? err : new Error(String(err));
       const res = new EmbeddingInternalResult(false, startTime, new Date());
       res.errorMessage = error.message;
@@ -592,7 +636,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
       return res;
     }
 
-    const embeddingInstance = this.createDriver(candidate.driverClass, apiKey);
+    const embeddingInstance = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate.driverClass, apiKey));
     if (!embeddingInstance) {
       const res = new EmbeddingInternalResult(false, startTime, new Date());
       res.errorMessage = `Failed to create BaseEmbeddings driver for '${candidate.driverClass}'`;

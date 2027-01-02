@@ -5,9 +5,16 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { ConfiguredPIIPolicy } from '@memberjunction/ai-prompts';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { SafeResolveEffectiveAgentProperties } from './AgentHelperResolver.js';
+import { AgentPromptPrivacyScope, DelegatedPrivacyScope } from './AgentPrivacyScope.js';
 
-type AgentPIIParams = Pick<ExecuteAgentParams, 'agent' | 'piiPolicy' | 'conversationId' | 'PIIConversationID' | 'configurationId'>;
-type PromptPIIScope = Pick<AIPromptExecutionScope, 'agent' | 'agentId' | 'piiPolicy' | 'conversationId'>;
+type AgentPIIParams = Pick<
+    ExecuteAgentParams,
+    'agent' | 'piiPolicy' | 'conversationId' | 'PIIConversationID' | 'configurationId' | 'PrivacyRequirementID' | 'InheritedPrivacyRequirementIDs'
+>;
+type PromptPIIScope = Pick<
+    AIPromptExecutionScope,
+    'agent' | 'agentId' | 'piiPolicy' | 'conversationId' | 'PrivacyRequirementID' | 'InheritedPrivacyRequirementIDs'
+>;
 
 type FieldReadableRedactionSource = {
     RedactionModeID?: string | null;
@@ -76,6 +83,7 @@ function hasExplicitMode(policy: AgentPIIParams['piiPolicy']): boolean {
 /** Project only the effective mode. Never spread the agent entity into a prompt or a log. */
 export function AgentPromptPIIScope(params: AgentPIIParams, runID?: string, config?: AgentConfiguration): PromptPIIScope {
     return {
+        ...AgentPromptPrivacyScope(params, config),
         piiPolicy: params.piiPolicy,
         agentId: params.agent?.ID,
         agent: { RedactionModeID: hasExplicitMode(params.piiPolicy) ? ReadAgentRedactionModeID(params.agent) : agentMode(params.agent, config) },
@@ -97,11 +105,12 @@ export function AgentPromptExecutionScope(params: ExecuteAgentParams, runID?: st
 
 /** Runtime overrides (including Off) travel intact. A parent metadata mode fills an unprotected child. */
 export function DelegatedPIIScope(params: AgentPIIParams, child: MJAIAgentEntityExtended, childConfigurationID?: string,
-    runID?: string, config?: AgentConfiguration): Pick<ExecuteAgentParams, 'piiPolicy' | 'PIIConversationID'> {
+    runID?: string, config?: AgentConfiguration): Pick<ExecuteAgentParams, 'piiPolicy' | 'PIIConversationID' | 'InheritedPrivacyRequirementIDs'> {
+    const privacyScope = DelegatedPrivacyScope(params, config);
     const PIIConversationID = params.PIIConversationID ?? params.conversationId ?? runID;
     const runtime = params.piiPolicy;
     if (hasExplicitMode(runtime)) {
-        return { piiPolicy: runtime, PIIConversationID };
+        return { ...privacyScope, piiPolicy: runtime, PIIConversationID };
     }
     const parentMode = agentMode(params.agent, config) ?? (params.configurationId
         ? ConfiguredPIIPolicy({ configurationId: params.configurationId })?.RedactionModeID : undefined);
@@ -109,8 +118,8 @@ export function DelegatedPIIScope(params: AgentPIIParams, child: MJAIAgentEntity
     const childPreset = childConfigurationID && !UUIDsEqual(childConfigurationID, params.configurationId);
     if (parentMode == null || agentMode(child) != null ||
         (childPreset && ConfiguredPIIPolicy({ configurationId: childConfigurationID }))) {
-        return { piiPolicy: runtime, PIIConversationID };
+        return { ...privacyScope, piiPolicy: runtime, PIIConversationID };
     }
     const options = typeof runtime === 'object' ? runtime : {};
-    return { piiPolicy: { ...options, RedactionModeID: parentMode }, PIIConversationID };
+    return { ...privacyScope, piiPolicy: { ...options, RedactionModeID: parentMode }, PIIConversationID };
 }

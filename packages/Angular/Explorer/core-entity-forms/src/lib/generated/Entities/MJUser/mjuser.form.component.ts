@@ -224,7 +224,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
             { sectionKey: 'mJCalendarAvailabilityAccounts', sectionName: 'Calendar Availability Accounts', isExpanded: false },
             { sectionKey: 'mJAIAgentChannelRateLedgers', sectionName: 'AI Agent Channel Rate Ledgers', isExpanded: false },
-            { sectionKey: 'mJProjectRecordLinks', sectionName: 'Project Record Links', isExpanded: false }
+            { sectionKey: 'mJProjectRecordLinks', sectionName: 'Project Record Links', isExpanded: false },
+            { sectionKey: 'mJAIVendorAgreementTerms', sectionName: 'AI Vendor Agreement Terms', isExpanded: false }
         ]);
     }
 }
