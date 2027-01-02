@@ -4160,7 +4160,7 @@ export class MJInboxWorkspaceController {
 
     const queryByTestId = (id: string): HTMLElement | null =>
       this.leftRailHostEl?.querySelector<HTMLElement>(
-        `[data-testid="${id.replace(/"/g, '\\"')}"]`,
+        `[data-testid="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`,
       ) ?? null;
 
     const target = queryByTestId(primaryTestId);
