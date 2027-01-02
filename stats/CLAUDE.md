@@ -12,6 +12,7 @@ one place prose is authored, not generated.
 node stats/repo-stats.mjs               # snapshot the current working tree (dated today)
 node stats/repo-stats.mjs <commit>      # backfill a historical commit (dated by commit date)
 node stats/repo-stats.mjs <c1> <c2> …   # backfill several commits in one run
+node stats/repo-stats.mjs --recount     # recount every commit in data.csv, keeping its date
 node stats/repo-stats.mjs --render      # re-render README from data.csv without recounting
 ```
 
@@ -23,13 +24,21 @@ Each snapshot run:
 1. Counts git-tracked files only (`cloc --vcs=git --by-file`, or `cloc --git <sha> --by-file`
    for historical commits — no checkout needed), so `node_modules`, `dist`, and gitignored
    paths are excluded automatically.
-2. Classifies every file as hand-written or generated via `GENERATED_PATTERNS` (see below).
+2. Drops files matching `EXCLUDED_PATTERNS`, then classifies the rest as hand-written or
+   generated via `GENERATED_PATTERNS` (see below).
 3. Upserts a row into `data.csv` keyed by date (re-running on the same day replaces that
    day's row — safe and idempotent). **Backfill multiple commits in chronological order** so
    each report's "change since previous" delta compares against the right predecessor.
 4. Writes a full report to `reports/YYYY-MM-DD.md`: hand/gen split by language group, a
    delta table vs. the previous snapshot, and the full per-language cloc detail.
 5. Regenerates `README.md` (charts, history table, and the latest narrative analysis).
+
+## What is never counted
+
+`CHANGELOG.md` and `CHANGELOG.json` are excluded from **every** number, hand-written and
+generated, via `EXCLUDED_PATTERNS`. Changesets rewrites them on each publish, so they track
+release count rather than work. Use this list only for files that say nothing about the size
+of the codebase; tool output that is still part of the repo belongs in `GENERATED_PATTERNS`.
 
 ## What counts as "generated"
 
@@ -40,19 +49,24 @@ top of [repo-stats.mjs](repo-stats.mjs). Current families:
 |---|---|---|
 | `**/generated/**` | Entity classes, Angular forms, resolvers, manifests | CodeGen (output dirs per `packages/CodeGenLib/src/Config/config.ts`) |
 | `**/mj-class-registrations.ts`, `**/class-registrations-manifest.ts` | Tree-shaking manifests outside `generated/` dirs | `mj codegen manifest` |
-| `migrations*/​**/*Metadata_Sync*.sql` | Metadata export migrations | mj-sync |
+| `migrations*/​**/*Metadata_Sync*.sql` (also `MetadataSync`, `Sync_Metadata`) | Metadata export migrations | mj-sync |
 | `migrations*/​**/B*__*.sql` | Baseline consolidation migrations | baseline tooling |
-| `migrations*/​**/*CodeGen_Run*.sql` | CodeGen run SQL | CodeGen |
+| `migrations*/​**/*CodeGen_Run*.sql` (also `CodeGenRun`, `CodeGen_Label_Joins`, `Regenerate_*`, `*Force_Regen*`) | CodeGen run SQL | CodeGen |
 | `migrations-pg/**` (all) | PostgreSQL migration mirrors | pg-migrate conversion |
 | `metadata/integrations/**` | Connector action metadata | generate-integration-actions |
 | `packages/DBAutoDoc/test-run/**` | Committed tool-run outputs | DBAutoDoc |
-| `package-lock.json` | npm lockfile | npm |
+| `packages/DBAutoDoc/research/v*/results/**` | Committed benchmark outputs | DBAutoDoc |
+| `metadata/actions/integrations-auto-generated/**` | Connector action metadata | generate-integration-actions |
+| `SQL Scripts/install/MJ_BASE_{Structure,Dataset}.*.sql` | Full-database install scripts (v1/v2) | schema export tooling |
+| `packages/ContentPipeline/engine/src/evaluation/gold-set/wave*.json` | Recorded model-run evaluation output | content-pipeline evaluation |
+| `package-lock.json`, `pnpm-lock.yaml` | Lockfiles | npm / pnpm |
 
 **Caveat**: classification is file-level. Hand-authored migrations that contain
-CodeGen-appended sections still count as hand-written — file granularity is the practical
-line. When a new generated-artifact family appears in the repo, add a pattern to
-`GENERATED_PATTERNS`, update the table above, and re-run the backfill for all dates in
-`data.csv` so history is classified consistently.
+CodeGen-appended sections still count as hand-written, and by January 2027 roughly 80% of the
+lines in those files sat below a CodeGen marker. Treat hand-written SQL as an upper bound; it
+is not part of the headline source number. When a new generated-artifact family appears, add
+a pattern to `GENERATED_PATTERNS`, update the table above, and run `--recount` so history is
+classified consistently.
 
 ## Narrative analysis (`analysis/`)
 
@@ -71,9 +85,11 @@ over running the script manually when you want the narrative kept current.
   rolls into "Other". "Source" (the headline number) = TypeScript + JavaScript + HTML +
   CSS + Markdown — see `SOURCE_GROUPS`. SQL and JSON are tracked but reported separately
   because they're dominated by tool-emitted migrations and declarative metadata.
-- **Schema changes** (new bucket or pattern) require re-running the backfill for every date
-  in `data.csv` so all rows stay comparable. Get the commit for a date with
-  `git rev-list -1 --before="<date> 00:00" HEAD`.
+- **Schema changes** (new bucket or pattern) require `--recount` so all rows stay comparable.
+  It needs every commit in `data.csv` locally; in a shallow clone the script prints the
+  `git fetch` command to run first.
+- Analyses dated before 2027 quote figures from before the January 2027 recount. Leave them
+  as written; `data.csv` and `reports/` hold the current numbers.
 - The existing history is quarterly. Keep new backfill points on quarter boundaries unless
   there's a reason not to; ad-hoc current-tree snapshots at any time are fine.
 - Snapshots are read-only over git data and touch nothing outside this folder, so the
