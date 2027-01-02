@@ -1,13 +1,13 @@
 # Multi-Repo Feedback Routing
 
 **Status:** Spec / Not yet implemented
-**Author:** Matt Chriest
+**Author:** Core Engineer
 **Date:** April 13, 2026
 **Branch:** `bug-reporting`
 
 ## Problem
 
-The in-app feedback system (bug reports, feature requests) currently sends all submissions to a single GitHub repo (`MemberJunction/MJ`). We have multiple products — MJ Explorer, Izzy, Skip, MJC, Cimatri, and Sidecar — each with their own GitHub repos. Teams need feedback routed to their own repo so they can triage independently.
+The in-app feedback system (bug reports, feature requests) currently sends all submissions to a single GitHub repo (`MemberJunction/MJ`). We have multiple products — MJ Explorer, Izzy, Skip, MJC, SamplePartner, and Sidecar — each with their own GitHub repos. Teams need feedback routed to their own repo so they can triage independently.
 
 ## What's Already Built
 
@@ -40,7 +40,7 @@ FeedbackModule.forRoot({
 })
 ```
 
-### Non-Angular Apps (Cimatri, Sidecar)
+### Non-Angular Apps (SamplePartner, Sidecar)
 
 Call the GraphQL mutation directly with `RepoTarget` in the input:
 
@@ -50,8 +50,8 @@ mutation {
     Title: "Button alignment issue",
     Description: "The CTA button on the pricing page...",
     Category: "bug",
-    AppName: "Cimatri Website",
-    RepoTarget: "MemberJunction/cimatri-website"
+    AppName: "Sample Web App",
+    RepoTarget: "MemberJunction/sample-web-app"
   }) {
     Success
     IssueNumber
@@ -70,7 +70,7 @@ feedbackSettings: {
     'MemberJunction/MJ',
     'MemberJunction/izzy',
     'MemberJunction/sidecar-website',
-    'MemberJunction/cimatri-website',
+    'MemberJunction/sample-web-app',
   ]
 }
 ```

@@ -49,14 +49,14 @@ describe('detectUpstreamFlavor()', () => {
 describe('resolveUpstreamOAuthEndpoints() - Cognito', () => {
   const cognito = {
     issuer: 'https://cognito-idp.ca-central-1.amazonaws.com/ca-central-1_lL8Q5800D',
-    domain: 'aidp-mj.auth.ca-central-1.amazoncognito.com',
+    domain: 'northstar-mj.auth.ca-central-1.amazoncognito.com',
   };
 
   it('builds the hosted-UI endpoints, not the user-pool issuer', () => {
     expect(ResolveUpstreamOAuthEndpoints(cognito)).toEqual({
       flavor: 'cognito',
-      authorizationEndpoint: 'https://aidp-mj.auth.ca-central-1.amazoncognito.com/oauth2/authorize',
-      tokenEndpoint: 'https://aidp-mj.auth.ca-central-1.amazoncognito.com/oauth2/token',
+      authorizationEndpoint: 'https://northstar-mj.auth.ca-central-1.amazoncognito.com/oauth2/authorize',
+      tokenEndpoint: 'https://northstar-mj.auth.ca-central-1.amazoncognito.com/oauth2/token',
     });
   });
 
@@ -67,12 +67,12 @@ describe('resolveUpstreamOAuthEndpoints() - Cognito', () => {
   });
 
   it.each([
-    ['https://aidp-mj.auth.ca-central-1.amazoncognito.com'],
-    ['https://aidp-mj.auth.ca-central-1.amazoncognito.com/'],
-    ['aidp-mj.auth.ca-central-1.amazoncognito.com/'],
+    ['https://northstar-mj.auth.ca-central-1.amazoncognito.com'],
+    ['https://northstar-mj.auth.ca-central-1.amazoncognito.com/'],
+    ['northstar-mj.auth.ca-central-1.amazoncognito.com/'],
   ])('normalizes a domain written as %s', (domain) => {
     expect(ResolveUpstreamOAuthEndpoints({ issuer: cognito.issuer, domain }).authorizationEndpoint).toBe(
-      'https://aidp-mj.auth.ca-central-1.amazoncognito.com/oauth2/authorize',
+      'https://northstar-mj.auth.ca-central-1.amazoncognito.com/oauth2/authorize',
     );
   });
 

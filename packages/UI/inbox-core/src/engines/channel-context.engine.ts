@@ -35,7 +35,7 @@ export interface ParsedLegacyChannelSubject {
 export interface InboxResolvedChannelContext {
   /** True when the thread's resolved `ConversationModel` is `'channel-threaded'`. */
   IsChannelThread: boolean;
-  /** Parent Team / Workspace / Space name (e.g. `"Blue Cypress"`), if known. */
+  /** Parent Team / Workspace / Space name (e.g. `"Northstar Industrial"`), if known. */
   ContainerName: string | null;
   /** Sub-container / channel / room name without leading `#` (e.g. `"General"`), if known. */
   SubContainerName: string | null;
@@ -144,10 +144,10 @@ function parseChannelTokenPair(
 
 /**
  * Gracefully parse legacy channel thread subjects such as:
- * - `"Pretty incredible - NVIDIA SceneEverything (Blue Cypress / #General)"`
- * - `"Pretty incredible (v2) (Blue Cypress / #AI Research)"`
+ * - `"Quarterly Architecture Review (Northstar Industrial / #General)"`
+ * - `"Quarterly Architecture Review (v2) (Northstar Industrial / #Engineering)"`
  * - `"Quarterly Review (#Announcements)"`
- * - `"Blue Cypress / #General"`
+ * - `"Northstar Industrial / #General"`
  * - `"#general"`
  *
  * Uses linear-time string scans (zero backtracking regexes) and rejects issue numbers (`#1234`),

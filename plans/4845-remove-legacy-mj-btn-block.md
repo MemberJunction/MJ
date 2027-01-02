@@ -8,13 +8,13 @@
 
 **Tech Stack:** SCSS (compiled by MJExplorer's Angular CLI Sass pipeline via `@use "@memberjunction/ng-explorer-app/dist/styles.scss"`), Angular 21 component with AG Grid cell renderer, Vitest + jsdom (`vitest.dom.shared.ts`), the repo's bash CI gates under `.github/scripts/`.
 
-**Spec:** https://github.com/MemberJunction/MJ/issues/4845 (Matt, 2026-09-29). This plan argues from that issue plus the gate scripts; where the issue's claims did not survive verification, the "Decisions" section below says so.
+**Spec:** https://github.com/MemberJunction/MJ/issues/4845 (the author, 2026-09-29). This plan argues from that issue plus the gate scripts; where the issue's claims did not survive verification, the "Decisions" section below says so.
 
 ## Global Constraints
 
-- No `git commit` without Matt's explicit, per-commit request. Every task ends at a checkpoint where the diff is shown and work STOPS until he says "commit it". (CLAUDE.md rule 1; memory `feedback_one_commit_per_approval`.)
+- No `git commit` without the author's explicit, per-commit request. Every task ends at a checkpoint where the diff is shown and work STOPS until he says "commit it". (CLAUDE.md rule 1; memory `feedback_one_commit_per_approval`.)
 - Work on a feature branch cut from `origin/next` that tracks a same-named remote branch. Verify with `git branch -vv` before any push. (CLAUDE.md rule 3.)
-- pnpm only. Matt runs `pnpm install` and root builds himself; single-package builds are fine for the implementer. (memory `feedback_user_runs_builds`.)
+- pnpm only. the author runs `pnpm install` and root builds himself; single-package builds are fine for the implementer. (memory `feedback_user_runs_builds`.)
 - Strong typing, no `any`, no `unknown`-as-shortcut. Bracket access to a private member in a test (`instance['createActionButton']`) is type-checked by TS and already used in this repo (`artifact-load-dialog.component.dom.test.ts:44`).
 - No hardcoded colors in CSS/SCSS: use `--mj-*` tokens, `color-mix()` for translucent variants. (`.claude/rules/design-tokens.md`.)
 - Never touch `packages/MJExplorer` or `packages/MJAPI`. (memory `feedback_never_modify_apps`.)
@@ -26,9 +26,9 @@
 **D1. The issue's "then the file passes both UI gates" is wrong for the hex gate.** Both `check-mj-btn-override.sh` and `check-css-hex-tokens.sh` grade an entire file once it appears in the PR diff. Run today with `--file`, the hex gate flags 20 lines in `_common.scss`; only one (L199) is inside the button block. The other 19 are `rgba(0,118,182,…)` brand-blue shadows, `rgba(9,35,64,…)` navy shadows, and two one-offs. Touching the file for #4845 therefore forces the hex question. Two ways out:
 
 - **Option A (minimal):** delete only the 12 `.k-*` lines, tokenize all 19 remaining colors, 10 of which sit in rules nothing renders.
-- **Option B (recommended, what this plan does):** every one of the 12 `.k-*` lines lives inside a parent system that is itself dead. `.k-card-body` / `.k-chip` are inside the "ICON CARD SYSTEM" (`.mj-icon-card`) and the legacy `.mj-card.mj-card-icon` redirect; `.k-drawer-item` is inside the "SKIP ICON" block. `mj-icon-card`, `mj-card-icon`, `mj-card-actions`, `mj-card-icon-large`, `skip-icon`, `skip-icon-large` have **zero** template consumers in MJ (`*.html`/`*.ts`, excluding this stylesheet) and zero in all ten sibling clones under `~/repos` (AIDP, CDP, Izzy, LW Discovery, Sidecar-Learning-Hub, bizapps-common, bizapps-sonar, campaigns, demo, platform; Izzy's `.skip-icon` is its own component-scoped class). Deleting those parents removes 10 of the 19 hex lines along with the Kendo residue they were written for. Nine colors remain in rules that are still defined and get tokenized in Task 4. Four sit in rules MJ renders (`.form-control:focus`, `.mj-card:hover`, `.mj-search` focus); the other five are in the `.mj-modal-overlay` / `.mj-modal` / `.mj-modal-close` family, which no MJ template renders today (file-grid's dialogs use `.mj-modal-backdrop` / `.mj-modal-window`), so those edits are observable only in downstream apps that write the class themselves.
+- **Option B (recommended, what this plan does):** every one of the 12 `.k-*` lines lives inside a parent system that is itself dead. `.k-card-body` / `.k-chip` are inside the "ICON CARD SYSTEM" (`.mj-icon-card`) and the legacy `.mj-card.mj-card-icon` redirect; `.k-drawer-item` is inside the "SKIP ICON" block. `mj-icon-card`, `mj-card-icon`, `mj-card-actions`, `mj-card-icon-large`, `skip-icon`, `skip-icon-large` have **zero** template consumers in MJ (`*.html`/`*.ts`, excluding this stylesheet) and zero in all ten sibling clones under `~/repos` (Platform, CDP, Izzy, LW Discovery, Sidecar-Learning-Hub, bizapps-common, bizapps-sonar, campaigns, demo, platform; Izzy's `.skip-icon` is its own component-scoped class). Deleting those parents removes 10 of the 19 hex lines along with the Kendo residue they were written for. Nine colors remain in rules that are still defined and get tokenized in Task 4. Four sit in rules MJ renders (`.form-control:focus`, `.mj-card:hover`, `.mj-search` focus); the other five are in the `.mj-modal-overlay` / `.mj-modal` / `.mj-modal-close` family, which no MJ template renders today (file-grid's dialogs use `.mj-modal-backdrop` / `.mj-modal-window`), so those edits are observable only in downstream apps that write the class themselves.
 
-Option B widens the diff by roughly 330 deleted lines but leaves no dead code behind the Kendo cleanup. If Matt prefers Option A, Task 3 shrinks to deleting the 12 lines listed in its Step 1 and Task 4 grows to all 19 lines; nothing else changes.
+Option B widens the diff by roughly 330 deleted lines but leaves no dead code behind the Kendo cleanup. If the author prefers Option A, Task 3 shrinks to deleting the 12 lines listed in its Step 1 and Task 4 grows to all 19 lines; nothing else changes.
 
 **D2. The button gate flags seven lines, not the five the block accounts for.** L164 (`.mj-btn {`) and the four `@extend .mj-btn;` lines go with the block. Two more are nested overrides the issue did not mention, and both are already dead:
 
@@ -39,7 +39,7 @@ Option B widens the diff by roughly 330 deleted lines but leaves no dead code be
 
 **D4. Local gate runs must use `--file`.** The default diff mode compares `origin/next...HEAD`, so uncommitted edits are invisible to it. Every verification step below passes `--file <path>` explicitly.
 
-**D5. Downstream apps.** CDP, Izzy, and Sidecar-Learning-Hub's Admin app each carry their *own* `_common.scss` copy of the legacy block, so they are unaffected. CDP, AIDP, platform, and Sidecar Admin also `@use` MJ's `ng-explorer-app/dist/styles.scss`, so they will receive the deletion; none of them reference any removed class in a template. The changeset text (Task 5) names the removed classes so any app outside this list can grep.
+**D5. Downstream apps.** CDP, Izzy, and Sidecar-Learning-Hub's Admin app each carry their *own* `_common.scss` copy of the legacy block, so they are unaffected. CDP, Platform, platform, and Sidecar Admin also `@use` MJ's `ng-explorer-app/dist/styles.scss`, so they will receive the deletion; none of them reference any removed class in a template. The changeset text (Task 5) names the removed classes so any app outside this list can grep.
 
 ## Review Focus
 
@@ -51,7 +51,7 @@ Option B widens the diff by roughly 330 deleted lines but leaves no dead code be
 
 ---
 
-### Task 0: Branch and workspace (Matt does both halves)
+### Task 0: Branch and workspace (the author does both halves)
 
 **Files:** none
 
@@ -63,13 +63,13 @@ git branch -vv | grep '^\*'
 
 Expected: `* fix/4845-legacy-mj-btn-block [origin/fix/4845-legacy-mj-btn-block]`. If the bracket says `origin/next`, STOP and fix with `git branch --set-upstream-to=origin/fix/4845-legacy-mj-btn-block`.
 
-- [ ] **Step 2: Install and build once so tests can resolve workspace `dist/` folders.** A fresh worktree has no `node_modules` and the linked `@memberjunction/*` packages have no `dist/`, so Vitest cannot import `@memberjunction/ng-notifications` until they are built. Matt runs, from the worktree root:
+- [ ] **Step 2: Install and build once so tests can resolve workspace `dist/` folders.** A fresh worktree has no `node_modules` and the linked `@memberjunction/*` packages have no `dist/`, so Vitest cannot import `@memberjunction/ng-notifications` until they are built. the author runs, from the worktree root:
 
 ```bash
 pnpm install && pnpm run build
 ```
 
-(The implementer does not run this. If Matt prefers to do the work in his main checkout where `dist/` already exists, skip this step.)
+(The implementer does not run this. If the author prefers to do the work in his main checkout where `dist/` already exists, skip this step.)
 
 ---
 
@@ -160,7 +160,7 @@ cd packages/Angular/Generic/file-storage && pnpm run build
 
 Expected: `ngc` exits 0 with no diagnostics.
 
-- [ ] **Step 6: Checkpoint.** Show Matt `git diff -- packages/Angular/Generic/file-storage` and the test output. STOP. Commit only if he explicitly asks; suggested message if he does:
+- [ ] **Step 6: Checkpoint.** Show the author `git diff -- packages/Angular/Generic/file-storage` and the test output. STOP. Commit only if he explicitly asks; suggested message if he does:
 
 ```
 fix(file-storage): files-grid action buttons use canonical mj-btn--flat/--sm (#4845)
@@ -219,7 +219,7 @@ Expected: `.mj-btn override prevention: 1 checked, 0 canonical, 0 violations`, e
 - [ ] **Step 4: Confirm the partial still compiles standalone** (it only `@import`s `./variables`, so no node resolution is needed; the main checkout's Sass binary works from any directory)
 
 ```bash
-cd packages/Angular/Explorer/explorer-app/src/lib/styles && /Users/matt/repos/MJ/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
+cd packages/Angular/Explorer/explorer-app/src/lib/styles && <repo>/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
 ```
 
 Expected: `COMPILED`. A failure here means an `@extend .mj-btn` survived somewhere; re-run the Step 1 grep.
@@ -232,7 +232,7 @@ grep -rnE 'mj-btn-(primary|secondary|ghost|icon-only|sm|lg|flat|icon)\b' --inclu
 
 Expected: no output. (explorer-settings has its own `_md3-shared.css` definitions and `_shared-patterns.scss` keeps its own single-dash rules; those are CSS definitions, not consumers, and are out of scope. See "Found, not fixed".)
 
-- [ ] **Step 6: Checkpoint.** Show the diff. STOP for Matt. Suggested commit message if asked:
+- [ ] **Step 6: Checkpoint.** Show the diff. STOP for the author. Suggested commit message if asked:
 
 ```
 refactor(explorer-app): remove legacy .mj-btn-* block from _common.scss (#4845)
@@ -249,7 +249,7 @@ refactor(explorer-app): remove legacy .mj-btn-* block from _common.scss (#4845)
 - Consumes: Task 2's edits (line numbers below are pre-Task-2; after Task 2 subtract 95 from anything above L254 and a further 4 and 5 for the two media-query cuts. Re-anchor by banner text; do not trust arithmetic.)
 - Produces: `grep -c '\.k-' _common.scss` is 0. Selectors `.mj-icon-card*`, `.mj-card-icon*`, `.mj-card-actions`, `.skip-icon*` no longer exist. `.mj-card`, `.mj-card:hover`, `.mj-card-header`, `.mj-card-body`, `.mj-card-footer`, `.view-card-content` (which `@extend`s `.mj-card-body`) all survive untouched.
 
-If Matt chose **Option A** in D1, replace Step 2 with: delete only the twelve `.k-` selector lines/rules at current L478-481, L520-526, L549-551, L569-571, L608-610, L647 (remove the selector from the list, keep the rule), L1243-1245, L1284-1286, L1377-1379, L1382-1385 (the whole two-selector rule). Everything else in this task still applies.
+If the author chose **Option A** in D1, replace Step 2 with: delete only the twelve `.k-` selector lines/rules at current L478-481, L520-526, L549-551, L569-571, L608-610, L647 (remove the selector from the list, keep the rule), L1243-1245, L1284-1286, L1377-1379, L1382-1385 (the whole two-selector rule). Everything else in this task still applies.
 
 - [ ] **Step 1: Re-anchor and record the consumer check**
 
@@ -283,12 +283,12 @@ Expected: `0`, then one line each for `.mj-card {`, `.mj-card:hover {`, `.mj-car
 - [ ] **Step 4: Compile**
 
 ```bash
-cd packages/Angular/Explorer/explorer-app/src/lib/styles && /Users/matt/repos/MJ/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
+cd packages/Angular/Explorer/explorer-app/src/lib/styles && <repo>/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
 ```
 
 Expected: `COMPILED`.
 
-- [ ] **Step 5: Checkpoint.** Show the diff (it is large; lead with `git diff --stat`). STOP for Matt. Suggested commit message if asked:
+- [ ] **Step 5: Checkpoint.** Show the diff (it is large; lead with `git diff --stat`). STOP for the author. Suggested commit message if asked:
 
 ```
 refactor(explorer-app): drop dead Kendo-era icon-card and skip-icon rules (#4845)
@@ -305,7 +305,7 @@ refactor(explorer-app): drop dead Kendo-era icon-card and skip-icon rules (#4845
 - Consumes: Tasks 2 and 3 (after them, only these nine lines trip the hex gate; re-run Step 1 to confirm).
 - Produces: `check-css-hex-tokens.sh --file` reports 0 violations. Tokens used: `--mj-brand-primary`, `--mj-brand-secondary`, `--mj-bg-overlay`, `--mj-text-disabled`, `--mj-status-error` (all defined in `packages/Angular/Generic/shared/src/lib/_tokens.scss`, with dark-mode values).
 
-Mapping rationale (per `.claude/rules/design-tokens.md` §"Translucent Colors with `color-mix()`" and the hex→token table): `rgba(0,118,182,a)` is `#0076b6`, MJ blue → `--mj-brand-primary` at `a`%. `rgba(9,35,64,a)` is `#092340`, MJ navy → `--mj-brand-secondary` (`brand-900`). `rgba(170,170,170,a)` is `#aaa` → `--mj-text-disabled`. `rgba(220,53,69,a)` is Bootstrap danger → `--mj-status-error`. The modal backdrop takes its dedicated semantic token, `--mj-bg-overlay`. `_shared-patterns.scss:686` already sets exactly that on `.mj-modal-overlay` and `_common.scss`'s navy rgba was overriding it by source order, so this aligns the two definitions. No MJ template renders `.mj-modal-overlay` (verified: zero consumers in `*.html`/`*.ts`), so there is nothing to screenshot in Explorer; a downstream app that writes the class gets slate-50% light / black-70% dark instead of navy-60%. The two input focus rings keep their 2px/20% look via `color-mix` rather than switching to `var(--mj-focus-ring)` (a two-layer ring); that switch is a design decision for Matt, not a cleanup PR.
+Mapping rationale (per `.claude/rules/design-tokens.md` §"Translucent Colors with `color-mix()`" and the hex→token table): `rgba(0,118,182,a)` is `#0076b6`, MJ blue → `--mj-brand-primary` at `a`%. `rgba(9,35,64,a)` is `#092340`, MJ navy → `--mj-brand-secondary` (`brand-900`). `rgba(170,170,170,a)` is `#aaa` → `--mj-text-disabled`. `rgba(220,53,69,a)` is Bootstrap danger → `--mj-status-error`. The modal backdrop takes its dedicated semantic token, `--mj-bg-overlay`. `_shared-patterns.scss:686` already sets exactly that on `.mj-modal-overlay` and `_common.scss`'s navy rgba was overriding it by source order, so this aligns the two definitions. No MJ template renders `.mj-modal-overlay` (verified: zero consumers in `*.html`/`*.ts`), so there is nothing to screenshot in Explorer; a downstream app that writes the class gets slate-50% light / black-70% dark instead of navy-60%. The two input focus rings keep their 2px/20% look via `color-mix` rather than switching to `var(--mj-focus-ring)` (a two-layer ring); that switch is a design decision for the author, not a cleanup PR.
 
 - [ ] **Step 1: List what the hex gate still flags**
 
@@ -367,12 +367,12 @@ Expected: `… 0 violations` from the first two, `no --mj-focus-ring outline mis
 - [ ] **Step 4: Compile**
 
 ```bash
-cd packages/Angular/Explorer/explorer-app/src/lib/styles && /Users/matt/repos/MJ/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
+cd packages/Angular/Explorer/explorer-app/src/lib/styles && <repo>/node_modules/.bin/sass --no-source-map --quiet _common.scss > /dev/null && echo COMPILED
 ```
 
 Expected: `COMPILED`.
 
-- [ ] **Step 5: Checkpoint.** Show the diff. STOP for Matt; this is the step where he rules on `--mj-bg-overlay` vs. the navy tint. Suggested commit message if asked:
+- [ ] **Step 5: Checkpoint.** Show the diff. STOP for the author; this is the step where he rules on `--mj-bg-overlay` vs. the navy tint. Suggested commit message if asked:
 
 ```
 style(explorer-app): tokenize remaining hardcoded colors in _common.scss (#4845)
@@ -433,7 +433,7 @@ Expected: every file passes. Record the counts (explorer-app has 2 spec files; f
 
 Expected: `… 0 violations`.
 
-- [ ] **Step 6: Integration tier.** The Definition of Done requires `pnpm run test:integration`. It needs a running MJAPI against Matt's dev database; the implementer does not start servers. Ask Matt to have `pnpm run start` up, then run:
+- [ ] **Step 6: Integration tier.** The Definition of Done requires `pnpm run test:integration`. It needs a running MJAPI against the author's dev database; the implementer does not start servers. Ask the author to have `pnpm run start` up, then run:
 
 ```bash
 pnpm run test:integration
@@ -441,7 +441,7 @@ pnpm run test:integration
 
 Expected: the deterministic suite passes. This change touches no server code, so a failure here is pre-existing; report it with output rather than "fixing" unrelated tests.
 
-- [ ] **Step 7: Checkpoint.** Show the changeset and all counts. STOP for Matt. Suggested commit message if asked:
+- [ ] **Step 7: Checkpoint.** Show the changeset and all counts. STOP for the author. Suggested commit message if asked:
 
 ```
 chore: changeset for #4845 legacy button block removal
@@ -449,13 +449,13 @@ chore: changeset for #4845 legacy button block removal
 
 ---
 
-### Task 6: Visual verification (Matt's screenshot rule)
+### Task 6: Visual verification (the author's screenshot rule)
 
 **Files:** none (evidence only)
 
 **Interfaces:**
-- Consumes: MJExplorer running against the rebuilt `ng-explorer-app` dist (Matt restarts Explorer after Task 5 Step 3; see memory `project_vite_stale_uicomponents_rebuild`).
-- Produces: full-page screenshots, light and dark, of every changed surface (memory `feedback_screenshots_fullpage_every_instance`). Skip the ceremony if Matt is driving live (memory `feedback_no_screenshot_ceremony_when_user_drives`).
+- Consumes: MJExplorer running against the rebuilt `ng-explorer-app` dist (the author restarts Explorer after Task 5 Step 3; see memory `project_vite_stale_uicomponents_rebuild`).
+- Produces: full-page screenshots, light and dark, of every changed surface (memory `feedback_screenshots_fullpage_every_instance`). Skip the ceremony if the author is driving live (memory `feedback_no_screenshot_ceremony_when_user_drives`).
 
 - [ ] **Step 1: Files grid action buttons** (Task 1). `<mj-files-grid>` has no consumer in this repo (only its module declaration), so Explorer cannot show it; the unit test and the served CSS are the evidence. Note the real before/after for downstream consumers: `FilesGridComponent` uses default emulated encapsulation and the renderer creates the `<button>` imperatively, so the `.grid-action-btn` rules in `files-grid.css` never matched these elements (no `_ngcontent` attribute). Before: canonical base `.mj-btn` only (44px, `10px 20px`, UA button background, hover lift). After: `--flat` + `--sm` (transparent, `--mj-text-secondary`, `6px 12px`, 32px, no lift; 44px / `10px 12px` under `pointer: coarse`, narrower than before, so no new overflow risk).
 - [ ] **Step 2: `.mj-card:hover`** (Task 4). Any dashboard that renders `.mj-card` tiles (99 template usages; the Home dashboard cards are the easiest). Hover one; the shadow should read as brand-tinted exactly as before in light mode and slightly lighter in dark.
@@ -466,7 +466,7 @@ chore: changeset for #4845 legacy button block removal
 
 ---
 
-### Task 7: Pull request (Matt approves creation; Matt signs off on the text)
+### Task 7: Pull request (the author approves creation; the author signs off on the text)
 
 **Files:** none
 
@@ -478,7 +478,7 @@ git branch -vv | grep '^\*'
 
 Expected: `[origin/fix/4845-legacy-mj-btn-block]`.
 
-- [ ] **Step 2: Draft the PR for Matt's review** (nothing is posted until he OKs the text; memory `feedback_outward_posts_need_signoff`). Reviewer: `@rkihm-BC` (UX-only PR routing; memory `feedback_pr_reviewer_routing`). Base: `next`. Body outline:
+- [ ] **Step 2: Draft the PR for the author's review** (nothing is posted until he OKs the text; memory `feedback_outward_posts_need_signoff`). Reviewer: `@mj-maintainer` (UX-only PR routing; memory `feedback_pr_reviewer_routing`). Base: `next`. Body outline:
 
   - `Closes #4845`.
   - What: the four commits above, one paragraph each.
@@ -488,11 +488,11 @@ Expected: `[origin/fix/4845-legacy-mj-btn-block]`.
   - Found, not fixed (filed as follow-up issues, see below).
   - Footer: `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 
-- [x] **Step 3: Follow-ups — all four landed on this branch at Matt's request (2026-10-05) instead of being filed:**
+- [x] **Step 3: Follow-ups — all four landed on this branch at the author's request (2026-10-05) instead of being filed:**
   1. `_shared-patterns.scss` L227-290 still defines single-dash `.mj-btn-primary/-secondary/-ghost/-danger/-sm` alongside the live `.action-btn`/`.control-btn` selectors; with zero template consumers those selector-list members are dead. explorer-settings `_md3-shared.css` L35-100 duplicates the whole legacy set too. Same cleanup, different files.
   2. `explorer-app.component.ts:469` and `Bootstrap/.../initialization.service.ts:137` still `querySelector('li.k-drawer-item.k-level-0')`, a Kendo drawer that no longer exists; the branch is dead code.
   3. `files-grid.css:44-62` `.grid-action-btn` is dead under emulated encapsulation (see "Found, not fixed"); delete or `::ng-deep` it.
-  4. The consumer-less `.mj-modal-overlay` / `.mj-modal` / `.mj-modal-close` / `.mj-modal-sm..xl` rules in `_common.scss` (and the duplicate `.mj-modal-overlay` in `_shared-patterns.scss:686`) are candidates for the same Option B deletion; Matt's scope call.
+  4. The consumer-less `.mj-modal-overlay` / `.mj-modal` / `.mj-modal-close` / `.mj-modal-sm..xl` rules in `_common.scss` (and the duplicate `.mj-modal-overlay` in `_shared-patterns.scss:686`) are candidates for the same Option B deletion; the author's scope call.
 
   Done: (1) `_shared-patterns.scss` lost `.mj-btn`, `.mj-btn-primary/-secondary/-ghost/-danger/-sm` from its selector lists (the `.action-btn`/`.control-btn` rules stay); explorer-settings' never-loaded `_md3-shared.css` deleted and three dead `.mobile-action-buttons .mj-btn-sm` / `.bulk-action-buttons .mj-btn-sm` rules removed. (2) Both Kendo `querySelector` branches removed; `MJInitializationService.NavigateToInitialRoute` now navigates only for non-root paths, pinned by three characterization tests added to `initialization.service.test.ts` before the refactor. (3) `.grid-action-btn` / `.action-buttons` CSS and their class names removed; test tightened to the exact canonical class string. (4) `.mj-modal-overlay`, `.mj-modal`, both modal keyframes, `.mj-modal-sm..xl`, `.mj-modal-title`, `.mj-modal-close`, `.mj-modal-confirm*`, `.mj-modal-loading*` removed from `_common.scss` and the `.mj-modal-overlay` selector dropped from `_shared-patterns.scss`; `.mj-modal-header/-body/-footer` and the global `@keyframes spin` (nine component stylesheets depend on it) stay.
 

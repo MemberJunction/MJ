@@ -185,11 +185,11 @@ describe('GitHub App Auth & Repository Policy Helpers', () => {
     });
 
     it('enforces repository allowlists with exact and wildcard patterns', () => {
-        const allowlist = ParseAllowedRepositories('MemberJunction/*, BlueCypress/Skip-Client-Open-App');
+        const allowlist = ParseAllowedRepositories('MemberJunction/*, NorthstarOrg/Sample-Open-App');
         expect(IsRepositoryAllowed('MemberJunction', 'MJ', allowlist)).toBe(true);
         expect(IsRepositoryAllowed('memberjunction', 'forge', allowlist)).toBe(true);
-        expect(IsRepositoryAllowed('BlueCypress', 'Skip-Client-Open-App', allowlist)).toBe(true);
-        expect(IsRepositoryAllowed('BlueCypress', 'OtherRepo', allowlist)).toBe(false);
+        expect(IsRepositoryAllowed('NorthstarOrg', 'Sample-Open-App', allowlist)).toBe(true);
+        expect(IsRepositoryAllowed('NorthstarOrg', 'OtherRepo', allowlist)).toBe(false);
         expect(
             ResolveInstallationRepositoryScope({ owner: 'MemberJunction', repo: 'MJ' }, allowlist)
         ).toEqual(['MJ']);

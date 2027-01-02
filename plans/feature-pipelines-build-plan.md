@@ -48,7 +48,7 @@ Recorded as D13–D25 in §3. In brief: prompt version is a content hash; nested
 
 ### 0.4 Adjacent work in flight
 
-MJ **#4166** (`feat/ps-sequence-problem-type`, draft, MS-BC) stacks on **#4104** (typed ML component model, open). Between them they edit four files this plan touches: `Core/src/feature-steps.ts`, `Core/src/modeling-plan-spec.ts`, `Core/src/modeling-plan-schema.ts`, `Engine/src/agent/modeling-plan-to-pipeline.ts`. **Neither PR is superseded by this work and neither should be closed for it** — the overlap is four files, not a capability. A heads-up comment is posted at #4166 ([comment](https://github.com/MemberJunction/MJ/pull/4166#issuecomment-5751886846)). Whichever lands first, the other rebases; Part 3 is sequenced last partly for this reason.
+MJ **#4166** (`feat/ps-sequence-problem-type`, draft, mj-core) stacks on **#4104** (typed ML component model, open). Between them they edit four files this plan touches: `Core/src/feature-steps.ts`, `Core/src/modeling-plan-spec.ts`, `Core/src/modeling-plan-schema.ts`, `Engine/src/agent/modeling-plan-to-pipeline.ts`. **Neither PR is superseded by this work and neither should be closed for it** — the overlap is four files, not a capability. A heads-up comment is posted at #4166 ([comment](https://github.com/MemberJunction/MJ/pull/4166#issuecomment-5751886846)). Whichever lands first, the other rebases; Part 3 is sequenced last partly for this reason.
 
 Downstream, **eight sibling PRs opened 2026-09-19** (bizapps-tasks #70, orders #223, accounting #164, contracts #59, issues #44, fpna #15, sales #111, more-cheese #62) ship prebuilt Predictive Studio pipelines. They are this plan's best evidence and its first consumers:
 

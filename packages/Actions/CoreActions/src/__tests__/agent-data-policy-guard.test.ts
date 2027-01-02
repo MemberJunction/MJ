@@ -208,7 +208,7 @@ function makeUser(): UserInfo {
     const u = new UserInfo();
     u.ID = USER_ID;
     u.Name = 'Alice Dev';
-    u.Email = 'alice@bluecypress.io';
+    u.Email = 'alice@northstar.example';
     u.IsActive = true;
     return u;
 }

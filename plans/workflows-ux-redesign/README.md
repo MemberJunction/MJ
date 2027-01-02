@@ -22,7 +22,7 @@
 | **Worktree** | `<worktrees>/workflows-ux` |
 | **Branch** | `feat/workflows-ux-redesign` branched cleanly from `origin/next` (`8842ebd978`, upstream unset so `next` is protected; `<repo-root>` untouched) |
 | **Database** | `MJ_Workflows_UX` on Docker SQL Server (`localhost:1433`) — 73 migrations applied through `202611222145` + `RefreshMetadata` |
-| **Seeded Data & Roles** | **20 Flow workflows** (15 Active, 5 Disabled including `Schema Documentation Sweep`, `Content Pipeline`, `User Onboarding Flow Agent`, `Demo Flow Agent`, `Betty`, `Podcast To Blog Workflow`); `amith@bluecypress.io` & `da-robot-tester@bluecypress.io` provisioned as `Owner` with `Developer` / `UI` / `Integration` roles and 939/939 CRUD entity permissions |
+| **Seeded Data & Roles** | **20 Flow workflows** (15 Active, 5 Disabled including `Schema Documentation Sweep`, `Content Pipeline`, `User Onboarding Flow Agent`, `Demo Flow Agent`, `Betty`, `Podcast To Blog Workflow`); `alex.morgan@northstar.example` & `dev-user@northstar.example` provisioned as `Owner` with `Developer` / `UI` / `Integration` roles and 939/939 CRUD entity permissions |
 | **Isolated Dev Ports** | MJAPI on `http://localhost:4001` (`ws://localhost:4001`), MJExplorer `REDIRECT_URI` on `http://localhost:4201/` (zero collision with ports `4000`/`4200`) |
 | **Baseline Build & Tests** | `CodeGenLib` + `MJCLI` built locally; `ng-flow-editor` (**143/143**), `ng-task-graph-editor` (**230/230**), and `ng-dashboards` (**3,125/3,125**) unit tests green |
 

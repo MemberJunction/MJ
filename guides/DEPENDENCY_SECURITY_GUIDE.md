@@ -11,11 +11,11 @@ engine drafts fixes for the worst open package.
 
 ## Why a pipeline and not a habit
 
-Measured on 2026-11-29 with `pnpm audit --prod` (`npm audit --omit=dev` for AIDP Next):
+Measured on 2026-11-29 with `pnpm audit --prod` (`npm audit --omit=dev` for npm-based production hosts):
 
 | Repository | Critical | High | Note |
 |---|---|---|---|
-| aidp-next | 2 | 366 | the production host |
+| Production host app | 2 | 366 | example downstream host |
 | MJ | 9 | 193 | 7 critical **packages**: basic-ftp, convict, protobufjs, proxy-addr, shell-quote, simple-git, tar |
 | bizapps-caliber | 5 | 88 | all dependency types |
 | bizapps-common | 5 | 68 | all dependency types |
@@ -32,7 +32,7 @@ the **host's** lockfile, not by MJ's or an Open App's. A fix lands in one of fou
 
 | Place | What it means | Release needed |
 |---|---|---|
-| A host lockfile (AIDP Next, CDP, Skip, Sidecar) | A refresh inside the ranges already declared. Most transitive fixes are this. | No |
+| A host lockfile (downstream MJ host apps) | A refresh inside the ranges already declared. Most transitive fixes are this. | No |
 | MJ's declared ranges | An exact pin, or a floor too low to exclude the vulnerable version. Lands on `next`, then a `backport lts/X.Y` label for each open line. | An LTS patch |
 | A bundled artifact (the Forms and Caliber widgets, Explorer builds, Docker images) | The fix is baked in at build time. | A rebuild |
 | A BizApps repository's own lockfile | Mostly CI and development hygiene. | No |
@@ -61,7 +61,7 @@ nothing a customer runs.
 | **0** | Dev-dependency minor and patch updates, GitHub Actions digests and minor versions | Merges itself once every check is green, including the Dependency PR gate |
 | **1** | Runtime-dependency minor and patch updates (one grouped PR a week), the weekly lockfile refresh, container base images, every security fix | One click, after reading the gate summary |
 | **2** | Major versions; identity, crypto, SQL drivers, the sandbox, the HTTP and GraphQL servers; Node, TypeScript, the package manager | A real review. Majors never open a PR until someone ticks them on the Dependency Dashboard |
-| Governed | `@memberjunction/*`, `@mj-biz-apps/*`, `@bluecypress/*`, `@askskip/*`, Angular, `rxjs`, `zone.js` | Renovate never touches them. They move through each repository's pinning model: bump-pins, the mj-upgrade skill, the Angular platform pin. The weekly report still lists their advisories, marked *governed*. |
+| Governed | `@memberjunction/*`, `@mj-biz-apps/*`, internal org scopes, Angular, `rxjs`, `zone.js` | Renovate never touches them. They move through each repository's pinning model: bump-pins, the mj-upgrade skill, the Angular platform pin. The weekly report still lists their advisories, marked *governed*. |
 
 Renovate also never edits peer ranges (they are compatibility claims) or `overrides` /
 `resolutions` (they record decisions such as the single-copy rule).
@@ -166,11 +166,10 @@ One pull request per repository, cut from `next`:
      minimumReleaseAgeExclude:
        - '@memberjunction/*'
        - '@mj-biz-apps/*'
-       - '@bluecypress/*'
-       - '@askskip/*'
+       # - '@your-org/*'  # optional: exclude your organization's internal npm scopes
      ```
      `bizapps-collaboration` and `bizapps-community` already carry exclude lists for exact MJ edge versions, but set no wait.
-   - npm: `min-release-age=3` in `.npmrc`. npm 11.10 or later enforces it; older versions ignore it with a warning, so also set `"constraints": { "npm": "11.21.3" }` in `renovate.json`, as MJ does for `docs-site`. Copy two more things from MJ's `renovate.json` with it. The first is the `packageRules` entry that turns off `renovate-config` for `tool-constraint`: without it Renovate looks up the `npm` package itself in the registry on every run, a 26 MB download that timed out for MJ and ended the whole run. The second is the `customManagers` entry, so Renovate proposes newer npm versions from the `npm/cli` GitHub releases instead. Use one exact version, 11.10.0 or later, never a range. Without the `.npmrc` line, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
+   - npm: `min-release-age=3` in `.npmrc`. npm 11.10 or later enforces it; older versions ignore it with a warning, so also set `"constraints": { "npm": "11.21.3" }` in `renovate.json`, as MJ does for `docs-site`. Copy two more things from MJ's `renovate.json` with it. The first is the `packageRules` entry that turns off `renovate-config` for `tool-constraint`: without it Renovate looks up the `npm` package itself in the registry on every run, a 26 MB download that timed out for MJ and ended the whole run. The second is the `customManagers` entry, so Renovate proposes newer npm versions from the `npm/cli` GitHub releases instead. Use one exact version, 11.10.0 or later, never a range. Without the `.npmrc` line, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host application.
 3. **Caller workflows**, `.github/workflows/dependency-security.yml` and `.github/workflows/renovate.yml`:
    ```yaml
    # .github/workflows/dependency-security.yml
@@ -219,10 +218,10 @@ One pull request per repository, cut from `next`:
    wait for one approval like everything else, which still saves the reading.
 
 Suggested order, from where code runs in production to where it does not:
-1. AIDP Next;
+1. Primary production host application;
 2. MJ (this repository);
-3. the other host apps;
-4. the BizApps repositories.
+3. Other downstream host apps;
+4. The BizApps repositories.
 
 ## Decisions this needs from people
 

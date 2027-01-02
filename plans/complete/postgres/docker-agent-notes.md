@@ -4,7 +4,7 @@
 
 ### Setup
 - Docker workbench started with `--profile postgres` (3 containers: sql-claude, postgres-claude, claude-dev)
-- Claude Code authenticated via OAuth (Claude Max, amith@bluecypress.io)
+- Claude Code authenticated via OAuth (Claude Max, alex.morgan@northstar.example)
 - SQL Server bootstrapped with Flyway (274 tables in __mj schema)
 - PostgreSQL empty with __mj schema ready
 - Branch: `postgres-implementation` (created from `next`)
@@ -140,7 +140,7 @@
 | Views | 282 | 232 | PG 50 short — some views not yet converted |
 | Functions | 878 | 1009 | PG higher — trigger fns + CRUD fns |
 
-### Supervisor Monitoring (amith session)
+### Supervisor Monitoring (alex session)
 - **14:38 UTC** - Initial check. CC alive (PID 17286), working on Phase 5 (CodeGen).
   - Found 5 stuck Python processes (`convert-incremental-v5-to-postgres.py`) at 100% CPU for 10+ hours.
   - **Killed all 5 stuck processes.**
@@ -556,7 +556,7 @@ Each becomes a class implementing `IConversionRule`:
 5. Process is repeatable: drop PG, run converter, apply, verify → same result every time
 
 ### Supervisor Protocol
-- Amith monitors from host machine
+- Alex monitors from host machine
 - CC in Docker does all implementation work
 - After each phase: CC commits + pushes, supervisor verifies
 - Local doc (`plans/postgres-docker-agent-notes.md`) updated after each phase

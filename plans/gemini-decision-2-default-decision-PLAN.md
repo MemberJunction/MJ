@@ -652,7 +652,7 @@ routing messages to an agent on any host with a Google credential. Nothing error
   release carrying this change. Say so in both PR descriptions and in the changeset.
 - [ ] Before merging, repeat the search in every downstream repo for other consumers:
   `grep -rnE "AgentDecisionService|RunDecision|ExecuteDecision|FindDecisionCalibration|Default Decision" --include=*.ts`.
-  As of 2026-12-22, a grep of every BizApps repo, Skip, Izzy, SaaS, AIDP and the Learning Hub found
+  As of 2026-12-22, a grep of every BizApps repo, Skip, Izzy, SaaS, Platform and the Learning Hub found
   only this one.
 
 ### Task 10 — Changeset

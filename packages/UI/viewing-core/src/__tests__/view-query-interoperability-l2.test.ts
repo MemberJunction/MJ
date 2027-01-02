@@ -23,7 +23,7 @@ import {
 } from '../index.js';
 
 function makeUser(): UserInfo {
-  return { ID: 'user-1', Name: 'Amith', UserRoles: [] } as unknown as UserInfo;
+  return { ID: 'user-1', Name: 'Alex', UserRoles: [] } as unknown as UserInfo;
 }
 
 function makeEntityInfo(
