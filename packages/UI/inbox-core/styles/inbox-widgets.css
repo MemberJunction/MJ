@@ -46,6 +46,7 @@
     outline-offset: 2px;
   }
 
+  .mj-inbox-sr-only,
   .mj-inbox-person-hc-sr-only {
     position: absolute;
     width: 1px;
@@ -54,6 +55,7 @@
     margin: -1px;
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
   }
@@ -13139,6 +13141,7 @@
   white-space: nowrap;
 }
 
+.mj-inbox-sr-only,
 .mj-inbox-person-hc-sr-only {
   position: absolute;
   width: 1px;
@@ -13147,6 +13150,7 @@
   margin: -1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
