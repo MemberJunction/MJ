@@ -162,26 +162,29 @@ jobs:
             sleep 2
           done
           if [ "$SQL_READY" != "1" ]; then echo "::error::SQL Server never became ready"; exit 1; fi
-          docker run --rm --network boot-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
-              CREATE DATABASE [mj];
-              CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
-              CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
-              USE [mj];
-              EXEC(N'CREATE SCHEMA [__mj]');
-              CREATE ROLE [mj_rls_bypass];
-              CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
-              ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
-              ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
-              CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
-              IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NULL CREATE ROLE [cdp_UI];
-              IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NULL CREATE ROLE [cdp_Developer];
-              IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NULL CREATE ROLE [cdp_Integration];
-              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
-              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
-              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
-              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
-            "
+          # The mssql-tools image's sqlcmd corrupts -Q text over about 1,000 characters, so pipe this
+          # script to the newer sqlcmd in the SQL Server container. The first GO is needed: a batch can't USE a database it creates.
+          docker exec -i sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b <<'SQL'
+          CREATE DATABASE [mj];
+          GO
+          CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+          CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+          USE [mj];
+          EXEC(N'CREATE SCHEMA [__mj]');
+          CREATE ROLE [mj_rls_bypass];
+          CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+          ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+          ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+          CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+          IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NULL CREATE ROLE [cdp_UI];
+          IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NULL CREATE ROLE [cdp_Developer];
+          IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NULL CREATE ROLE [cdp_Integration];
+          ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+          ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+          ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+          GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+          GO
+          SQL
 
           docker run -d --network boot-net --name mjapi -p 4000:4000 \
             -e DB_HOST=sql -e DB_PORT=1433 -e DB_DATABASE=mj \
