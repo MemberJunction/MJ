@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/connected-accounts-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure L0 headless core and L1 framework-agnostic DOM controllers + tokenized styles for Connected Accounts Access & Bindings UX.",
   "type": "module",
   "mjUILayer": "L0",

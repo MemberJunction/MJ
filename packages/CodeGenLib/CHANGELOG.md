@@ -1,5 +1,138 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- b09fde2: Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+  - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+  - A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+  - A declared column is hidden from users who may not read what it is built from, and from everyone when it reads a server-only field, or an encrypted field the API may not decrypt.
+  - CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
+  - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
+  - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
+  - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+  - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+  - `baseViewExcludedFields` no longer leaves out other computed columns.
+  - On PostgreSQL, user search covers a declared text column that is marked searchable, although its field has no recorded length.
+  - On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+  - Sort, date and total pickers in views no longer offer fields hidden from the user.
+
+- ff750f8: Harden Remote Operations security, add first-class governance metadata and sync-exempt operator override columns to `MJ: Remote Operations` (SQL Server + PostgreSQL), unify dispatch-layer enforcement under `Code Floor ∩ Release Metadata ∩ Operator Override`, and add opt-in wire-level isolated external surfaces (`/graphql/ops` and `/api/v1/ops/:opName`) with four thin core external portal operations (`Portal.BootstrapSession`, `UserProfile.GetMe`, `UserSettings.GetMine`, `UserSettings.SetMine`) and a static `RemoteOperationSurfaceCompliance` source guard.
+- c9e096d: Add Unified Multi-Account Availability, Governed AI Agent Scheduling Actions, and MJ Pages Public & Team Booking Links (`/book/{profile}/{event}`).
+  - **Dual-DB Schema & Stored Busy Projection (`migrations/v6/` + `migrations-pg/v6/*.pg.sql`)**: Introduces 7 scheduling & booking tables (`CalendarAvailabilityAccount`, `CalendarAvailabilityProjection`, `AvailabilitySchedule`, `SchedulingHostPool`, `SchedulingHostPoolMember`, `SchedulingEventType`, `SchedulingBooking`) and extends `PublicEndpoint.ResourceType` with `'Booking'`. Maintains privacy-stripped `{ StartAt, EndAt, BusyStatus }` windows across opted-in accounts (`Both` | `PublicOnly` | `OwnerOnly`) without storing or exposing event titles or attendees.
+  - **L0/L1/L1R/L3A Scheduling & Booking UI (`@memberjunction/scheduling-core`, `@memberjunction/scheduling-react`, `@memberjunction/ng-inbox-workspace`, `@memberjunction/ng-dashboards`, `@memberjunction/react-display-showcase`)**: Adds DST-safe IANA timezone & interval availability math, Owner vs Colleague privacy-projected Team Scheduling Assistant inside Unified Inbox (`?view=scheduling`), and One-on-One / Collective / Round-Robin booking widget in Angular, React 19, and React Display Showcase.
+  - **Governed AI Agent Scheduling Actions & Concurrency-Safe Booking Engine (`@memberjunction/inbox-server`)**: Adds `Find Unified Availability`, `Find Mutual Meeting Times`, `Schedule Calendar Invite`, and `Reschedule or Cancel Booking` actions plus 6 Inbox scheduling Remote Operations. Enforces per-host `ConsentStatus` + `PolicyRevision`, sorted transaction-scoped DB locks (`sp_getapplock` / `pg_advisory_xact_lock`), Hold-First + Risk-Based 6-digit OTP verification, two-phase host-only calendar dispatch, async conferencing fallback, and single-use HMAC-SHA256 revision-bound manage links.
+  - **Public & Team Booking Edge (`@memberjunction/server`)**: Mounts pre-auth `/book/:profile/:event` SSR booking pages and `/booking/v1/*` + `/booking/page-island.js` endpoints (strictly separate from `/meet/*`), serving anonymous slot queries exclusively from Stored Busy Projection with per-request nonce CSP, rate limiting, honeypot protection, and zero-leak slot payloads.
+  - **3-Layer Testing (`IT266` + `T203`)**: Adds deterministic SQL Server & PostgreSQL integration checks (Functional, Concurrency Lock Race, Cyber/AuthZ/Consent/Zero-Leak) and MJ Explorer regression test `T203`.
+
+### Patch Changes
+
+- 6947cdb: Simplify `reconcileRLSEnforcement.ts` into focused, low-complexity helpers while preserving all public exports and behavior, add comprehensive parity and AST quality-gate tests in `reconcileRLSEnforcementParity.test.ts`, and document RLS enforcement reconciliation APIs in `packages/CodeGenLib/README.md`.
+- 44ac492: `mj codegen manifest` no longer adds a package to `dependencies` when it is already declared in `peerDependencies`. Doing so gave an Open App its own copy of a package the host provides, which splits the class-factory registry.
+- 48ba4c7: Allow the startup RecordAccess grant drift probe to run safely under a non-`mj_rls_bypass` runtime database login on PostgreSQL and SQL Server, and distinguish unchecked or failed probes from clean results in logs and `/healthcheck`:
+  - **`@memberjunction/codegen-lib`**: Reconcile a count-only privileged drift probe helper (`__mj.fn_mj_rls_check_record_access_drift()` `SECURITY DEFINER` owned by `mj_rls_bypass` on PostgreSQL; `[__mj].[sp_mj_rls_check_record_access_drift]` `WITH EXECUTE AS N'mj_rls_trigger_exec'` on SQL Server) during `mj rls reconcile` / `mj codegen`, returning aggregate drift counts and checksums only without granting direct table `SELECT` on `RecordAccessGrant`, `RecordHierarchyClosure`, or `UserConnectedAccount` to `cdp_*` roles.
+  - **`@memberjunction/core-entities-server`**: Add inline-literal support for drift check query parts, a non-throwing catalog preflight check, and `PreferPrivilegedDriftHelper` support in `RecordAccessEngine.CheckGrants` so startup probes continue using direct live-policy queries when the login can read `RecordAccessGrant` and `RecordHierarchyClosure`, fall back to the single count-only helper otherwise, and fail fast with `ProbeStatus: 'not_checked'` when neither is permitted instead of emitting 31 permission-denied query errors.
+  - **`@memberjunction/server`**: Pass `PreferPrivilegedDriftHelper: true` from `ProbeRecordAccessGrantDriftAtStartup`, log one concise actionable message when the probe cannot run, and report `grantDriftProbeStatus` (`'not_checked'` vs `'drift_detected'` vs `'clean'`) on `/healthcheck` so permission failures, query errors, and timeouts are never masked as clean.
+
+- 7117c9a: `mj migrate` and `mj codegen` no longer fail when a deadlock interrupts the row-level security step. If PostgreSQL (SQLSTATE 40P01) or SQL Server (error 1205) cancels the transaction that applies an entity's policies or its declarative access triggers, for example because autovacuum was running, the transaction is rolled back and retried up to three times. Other errors are still reported at once.
+- fdd066b: Sign-in, authorization and server default updates:
+  - One shared rule for how the built-in system and anonymous users are handled on every sign-in path: MJServer, the MCP server, the A2A server and API keys.
+  - API key and magic-link invite records are created and changed through the server's own services.
+  - New `userHandling.requireVerifiedEmail` setting. It is on in the config a new install starts from, the server logs a warning at startup when it is off, and `guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md` covers provider setup.
+  - Consistent authorization checks across a set of GraphQL resolvers and remote operations.
+  - Read limits: `MaxViewRows` defaults to 100,000, `MaxQueryRows` (10,000) applies to ad-hoc SQL, `0` turns a row limit off (the byte limit still applies), and errors name the limit that applied.
+  - Rate limiting is on by default, with a per-IP limit and a per-user GraphQL limit applied after sign-in. `rateLimiting.trustProxy` sets Express's `trust proxy` for deployments behind a load balancer.
+  - `StrictBoolean()` in `@memberjunction/config` replaces `z.coerce.boolean()` in config schemas.
+  - New package `@memberjunction/nunjucks-sandbox`, used by every package that renders Nunjucks templates. `@memberjunction/templates` keeps its existing exports.
+
+  Upgrade notes:
+  - The user named in `scheduledJobs.systemUserEmail` is the system user. It can't sign in with a token or use an API key. If an install set a real person's address there, change it to a dedicated address.
+  - Config booleans accept `true`/`false`, `1`/`0`, `yes`/`no`, `y`/`n` and `on`/`off`, in any case. Any other value stops the server at startup with a message naming the setting. `ENABLE_INTROSPECTION=1` or `ENABLE_INTROSPECTION=TRUE` now turns introspection on; before, only the exact value `true` did.
+  - Rate limiting is on by default. Behind a load balancer or proxy, set `rateLimiting.trustProxy` so each client gets its own allowance.
+  - Prompt run options that change how a prompt runs (system prompt, model or configuration overrides, response format, validation and logging options) need Update permission on `MJ: AI Prompts`.
+
+- bf182b1: Harden template compilation, action authorization, transport boundaries, entity write policies, and runtime resource limits across MJ core packages:
+  - **Template engine & preloading:** Restrict compiler-internal loop identifiers (`loop`, `t_*`, etc.), async loop tags, and file-loader tags (`include`/`import`/`from`/`extends`) in `NunjucksCompileGuard`; enforce an explicit keyword allowlist (`AIModel`, `AllowFormatting`) on `{% AIPrompt %}` tags; preserve compile guards across `SetupNunjucks()`; enforce principal visibility, render budgets, and closed-scope isolation in template extensions while allowing server-rendered prompts (such as agent/voice prompts) to render for widget guests and non-template-reader users; parse `EntityDocumentTemplateParserBase` expressions in a single plan over original source (custom entity document functions are no longer evaluated); project `AgentDataPreloader` rows as plain objects per acting user; pin `nunjucks` to `3.2.4` across all workspace consumers and installer templates.
+  - **Action engine, scheduled jobs & bindings:** Enforce server-owned `ActionExecutionPrincipal`/`ActionExecutionContext` and `ActionExecutionPolicy` inside `ActionEngineServer.RunAction` across GraphQL, MCP, routines, scheduled jobs, record processors, autotag pipelines, and nested workflow actions (supporting `RunNestedAction` for fixed server-declared helper actions, schema-declared child→parent wrappers, and runtime `actionChanges` with `mode: 'add'`); enforce write-time authorization on agent action, agent step, skill action, agent skill, entity action, invocation, and filter bindings; backfill NULL-owner shipped scheduled jobs to the system user on startup (even when `scheduledJobs.systemUserEmail` names a custom user), auto-assign ownership when an Owner activates an ownerless shipped job, run scheduler ticks and task-graph passes as fresh action roots (`RunAsActionRoot`), and refuse ownerless execution and non-Owner hijacking of other users' jobs; support alias-aware API key scope evaluation (`ID` and `Name`) and expose the `ResourcePattern` field in the Explorer API key creation dialog for non-Owner keys.
+  - **Transport, multi-tenancy & administrative resolvers:** Enforce subscription-only execution and depth/alias/batch limits over HTTP and `graphql-ws`; remove global provider fallback in `TransactionGroupResolver`; add fail-closed multi-tenancy `PreDelete` and stored-row truth loading for tenant-scoped updates (admins now require a valid tenant header when multi-tenancy is enabled for tenant-scoped entities, while unscoped shared core entities remain readable without a tenant context); guard all four `IntegrationDiscoveryResolver` mutations and all `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver` operations via `RequireAdministrativeAccess` (**note:** user API keys—including Owner user API keys—are rejected on `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver`, which now require either the System API Key `x-mj-api-key` or an interactive Owner JWT); prevent non-Owner API key forging, scope escalation, or reactivation while still allowing Owners to revoke deactivated users' keys; add `Owner`-only server guards on core configuration entities (with system-user bookkeeping for MCP `LastSyncAt`) and entity-permission-backed template-write guards on `MJ: Template Contents` and `MJ: AI Prompts`.
+  - **Diagnostics, error redaction, authentication & runtime policies:** Keep encryption key lookup metadata out of client responses and `.mjdiag` bundles while emitting deduplicated server-side warnings via `WithoutDiagnosticCapture`; redact raw database driver errors and unmarked application resolver errors (`"The operation failed."`) across GraphQL, REST, MCP, and A2A while preserving server-side diagnostic logs, client-safe validation/conflict/`REMOTE_BROWSER_REFUSED`/GraphQL protocol (`Unknown argument`, etc.) messages, and internal server diagnostics for ad-hoc SQL classification; keep `userHandling.requireVerifiedEmail` default `false` (opt-in `true` or implied by `inviteOnly: true`), treat local-dev tokens as verified internal identities, keep `verifiedEmailOptionalProviders` working for Entra ID tokens carrying only `preferred_username`, and skip `MJ: Authentication Providers` database rows whose `Name` matches a server-configured or environment-discovered provider (such as `'auth0'`) so database rows cannot override server configuration (**upgrade note:** installs that set provider env variables alongside a same-named `MJ: Authentication Providers` row to enable per-provider `requireVerifiedEmail` should move the provider into `mj.config.cjs` `authProviders`, enable global `userHandling.requireVerifiedEmail: true`, or remove the env variables); require verified-sender authentication evidence on inbound email wake triggers; keep `<mj-react-component>` defaulting to `'in-realm'` with opt-in `'iframe-opaque'` and approval-gated isolation policy; add `usage` and read-limit (`limits.resourceGuards`) settings, with default limits per user per day of `$10` of direct AI use (`usage.DailyCostUsd`, which also counts the user's agent runs) and `100` message recipients (`usage.DailyRecipients`) (**upgrade note:** both are on by default; raise them in `mj.config.cjs`, see "Usage and read limits" in the MJServer README), token/model-price-based daily AI usage reservations across `ExecuteSimplePrompt`, `EmbedText`, `RunAIPrompt`, and inline `{% AIPrompt %}` template tags (exempting system-key callers consistently), multi-channel recipient policy and daily caps on `send-single-message` (with a standalone default policy for CLI hosts), and request-scoped read/batch ceilings (`MaxViewRows: 10,000`, `MaxBatchItems: 100`) with `ServerOperationScopeManager.RunWithUnboundedRead` for trusted server scans and full-refresh fallback for differential cache overflow; gate the CodeGen database pool behind Runtime Schema Update enablement and verify read-only/ad-hoc pools independently; stop `CodeGenLib` from auto-granting `UI` read permission on newly created entities; add a reusable multi-principal live verification harness (`scripts/security/live-security-verification.mjs`).
+
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [45830d2]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [f343fae]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [8560651]
+- Updated dependencies [48ba4c7]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [84c62db]
+- Updated dependencies [98723d6]
+- Updated dependencies [c9e096d]
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/core-entities-server@6.3.0-edge.9
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.9
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/actions-base@6.3.0-edge.9
+  - @memberjunction/generic-database-provider@6.3.0-edge.9
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.9
+  - @memberjunction/sql-parser@6.3.0-edge.9
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.9
+  - @memberjunction/ai-prompts@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/config@6.3.0-edge.9
+  - @memberjunction/query-processor@6.3.0-edge.9
+  - @memberjunction/actions@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+  - @memberjunction/aiengine@6.3.0-edge.9
+  - @memberjunction/external-data-sources@6.3.0-edge.9
+  - @memberjunction/external-data-source-databricks@6.3.0-edge.9
+  - @memberjunction/external-data-source-mongodb@6.3.0-edge.9
+  - @memberjunction/external-data-source-mysql@6.3.0-edge.9
+  - @memberjunction/external-data-source-oracle@6.3.0-edge.9
+  - @memberjunction/external-data-source-postgres@6.3.0-edge.9
+  - @memberjunction/external-data-source-sqlserver@6.3.0-edge.9
+  - @memberjunction/external-data-source-snowflake@6.3.0-edge.9
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.9
+  - @memberjunction/cli-core@6.3.0-edge.9
+  - @memberjunction/sql-dialect@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

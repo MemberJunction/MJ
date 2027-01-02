@@ -1,5 +1,175 @@
 # Change Log - @memberjunction/cli
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- b09fde2: Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or `additionalSchemaInfo.json`) can declare columns CodeGen calculates in the base view or adds to the table, and settings for existing fields.
+  - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
+  - A name field someone pinned by hand stays the name, also when an upgrade adds a declared one; CodeGen warns about it.
+  - A declared column is hidden from users who may not read what it is built from, and from everyone when it reads a server-only field, or an encrypted field the API may not decrypt.
+  - CodeGen applies and retracts value lists, and materializes base views, only for entities in the schemas it manages.
+  - A comment that quotes a hidden declared column or is anchored to one is hidden from the same users, and a comment is refused when the server cannot read the record to check it.
+  - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
+  - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
+  - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+  - `baseViewExcludedFields` no longer leaves out other computed columns.
+  - On PostgreSQL, user search covers a declared text column that is marked searchable, although its field has no recorded length.
+  - On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+  - Sort, date and total pickers in views no longer offer fields hidden from the user.
+
+- 5bed7dd: Explicit access grants for AI agents, AI skills, MCP server connections and file storage accounts:
+  - Agent, skill, MCP server connection and file storage account permissions get a grant type: `Everyone`, `Role` or `User`. Access comes from explicit grants, plus the record owner, Owner-type users and the system user. `Everyone` grants apply to signed-in users, not anonymous ones.
+  - The migration writes explicit rows for existing records so current access carries over, and shipped agents and skills carry `Everyone` grants in metadata. Related row-level security filters use the same rule.
+  - When a new permission row sets only `UserID` or `RoleID`, the server sets `Type` to match. A saved grant can't be moved to another record.
+  - Creators of new MCP connections and storage accounts get a grant row, saved together with the record.
+  - Deleting a storage account or an AI skill also deletes its permission rows in the same transaction.
+  - Open App installs, upgrades and `mj sync push` give catalog agents and skills that arrive with no permission rows an `Everyone` grant and a deprecation warning. When the records can't be read reliably, the step is skipped with a warning.
+  - Default permissions for the `UI` role are updated in metadata.
+  - The agent, skill and storage permission panels show and offer `Everyone` grants.
+
+  Upgrade notes:
+  - A record with no permission rows is available only to its owner, Owner-type users and the system user.
+  - Grants on shipped agents and skills can be changed by Owner-type users and the system user. Grants on MCP connections and storage accounts can also be changed by users who hold modify (MCP) or write (storage) access through a grant; they can only grant access they hold themselves, and only Owner-type users and the system user can change `Everyone` grants. Entity-level permission on the permission tables alone is not enough.
+  - MCP connection access comes only from explicit grants, ownership, Owner-type users and the system user.
+  - Voice sessions always run through a co-agent (the shipped Realtime Co-Agent unless another is configured). An agent pinned to a web widget after the upgrade therefore needs grants for the widget's guest role (`Widget Guest`) on the agent, its co-agent and its parent agents. Colleague agents listed in a co-agent's configuration that were open to everyone before the upgrade also need a grant for the guest role. Widget guests are anonymous, so `Everyone` grants do not reach them.
+
+- bb702c3: Flow agents are treated as graphs that run with data, not as agents people chat with.
+  - New Flow agents default to `InvocationMode: 'Sub-Agent'`, and the Flow agents MJ ships are set to it, so they are no longer offered in the chat agent picker, @mentions or agent discovery. The Workflows page, schedules, record triggers, parent agents and the CLI still run them, and an author's explicit `Any` is kept.
+  - A Flow that runs on the task-graph dispatcher now receives the payload it was started with. It used to be dropped, so a scheduled Flow's starting payload reached none of its steps. The Workflows page's Run dialog now sends its starting payload as the run's payload (and still as its data).
+  - A dispatched prompt step can read the run's data by name (`{{ email }}`), as an in-run one could, so the first prompt of a record-triggered Flow can see the record.
+  - A Flow's prompts read the same data whether the Flow runs inside an agent run or on the task-graph dispatcher: `payload` and `_CURRENT_PAYLOAD` can both be read by field and print as JSON, and a prompt-bodied `ForEach` or `While` receives its item as a value rather than as text.
+  - `mj ai agents run` takes `--payload '<json>'` or `--payload-file <path>`, so a Flow can be run with its inputs and no prompt.
+  - Agent Manager and the citizen-builder template now put a Loop agent in front of a Flow when people should start it from chat.
+
+### Patch Changes
+
+- df02284: `mj ai agents run --timeout` is now enforced; it was accepted and ignored. When it elapses the run is cancelled, and the command exits with an error that names the run. The documented default is five minutes, so pass a larger `--timeout` for an agent that takes longer.
+- 6eaf076: The Anthropic provider can now use an API key that is not scoped to a workspace. Anthropic rejects such a key's requests unless they name a workspace, so the provider sends the `anthropic-workspace-id` header when `ANTHROPIC_WORKSPACE_ID` or the `workspaceId` setting is set. The agent builder template passes `ANTHROPIC_WORKSPACE_ID` from `.env` to the API.
+- 5db905b: Consistent handling of encrypted fields in record change history, snapshots, restores and archives:
+  - One shared rule for encrypted (`Encrypt = true`) fields, including fields inherited through IS-A, in `MJ: Record Changes` (`FullRecordJSON`, `ChangesJSON`, `ChangesDescription`) on create, update and delete. Values are stored in their stored encrypted form or as the `[!ENCRYPTED$]` placeholder. Empty values are left as they are.
+  - Version label snapshots store encrypted fields in their stored encrypted form, so labels can restore them. A label restore reads the stored snapshot on the server (still leaving out fields the user may not read) and decrypts fields that are marked Encrypt, including fields inherited through IS-A. A field that is no longer marked Encrypt keeps its current value and is reported when its snapshot value is in stored encrypted form. Restores never write the placeholder or a value that can't be decrypted: those fields keep their current value and are listed in the result and in the restore audit record.
+  - The record changes and form restore UIs skip only the placeholder; values in their stored encrypted form are restored.
+  - Archive documents, including cascade batches of dependent records, store encrypted fields in their stored encrypted form. Archiving fails instead of storing the placeholder. Archive documents record which fields were encrypted (`encryptedFields`), and restores decrypt only those fields; other values are written as they are. Documents written before this was recorded decrypt only fields that are marked Encrypt now. A placeholder or a value that can't be decrypted leaves the field unchanged and is listed in the result (`FieldsNotRestored`, `Warning`) and in the restore action's message.
+  - External change detection decrypts inherited encrypted fields before comparing, and logs the entity and field name when a value can't be decrypted.
+  - New `mj encrypt scrub-record-changes` command (dry run by default, `--commit` to apply) and a matching action bring existing history rows in line. Rows that can't be read are reported as failed with their IDs. Enabling encryption on a field runs the same step, and works with keys stored in environment variables.
+
+  Upgrade notes:
+  - `BaseArchiveDriver.BuildArchiveDocument` is now async. Custom archive drivers that call it must `await` it.
+  - Archive files and version label snapshots written by earlier versions keep their original content; the scrub command covers `MJ: Record Changes` only.
+  - `mj encrypt scrub-record-changes --commit` can't be undone. Take a database backup first.
+
+- 3c8f155: `mj app upgrade` can now run its package step and its database step separately, matching `mj app install` for Docker workflows. `--packages-only` updates only `package.json`, the lockfile, `mj.config.cjs`, and `angular.json` for the app and any required dependencies, opening no database connection (pass the app's repository URL or local folder, or `--source <url|folder>` alongside the app name). `--database-only` runs new migrations, updates the Open App record and dependency records, runs post-upgrade hooks, and records upgrade history without modifying any files or running a package manager. The two flags cannot be combined. The engine exports `UpgradeAppPackages` (taking `PackageStepContext`) and adds `PackagesOnly`, `DatabaseOnly`, `Source`, and `Subpath` to `UpgradeOptions`.
+- cfc8a03: Pin host `@memberjunction/*` packages in package-manager overrides during Open App install and upgrade when the host pins an exact MemberJunction version, and update `mj bump` so it also updates exact `@memberjunction/*` override pins in `pnpm-workspace.yaml`. Prevents Open Apps that declare wider MemberJunction version ranges from installing a second copy of `@memberjunction/core`, `@memberjunction/global`, or other host MemberJunction packages alongside the host version.
+- 7022a14: `mj migrate` and `mj doctor` now say when the configured SQL Server database does not exist. SQL Server reports a missing database as a failed login, so the commands used to blame the credentials. After a login failure they make one short connection to `master` with the same login to tell a missing database, a database the login cannot open, and a wrong password apart.
+- fdd066b: Sign-in, authorization and server default updates:
+  - One shared rule for how the built-in system and anonymous users are handled on every sign-in path: MJServer, the MCP server, the A2A server and API keys.
+  - API key and magic-link invite records are created and changed through the server's own services.
+  - New `userHandling.requireVerifiedEmail` setting. It is on in the config a new install starts from, the server logs a warning at startup when it is off, and `guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md` covers provider setup.
+  - Consistent authorization checks across a set of GraphQL resolvers and remote operations.
+  - Read limits: `MaxViewRows` defaults to 100,000, `MaxQueryRows` (10,000) applies to ad-hoc SQL, `0` turns a row limit off (the byte limit still applies), and errors name the limit that applied.
+  - Rate limiting is on by default, with a per-IP limit and a per-user GraphQL limit applied after sign-in. `rateLimiting.trustProxy` sets Express's `trust proxy` for deployments behind a load balancer.
+  - `StrictBoolean()` in `@memberjunction/config` replaces `z.coerce.boolean()` in config schemas.
+  - New package `@memberjunction/nunjucks-sandbox`, used by every package that renders Nunjucks templates. `@memberjunction/templates` keeps its existing exports.
+
+  Upgrade notes:
+  - The user named in `scheduledJobs.systemUserEmail` is the system user. It can't sign in with a token or use an API key. If an install set a real person's address there, change it to a dedicated address.
+  - Config booleans accept `true`/`false`, `1`/`0`, `yes`/`no`, `y`/`n` and `on`/`off`, in any case. Any other value stops the server at startup with a message naming the setting. `ENABLE_INTROSPECTION=1` or `ENABLE_INTROSPECTION=TRUE` now turns introspection on; before, only the exact value `true` did.
+  - Rate limiting is on by default. Behind a load balancer or proxy, set `rateLimiting.trustProxy` so each client gets its own allowance.
+  - Prompt run options that change how a prompt runs (system prompt, model or configuration overrides, response format, validation and logging options) need Update permission on `MJ: AI Prompts`.
+
+- bf182b1: Harden template compilation, action authorization, transport boundaries, entity write policies, and runtime resource limits across MJ core packages:
+  - **Template engine & preloading:** Restrict compiler-internal loop identifiers (`loop`, `t_*`, etc.), async loop tags, and file-loader tags (`include`/`import`/`from`/`extends`) in `NunjucksCompileGuard`; enforce an explicit keyword allowlist (`AIModel`, `AllowFormatting`) on `{% AIPrompt %}` tags; preserve compile guards across `SetupNunjucks()`; enforce principal visibility, render budgets, and closed-scope isolation in template extensions while allowing server-rendered prompts (such as agent/voice prompts) to render for widget guests and non-template-reader users; parse `EntityDocumentTemplateParserBase` expressions in a single plan over original source (custom entity document functions are no longer evaluated); project `AgentDataPreloader` rows as plain objects per acting user; pin `nunjucks` to `3.2.4` across all workspace consumers and installer templates.
+  - **Action engine, scheduled jobs & bindings:** Enforce server-owned `ActionExecutionPrincipal`/`ActionExecutionContext` and `ActionExecutionPolicy` inside `ActionEngineServer.RunAction` across GraphQL, MCP, routines, scheduled jobs, record processors, autotag pipelines, and nested workflow actions (supporting `RunNestedAction` for fixed server-declared helper actions, schema-declared child→parent wrappers, and runtime `actionChanges` with `mode: 'add'`); enforce write-time authorization on agent action, agent step, skill action, agent skill, entity action, invocation, and filter bindings; backfill NULL-owner shipped scheduled jobs to the system user on startup (even when `scheduledJobs.systemUserEmail` names a custom user), auto-assign ownership when an Owner activates an ownerless shipped job, run scheduler ticks and task-graph passes as fresh action roots (`RunAsActionRoot`), and refuse ownerless execution and non-Owner hijacking of other users' jobs; support alias-aware API key scope evaluation (`ID` and `Name`) and expose the `ResourcePattern` field in the Explorer API key creation dialog for non-Owner keys.
+  - **Transport, multi-tenancy & administrative resolvers:** Enforce subscription-only execution and depth/alias/batch limits over HTTP and `graphql-ws`; remove global provider fallback in `TransactionGroupResolver`; add fail-closed multi-tenancy `PreDelete` and stored-row truth loading for tenant-scoped updates (admins now require a valid tenant header when multi-tenancy is enabled for tenant-scoped entities, while unscoped shared core entities remain readable without a tenant context); guard all four `IntegrationDiscoveryResolver` mutations and all `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver` operations via `RequireAdministrativeAccess` (**note:** user API keys—including Owner user API keys—are rejected on `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver`, which now require either the System API Key `x-mj-api-key` or an interactive Owner JWT); prevent non-Owner API key forging, scope escalation, or reactivation while still allowing Owners to revoke deactivated users' keys; add `Owner`-only server guards on core configuration entities (with system-user bookkeeping for MCP `LastSyncAt`) and entity-permission-backed template-write guards on `MJ: Template Contents` and `MJ: AI Prompts`.
+  - **Diagnostics, error redaction, authentication & runtime policies:** Keep encryption key lookup metadata out of client responses and `.mjdiag` bundles while emitting deduplicated server-side warnings via `WithoutDiagnosticCapture`; redact raw database driver errors and unmarked application resolver errors (`"The operation failed."`) across GraphQL, REST, MCP, and A2A while preserving server-side diagnostic logs, client-safe validation/conflict/`REMOTE_BROWSER_REFUSED`/GraphQL protocol (`Unknown argument`, etc.) messages, and internal server diagnostics for ad-hoc SQL classification; keep `userHandling.requireVerifiedEmail` default `false` (opt-in `true` or implied by `inviteOnly: true`), treat local-dev tokens as verified internal identities, keep `verifiedEmailOptionalProviders` working for Entra ID tokens carrying only `preferred_username`, and skip `MJ: Authentication Providers` database rows whose `Name` matches a server-configured or environment-discovered provider (such as `'auth0'`) so database rows cannot override server configuration (**upgrade note:** installs that set provider env variables alongside a same-named `MJ: Authentication Providers` row to enable per-provider `requireVerifiedEmail` should move the provider into `mj.config.cjs` `authProviders`, enable global `userHandling.requireVerifiedEmail: true`, or remove the env variables); require verified-sender authentication evidence on inbound email wake triggers; keep `<mj-react-component>` defaulting to `'in-realm'` with opt-in `'iframe-opaque'` and approval-gated isolation policy; add `usage` and read-limit (`limits.resourceGuards`) settings, with default limits per user per day of `$10` of direct AI use (`usage.DailyCostUsd`, which also counts the user's agent runs) and `100` message recipients (`usage.DailyRecipients`) (**upgrade note:** both are on by default; raise them in `mj.config.cjs`, see "Usage and read limits" in the MJServer README), token/model-price-based daily AI usage reservations across `ExecuteSimplePrompt`, `EmbedText`, `RunAIPrompt`, and inline `{% AIPrompt %}` template tags (exempting system-key callers consistently), multi-channel recipient policy and daily caps on `send-single-message` (with a standalone default policy for CLI hosts), and request-scoped read/batch ceilings (`MaxViewRows: 10,000`, `MaxBatchItems: 100`) with `ServerOperationScopeManager.RunWithUnboundedRead` for trusted server scans and full-refresh fallback for differential cache overflow; gate the CodeGen database pool behind Runtime Schema Update enablement and verify read-only/ad-hoc pools independently; stop `CodeGenLib` from auto-granting `UI` read permission on newly created entities; add a reusable multi-principal live verification harness (`scripts/security/live-security-verification.mjs`).
+
+- Updated dependencies [8da4f27]
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [df02284]
+- Updated dependencies [45830d2]
+- Updated dependencies [6947cdb]
+- Updated dependencies [2f3929d]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [f343fae]
+- Updated dependencies [44ac492]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [3c8f155]
+- Updated dependencies [cfc8a03]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [67c25a3]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [ff750f8]
+- Updated dependencies [8560651]
+- Updated dependencies [48ba4c7]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [7117c9a]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [c9e096d]
+  - @memberjunction/metadata-sync@6.3.0-edge.9
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/core-entities-server@6.3.0-edge.9
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/ai-cli@6.3.0-edge.9
+  - @memberjunction/codegen-lib@6.3.0-edge.9
+  - @memberjunction/generic-database-provider@6.3.0-edge.9
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.9
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.9
+  - @memberjunction/testing-engine@6.3.0-edge.9
+  - @memberjunction/record-cloning@6.3.0-edge.9
+  - @memberjunction/ai-engine-base@6.3.0-edge.9
+  - @memberjunction/open-app-engine@6.3.0-edge.9
+  - @memberjunction/encryption@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/config@6.3.0-edge.9
+  - @memberjunction/db-auto-doc@6.3.0-edge.9
+  - @memberjunction/installer@6.3.0-edge.9
+  - @memberjunction/query-gen@6.3.0-edge.9
+  - @memberjunction/standards@6.3.0-edge.9
+  - @memberjunction/ai-agent-harness@6.3.0-edge.9
+  - @memberjunction/testing-cli@6.3.0-edge.9
+  - @memberjunction/aiengine@6.3.0-edge.9
+  - @memberjunction/teams-app-manifest@6.3.0-edge.9
+  - @memberjunction/work-queue-engine@6.3.0-edge.9
+  - @memberjunction/redis-provider@6.3.0-edge.9
+  - @memberjunction/cli-core@6.3.0-edge.9
+  - @memberjunction/diagnostics@6.3.0-edge.9
+  - @memberjunction/sql-converter@6.3.0-edge.9
+  - @memberjunction/dynamic-packages@6.3.0-edge.9
+  - @memberjunction/sqlglot-ts@6.3.0-edge.9
+  - @memberjunction/work-queue-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

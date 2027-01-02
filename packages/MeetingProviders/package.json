@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/meeting-providers",
   "type": "module",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Unified external meeting platform providers (Zoom, Microsoft Teams, Google Meet, Attached File) with account management, credential precedence, transcript retrieval, and MJStorage recording sync.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,20 +17,20 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "devDependencies": {
-    "@memberjunction/unit-testing": "6.3.0-edge.8",
+    "@memberjunction/unit-testing": "6.3.0-edge.9",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@memberjunction/ai-bridge-server": "6.3.0-edge.8",
-    "@memberjunction/core": "6.3.0-edge.8",
-    "@memberjunction/core-entities": "6.3.0-edge.8",
-    "@memberjunction/credentials": "6.3.0-edge.8",
-    "@memberjunction/generic-database-provider": "6.3.0-edge.8",
-    "@memberjunction/global": "6.3.0-edge.8",
-    "@memberjunction/pii-protection": "6.3.0-edge.8",
-    "@memberjunction/record-set-processor-base": "6.3.0-edge.8",
-    "@memberjunction/storage": "6.3.0-edge.8"
+    "@memberjunction/ai-bridge-server": "6.3.0-edge.9",
+    "@memberjunction/core": "6.3.0-edge.9",
+    "@memberjunction/core-entities": "6.3.0-edge.9",
+    "@memberjunction/credentials": "6.3.0-edge.9",
+    "@memberjunction/generic-database-provider": "6.3.0-edge.9",
+    "@memberjunction/global": "6.3.0-edge.9",
+    "@memberjunction/pii-protection": "6.3.0-edge.9",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.9",
+    "@memberjunction/storage": "6.3.0-edge.9"
   },
   "repository": {
     "type": "git",

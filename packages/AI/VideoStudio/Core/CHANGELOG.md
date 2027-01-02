@@ -1,5 +1,20 @@
 # @memberjunction/video-studio-core
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- 0fc1764: Add per-production configurable TTS model, vendor, voice, Brand Kit inheritance, and provider-capability-aware audio settings to Media Studio driven live by active TTS models in `MJ: AI Models`, with full L0/L1 Vanilla DOM, React 19 L1R/L2R (`@memberjunction/artifacts-react`), Angular L3A (`<mj-media-tts-settings>`), `GeminiAudioGenerator`, OpenAI TTS voice/instruction improvements, and `MediaStudio.GetTTSCatalog` / `MediaStudio.PreviewTTSVoice` Remote Operations.
+- Updated dependencies [2109c11]
+- Updated dependencies [a753621]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [5aa05e8]
+- Updated dependencies [0fc1764]
+- Updated dependencies [08f9c75]
+  - @memberjunction/artifacts-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

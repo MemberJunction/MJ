@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/pii-protection",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "type": "module",
   "description": "Standalone, zero-dependency, isomorphic TypeScript PII detection, redaction, reversible coreference-preserving pseudonymization, bounded-holdback streaming re-hydration, and structured payload scrubbing engine.",
   "main": "dist/index.js",

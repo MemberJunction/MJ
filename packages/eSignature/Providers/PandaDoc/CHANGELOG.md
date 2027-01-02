@@ -1,5 +1,13 @@
 # @memberjunction/esignature-pandadoc
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [ff750f8]
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/esignature@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

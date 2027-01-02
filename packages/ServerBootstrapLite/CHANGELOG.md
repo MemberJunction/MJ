@@ -1,5 +1,256 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.3.0-edge.9
+
+### Minor Changes
+
+- de4e013: Add dedicated Agent-owned Unified Inbox accounts (`InboxAccount.AgentID`), canonical normalized unique agent email/phone columns and cross-provider bridge identity constraints, message trust/sanitizer/agent-handled columns, nullable permanent `BodyRetentionDays`, the `SendGridMail` Unified Inbox channel provider, deterministic Tier-0 inbound sanitization, facts-only untrusted summary action, entity/vector/CommunicationLog agent isolation guards, and Unified Inbox enforcement for inbox-backed agent email replies.
+- 7b03e2c: Add per-channel agent policy rules, server-persisted capability envelopes (`AIAgentRun.CapabilityEnvelopeJSON`), durable channel rate/spend ledgers (`AIAgentChannelRateLedger`), clean-context isolation for untrusted channel wakes, and strict intersection enforcement across prompt construction, skill activation, sub-agent spawning, and action execution.
+- b50cb91: Add dedicated Agent Inboxes section in the Unified Inbox (excluded from Combined View by default, with `?account=` URL round-trip and quarantine/provenance banners), lift the Simple My Agents Overview into L0/L1 `@memberjunction/agent-ux-core`, L1R `@memberjunction/agent-ux-react`, and L3A `@memberjunction/ng-agents` with an ultra-thin L4A Explorer host, and back overview loading, handle updates, and safety preset application with server-enforced Remotable Operations (`AgentInbox.GetAgentOverview`, `AgentInbox.UpdateAgentHandle`, `AgentInbox.ApplyPolicyPreset`).
+- dfb7548: Auto-enable Tier-2 AI triage within durable spend caps and governance locks on dedicated Agent-owned Inbox accounts, register the `Get Agent Inbox Briefing` contributor action (`Role: Briefing`) on the `Inbox Management` skill, and inject a bounded owner-only Agent Inbox prompt digest with balanced external-data boundaries, checkpoint scrub, and `CleanContext` suppression.
+- 2c38356: Add 4-step Guided Agent Setup wizard, 5-step Turnkey Communications Setup screen, conversation-pinned CapabilityEnvelopeJSON enforcement across chat/resume/realtime sessions, scoped Agent Instance Setup actions, and caller-identity verification in BaseAgentManagementAction.
+- 0f4c647: Lift MJ's canonical Filter Builder and Filter Pill Bar into L0/L1 `@memberjunction/filter-core` and L1R `@memberjunction/filter-react` (with true lift-and-shift delegation in `@memberjunction/ng-filter-builder`), build the Agent Channel Rule Builder & Live Sample-Message Simulator on `@memberjunction/filter-core/dom` inside L0/L1 `@memberjunction/agent-ux-core`, L1R `@memberjunction/agent-ux-react`, and L3A `@memberjunction/ng-agents`, add server-enforced Remotable Operations (`AgentInbox.SaveChannelPolicyRule`, `AgentInbox.SimulateChannelPolicy`, `AgentInbox.GetUntrustedMessageSummary`), add Colleague Free/Busy and External Polite Decline presets with configurable `ColleagueDomains` (default `[]`), tool-less facts-only untrusted trust ratings, RFC 3834 1/day/sender polite decline enforcement, and the persistent `guides/AGENT_INBOXES_GUIDE.md` guide.
+- 5bed7dd: Explicit access grants for AI agents, AI skills, MCP server connections and file storage accounts:
+  - Agent, skill, MCP server connection and file storage account permissions get a grant type: `Everyone`, `Role` or `User`. Access comes from explicit grants, plus the record owner, Owner-type users and the system user. `Everyone` grants apply to signed-in users, not anonymous ones.
+  - The migration writes explicit rows for existing records so current access carries over, and shipped agents and skills carry `Everyone` grants in metadata. Related row-level security filters use the same rule.
+  - When a new permission row sets only `UserID` or `RoleID`, the server sets `Type` to match. A saved grant can't be moved to another record.
+  - Creators of new MCP connections and storage accounts get a grant row, saved together with the record.
+  - Deleting a storage account or an AI skill also deletes its permission rows in the same transaction.
+  - Open App installs, upgrades and `mj sync push` give catalog agents and skills that arrive with no permission rows an `Everyone` grant and a deprecation warning. When the records can't be read reliably, the step is skipped with a warning.
+  - Default permissions for the `UI` role are updated in metadata.
+  - The agent, skill and storage permission panels show and offer `Everyone` grants.
+
+  Upgrade notes:
+  - A record with no permission rows is available only to its owner, Owner-type users and the system user.
+  - Grants on shipped agents and skills can be changed by Owner-type users and the system user. Grants on MCP connections and storage accounts can also be changed by users who hold modify (MCP) or write (storage) access through a grant; they can only grant access they hold themselves, and only Owner-type users and the system user can change `Everyone` grants. Entity-level permission on the permission tables alone is not enough.
+  - MCP connection access comes only from explicit grants, ownership, Owner-type users and the system user.
+  - Voice sessions always run through a co-agent (the shipped Realtime Co-Agent unless another is configured). An agent pinned to a web widget after the upgrade therefore needs grants for the widget's guest role (`Widget Guest`) on the agent, its co-agent and its parent agents. Colleague agents listed in a co-agent's configuration that were open to everyone before the upgrade also need a grant for the guest role. Widget guests are anonymous, so `Everyone` grants do not reach them.
+
+- ca5e5af: Introduce the MJ Diagrams 4th office pillar and unify Workflow Studio visual overlays across MemberJunction with zero database schema migrations:
+  - **L0/L1 Diagram Engine & Isolated Multi-Format Codecs (`@memberjunction/diagram-core`, `./formats`, `./dom`)**: Schema version 2 multi-page/multi-layer `DiagramDocument`, shared immutable `BuildDiagramScene` and concrete palette resolver (`ResolveDiagramExportTheme`), deterministic vector SVG and multi-page vector PDF writers, browser `@2x` Canvas 2D PNG export (`PNG_BROWSER_ONLY` server guard), cancellable module Web Worker layout runner, and XXE/ZIP-bomb-hardened `.vsdx`, `.drawio`, `.lucid`, 5-dialect Mermaid, and SVG import/export.
+  - **CRDT Collaboration, Frozen FLS Projection & Opt-In Tool Inheritance (`@memberjunction/artifacts-core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/server`, `@memberjunction/ai-agents`, `@memberjunction/ai-core-plus`)**: Leaf `RoomKind: 'diagram' | 'workflow'` rooms with keyed `Y.Map` roots, deterministic `MaterializeDiagram` repair, selective undo, `ProjectDiagramForFreeze` card masking (`"Restricted card"`) and Workflow secret stripping, typed `Mutates`/`Permission` tool definitions, `DiagramToolLibrary`, opt-in immediate-parent inheritance (`JSON -> Diagram -> Workflow`), and `Diagram Builder` AI skill + Realtime `ArtifactWorkspace` presence.
+  - **Standalone Studio, 4-Pillar Library & Unified Workflow Studio (`@memberjunction/ng-diagram-studio`, `@memberjunction/ng-artifacts`, `@memberjunction/ng-workflow-studio`, `@memberjunction/ng-flow-editor`, `@memberjunction/ng-conversations`, `@memberjunction/ng-explorer-core`, `@memberjunction/ng-core-entity-forms`, `@memberjunction/workflow-studio-core`)**: New L2A `<mj-diagram-studio>`, registered `DiagramArtifactViewerPlugin`, 4-pillar Library Create (`Docs · Sheets · Slides · Diagrams`) and connected-drive transfer, Workflow lifted visual overlays (`AIAgent.TypeConfiguration.diagram`), decorative annotation palette, concise 2–5 word connector pills (`EdgesByPathID[*].Label`), and refreshed class-registration manifests.
+  - **All 15 Shipped MJ Core Flow Agents & Documentation (`metadata/agents/`, `metadata/CLAUDE.md`, `guides/`)**: Upgraded all 8 C1–C8 Core Workflows and all existing shipped Flow agents with TB vertical layouts, shaded phase zones, decision diamonds, callout annotations, crisp connector pills, and 100% compiler equivalence (preserving User Onboarding's unreachable `Permission Denied - Employees` baseline), plus permanent Shipped Workflow Visual Quality SOP and updated guides.
+
+- e2e3f20: Add scheduled background sync for inbound-capable Unified Inbox accounts (Outlook, shared mailboxes, Microsoft Teams, Gmail, MJ Collaboration, and Agent Inboxes) with ten guarded SQL Server & PostgreSQL atomic lease, transactional write-fencing, bookkeeping, claim-fenced ACID reauth notification delivery, reconnect reset, and live-anchor config stored procedures plus `TR_InboxAccount_GuardOperationalUpdate`; strict per-owner and scoped background principal isolation; resumable Gmail and Teams pagination with anchored watermarks; bounded concurrency with jitter/backoff/Retry-After cooldown preservation; explicit stage-tracked ingestion crash recovery; open-browser quiet coexistence with generated `InboxSyncAccountInput.Automatic` foreground fallback; Chief of Staff overnight briefing action (`Get Inbox Briefing Summary`); and fail-closed batched `Work Surface Poll` overlap deduplication.
+- 489bca4: Add native per-page password protection for MJ Pages, including reusable salted `scrypt` password hashing and memorable passcode generation in `@memberjunction/encryption`, additive SQL Server and PostgreSQL migrations for `MJ: Pages` (`IsPasswordProtected`, `PasswordHash`, `PasswordHint`, `PasswordUpdatedAt`), server-only field registration and snapshot omission across `@memberjunction/core` and the SQL Server / PostgreSQL data providers, strict server-side `PasswordHash` redaction and write guards in `MJPageEntityServer`, the `Pages: Set Page Password` server action, BrandKit-styled zero-leak SSR unlock gate with signed HttpOnly cookies and brute-force rate limiting in `PagesEdgeRouter`, and the Password Protection authoring panel in `@memberjunction/ng-pages` and the Pages Explorer dashboard.
+- b70c735: Add typed `Mutates` and `Permission` classification across all artifact tool libraries, implement `DiagramToolLibrary` (read/CRUD/groups/annotations/layout/Brand Kit/import-export/atomic batch/NW-3 comments & suggestions) and guarded Workflow visual tools, switch `GovernedArtifactService` and `ArtifactToolManager` to opt-in immediate-parent tool inheritance atomically with `Diagram` (`ParentID=JSON`) and `Workflow` (`ParentID=Diagram`) artifact type metadata, add `DiagramTransferEngine` and Library connected-drive transfer/conversion (including multi-page export, bulk folder/collection dispatch, strict target-type checks, and conversion warning/loss reporting), and complete the four-pillar Library UI with Diagrams category filtering, internal-only share enforcement, 680px drawer support, and `pageId`/`elementId` deep-link `NavigationAnchor` round-trip. (Note: `PR1-S41` Diagram Builder AI Skill and `PR1-S42` Realtime channel & presence cursor wiring are owned by slice `PR1-M06` per `epic-manifest.json`.)
+- d9f9681: Add MemberJunction core Record Digests primitive (`MJ: Record Digest Types`, `MJ: Record Digest Type Sources`, `MJ: Record Digest Epoches`, `MJ: Record Digest Documents`, `MJ: Record Digests`, `MJ: Record Digest Citations`, `MJ: Record Digest Requests`), distributed work-queue Record Processes (`MJ: Process Run Items`, `MJ: Process Schedule States`, RSP-1..RSP-4 fixes, hard run-level cost caps, deterministic evenly-spread & `LastDay` scheduling), dual-engine SQL Server & PostgreSQL migrations (`pg-migrate-v2`), `ArtifactGraphIndexer` managed-artifact no-index exclusion, `RecordDigest.*` Remote Operations, `Build Record Digest` Action, and L0/L1/L1R/L1A/L3A Record Digests UI surfaces across React Display Showcase and MJ Explorer.
+- ff750f8: Harden Remote Operations security, add first-class governance metadata and sync-exempt operator override columns to `MJ: Remote Operations` (SQL Server + PostgreSQL), unify dispatch-layer enforcement under `Code Floor ∩ Release Metadata ∩ Operator Override`, and add opt-in wire-level isolated external surfaces (`/graphql/ops` and `/api/v1/ops/:opName`) with four thin core external portal operations (`Portal.BootstrapSession`, `UserProfile.GetMe`, `UserSettings.GetMine`, `UserSettings.SetMine`) and a static `RemoteOperationSurfaceCompliance` source guard.
+- c9e096d: Add Unified Multi-Account Availability, Governed AI Agent Scheduling Actions, and MJ Pages Public & Team Booking Links (`/book/{profile}/{event}`).
+  - **Dual-DB Schema & Stored Busy Projection (`migrations/v6/` + `migrations-pg/v6/*.pg.sql`)**: Introduces 7 scheduling & booking tables (`CalendarAvailabilityAccount`, `CalendarAvailabilityProjection`, `AvailabilitySchedule`, `SchedulingHostPool`, `SchedulingHostPoolMember`, `SchedulingEventType`, `SchedulingBooking`) and extends `PublicEndpoint.ResourceType` with `'Booking'`. Maintains privacy-stripped `{ StartAt, EndAt, BusyStatus }` windows across opted-in accounts (`Both` | `PublicOnly` | `OwnerOnly`) without storing or exposing event titles or attendees.
+  - **L0/L1/L1R/L3A Scheduling & Booking UI (`@memberjunction/scheduling-core`, `@memberjunction/scheduling-react`, `@memberjunction/ng-inbox-workspace`, `@memberjunction/ng-dashboards`, `@memberjunction/react-display-showcase`)**: Adds DST-safe IANA timezone & interval availability math, Owner vs Colleague privacy-projected Team Scheduling Assistant inside Unified Inbox (`?view=scheduling`), and One-on-One / Collective / Round-Robin booking widget in Angular, React 19, and React Display Showcase.
+  - **Governed AI Agent Scheduling Actions & Concurrency-Safe Booking Engine (`@memberjunction/inbox-server`)**: Adds `Find Unified Availability`, `Find Mutual Meeting Times`, `Schedule Calendar Invite`, and `Reschedule or Cancel Booking` actions plus 6 Inbox scheduling Remote Operations. Enforces per-host `ConsentStatus` + `PolicyRevision`, sorted transaction-scoped DB locks (`sp_getapplock` / `pg_advisory_xact_lock`), Hold-First + Risk-Based 6-digit OTP verification, two-phase host-only calendar dispatch, async conferencing fallback, and single-use HMAC-SHA256 revision-bound manage links.
+  - **Public & Team Booking Edge (`@memberjunction/server`)**: Mounts pre-auth `/book/:profile/:event` SSR booking pages and `/booking/v1/*` + `/booking/page-island.js` endpoints (strictly separate from `/meet/*`), serving anonymous slot queries exclusively from Stored Busy Projection with per-request nonce CSP, rate limiting, honeypot protection, and zero-leak slot payloads.
+  - **3-Layer Testing (`IT266` + `T203`)**: Adds deterministic SQL Server & PostgreSQL integration checks (Functional, Concurrency Lock Race, Cyber/AuthZ/Consent/Zero-Leak) and MJ Explorer regression test `T203`.
+
+### Patch Changes
+
+- 5db905b: Consistent handling of encrypted fields in record change history, snapshots, restores and archives:
+  - One shared rule for encrypted (`Encrypt = true`) fields, including fields inherited through IS-A, in `MJ: Record Changes` (`FullRecordJSON`, `ChangesJSON`, `ChangesDescription`) on create, update and delete. Values are stored in their stored encrypted form or as the `[!ENCRYPTED$]` placeholder. Empty values are left as they are.
+  - Version label snapshots store encrypted fields in their stored encrypted form, so labels can restore them. A label restore reads the stored snapshot on the server (still leaving out fields the user may not read) and decrypts fields that are marked Encrypt, including fields inherited through IS-A. A field that is no longer marked Encrypt keeps its current value and is reported when its snapshot value is in stored encrypted form. Restores never write the placeholder or a value that can't be decrypted: those fields keep their current value and are listed in the result and in the restore audit record.
+  - The record changes and form restore UIs skip only the placeholder; values in their stored encrypted form are restored.
+  - Archive documents, including cascade batches of dependent records, store encrypted fields in their stored encrypted form. Archiving fails instead of storing the placeholder. Archive documents record which fields were encrypted (`encryptedFields`), and restores decrypt only those fields; other values are written as they are. Documents written before this was recorded decrypt only fields that are marked Encrypt now. A placeholder or a value that can't be decrypted leaves the field unchanged and is listed in the result (`FieldsNotRestored`, `Warning`) and in the restore action's message.
+  - External change detection decrypts inherited encrypted fields before comparing, and logs the entity and field name when a value can't be decrypted.
+  - New `mj encrypt scrub-record-changes` command (dry run by default, `--commit` to apply) and a matching action bring existing history rows in line. Rows that can't be read are reported as failed with their IDs. Enabling encryption on a field runs the same step, and works with keys stored in environment variables.
+
+  Upgrade notes:
+  - `BaseArchiveDriver.BuildArchiveDocument` is now async. Custom archive drivers that call it must `await` it.
+  - Archive files and version label snapshots written by earlier versions keep their original content; the scrub command covers `MJ: Record Changes` only.
+  - `mj encrypt scrub-record-changes --commit` can't be undone. Take a database backup first.
+
+- f343fae: Add Core User Calendars in Unified Inbox across Microsoft Graph, Google Calendar, and LocalJson providers with capability-gated Week/Day/Agenda views, collapsible My Day split rail, live cross-calendar meeting invite conflict detection, read-only Meeting Prep Dossier, and React/Angular L0–L4A wrappers.
+- 0fc1764: Add per-production configurable TTS model, vendor, voice, Brand Kit inheritance, and provider-capability-aware audio settings to Media Studio driven live by active TTS models in `MJ: AI Models`, with full L0/L1 Vanilla DOM, React 19 L1R/L2R (`@memberjunction/artifacts-react`), Angular L3A (`<mj-media-tts-settings>`), `GeminiAudioGenerator`, OpenAI TTS voice/instruction improvements, and `MediaStudio.GetTTSCatalog` / `MediaStudio.PreviewTTSVoice` Remote Operations.
+- 8560651: Regenerate the server class-registration lists so they include `SendGridInboxChannelProvider` and `GetUntrustedInboxSummaryAction` again.
+- fdd066b: Sign-in, authorization and server default updates:
+  - One shared rule for how the built-in system and anonymous users are handled on every sign-in path: MJServer, the MCP server, the A2A server and API keys.
+  - API key and magic-link invite records are created and changed through the server's own services.
+  - New `userHandling.requireVerifiedEmail` setting. It is on in the config a new install starts from, the server logs a warning at startup when it is off, and `guides/AUTH_PROVIDER_VERIFIED_EMAIL_SETUP.md` covers provider setup.
+  - Consistent authorization checks across a set of GraphQL resolvers and remote operations.
+  - Read limits: `MaxViewRows` defaults to 100,000, `MaxQueryRows` (10,000) applies to ad-hoc SQL, `0` turns a row limit off (the byte limit still applies), and errors name the limit that applied.
+  - Rate limiting is on by default, with a per-IP limit and a per-user GraphQL limit applied after sign-in. `rateLimiting.trustProxy` sets Express's `trust proxy` for deployments behind a load balancer.
+  - `StrictBoolean()` in `@memberjunction/config` replaces `z.coerce.boolean()` in config schemas.
+  - New package `@memberjunction/nunjucks-sandbox`, used by every package that renders Nunjucks templates. `@memberjunction/templates` keeps its existing exports.
+
+  Upgrade notes:
+  - The user named in `scheduledJobs.systemUserEmail` is the system user. It can't sign in with a token or use an API key. If an install set a real person's address there, change it to a dedicated address.
+  - Config booleans accept `true`/`false`, `1`/`0`, `yes`/`no`, `y`/`n` and `on`/`off`, in any case. Any other value stops the server at startup with a message naming the setting. `ENABLE_INTROSPECTION=1` or `ENABLE_INTROSPECTION=TRUE` now turns introspection on; before, only the exact value `true` did.
+  - Rate limiting is on by default. Behind a load balancer or proxy, set `rateLimiting.trustProxy` so each client gets its own allowance.
+  - Prompt run options that change how a prompt runs (system prompt, model or configuration overrides, response format, validation and logging options) need Update permission on `MJ: AI Prompts`.
+
+- bf182b1: Harden template compilation, action authorization, transport boundaries, entity write policies, and runtime resource limits across MJ core packages:
+  - **Template engine & preloading:** Restrict compiler-internal loop identifiers (`loop`, `t_*`, etc.), async loop tags, and file-loader tags (`include`/`import`/`from`/`extends`) in `NunjucksCompileGuard`; enforce an explicit keyword allowlist (`AIModel`, `AllowFormatting`) on `{% AIPrompt %}` tags; preserve compile guards across `SetupNunjucks()`; enforce principal visibility, render budgets, and closed-scope isolation in template extensions while allowing server-rendered prompts (such as agent/voice prompts) to render for widget guests and non-template-reader users; parse `EntityDocumentTemplateParserBase` expressions in a single plan over original source (custom entity document functions are no longer evaluated); project `AgentDataPreloader` rows as plain objects per acting user; pin `nunjucks` to `3.2.4` across all workspace consumers and installer templates.
+  - **Action engine, scheduled jobs & bindings:** Enforce server-owned `ActionExecutionPrincipal`/`ActionExecutionContext` and `ActionExecutionPolicy` inside `ActionEngineServer.RunAction` across GraphQL, MCP, routines, scheduled jobs, record processors, autotag pipelines, and nested workflow actions (supporting `RunNestedAction` for fixed server-declared helper actions, schema-declared child→parent wrappers, and runtime `actionChanges` with `mode: 'add'`); enforce write-time authorization on agent action, agent step, skill action, agent skill, entity action, invocation, and filter bindings; backfill NULL-owner shipped scheduled jobs to the system user on startup (even when `scheduledJobs.systemUserEmail` names a custom user), auto-assign ownership when an Owner activates an ownerless shipped job, run scheduler ticks and task-graph passes as fresh action roots (`RunAsActionRoot`), and refuse ownerless execution and non-Owner hijacking of other users' jobs; support alias-aware API key scope evaluation (`ID` and `Name`) and expose the `ResourcePattern` field in the Explorer API key creation dialog for non-Owner keys.
+  - **Transport, multi-tenancy & administrative resolvers:** Enforce subscription-only execution and depth/alias/batch limits over HTTP and `graphql-ws`; remove global provider fallback in `TransactionGroupResolver`; add fail-closed multi-tenancy `PreDelete` and stored-row truth loading for tenant-scoped updates (admins now require a valid tenant header when multi-tenancy is enabled for tenant-scoped entities, while unscoped shared core entities remain readable without a tenant context); guard all four `IntegrationDiscoveryResolver` mutations and all `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver` operations via `RequireAdministrativeAccess` (**note:** user API keys—including Owner user API keys—are rejected on `RSUResolver`, `RunTestResolver`, and `VectorizeEntityResolver`, which now require either the System API Key `x-mj-api-key` or an interactive Owner JWT); prevent non-Owner API key forging, scope escalation, or reactivation while still allowing Owners to revoke deactivated users' keys; add `Owner`-only server guards on core configuration entities (with system-user bookkeeping for MCP `LastSyncAt`) and entity-permission-backed template-write guards on `MJ: Template Contents` and `MJ: AI Prompts`.
+  - **Diagnostics, error redaction, authentication & runtime policies:** Keep encryption key lookup metadata out of client responses and `.mjdiag` bundles while emitting deduplicated server-side warnings via `WithoutDiagnosticCapture`; redact raw database driver errors and unmarked application resolver errors (`"The operation failed."`) across GraphQL, REST, MCP, and A2A while preserving server-side diagnostic logs, client-safe validation/conflict/`REMOTE_BROWSER_REFUSED`/GraphQL protocol (`Unknown argument`, etc.) messages, and internal server diagnostics for ad-hoc SQL classification; keep `userHandling.requireVerifiedEmail` default `false` (opt-in `true` or implied by `inviteOnly: true`), treat local-dev tokens as verified internal identities, keep `verifiedEmailOptionalProviders` working for Entra ID tokens carrying only `preferred_username`, and skip `MJ: Authentication Providers` database rows whose `Name` matches a server-configured or environment-discovered provider (such as `'auth0'`) so database rows cannot override server configuration (**upgrade note:** installs that set provider env variables alongside a same-named `MJ: Authentication Providers` row to enable per-provider `requireVerifiedEmail` should move the provider into `mj.config.cjs` `authProviders`, enable global `userHandling.requireVerifiedEmail: true`, or remove the env variables); require verified-sender authentication evidence on inbound email wake triggers; keep `<mj-react-component>` defaulting to `'in-realm'` with opt-in `'iframe-opaque'` and approval-gated isolation policy; add `usage` and read-limit (`limits.resourceGuards`) settings, with default limits per user per day of `$10` of direct AI use (`usage.DailyCostUsd`, which also counts the user's agent runs) and `100` message recipients (`usage.DailyRecipients`) (**upgrade note:** both are on by default; raise them in `mj.config.cjs`, see "Usage and read limits" in the MJServer README), token/model-price-based daily AI usage reservations across `ExecuteSimplePrompt`, `EmbedText`, `RunAIPrompt`, and inline `{% AIPrompt %}` template tags (exempting system-key callers consistently), multi-channel recipient policy and daily caps on `send-single-message` (with a standalone default policy for CLI hosts), and request-scoped read/batch ceilings (`MaxViewRows: 10,000`, `MaxBatchItems: 100`) with `ServerOperationScopeManager.RunWithUnboundedRead` for trusted server scans and full-refresh fallback for differential cache overflow; gate the CodeGen database pool behind Runtime Schema Update enablement and verify read-only/ad-hoc pools independently; stop `CodeGenLib` from auto-granting `UI` read permission on newly created entities; add a reusable multi-principal live verification harness (`scripts/security/live-security-verification.mjs`).
+
+- Updated dependencies [86b37a2]
+- Updated dependencies [de4e013]
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [d131c0f]
+- Updated dependencies [6eaf076]
+- Updated dependencies [6118c03]
+- Updated dependencies [45830d2]
+- Updated dependencies [2f3929d]
+- Updated dependencies [9479376]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [2fb1a39]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [6a6b684]
+- Updated dependencies [f0ddf1c]
+- Updated dependencies [5db905b]
+- Updated dependencies [68dde59]
+- Updated dependencies [0b7f0f1]
+- Updated dependencies [9031c11]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [4213d60]
+- Updated dependencies [db29064]
+- Updated dependencies [79e78ad]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f080217]
+- Updated dependencies [3ffd2a8]
+- Updated dependencies [f60591d]
+- Updated dependencies [f076491]
+- Updated dependencies [d914fb5]
+- Updated dependencies [e2e3f20]
+- Updated dependencies [f343fae]
+- Updated dependencies [0fc1764]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [6d352bd]
+- Updated dependencies [08f9c75]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [67c25a3]
+- Updated dependencies [d9f9681]
+- Updated dependencies [024dae9]
+- Updated dependencies [221c32f]
+- Updated dependencies [ff750f8]
+- Updated dependencies [48ba4c7]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [9c21173]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+- Updated dependencies [50e2c45]
+- Updated dependencies [ef89166]
+- Updated dependencies [84c62db]
+- Updated dependencies [a5054b0]
+- Updated dependencies [c9e096d]
+  - @memberjunction/communication-types@6.3.0-edge.9
+  - @memberjunction/ai-agents@6.3.0-edge.9
+  - @memberjunction/core-entities@6.3.0-edge.9
+  - @memberjunction/core-entities-server@6.3.0-edge.9
+  - @memberjunction/core-actions@6.3.0-edge.9
+  - @memberjunction/inbox-server@6.3.0-edge.9
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/scheduling-engine@6.3.0-edge.9
+  - @memberjunction/ai-anthropic@6.3.0-edge.9
+  - @memberjunction/actions-apollo@6.3.0-edge.9
+  - @memberjunction/actions-base@6.3.0-edge.9
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.9
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.9
+  - @memberjunction/content-autotagging@6.3.0-edge.9
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.9
+  - @memberjunction/generic-database-provider@6.3.0-edge.9
+  - @memberjunction/search-engine@6.3.0-edge.9
+  - @memberjunction/task-graph@6.3.0-edge.9
+  - @memberjunction/testing-engine@6.3.0-edge.9
+  - @memberjunction/record-cloning@6.3.0-edge.9
+  - @memberjunction/record-set-processor@6.3.0-edge.9
+  - @memberjunction/ai-agent-manager@6.3.0-edge.9
+  - @memberjunction/ai-engine-base@6.3.0-edge.9
+  - @memberjunction/storage@6.3.0-edge.9
+  - @memberjunction/encryption@6.3.0-edge.9
+  - @memberjunction/predictive-studio@6.3.0-edge.9
+  - @memberjunction/feature-pipelines@6.3.0-edge.9
+  - @memberjunction/ai-prompts@6.3.0-edge.9
+  - @memberjunction/rubrics-base@6.3.0-edge.9
+  - @memberjunction/rubrics@6.3.0-edge.9
+  - @memberjunction/ai-gemini@6.3.0-edge.9
+  - @memberjunction/ai-openai@6.3.0-edge.9
+  - @memberjunction/video-studio@6.3.0-edge.9
+  - @memberjunction/content-pipeline@6.3.0-edge.9
+  - @memberjunction/record-comparison@6.3.0-edge.9
+  - @memberjunction/templates@6.3.0-edge.9
+  - @memberjunction/actions@6.3.0-edge.9
+  - @memberjunction/scheduling-actions@6.3.0-edge.9
+  - @memberjunction/ai-bridge-server@6.3.0-edge.9
+  - @memberjunction/ai-agent-harness@6.3.0-edge.9
+  - @memberjunction/ai-form-builder@6.3.0-edge.9
+  - @memberjunction/clustering-engine@6.3.0-edge.9
+  - @memberjunction/tag-engine-base@6.3.0-edge.9
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.9
+  - @memberjunction/ai-reranker@6.3.0-edge.9
+  - @memberjunction/ai-segmentation@6.3.0-edge.9
+  - @memberjunction/actions-bizapps-accounting@6.3.0-edge.9
+  - @memberjunction/actions-bizapps-crm@6.3.0-edge.9
+  - @memberjunction/actions-bizapps-formbuilders@6.3.0-edge.9
+  - @memberjunction/actions-bizapps-lms@6.3.0-edge.9
+  - @memberjunction/actions-bizapps-social@6.3.0-edge.9
+  - @memberjunction/actions-peopledatalabs@6.3.0-edge.9
+  - @memberjunction/doc-utils@6.3.0-edge.9
+  - @memberjunction/health@6.3.0-edge.9
+  - @memberjunction/integration-engine@6.3.0-edge.9
+  - @memberjunction/queue@6.3.0-edge.9
+  - @memberjunction/meeting-providers@6.3.0-edge.9
+  - @memberjunction/pii-protection-mj@6.3.0-edge.9
+  - @memberjunction/react-linter@6.3.0-edge.9
+  - @memberjunction/scheduling-engine-base@6.3.0-edge.9
+  - @memberjunction/tours-server@6.3.0-edge.9
+  - @memberjunction/work-queue-engine@6.3.0-edge.9
+  - @memberjunction/geo-core@6.3.0-edge.9
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.9
+  - @memberjunction/ai-vectors-qdrant@6.3.0-edge.9
+  - @memberjunction/ai-vectors-sqlserver@6.3.0-edge.9
+  - @memberjunction/ai-vectors-pgvector@6.3.0-edge.9
+  - @memberjunction/data-context-server@6.3.0-edge.9
+  - @memberjunction/tours-runtime@6.3.0-edge.9
+  - @memberjunction/work-queue-samples@6.3.0-edge.9
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.9
+  - @memberjunction/ai-vertex@6.3.0-edge.9
+  - @memberjunction/ai-assemblyai@6.3.0-edge.9
+  - @memberjunction/ai-deepinfra@6.3.0-edge.9
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.9
+  - @memberjunction/ai-fireworks@6.3.0-edge.9
+  - @memberjunction/ai-inception@6.3.0-edge.9
+  - @memberjunction/ai-llamacpp@6.3.0-edge.9
+  - @memberjunction/ai-minimax@6.3.0-edge.9
+  - @memberjunction/ai-openrouter@6.3.0-edge.9
+  - @memberjunction/ai-siliconflow@6.3.0-edge.9
+  - @memberjunction/ai-zhipu@6.3.0-edge.9
+  - @memberjunction/ai-xai@6.3.0-edge.9
+  - @memberjunction/ai-azure@6.3.0-edge.9
+  - @memberjunction/ai-bedrock@6.3.0-edge.9
+  - @memberjunction/ai-betty@6.3.0-edge.9
+  - @memberjunction/ai-betty-bot@6.3.0-edge.9
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.9
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.9
+  - @memberjunction/ai-cerebras@6.3.0-edge.9
+  - @memberjunction/ai-cloudflare@6.3.0-edge.9
+  - @memberjunction/ai-cohere@6.3.0-edge.9
+  - @memberjunction/ai-groq@6.3.0-edge.9
+  - @memberjunction/ai-heygen@6.3.0-edge.9
+  - @memberjunction/ai-inworld@6.3.0-edge.9
+  - @memberjunction/ai-lmstudio@6.3.0-edge.9
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.9
+  - @memberjunction/ai-mistral@6.3.0-edge.9
+  - @memberjunction/ai-ollama@6.3.0-edge.9
+  - @memberjunction/ai-systemone@6.3.0-edge.9
+  - @memberjunction/pii-protection@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

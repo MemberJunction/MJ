@@ -20,6 +20,10 @@
           },
           "primaryKey": {
             "ID": "C8E08AC2-4D75-4050-B182-64902D95A599"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:50.456Z",
+            "checksum": "cb569cbd7f18b15ac17d69684b06261735099720fc9f187961de75b4693ded0d"
           }
         },
         {
@@ -29,6 +33,10 @@
           },
           "primaryKey": {
             "ID": "EDA82167-01AD-46BF-B35C-5EF87CE939CF"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:50.471Z",
+            "checksum": "3b0d68466a50d346a9c7378df0c5bc62390269583fe3317e2fcbaa487242be8d"
           }
         },
         {
@@ -38,12 +46,40 @@
           },
           "primaryKey": {
             "ID": "7F2B90C0-4AEB-4804-A964-2BA3212513FB"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:22:50.487Z",
+            "checksum": "66e45afd0e199e4ddbb75c31ea52f69fb6b2fa3c91c5169205410c5823e0e00f"
+          }
+        }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Default Everyone grant for shipped MemberJunction catalog skill"
+          },
+          "primaryKey": {
+            "ID": "CF9649DA-998E-4EB6-A58F-96CAFFF0167E"
+          },
+          "sync": {
+            "lastModified": "2027-01-01T03:45:00.994Z",
+            "checksum": "4dc0ecf0ed4e9a009475691132e21aa84b89ba0b0c2bb083a36431777da1f44b"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "D00EC0FC-B863-45E1-A191-12AD4A34EBD0"
+    },
+    "sync": {
+      "lastModified": "2027-01-01T03:22:50.405Z",
+      "checksum": "c6ecff00126c1919ed74768b1cdcf9898c8006f0e5821b36dbb1f8f6f5f14ab2"
     }
   }
 ]

@@ -1,5 +1,38 @@
 # @memberjunction/content-pipeline-base
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- ef89166: Add RFC 9309 `RobotsTxtPolicy` enforcement (`Allow`/`Disallow` longest-match with UTF-8 octet normalization, ReDoS-safe wildcard `*`/`$` matching, `User-Agent` specificity, per-attempt capped `Crawl-delay`, fail-open 404 / RFC 9309 §2.3.1.4 fail-closed 5xx defaults with configurable overrides), bounded single-hop SSRF-hardened `ExternalDestinationPolicy` (private-IP/scheme/redirect-chain blocking, host allowlists, tenant path-prefix scoping, optional `<iframe>` discovery), and a resumable two-stage shallow-crawl + decision-guided `IPageSelectionStrategy` / `DecisionGuidedPageSelector` (`AIDecisionRunner`-ready with non-fatal optional Playwright screenshot capture) to `WebsiteCrawl` and `HeadlessPageRenderer`.
+- Updated dependencies [7b03e2c]
+- Updated dependencies [91c8f10]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [45830d2]
+- Updated dependencies [b09fde2]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [2109c11]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [e4faf5f]
+- Updated dependencies [5db905b]
+- Updated dependencies [49c0e2c]
+- Updated dependencies [bb702c3]
+- Updated dependencies [5c4b582]
+- Updated dependencies [f60591d]
+- Updated dependencies [489bca4]
+- Updated dependencies [89077b6]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [ff750f8]
+- Updated dependencies [b1ad22f]
+- Updated dependencies [fdd066b]
+- Updated dependencies [bf182b1]
+- Updated dependencies [14c53f6]
+  - @memberjunction/core@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/network-utils@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

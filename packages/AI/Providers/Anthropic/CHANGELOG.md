@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/ai-anthropic
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- 6eaf076: The Anthropic provider can now use an API key that is not scoped to a workspace. Anthropic rejects such a key's requests unless they name a workspace, so the provider sends the `anthropic-workspace-id` header when `ANTHROPIC_WORKSPACE_ID` or the `workspaceId` setting is set. The agent builder template passes `ANTHROPIC_WORKSPACE_ID` from `.env` to the API.
+- Updated dependencies [ff750f8]
+- Updated dependencies [84c62db]
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/inline-links-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Framework-agnostic L1 DOM controller helpers for MemberJunction inline in-app link chip editors: hydrate stored text into a contenteditable surface (text + atomic chips), serialize it back byte-for-byte, and map DOM carets to source offsets. Token grammar from @memberjunction/global.",
   "type": "module",
   "mjUILayer": "L1",
@@ -38,7 +38,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/global": "6.3.0-edge.8"
+    "@memberjunction/global": "6.3.0-edge.9"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

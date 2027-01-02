@@ -1,5 +1,7 @@
 # @memberjunction/network-utils
 
+## 6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

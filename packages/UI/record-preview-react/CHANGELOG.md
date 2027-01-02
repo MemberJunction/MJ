@@ -1,5 +1,11 @@
 # @memberjunction/record-preview-react
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- @memberjunction/record-preview-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

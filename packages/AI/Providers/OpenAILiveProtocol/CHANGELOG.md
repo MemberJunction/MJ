@@ -1,5 +1,12 @@
 # @memberjunction/ai-openai-live-protocol
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [84c62db]
+  - @memberjunction/ai@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

@@ -229,8 +229,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:15.081Z",
-            "checksum": "7b9911dc84fe3c3623f1a1eeb10d86f63c7c7171dc075b3aa9c9061a85ad896d"
+            "lastModified": "2027-01-01T03:22:49.967Z",
+            "checksum": "b4b1d4ef3062b1ef1e15b61e8126a157cefcc5572d01f775a6e840628e6bdd88"
           }
         },
         {
@@ -290,8 +290,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:15.097Z",
-            "checksum": "1fcda1f4aa15c25b7a75f25adbe19af4fc4e981795ce891242cd15a1cb97b978"
+            "lastModified": "2027-01-01T03:22:49.975Z",
+            "checksum": "720ea758aa65ba398fb1c52743ec9e287e2fa415ddcbcb284cf574b22bd4f2b2"
           }
         },
         {
@@ -366,8 +366,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:15.114Z",
-            "checksum": "2daee36aea4cbb167f5f00e564eb01b3157f608b10ebadc97f39e92ceb8c8cd9"
+            "lastModified": "2027-01-01T03:22:49.980Z",
+            "checksum": "69a468423dfa50bea784a3295544717dcb662b97d8d03729d495164161e02b3b"
           }
         },
         {
@@ -417,8 +417,8 @@
             ]
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:15.132Z",
-            "checksum": "9e74b4156fd4ee9d6a338e821e54ef94a39aa7c36e46f634bbe205f2911c8b90"
+            "lastModified": "2027-01-01T03:22:49.985Z",
+            "checksum": "f48c09037e7ceff6154542947578f78e4aadca83b361e2c436f208793478c4f9"
           }
         },
         {
@@ -453,8 +453,8 @@
             "ID": "97305D5B-171F-4177-8EA2-BEED21D7D77A"
           },
           "sync": {
-            "lastModified": "2026-12-29T23:38:15.149Z",
-            "checksum": "7c24bb5aba40346ec1b2f3ffdb6934657995aa9e8b1b24807d5b1512faae0e88"
+            "lastModified": "2027-01-01T03:22:49.990Z",
+            "checksum": "1b65d8d0ee35d857b7412819e989f437d432cb51195fab6ac5df3aa1f7bea2b1"
           }
         }
       ],
@@ -480,8 +480,8 @@
       "ID": "D4C41F93-62DE-4786-97B3-7160F63ABBEF"
     },
     "sync": {
-      "lastModified": "2026-12-29T23:38:15.062Z",
-      "checksum": "f23993361d2fbe5f8bddcd037466b36e8e65f7ff5acacb4d533b525737ea2275"
+      "lastModified": "2027-01-01T03:22:49.958Z",
+      "checksum": "3bdac4f3356112940b8ea94b3c6f93b87d9d8cd9a2b82ab52390d6fdb4cd02a3"
     }
   }
 ]

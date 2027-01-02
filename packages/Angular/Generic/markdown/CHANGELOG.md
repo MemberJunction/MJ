@@ -1,5 +1,13 @@
 # @memberjunction/ng-markdown
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [ca5e5af]
+  - @memberjunction/ai-diagrams@6.3.0-edge.9
+  - @memberjunction/markdown-core@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

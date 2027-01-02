@@ -1,5 +1,19 @@
 # @memberjunction/ng-graph-view
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- b744825: Add MJ Whiteboard native Diagram & Workflow embedded widgets (with slot-bound signed frozen fallbacks, shared orthogonal obstacle-avoiding card connectors, and alignment snap guides) and Knowledge Hub 1-click "Send Subgraph to MJ Diagram" (accessible keyboard/pointer multiselect, scope preview, allowlisted DTO conversion, creation-time reauthorization, single-flight double-click protection, and Library deep-link retry).
+- Updated dependencies [a043941]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [b744825]
+- Updated dependencies [9dac291]
+- Updated dependencies [ff885d9]
+- Updated dependencies [a5054b0]
+  - @memberjunction/display-core@6.3.0-edge.9
+  - @memberjunction/ng-ui-components@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Minor Changes

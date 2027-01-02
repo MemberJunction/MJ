@@ -1,5 +1,28 @@
 # @memberjunction/ng-realtime-channel-examples
 
+## 6.3.0-edge.9
+
+### Patch Changes
+
+- Updated dependencies [7b03e2c]
+- Updated dependencies [b50cb91]
+- Updated dependencies [dfb7548]
+- Updated dependencies [2c38356]
+- Updated dependencies [0f4c647]
+- Updated dependencies [5bed7dd]
+- Updated dependencies [ca5e5af]
+- Updated dependencies [bb702c3]
+- Updated dependencies [d2c28ec]
+- Updated dependencies [b70c735]
+- Updated dependencies [8cb6ecf]
+- Updated dependencies [ff750f8]
+- Updated dependencies [84c62db]
+  - @memberjunction/ai-core-plus@6.3.0-edge.9
+  - @memberjunction/global@6.3.0-edge.9
+  - @memberjunction/ai@6.3.0-edge.9
+  - @memberjunction/realtime-runtime@6.3.0-edge.9
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.9
+
 ## 6.3.0-edge.8
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/nunjucks-sandbox",
   "type": "module",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Leaf Nunjucks compile-time and render-time sandbox hardening for MemberJunction packages.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/display-core",
-  "version": "6.3.0-edge.8",
+  "version": "6.3.0-edge.9",
   "description": "Pure L0 framework-free, MJ-free display core: canonical dataset schema, persisted display configuration, smart defaults, availability evaluator, 13 projection & layout engines (including deterministic CPM Gantt, Graph, and Hierarchy), CSS design tokens, and catalog gates G1-G7.",
   "type": "module",
   "mjUILayer": "L0",
@@ -74,15 +74,15 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
-    "@memberjunction/diagram-core": "6.3.0-edge.8",
-    "@memberjunction/geo-maps": "6.3.0-edge.8",
-    "@memberjunction/ui-primitives-core": "6.3.0-edge.8",
+    "@memberjunction/diagram-core": "6.3.0-edge.9",
+    "@memberjunction/geo-maps": "6.3.0-edge.9",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.9",
     "ag-grid-community": "^35.0.1",
     "ajv": "^8.18.0",
     "css-tree": "^3.2.1",
     "d3": "^7.9.0",
     "leaflet": "^1.9.4",
-    "@memberjunction/calendar-core": "6.3.0-edge.8"
+    "@memberjunction/calendar-core": "6.3.0-edge.9"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",
