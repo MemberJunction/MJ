@@ -2559,7 +2559,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * are correctly kept as separate artifacts, and the UI must show every one of them.
    *
    * The earlier `artifactList[length - 1]` ("show only the most recent") approach
-   * (EL-BC, 95492622) assumed consolidation always left exactly one artifact per
+   * (commit 95492622) assumed consolidation always left exactly one artifact per
    * message; when it legitimately leaves two, that silently hid the report behind the
    * image. Grouping by artifactId (latest version each) shows all distinct artifacts
    * while still collapsing multiple *versions* of the same artifact to one card.

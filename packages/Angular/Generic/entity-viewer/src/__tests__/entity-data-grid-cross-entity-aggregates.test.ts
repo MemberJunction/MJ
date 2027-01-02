@@ -155,7 +155,7 @@ describe('EntityDataGridComponent — aggregates from a foreign grid state', () 
         // behave exactly as it did before this change: no aggregates. A naive fallback
         // (`effective ?? viewRecord`) would instead pull the record's aggregates in here.
         // The explicit-empty spec above cannot catch that, because `{ expressions: [] }` is
-        // truthy and short-circuits the naive form too (pointed out by @rkihm-BC).
+        // truthy and short-circuits the naive form too (pointed out in PR review).
         const viewOwn = {
             expressions: [{ id: 'v1', expression: 'COUNT(*)', displayType: 'card', label: 'Care Logs', enabled: true }],
         };

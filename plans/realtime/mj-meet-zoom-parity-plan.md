@@ -21,9 +21,9 @@ Yet today, **MJ Meet cannot replace Zoom Meetings for everyday internal calls or
 
 ### Scope Tiers for Approval (`Decision D8`)
 
-- **Tier 1 — Daily-Driver Zoom Replacement (`Phases 0–4`):** Recommended initial SWF Epic launch. Everything needed for Blue Cypress / MJ teams to uninstall Zoom for internal 1:1s, standups, external client demos, cloud recording replay, and `bizapps-tasks` / `.ics` scheduling.
+- **Tier 1 — Daily-Driver Zoom Replacement (`Phases 0–4`):** Recommended initial SWF Epic launch. Everything needed for Northstar Industrial / MJ teams to uninstall Zoom for internal 1:1s, standups, external client demos, cloud recording replay, and `bizapps-tasks` / `.ics` scheduling.
 - **Tier 2 — MJ's Unfair AI Advantage & Extensions (`Phase 5`):** Native zero-tap **Live Call Agent / Notetaker Studio** bridge inside Meet (`P5-A`), **"Catch me up"** + auto-tasks + **3+-agent echo damper** (`P5-B`), lightweight **Live Polls & Breakout Rooms** (`P5-C`), and **Contact Center audio-only egress, supervisor listen/whisper/barge, & room browser client-tool RPC** (`P5-D`).  
-  > **Approval Option:** Amith may optionally promote **`P5-A` + `P5-B`** (Native Live Call Agent / Notetaker Bridge + 3+ Echo Damper) directly into **Tier 1** if AI companion inside MJ Meet is desired on Day 1.
+  > **Approval Option:** Alex may optionally promote **`P5-A` + `P5-B`** (Native Live Call Agent / Notetaker Bridge + 3+ Echo Damper) directly into **Tier 1** if AI companion inside MJ Meet is desired on Day 1.
 
 ### Parity Scorecard Across All 9 Dimensions
 
@@ -431,7 +431,7 @@ flowchart LR
 
 ### Phase 5: MJ's Unfair AI Advantage & Tier 2 Extensions `[Tier 2 — Superpowers & Extensions]`
 
-> **Optional Scope Upgrade (`D8`):** Slices `P5-A` and `P5-B` may be promoted into Tier 1 if Amith wants native Live Call Agent + Notetaker Studio superpowers inside MJ Meet from initial rollout.
+> **Optional Scope Upgrade (`D8`):** Slices `P5-A` and `P5-B` may be promoted into Tier 1 if Alex wants native Live Call Agent + Notetaker Studio superpowers inside MJ Meet from initial rollout.
 
 | Slice | Deps | Key Deliverables & Packages Touched | Acceptance Criteria & Verification |
 |---|---|---|---|
@@ -488,6 +488,6 @@ flowchart LR
 | **D5** | **External Guest Join Link UX** | **A.** Clean `/meet/<code>` + Waiting Room / Passcode<br>**B.** Per-invite `?token=` email MagicLinks only | **Hybrid A+B:** Universal `/meet/:code` (`WaitingRoom` ON by default for external guests, optional Passcode) + personal `?invite=` MagicLinks for VIP auto-admit. | High |
 | **D6** | **Agent-Less Room Transcription Policy** | **A.** Chrome-proprietary WebSpeech client relay<br>**B.** Opt-in server `BaseSpeechToText` scribe | **Option B (Opt-In):** Server `BaseSpeechToText` scribe runs only when "Record & Transcribe", "Add Notetaker", or tenant policy enables it — true `SpeakerUserID` attribution without runaway STT spend on casual calls. | High |
 | **D7** | **Bot `lk.agent.state` Attribute Updates** | **A.** Selective `canUpdateOwnMetadata: true` in `MintBotToken()` only<br>**B.** Keep off; call `RoomServiceClient.updateParticipant` per state flip | **Option A (Verify in P0-A spike):** Avoids REST rate limits in multi-agent rooms while keeping human/guest tokens strictly locked down. | High |
-| **D8** | **Tier 1 Scope Cut & AI Bridge Timing** | **A.** Tier 1 = `Phases 0–4`; Tier 2 = `Phase 5`<br>**B.** Promote `P5-A` + `P5-B` (Live Call Agent / Notetaker Bridge + 3+ Echo Damper) into Tier 1 | **Option A Default** *(fast path to replace Zoom)*, **with `P5-A` + `P5-B` ready for immediate Tier 1 promotion** if Amith wants native Live Call Agent superpowers on Day 1. | High |
+| **D8** | **Tier 1 Scope Cut & AI Bridge Timing** | **A.** Tier 1 = `Phases 0–4`; Tier 2 = `Phase 5`<br>**B.** Promote `P5-A` + `P5-B` (Live Call Agent / Notetaker Bridge + 3+ Echo Damper) into Tier 1 | **Option A Default** *(fast path to replace Zoom)*, **with `P5-A` + `P5-B` ready for immediate Tier 1 promotion** if Alex wants native Live Call Agent superpowers on Day 1. | High |
 | **D9** | **WebVTT Captions Linkage** | **A.** Typed attachment record on Conversation/Meeting<br>**B.** Dedicated `CaptionsFileID` column on `Meeting` (`P2-D`) | **Dedicated `CaptionsFileID` FK** (alongside `TranscriptID` on `Meeting` in the same Phase 2/3 dual-DB migration) so Replay Hub resolves video segments + WebVTT in one query. | Medium |
-| **D10** | **Schema Split, `bizapps-tasks.Meeting.CoreMeetingID` & Reusable L0–L2 Widgets** | **A.** Option A Two-Layer Split + immediate additive nullable FK `bizapps-tasks.Meeting.CoreMeetingID` + L0/L1/L2 reusable scheduling/embed/quick-launch widgets (`P3-E`, `P3-F`)<br>**B.** `IS-A` inheritance or deferred loose string-only link | **LOCKED — Option A + Immediate `CoreMeetingID` Nullable FK + L0/L1/L2 Widget Suite (Approved by Amith, 2026-12-11):** Preserves clean optional `0..1` room composition & `PUBLISH_NO_BREAK_POLICY.md`, ties `bizapps-tasks` UI tightly to MJ Meet rooms/replays, and makes scheduling/embedding/launching meetings reusable across Core Meet, Home Dashboards, BizApps, and Skip `ComponentSpec`. | Medium |
+| **D10** | **Schema Split, `bizapps-tasks.Meeting.CoreMeetingID` & Reusable L0–L2 Widgets** | **A.** Option A Two-Layer Split + immediate additive nullable FK `bizapps-tasks.Meeting.CoreMeetingID` + L0/L1/L2 reusable scheduling/embed/quick-launch widgets (`P3-E`, `P3-F`)<br>**B.** `IS-A` inheritance or deferred loose string-only link | **LOCKED — Option A + Immediate `CoreMeetingID` Nullable FK + L0/L1/L2 Widget Suite (Approved by Alex, 2026-12-11):** Preserves clean optional `0..1` room composition & `PUBLISH_NO_BREAK_POLICY.md`, ties `bizapps-tasks` UI tightly to MJ Meet rooms/replays, and makes scheduling/embedding/launching meetings reusable across Core Meet, Home Dashboards, BizApps, and Skip `ComponentSpec`. | Medium |

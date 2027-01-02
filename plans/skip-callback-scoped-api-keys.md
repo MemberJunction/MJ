@@ -1,7 +1,7 @@
 # Proposal: Replace System User Pattern with Scoped API Keys for Skip Callbacks
 
 **Date:** June 8, 2026  
-**Author:** Jordan Fanapour  
+**Author:** Core Maintainer  
 **Status:** Draft — pending team review
 
 ---

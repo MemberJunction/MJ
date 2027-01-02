@@ -283,7 +283,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         if (WakeStartupGuard.Instance.IsStartupInProgress()) {
             this.log(
-                'UserRoutineDispatcher sweep suppressed while WakeStartupGuard is active during AIDP deployment/startup initialization.',
+                'UserRoutineDispatcher sweep suppressed while WakeStartupGuard is active during deployment/startup initialization.',
                 true
             );
             return {

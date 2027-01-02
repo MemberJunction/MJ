@@ -14,7 +14,7 @@
 | Anchored to | MJ `origin/next` @ `25f11768a7` (2026-11-10); merged into the branch at `5fd5335a5f` (2026-11-11, the M1 merge-of-next pass, D4-79). #6180 merged into `next` as `fa33e94dbe` (2026-11-10T22:19Z); its migration is next's `V202611101901__v6.3.x__Task_Security_Saga_Shadow_Scoring.sql`, so the `pr6180` ref and the A-6180 checks of §8.2 are retired (§12's `source: pr6180` facts are historical) |
 | Last refresh | 2026-11-10, Claude (Fable 5.1), 25f11768a7 (origin/next), 0b37229bd7 (pr6180) — kickoff tier upgrade and D-070 review (§12) |
 | Depends on | Both merged: PR 1, and PR 3 (#6064, `641426085b`, 2026-11-09). **PR 1** (`MJ: Feature Values` with its `Source` column and value key, `FeatureValueCacheService` as the one Feature Value writer, the human-value guard on column write-back; consumed by the prediction store, §5.8). **PR 3** (Prediction Unit, as-of assembly `AssemblyRequest`, Training Snapshot, Evaluation Protocol, Trainer/Evaluator `TrainerResult`, stored gate intervals and `incumbentDiff` on training runs, `decideGate`, trust verdict rendering). PR 3 also adds `MJ: Feature Values.EffectiveAsOf` (D-018), which a prediction row uses as its as-of date. Transitively PR 2 (planted-truth suite and gate registry with G0.2/G0.3's agent-run bodies as `Pending` rows; G5.6 is not registered on `next`, so this PR creates its row and M5b writes its body, scoring status check, dry run). PR 2 does **not** contain the automated publish path (D-030): auto-train and the agent keep publishing until this PR routes them through the gate. |
-| Unblocks | **PR 5** (agent as drafter submits to this gate; Feature Pipeline version pins go into this registry's lineage; model predictions are effective-dated `Source = 'Model'` Feature Values it reads as model inputs, D-058), **PR 6** (every shipped / Blue Cypress / Sonar model is published through this gate, served by this service into Feature Values through a scoring binding, shown by the generic record panel and monitored; no score columns are added by migration, D-058) |
+| Unblocks | **PR 5** (agent as drafter submits to this gate; Feature Pipeline version pins go into this registry's lineage; model predictions are effective-dated `Source = 'Model'` Feature Values it reads as model inputs, D-058), **PR 6** (every shipped / Northstar Industrial / Sonar model is published through this gate, served by this service into Feature Values through a scoring binding, shown by the generic record panel and monitored; no score columns are added by migration, D-058) |
 | Branch | `ps/pr-4-honest-serving` (no companion repos) |
 | MJ destination | `plans/predictive-studio/PR-4-honest-serving.md` |
 | Gates owned | 31 (Phase 0: 2 — G0.2, G0.3, moved from PR 2 by D-030; Phase 3: 11, Phase 5: 6 — G5.6 added by D-060; Phase 6: 12; listed in §4) |
@@ -1650,7 +1650,7 @@ model outside the lifecycle gate (PR 4 D4-94)"), so the tier's skip gate stays g
 | The agent's control path: `BuildApproval`, drafting units/protocols, decision log, memory policy, cost caps, Data Scout `EXISTING_APPROVED_MODELS` `Name` bug, the orchestrator's `["*"]` write paths (F-AG-8's owner) | PR 5 (this PR only refuses agent writes at the gate, G3.11) |
 | Effective-dated Feature Values and `FeatureVersionPin`s written into model lineage; Feature Pipelines setting `EffectiveAsOf` on their rows; reading a model's `Source = 'Model'` predictions as an input of another model | PR 5 (this PR stores pins if present and writes `EffectiveAsOf` on prediction rows only) |
 | MoreCheese's renewal binding with its `RenewalProbability` column copy, replacing its custom renewal panel with this PR's generic panel, and Sonar reading PS scores from Feature Values; withdrawal clearing a pipeline's column copies (D-059) | PR 6 (this PR ships the binding fields, the copy and the generic panel) |
-| Rebuilding shipped models (MoreCheese No-Show, Course Completion, Member Renewal Risk), Blue Cypress and Sonar models; per-model output-binding rows for those models | PR 6 |
+| Rebuilding shipped models (MoreCheese No-Show, Course Completion, Member Renewal Risk), Northstar Industrial and Sonar models; per-model output-binding rows for those models | PR 6 |
 | Delivering and serving a kept incumbent-heuristic rule (PR 3 Q3-5: no model row, not served; recorded per run as `kept-existing-rule`, D4-56) | owner flag OF4-5 (default PR 3's; expiry PR 6) |
 | Scoring PR 3's new-entity report separately (PR 3 Q3-7: carved and summarised at training, not scored) — an evaluation-time metric of the trainer, not a serving concern | proposed for PR 5 (D4-66; PR 5's kickoff confirms) |
 | Certification run, stop-ship S0 check | `program/release-procedure.md` |
@@ -2601,7 +2601,7 @@ notification, the registry job's `Details`).
    attempt); **refused by training** (the legacy pipeline has no Prediction Unit, so PR 3 cannot train it) → recorded as
    `no-prediction-unit` and retried only when a unit is bound; its serving model keeps serving flagged until PR 6. No
    step invents a unit for a legacy pipeline: a label window and decision date nobody declared would be exactly the
-   defect this program removes. Shipped MoreCheese and Blue Cypress models are rebuilt by PR 6. "Retrain under protocol"
+   defect this program removes. Shipped MoreCheese and Northstar Industrial models are rebuilt by PR 6. "Retrain under protocol"
    in the model detail remains as an optional end-user shortcut to the same function.
 6. **Exit evidence.** On a database restored from a pre-change backup (or the suite database after loading the
    assessment's model states, including a PR 3-trained `Published` model whose stored record re-verifies and one whose
@@ -11436,7 +11436,7 @@ are monitored on real outcomes.
   a human sign-off (`requiresHumanSignOff`, default off; the wait closes automatically). New statuses `KeepBaseline` and `Unevaluated`; a training run whose decision ships no model (no signal, or the existing rule kept) is recorded against the run. Versions are unique per pipeline; each
   model has its own scoring Action. Archiving a flagged model needs no sign-off.
 - **Artifacts.** Stored through the Predictive Studio storage-provider artifact store, write-once, with SHA-256 on the
-  model and verification at every load (supersedes #5001 by @MarceloT-BC, whose design it credits).
+  model and verification at every load (supersedes #5001 by mj-maintainer, whose design it credits).
 - **Governance.** `MJ: ML Model Publish Records` (every publish with its approver — the automated gate or a named
   user — time, gate decision and evidence snapshot hash; sign-offs; refusals), append-only and written only by the
   sign-off operation and the lifecycle gate: any other create, update or delete is refused whatever the caller's entity
@@ -13793,9 +13793,9 @@ round). Nothing pushed. Code at `c84d3f9289` (phase 3 + the review fixes) throug
 
 ### 2026-11-23 — Claude (Opus 5.5) — Robert's review of `1ced84f945` (D4-279…D4-292) — R5
 
-- **Review:** rkihm-BC, CHANGES_REQUESTED — three blocking items (sign-off ledger integrity; the Promote initiator
+- **Review:** mj-maintainer, CHANGES_REQUESTED — three blocking items (sign-off ledger integrity; the Promote initiator
   always a person; the view-gate RLS filter's PostgreSQL text), five non-blocking items, five questions
-  (`.superpowers/sdd/PR-4-honest-serving/rkihm-review-r4.md`). Three fix agents worked in one checkout on disjoint files
+  (`.superpowers/sdd/PR-4-honest-serving/mj-maintainer-review-r4.md`). Three fix agents worked in one checkout on disjoint files
   (governance, initiator, scoring; reports `r5-{A,B,C}-report.md`); the controller integrated, fixed what the DB tiers
   found and closed the residuals the agents proposed as follow-ups.
 - **Rulings:** D4-279 (ledger writers + append-only), D4-280 (initiator derived), D4-281 (chat is not a person's
@@ -13865,7 +13865,7 @@ round). Nothing pushed. Code at `c84d3f9289` (phase 3 + the review fixes) throug
   `metadata/scheduled-jobs`).
 - **Anchors:** `node tools/check-anchors.mjs plans/PR-4-honest-serving.md <MJ clone> origin/next` → 81 anchors:
   ok 81 · moved 0 · changed 0 · missing 0 · skipped 0 (same result at `c92d4a47f9`).
-- **Assumptions:** #5001 open, draft, head `ca60c056e1`, author `MarceloT-BC`: pass. #5001 merge-tree against `next`:
+- **Assumptions:** #5001 open, draft, head `ca60c056e1`, author `mj-maintainer`: pass. #5001 merge-tree against `next`:
   1 conflict (`Engine/package.json`): pass. Withdrawn q values in `packages/`: 0 hits: pass. MJStorage drivers: 7, no
   local driver: pass (drives D4-06). Agent direct publish at `pipeline-builder.ts:479`, Preflight, promote artifact
   check, auto-train `signOff: false` ×2, canned "honest holdout" copy, `hydrateMissingFeatureColumns`: all present as

@@ -121,7 +121,7 @@ import {
 const aliceUser = {
     ID: 'user-alice-1',
     Name: 'Alice Executive',
-    Email: 'alice@bluecypress.io',
+    Email: 'alice@northstar.example',
     IsActive: true,
 } as UserInfo;
 
@@ -142,7 +142,7 @@ function buildProviderEntity(
         SupportsCalendar: true,
         SupportsFreeBusy: true,
         EnterpriseScopeMode: 'SecurityGroupScoped',
-        AllowedEmailDomains: 'bluecypress.io',
+        AllowedEmailDomains: 'northstar.example',
         ...overrides,
     } as unknown as MJCommunicationProviderEntity;
 }
@@ -180,7 +180,7 @@ function createMockCommProvider() {
         supportsOperation: () => true,
         VerifyMailboxAccess: vi.fn().mockResolvedValue({
             Success: true,
-            Identifier: 'alice@bluecypress.io',
+            Identifier: 'alice@northstar.example',
             CanReadMail: true,
             CanReadCalendar: true,
         }),
@@ -456,7 +456,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                     { Name: 'Subject', Type: 'Input', Value: 'Q4 Review' },
                     { Name: 'StartTime', Type: 'Input', Value: '2026-12-10T15:00:00Z' },
                     { Name: 'EndTime', Type: 'Input', Value: '2026-12-10T15:30:00Z' },
-                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@bluecypress.io'] },
+                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@northstar.example'] },
                 ],
             };
             const createQueuedRes = await calAction['InternalRunAction'](createQueue);
@@ -491,7 +491,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                     { Name: 'Subject', Type: 'Input', Value: 'Q4 Review' },
                     { Name: 'StartTime', Type: 'Input', Value: '2026-12-10T15:00:00Z' },
                     { Name: 'EndTime', Type: 'Input', Value: '2026-12-10T15:30:00Z' },
-                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@bluecypress.io'] },
+                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@northstar.example'] },
                     { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: createApprovalId },
                 ],
             });
@@ -506,7 +506,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                     { Name: 'Subject', Type: 'Input', Value: 'Q4 Review' },
                     { Name: 'StartTime', Type: 'Input', Value: '2026-12-10T15:00:00Z' },
                     { Name: 'EndTime', Type: 'Input', Value: '2026-12-10T15:30:00Z' },
-                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@bluecypress.io'] },
+                    { Name: 'AttendeeEmails', Type: 'Input', Value: ['bob@northstar.example'] },
                     { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: createApprovalId },
                 ],
             });
@@ -687,7 +687,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                 supportsOperation: () => true,
                 VerifyMailboxAccess: vi.fn().mockResolvedValue({
                     Success: true,
-                    Identifier: 'maya-alice@bluecypress.io',
+                    Identifier: 'maya-alice@northstar.example',
                     CanReadMail: true,
                     CanReadCalendar: false,
                 }),
@@ -702,7 +702,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
                 UserID: aliceUser.ID,
                 AgentID: 'agent-cos-id',
                 IdentityType: 'Email',
-                IdentityValue: 'maya-alice@bluecypress.io',
+                IdentityValue: 'maya-alice@northstar.example',
                 IsActive: true,
             });
             AgentUserPolicyEngine.Instance.SetCachedPolicy(
@@ -814,7 +814,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
             const binding = {
                 Channel: 'Email' as const,
                 Operation: 'Send' as const,
-                TargetMailbox: 'alice@bluecypress.io',
+                TargetMailbox: 'alice@northstar.example',
                 To: 'a@example.com',
                 CCRecipients: ['c@example.com', 'b@example.com'],
                 Subject: 'Board Note',
@@ -906,7 +906,7 @@ describe('P2 & P3 — Content-Bound, Single-Use, Concurrency-Safe Approval Verif
             const binding = {
                 Channel: 'Calendar' as const,
                 Operation: 'RespondToEvent' as const,
-                TargetMailbox: 'alice@bluecypress.io',
+                TargetMailbox: 'alice@northstar.example',
                 EventID: 'evt-rsvp-1',
                 Response: 'Accept',
                 Comment: 'See you there',

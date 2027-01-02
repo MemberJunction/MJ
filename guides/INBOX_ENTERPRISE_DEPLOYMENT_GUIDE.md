@@ -136,7 +136,7 @@ All secrets should be stored in **Azure Key Vault** (or AWS Secrets Manager / Ku
 | `MJAPI_PUBLIC_URL` | **Required** | *(Config / App Setting)* | `https://stage.corp.example.com/api` | `https://app.corp.example.com/api` | Identical | External HTTPS URL reaching MJAPI (include path prefix if behind `/api`). If unset, `ApiRoute(..., { absolute: true })` falls back to `baseUrl:graphqlPort + MJAPI_BASE_PATH` (e.g. `http://localhost:4000/...`), causing `AADSTS50011` redirect URI mismatches in Stage/Prod. |
 | `MJAPI_BASE_PATH` | Conditional | *(Config / App Setting)* | `/api` *(if proxy preserves prefix)* or `/` | `/api` or `/` | Identical | Mount prefix for Express routes via `ApiRoute()`. Set to `/api` only when reverse proxy forwards `/api/*` without stripping. |
 | `MJ_EXPLORER_URL` | **Required** *(Stage/Prod)* | *(Config / App Setting)* | `https://stage.corp.example.com` | `https://app.corp.example.com` | Identical | **Critical:** Populates strict credentialed CORS & `postMessage` origin allowlist for `/oauth/connected-accounts/*`. Wildcard `cors.allowedOrigins: ['*']` is deliberately ignored in prod — omitting `MJ_EXPLORER_URL` causes HTTP `403` on Connect Account! |
-| `INBOX_INTERNAL_DOMAINS` | **Recommended** | *(Config / App Setting)* | `bluecypress.io,memberjunction.com` | `bluecypress.io,memberjunction.com` | Identical | Comma-separated or JSON array of corporate email domains (supports `*.domain.tld`). Prevents false amber `External` badges on colleagues across sister domains or `*.onmicrosoft.com` UPNs. |
+| `INBOX_INTERNAL_DOMAINS` | **Recommended** | *(Config / App Setting)* | `northstar.example,memberjunction.com` | `northstar.example,memberjunction.com` | Identical | Comma-separated or JSON array of corporate email domains (supports `*.domain.tld`). Prevents false amber `External` badges on colleagues across sister domains or `*.onmicrosoft.com` UPNs. |
 | `NODE_ENV` | **Required** | *(Config / App Setting)* | `production` | `production` | Identical | Enforces `Secure` OAuth cookies, `>=32`-char OAuth HMAC secrets, and production preflight checks. |
 | `MJ_MULTI_INSTANCE` | Required when `replicas > 1` | *(Config / App Setting)* | `false` *(1 pod)* or `true` | `true` | Identical | Enables cluster-safety enforcement (requires `REDIS_URL` at boot). |
 | `REDIS_URL` | **Required when `MJ_MULTI_INSTANCE=true`** | `mj-redis-url` | `rediss://:pass@stage-redis:6380` | `rediss://:pass@prod-redis:6380` | Identical | Powers cluster-wide OAuth nonce replay protection and 35-second distributed OAuth token refresh leases (preventing rotating refresh-token races across pods). |
@@ -174,16 +174,16 @@ Unified Inbox builds the **Organization baseline `InternalDomains`** as the vali
 
 1. **Environment Variable (Highest Deploy-Time Ergonomics):**
    ```bash
-   INBOX_INTERNAL_DOMAINS="bluecypress.io,memberjunction.com"
+   INBOX_INTERNAL_DOMAINS="northstar.example,memberjunction.com"
    ```
-   Supports comma/semicolon/whitespace separation, JSON arrays, exact domains (`bluecypress.io`), and explicit subdomain wildcards (`*.bluecypress.io`).
+   Supports comma/semicolon/whitespace separation, JSON arrays, exact domains (`northstar.example`), and explicit subdomain wildcards (`*.northstar.example`).
 2. **`MJ: Application Settings` (Owner-Editable, Audited by Record Changes):**
-   Create or update a global row (`ApplicationID = NULL`) with `Name = 'Inbox.InternalDomains'` and `Value = 'bluecypress.io,memberjunction.com'` (or JSON `["bluecypress.io","memberjunction.com"]`).
+   Create or update a global row (`ApplicationID = NULL`) with `Name = 'Inbox.InternalDomains'` and `Value = 'northstar.example,memberjunction.com'` (or JSON `["northstar.example","memberjunction.com"]`).
 3. **Organization Governance Policy (`MJ: Inbox Governance Policies`):**
    Edit `Organization Default Policy` (`ScopeLevel = 'Organization'`) → `ConfigJSON`:
    ```json
    {
-     "InternalDomains": ["bluecypress.io", "memberjunction.com"],
+     "InternalDomains": ["northstar.example", "memberjunction.com"],
      "RequireExternalSendConfirm": true
    }
    ```
@@ -192,7 +192,7 @@ Unified Inbox builds the **Organization baseline `InternalDomains`** as the vali
 
 - **Strict Validation:** Consumer/ISP domains (`gmail.com`, `outlook.com`, `hotmail.com`, `yahoo.com`, `icloud.com`, `comcast.net`, `att.net`, `web.de`, etc.), bare `*`, single-label TLDs (`com`), and public suffixes (`co.uk`, `onmicrosoft.com`) are rejected automatically.
 - **Monotonic Narrowing:** Department, Role, or User policies can only **narrow** (intersect) `InternalDomains` (e.g., Legal setting `InternalDomains: []` to treat all recipients as external). When a lower tier explicitly narrows `InternalDomains`, `InternalDomainsLockedByLowerTier` prevents account-domain inference from ever re-widening it.
-- **Single-Domain Inference & Why Explicit Config Matters:** When Organization `InternalDomains` is unset (and not locked by a lower tier), Inbox infers the connected mailbox's own non-consumer domain (excluding all consumer/ISP domains in `CONSUMER_EMAIL_DOMAINS`). However, **multi-domain enterprises** (e.g. `bluecypress.io` + `memberjunction.com`) or tenants whose Entra UPN differs from their SMTP domain (`user@corp.onmicrosoft.com`) **must** configure `INBOX_INTERNAL_DOMAINS` / `Inbox.InternalDomains` so colleagues are never flagged `External`.
+- **Single-Domain Inference & Why Explicit Config Matters:** When Organization `InternalDomains` is unset (and not locked by a lower tier), Inbox infers the connected mailbox's own non-consumer domain (excluding all consumer/ISP domains in `CONSUMER_EMAIL_DOMAINS`). However, **multi-domain enterprises** (e.g. `northstar.example` + `memberjunction.com`) or tenants whose Entra UPN differs from their SMTP domain (`user@corp.onmicrosoft.com`) **must** configure `INBOX_INTERNAL_DOMAINS` / `Inbox.InternalDomains` so colleagues are never flagged `External`.
 - **Automatic Self-Healing of Stale Threads:** When you configure or update `InternalDomains`, existing email threads heal automatically both on incremental/full sync AND lazily when a user opens a thread (`InboxService.GetThread`), clearing stale `External` badges cleanly while keeping genuinely external threads flagged. Queued/approved sends created before a domain update also dispatch cleanly under the strict de-escalation `AudienceHash` check (never allowing address changes or internal→external escalation).
 
 ---
@@ -213,7 +213,7 @@ Unified Inbox enforces **mandatory native pre-filtering** (`OwnerUserID` / autho
 
 ---
 
-## 7. AIDP Stage & Production Setup Checklist
+## 7. Enterprise Stage & Production Setup Checklist
 
 ### 7.1 Database Bootstrapping & RLS
 
