@@ -289,6 +289,58 @@ describe('MJ Display Registry (L2R + L3R)', () => {
       expect(viewBCall).toBeDefined();
       expect(viewBCall?.['draftFilter']).toBeNull();
       expect(viewBCall?.['replaceViewWhereClause']).toBeUndefined();
+      expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Grid');
     }, 30_000);
+
+    it('forwards PageSize into UserViewViewer DataGrid Config.pageSize while allowing explicit Config.pageSize to override', async () => {
+      const capturedGridConfigs: Array<Record<string, unknown> | undefined> = [];
+      const mockUtilities = {
+        views: {
+          ExecuteView: async () => ({
+            View: { ID: 'v-page', Name: 'Paged View', Entity: 'Deals', ViewTypeID: CANONICAL_VIEW_TYPE_IDS.Grid },
+            RunViewResult: { Success: true, Results: [{ ID: '1', Name: 'Alpha' }] },
+            TotalRowCount: 1,
+            EffectiveFilter: null,
+          }),
+          ListViewsForEntity: async () => [],
+          BuildFilterPills: () => [],
+          RemoveFilterPill: () => null,
+        },
+      } as unknown as ComponentUtilities;
+
+      const domPureWidgets: Record<string, (props: Record<string, unknown>) => React.ReactElement> = {};
+      for (const name of PURE_DISPLAY_COMPONENT_NAMES) {
+        domPureWidgets[name] = (props: Record<string, unknown>) => {
+          if (name === 'DataGrid') {
+            capturedGridConfigs.push(props['Config'] as Record<string, unknown> | undefined);
+          }
+          return React.createElement('div', { 'data-widget': name }, name);
+        };
+      }
+      const registry = CreateMJDisplayRegistry(
+        React as unknown as DisplayReactRuntime,
+        domPureWidgets as unknown as PureDisplayWidgetMap,
+      );
+
+      mount(
+        React.createElement(registry.UserViewViewer as unknown as React.FunctionComponent<Record<string, unknown>>, {
+          ViewID: 'v-page',
+          PageSize: 40,
+          Utilities: mockUtilities,
+        }),
+      );
+      await waitForResult(() => expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(40));
+
+      // Explicit Config.pageSize wins over top-level PageSize
+      mount(
+        React.createElement(registry.UserViewViewer as unknown as React.FunctionComponent<Record<string, unknown>>, {
+          ViewID: 'v-page',
+          PageSize: 40,
+          Config: { pageSize: 15 },
+          Utilities: mockUtilities,
+        }),
+      );
+      await waitForResult(() => expect(capturedGridConfigs.at(-1)?.['pageSize']).toBe(15));
+    });
   });
 });

@@ -245,7 +245,7 @@ Three focused rules covering all RunView/RunQuery/Search validation:
 `utilities-api-validation`, `utilities-no-direct-instantiation`, `ai-tools-availability-check`
 
 ### State & Settings Rules
-`saved-user-settings-pattern`, `noisy-settings-updates`, `prop-state-sync`, `property-name-consistency`, `server-reload-on-client-operation`
+`noisy-settings-updates`, `property-name-consistency`, `server-reload-on-client-operation`
 
 ## Type Inference Engine
 

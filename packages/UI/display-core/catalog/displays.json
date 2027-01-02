@@ -160,6 +160,7 @@
     {
       "configKeys": [
         "allowCellFocus",
+        "allowMultiSelect",
         "columnSummaries",
         "conditionalFormatRules",
         "density",
@@ -170,6 +171,7 @@
         "pinnedLeftFields",
         "pinnedRightFields",
         "rowHeight",
+        "selectionMode",
         "showBulkActionBar",
         "showColumnFilters",
         "showDensitySelector",

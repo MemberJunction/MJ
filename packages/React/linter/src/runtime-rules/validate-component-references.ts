@@ -130,6 +130,24 @@ export class ValidateComponentReferencesRule extends BaseLintRule {
         ) {
           const firstArg = path.node.arguments[0];
 
+          // Count React.createElement(components.Dep, ...) or React.createElement(props.components.Dep, ...)
+          if (
+            (t.isMemberExpression(firstArg) || t.isOptionalMemberExpression(firstArg)) &&
+            !firstArg.computed &&
+            t.isIdentifier(firstArg.property)
+          ) {
+            const obj = firstArg.object;
+            const isFromComponents =
+              (t.isIdentifier(obj) && obj.name === 'components') ||
+              ((t.isMemberExpression(obj) || t.isOptionalMemberExpression(obj)) &&
+                !obj.computed &&
+                t.isIdentifier(obj.property) &&
+                obj.property.name === 'components');
+            if (isFromComponents && availableComponents.has(firstArg.property.name)) {
+              referencedComponents.add(firstArg.property.name);
+            }
+          }
+
           // If first argument is an identifier (component reference)
           if (t.isIdentifier(firstArg)) {
             const componentRef = firstArg.name;
@@ -173,7 +191,15 @@ export class ValidateComponentReferencesRule extends BaseLintRule {
         const openingElement = path.node.openingElement;
         const elementName = openingElement.name;
 
-        if (t.isJSXIdentifier(elementName)) {
+        if (t.isJSXMemberExpression(elementName) && t.isJSXIdentifier(elementName.property)) {
+          const obj = elementName.object;
+          const isFromComponents =
+            (t.isJSXIdentifier(obj) && obj.name === 'components') ||
+            (t.isJSXMemberExpression(obj) && t.isJSXIdentifier(obj.property) && obj.property.name === 'components');
+          if (isFromComponents && availableComponents.has(elementName.property.name)) {
+            referencedComponents.add(elementName.property.name);
+          }
+        } else if (t.isJSXIdentifier(elementName)) {
           const componentRef = elementName.name;
 
           // Skip HTML elements and fragments

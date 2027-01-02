@@ -125,7 +125,7 @@ export type TsxDiagnosticSeverity = 'critical' | 'high' | 'medium' | 'low';
 /**
  * Category of a TypeScript / contract diagnostic.
  */
-export type TsxDiagnosticCategory = 'type' | 'syntax' | 'erasable-syntax' | 'contract';
+export type TsxDiagnosticCategory = 'type' | 'syntax' | 'erasable-syntax' | 'contract' | 'explicit-any';
 
 /**
  * Strongly-typed diagnostic emitted by {@link TypeCheckTsxComponentSpec}.

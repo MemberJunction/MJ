@@ -23,6 +23,7 @@
  */
 
 import * as t from '@babel/types';
+import { Unwrap } from './lint-utils';
 
 /**
  * Represents a value that couldn't be extracted statically
@@ -120,42 +121,43 @@ export class PropValueExtractor {
    * @returns The extracted value
    */
   private static extractExpression(expr: t.Expression | t.JSXEmptyExpression): ExtractedValue {
+    const unwrapped = Unwrap(expr) as t.Expression | t.JSXEmptyExpression;
     // Simple literals
-    if (t.isStringLiteral(expr)) return expr.value;
-    if (t.isNumericLiteral(expr)) return expr.value;
-    if (t.isBooleanLiteral(expr)) return expr.value;
-    if (t.isNullLiteral(expr)) return null;
+    if (t.isStringLiteral(unwrapped)) return unwrapped.value;
+    if (t.isNumericLiteral(unwrapped)) return unwrapped.value;
+    if (t.isBooleanLiteral(unwrapped)) return unwrapped.value;
+    if (t.isNullLiteral(unwrapped)) return null;
 
     // Template literals (can be static)
-    if (t.isTemplateLiteral(expr)) {
-      return this.extractTemplateLiteral(expr);
+    if (t.isTemplateLiteral(unwrapped)) {
+      return this.extractTemplateLiteral(unwrapped);
     }
 
     // Arrays
-    if (t.isArrayExpression(expr)) {
-      return this.extractArray(expr);
+    if (t.isArrayExpression(unwrapped)) {
+      return this.extractArray(unwrapped);
     }
 
     // Objects
-    if (t.isObjectExpression(expr)) {
-      return this.extractObjectLiteral(expr);
+    if (t.isObjectExpression(unwrapped)) {
+      return this.extractObjectLiteral(unwrapped);
     }
 
     // Unary expressions (e.g., -5, !true)
-    if (t.isUnaryExpression(expr)) {
-      return this.extractUnaryExpression(expr);
+    if (t.isUnaryExpression(unwrapped)) {
+      return this.extractUnaryExpression(unwrapped);
     }
 
     // Binary expressions (e.g., 1 + 2, 'hello' + 'world')
-    if (t.isBinaryExpression(expr)) {
-      return this.extractBinaryExpression(expr);
+    if (t.isBinaryExpression(unwrapped)) {
+      return this.extractBinaryExpression(unwrapped);
     }
 
     // Identifiers - can't extract statically
-    if (t.isIdentifier(expr)) {
+    if (t.isIdentifier(unwrapped)) {
       return {
         _type: 'identifier',
-        name: expr.name,
+        name: unwrapped.name,
       };
     }
 

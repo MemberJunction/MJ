@@ -1,4 +1,4 @@
-import { Traverse, NodePath, ExtractRunQueryNamesFromCode } from '../lint-utils';
+import { Traverse, NodePath, ExtractRunQueryNamesFromCode, Unwrap } from '../lint-utils';
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
@@ -8,34 +8,49 @@ import type { Scope } from '@babel/traverse';
 
 /** True when `member` is `<x>.name`, `<x>?.name` or `<x>['name']`. */
 function isPropertyNamed(member: t.Node | null | undefined, name: string): boolean {
-  if (!t.isMemberExpression(member) && !t.isOptionalMemberExpression(member)) return false;
-  const prop = member.property;
-  return member.computed ? t.isStringLiteral(prop) && prop.value === name : t.isIdentifier(prop) && prop.name === name;
+  const unwrapped = Unwrap(member);
+  if (!unwrapped || (!t.isMemberExpression(unwrapped) && !t.isOptionalMemberExpression(unwrapped))) return false;
+  const prop = unwrapped.property;
+  return unwrapped.computed ? t.isStringLiteral(prop) && prop.value === name : t.isIdentifier(prop) && prop.name === name;
 }
 
 /**
- * True when `identifier` names the rq service: a bare `rq`, `const q = <x>.rq`, or
- * `const { rq: q } = <x>`.
+ * True when `identifier` names `serviceName` (`rq` or `queries`): a bare identifier,
+ * `const q = <x>.<serviceName>`, or `const { <serviceName>: q } = <x>`.
  */
-function isBoundToRq(identifier: t.Identifier, scope: Scope): boolean {
-  if (identifier.name === 'rq') return true;
+function isBoundToService(identifier: t.Identifier, serviceName: string, scope: Scope): boolean {
+  if (identifier.name === serviceName) return true;
   const declarator = scope.getBinding(identifier.name)?.path.node;
   if (!t.isVariableDeclarator(declarator)) return false;
-  if (t.isIdentifier(declarator.id)) return isPropertyNamed(declarator.init, 'rq');
+  if (t.isIdentifier(declarator.id)) return isPropertyNamed(declarator.init, serviceName);
   if (!t.isObjectPattern(declarator.id)) return false;
-  return declarator.id.properties.some((prop) =>
-    t.isObjectProperty(prop) &&
-    t.isIdentifier(prop.key) && prop.key.name === 'rq' &&
-    t.isIdentifier(prop.value) && prop.value.name === identifier.name
-  );
+  return declarator.id.properties.some((prop) => {
+    if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key) || prop.key.name !== serviceName) {
+      return false;
+    }
+    const target = t.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
+    return t.isIdentifier(target) && target.name === identifier.name;
+  });
 }
 
-/** True when the callee is `RunQuery` on the rq service, however the service is reached. */
-function isRqRunQueryCallee(callee: t.Node, scope: Scope): boolean {
-  if (!isPropertyNamed(callee, 'RunQuery')) return false;
-  const service = (callee as t.MemberExpression | t.OptionalMemberExpression).object;
-  if (isPropertyNamed(service, 'rq')) return true;
-  return t.isIdentifier(service) && isBoundToRq(service, scope);
+/**
+ * True when the callee invokes `rq.RunQuery` or `queries.ExecuteQuery`,
+ * however the service is reached (direct, optional-chained, aliased, ref, or TS-wrapped).
+ */
+function isQueryExecutionCallee(callee: t.Node, scope: Scope): boolean {
+  const unwrapped = Unwrap(callee);
+  if (!t.isMemberExpression(unwrapped) && !t.isOptionalMemberExpression(unwrapped)) return false;
+  const service = Unwrap(unwrapped.object);
+
+  if (isPropertyNamed(unwrapped, 'RunQuery')) {
+    if (isPropertyNamed(service, 'rq')) return true;
+    return t.isIdentifier(service) && isBoundToService(service, 'rq', scope);
+  }
+  if (isPropertyNamed(unwrapped, 'ExecuteQuery')) {
+    if (isPropertyNamed(service, 'queries')) return true;
+    return t.isIdentifier(service) && isBoundToService(service, 'queries', scope);
+  }
+  return false;
 }
 
 /**
@@ -125,11 +140,10 @@ export class RequiredQueriesNotCalledRule extends BaseLintRule {
     // Track whether RunQuery is called anywhere in the root component's code
     let hasRunQueryCall = false;
 
-    // Any reference to the rq service counts: `utilities.rq`, `utilitiesRef.current.rq`, a
-    // destructured `rq`, or an alias such as `const u = utilitiesRef.current; u.rq`. Optional
-    // calls (`utilities?.rq?.RunQuery?.(...)`) count too.
+    // Any reference to `rq.RunQuery`, `queries.ExecuteQuery`, or `<displays.QueryViewer>` /
+    // `<QueryViewer>` with QueryName or QueryID satisfies the requirement.
     const visitCall = (path: NodePath<t.CallExpression | t.OptionalCallExpression>) => {
-      if (isRqRunQueryCallee(path.node.callee, path.scope)) {
+      if (isQueryExecutionCallee(path.node.callee, path.scope)) {
         hasRunQueryCall = true;
         path.stop();
       }
@@ -137,6 +151,26 @@ export class RequiredQueriesNotCalledRule extends BaseLintRule {
     Traverse(ast, {
       CallExpression(path: NodePath<t.CallExpression>) { visitCall(path); },
       OptionalCallExpression(path: NodePath<t.OptionalCallExpression>) { visitCall(path); },
+      JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
+        const nameNode = path.node.name;
+        const isQueryViewer =
+          (t.isJSXIdentifier(nameNode) && nameNode.name === 'QueryViewer') ||
+          (t.isJSXMemberExpression(nameNode) &&
+            t.isJSXIdentifier(nameNode.property) &&
+            nameNode.property.name === 'QueryViewer');
+        if (!isQueryViewer) return;
+        const hasQueryProp = path.node.attributes.some(
+          (attr) =>
+            t.isJSXSpreadAttribute(attr) ||
+            (t.isJSXAttribute(attr) &&
+              t.isJSXIdentifier(attr.name) &&
+              (attr.name.name === 'QueryName' || attr.name.name === 'QueryID')),
+        );
+        if (hasQueryProp) {
+          hasRunQueryCall = true;
+          path.stop();
+        }
+      },
     });
 
     // If unclaimed queries exist but RunQuery is never called, that's a critical violation

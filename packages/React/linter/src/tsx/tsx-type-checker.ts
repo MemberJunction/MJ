@@ -111,6 +111,35 @@ function collectDisallowedSyntaxDiagnostics(
   return diagnostics;
 }
 
+/**
+ * Walks the component AST and flags every explicit `any` type annotation (`AnyKeyword`)
+ * such as `props: any`, `value as any`, `useState<any>()`, or `Record<string, any>`.
+ * Mirrors the Babel `no-explicit-any` rule directly inside Gate G8 so TSX verification
+ * refuses `any` escape hatches without duplicating diagnostics across passes.
+ */
+function collectExplicitAnyDiagnostics(sourceFile: ts.SourceFile): TsxDiagnostic[] {
+  const diagnostics: TsxDiagnostic[] = [];
+  const visit = (node: ts.Node) => {
+    if (node.kind === ts.SyntaxKind.AnyKeyword) {
+      const pos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      diagnostics.push({
+        code: 0,
+        message:
+          'Explicit "any" type is forbidden in TSX/TS components. Use "unknown", "MJJsonValue", "MJRunViewCellValue", or the generated spec row/props type instead.',
+        line: pos.line + 1,
+        column: pos.character + 1,
+        severity: 'critical',
+        category: 'explicit-any',
+        sourceText: node.parent ? node.parent.getText(sourceFile).slice(0, 120) : 'any',
+      });
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return diagnostics;
+}
+
 function mapTsDiagnostic(
   diag: ts.Diagnostic,
   isSyntax: boolean,
@@ -161,7 +190,7 @@ function deduplicateDiagnostics(diagnostics: readonly TsxDiagnostic[]): TsxDiagn
   const seen = new Set<string>();
   const unique: TsxDiagnostic[] = [];
   for (const diag of diagnostics) {
-    const key = `${diag.category === 'contract' ? 'contract:' : ''}${diag.code}:${diag.line}:${diag.column}`;
+    const key = `${diag.category}:${diag.code}:${diag.line}:${diag.column}`;
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(diag);
@@ -173,6 +202,7 @@ function deduplicateDiagnostics(diagnostics: readonly TsxDiagnostic[]): TsxDiagn
 
 function violationRuleFor(diag: TsxDiagnostic): string {
   if (diag.category === 'contract') return 'tsx-contract-defect';
+  if (diag.category === 'explicit-any') return 'no-explicit-any';
   return diag.category === 'erasable-syntax' ? 'tsx-erasable-syntax' : 'tsx-type-check';
 }
 
@@ -182,9 +212,12 @@ function toViolations(diagnostics: readonly TsxDiagnostic[]): Violation[] {
     severity: diag.severity,
     line: diag.line,
     column: diag.column,
-    message: diag.category === 'contract'
-      ? `TS${diag.code} in generated/injected declarations (a contract defect, not a component error): ${diag.message}`
-      : `TS${diag.code}: ${diag.message}`,
+    message:
+      diag.category === 'contract'
+        ? `TS${diag.code} in generated/injected declarations (a contract defect, not a component error): ${diag.message}`
+        : diag.category === 'explicit-any'
+          ? diag.message
+          : `TS${diag.code}: ${diag.message}`,
     code: diag.sourceText,
   }));
 }
@@ -317,6 +350,7 @@ function runTypeCheck(
   const component = collectComponentDiagnostics(program, componentFile);
   const raw = [
     ...component.diagnostics,
+    ...collectExplicitAnyDiagnostics(componentFile),
     ...collectContractDiagnostics(program, files.contractPaths.map((p) => requireSourceFile(program, p))),
     ...collectGlobalDiagnostics(program),
   ];

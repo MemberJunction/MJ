@@ -2,13 +2,12 @@
  * Pure L1R `<GraphDisplay />` containment wrapper over `@memberjunction/display-core/dom` `MJGraphController`.
  */
 
-import { forwardRef, useMemo, useRef, type ReactNode } from 'react';
+import { forwardRef, useMemo, useRef } from 'react';
 import type {
   GraphEdgeInput,
   GraphLayoutMode,
   GraphNodeInput,
   GraphViewConfigSpec,
-  PositionedGraphNode,
 } from '@memberjunction/display-core';
 import { MJGraphController } from '@memberjunction/display-core/dom';
 import {
@@ -31,7 +30,6 @@ export interface GraphDisplayProps extends CommonDisplayWidgetProps {
   Config?: GraphViewConfigSpec;
   Nodes?: readonly GraphNodeInput[];
   Edges?: readonly GraphEdgeInput[];
-  RenderNode?: (node: PositionedGraphNode, selected: boolean) => ReactNode;
   OnBeforeGraphNodeSelect?: (args: BeforeGraphNodeSelectEventArgs) => void;
   OnAfterGraphNodeSelect?: (args: AfterGraphNodeSelectEventArgs) => void;
   OnBeforeGraphEdgeSelect?: (args: BeforeGraphEdgeSelectEventArgs) => void;

@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
-  it('bypasses TypeInferenceEngine and all 20 legacy JS type-inference rules in TSX mode', async () => {
+  it('bypasses TypeInferenceEngine and all 23 legacy JS type-inference rules in TSX mode', async () => {
     const analyzeSpy = vi.spyOn(TypeInferenceEngine.prototype, 'analyze');
 
     const code = `
@@ -97,7 +97,7 @@ describe('ComponentLinter — TSX Mode & JSX Legacy Parity', () => {
     const spec = makeSpec('tsx', { code });
     const result = await ComponentLinter.LintComponent(code, 'OrdersPanel', spec, true);
 
-    expect(TSX_SKIPPED_TYPE_RULES.size).toBe(20);
+    expect(TSX_SKIPPED_TYPE_RULES.size).toBe(23);
     expect(analyzeSpy).not.toHaveBeenCalled();
     expect(result.tsxContractHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.violations.filter((v) => TSX_SKIPPED_TYPE_RULES.has(v.rule))).toEqual([]);

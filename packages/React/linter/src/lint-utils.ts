@@ -228,9 +228,35 @@ export function GetMemberPropertyName(
   return null;
 }
 
+/**
+ * Recursively strips TypeScript expression wrappers (`as T`, `!`, `satisfies T`, `<T>expr`)
+ * and `ParenthesizedExpression` nodes so AST rules inspect the underlying JS/JSX node uniformly
+ * across JSX and TSX code.
+ */
+export function Unwrap(node: t.Node): t.Node;
+export function Unwrap(node: t.Node | null | undefined): t.Node | null | undefined;
+export function Unwrap(node: t.Node | null | undefined): t.Node | null | undefined {
+  let current = node;
+  while (current) {
+    if (
+      t.isTSAsExpression(current) ||
+      t.isTSNonNullExpression(current) ||
+      t.isTSSatisfiesExpression(current) ||
+      t.isTSTypeAssertion(current) ||
+      t.isParenthesizedExpression(current)
+    ) {
+      current = current.expression;
+    } else {
+      break;
+    }
+  }
+  return current;
+}
+
 /** Checks if a node is null or undefined literal */
 export function IsNullOrUndefined(node: t.Node): boolean {
-  return t.isNullLiteral(node) || (t.isIdentifier(node) && node.name === 'undefined');
+  const unwrapped = Unwrap(node);
+  return t.isNullLiteral(unwrapped) || (t.isIdentifier(unwrapped) && unwrapped.name === 'undefined');
 }
 
 /** @deprecated Use {@link IsNullOrUndefined}. */
@@ -241,19 +267,25 @@ export function isNullOrUndefined(node: t.Node): boolean {
 /** Checks if a node is likely a string value (literal, template, identifier, call, etc.) */
 export function IsStringLike(node: t.Node, depth: number = 0): boolean {
   if (depth > 3) return false;
-  if (t.isConditionalExpression(node)) {
-    const consequentOk = IsStringLike(node.consequent, depth + 1) || IsNullOrUndefined(node.consequent);
-    const alternateOk = IsStringLike(node.alternate, depth + 1) || IsNullOrUndefined(node.alternate);
+  const unwrapped = Unwrap(node);
+  if (t.isConditionalExpression(unwrapped)) {
+    const consequentOk = IsStringLike(unwrapped.consequent, depth + 1) || IsNullOrUndefined(unwrapped.consequent);
+    const alternateOk = IsStringLike(unwrapped.alternate, depth + 1) || IsNullOrUndefined(unwrapped.alternate);
     return consequentOk && alternateOk;
   }
-  if (t.isObjectExpression(node) || t.isArrayExpression(node)) return false;
+  if (t.isLogicalExpression(unwrapped)) {
+    return IsStringLike(unwrapped.right, depth + 1) || IsStringLike(unwrapped.left, depth + 1);
+  }
+  if (t.isObjectExpression(unwrapped) || t.isArrayExpression(unwrapped)) return false;
   return (
-    t.isStringLiteral(node) ||
-    t.isTemplateLiteral(node) ||
-    t.isBinaryExpression(node) ||
-    t.isIdentifier(node) ||
-    t.isCallExpression(node) ||
-    t.isMemberExpression(node)
+    t.isStringLiteral(unwrapped) ||
+    t.isTemplateLiteral(unwrapped) ||
+    t.isBinaryExpression(unwrapped) ||
+    t.isIdentifier(unwrapped) ||
+    t.isCallExpression(unwrapped) ||
+    t.isOptionalCallExpression(unwrapped) ||
+    t.isMemberExpression(unwrapped) ||
+    t.isOptionalMemberExpression(unwrapped)
   );
 }
 
@@ -264,14 +296,18 @@ export function isStringLike(node: t.Node, depth: number = 0): boolean {
 
 /** Checks if a node is likely a number value */
 export function IsNumberLike(node: t.Node): boolean {
+  const unwrapped = Unwrap(node);
   return (
-    t.isNumericLiteral(node) ||
-    t.isBinaryExpression(node) ||
-    t.isUnaryExpression(node) ||
-    t.isConditionalExpression(node) ||
-    t.isIdentifier(node) ||
-    t.isCallExpression(node) ||
-    t.isMemberExpression(node)
+    t.isNumericLiteral(unwrapped) ||
+    t.isBinaryExpression(unwrapped) ||
+    t.isLogicalExpression(unwrapped) ||
+    t.isUnaryExpression(unwrapped) ||
+    t.isConditionalExpression(unwrapped) ||
+    t.isIdentifier(unwrapped) ||
+    t.isCallExpression(unwrapped) ||
+    t.isOptionalCallExpression(unwrapped) ||
+    t.isMemberExpression(unwrapped) ||
+    t.isOptionalMemberExpression(unwrapped)
   );
 }
 
@@ -282,12 +318,16 @@ export function isNumberLike(node: t.Node): boolean {
 
 /** Checks if a node is likely an array value */
 export function IsArrayLike(node: t.Node): boolean {
+  const unwrapped = Unwrap(node);
   return (
-    t.isArrayExpression(node) ||
-    t.isIdentifier(node) ||
-    t.isCallExpression(node) ||
-    t.isMemberExpression(node) ||
-    t.isConditionalExpression(node)
+    t.isArrayExpression(unwrapped) ||
+    t.isIdentifier(unwrapped) ||
+    t.isCallExpression(unwrapped) ||
+    t.isOptionalCallExpression(unwrapped) ||
+    t.isMemberExpression(unwrapped) ||
+    t.isOptionalMemberExpression(unwrapped) ||
+    t.isConditionalExpression(unwrapped) ||
+    t.isLogicalExpression(unwrapped)
   );
 }
 
@@ -298,14 +338,18 @@ export function isArrayLike(node: t.Node): boolean {
 
 /** Checks if a node is likely an object value (not array) */
 export function IsObjectLike(node: t.Node): boolean {
-  if (t.isArrayExpression(node)) return false;
+  const unwrapped = Unwrap(node);
+  if (t.isArrayExpression(unwrapped)) return false;
   return (
-    t.isObjectExpression(node) ||
-    t.isIdentifier(node) ||
-    t.isCallExpression(node) ||
-    t.isMemberExpression(node) ||
-    t.isConditionalExpression(node) ||
-    t.isSpreadElement(node)
+    t.isObjectExpression(unwrapped) ||
+    t.isIdentifier(unwrapped) ||
+    t.isCallExpression(unwrapped) ||
+    t.isOptionalCallExpression(unwrapped) ||
+    t.isMemberExpression(unwrapped) ||
+    t.isOptionalMemberExpression(unwrapped) ||
+    t.isConditionalExpression(unwrapped) ||
+    t.isLogicalExpression(unwrapped) ||
+    t.isSpreadElement(unwrapped)
   );
 }
 
@@ -396,31 +440,41 @@ export function getPropertyNames(objectExpr: t.ObjectExpression): string[] {
  * getUtilitiesCallInfo(callee) // → { service: 'search', method: 'Search' }
  * ```
  */
+function isMemberOrOptionalMember(node: t.Node): node is t.MemberExpression | t.OptionalMemberExpression {
+  return t.isMemberExpression(node) || t.isOptionalMemberExpression(node);
+}
+
+function isUtilitiesRootNode(node: t.Node): boolean {
+  const unwrapped = Unwrap(node);
+  if (t.isIdentifier(unwrapped) && unwrapped.name === 'utilities') {
+    return true;
+  }
+  // Support props.utilities.* or <ident>.utilities.*
+  if (
+    isMemberOrOptionalMember(unwrapped) &&
+    !unwrapped.computed &&
+    t.isIdentifier(unwrapped.property) &&
+    unwrapped.property.name === 'utilities' &&
+    t.isIdentifier(Unwrap(unwrapped.object))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function GetUtilitiesCallInfo(callee: t.Node): { service: string; method: string } | null {
-  // Standard: utilities.rv.RunView(...)
-  if (t.isMemberExpression(callee) &&
-      t.isMemberExpression(callee.object) &&
-      t.isIdentifier(callee.object.object) &&
-      callee.object.object.name === 'utilities' &&
-      t.isIdentifier(callee.object.property) &&
-      t.isIdentifier(callee.property)) {
-    return { service: callee.object.property.name, method: callee.property.name };
+  const outer = Unwrap(callee);
+  if (!isMemberOrOptionalMember(outer) || outer.computed || !t.isIdentifier(outer.property)) {
+    return null;
   }
-
-  // Optional chaining: utilities.search?.Search(...)
-  if (t.isMemberExpression(callee) &&
-      t.isOptionalMemberExpression(callee.object) &&
-      t.isIdentifier((callee.object as t.OptionalMemberExpression).object) &&
-      ((callee.object as t.OptionalMemberExpression).object as t.Identifier).name === 'utilities' &&
-      t.isIdentifier((callee.object as t.OptionalMemberExpression).property) &&
-      t.isIdentifier(callee.property)) {
-    return {
-      service: ((callee.object as t.OptionalMemberExpression).property as t.Identifier).name,
-      method: (callee.property as t.Identifier).name,
-    };
+  const middle = Unwrap(outer.object);
+  if (!isMemberOrOptionalMember(middle) || middle.computed || !t.isIdentifier(middle.property)) {
+    return null;
   }
-
-  return null;
+  if (!isUtilitiesRootNode(middle.object)) {
+    return null;
+  }
+  return { service: middle.property.name, method: outer.property.name };
 }
 
 /** @deprecated Use {@link GetUtilitiesCallInfo}. */
@@ -450,6 +504,18 @@ export function isRunQueryCall(callee: t.Node): boolean {
   return IsRunQueryCall(callee);
 }
 
+/** Check if a CallExpression callee is `utilities.views.ExecuteView` */
+export function IsExecuteViewCall(callee: t.Node): boolean {
+  const info = GetUtilitiesCallInfo(callee);
+  return info !== null && info.service === 'views' && info.method === 'ExecuteView';
+}
+
+/** Check if a CallExpression callee is `utilities.queries.ExecuteQuery` */
+export function IsExecuteQueryCall(callee: t.Node): boolean {
+  const info = GetUtilitiesCallInfo(callee);
+  return info !== null && info.service === 'queries' && info.method === 'ExecuteQuery';
+}
+
 /** Check if a CallExpression callee is `utilities.search.Search` or `PreviewSearch` */
 export function IsSearchCall(callee: t.Node): boolean {
   const info = GetUtilitiesCallInfo(callee);
@@ -466,7 +532,8 @@ export function isSearchCall(callee: t.Node): boolean {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Parse component code and extract QueryName values from RunQuery calls.
+ * Parse component code and extract QueryName values from RunQuery, ExecuteQuery,
+ * and `<displays.QueryViewer>` / `<QueryViewer>` usages.
  * Uses full AST analysis to avoid false positives from comments or string literals.
  */
 export function ExtractRunQueryNamesFromCode(code: string): Set<string> {
@@ -477,13 +544,46 @@ export function ExtractRunQueryNamesFromCode(code: string): Set<string> {
       plugins: ['jsx', 'typescript'],
       errorRecovery: true,
     });
+    const inspectCall = (node: t.CallExpression | t.OptionalCallExpression) => {
+      const arg = node.arguments[0] ? Unwrap(node.arguments[0]) : undefined;
+      if (!arg || !t.isObjectExpression(arg)) {
+        return;
+      }
+      if (IsRunQueryCall(node.callee)) {
+        const queryName = GetStringProperty(arg, 'QueryName');
+        if (queryName) queryNames.add(queryName);
+      } else if (IsExecuteQueryCall(node.callee)) {
+        const queryName = GetStringProperty(arg, 'queryName');
+        if (queryName) queryNames.add(queryName);
+      }
+    };
     Traverse(ast, {
       CallExpression(path: NodePath<t.CallExpression>) {
-        if (IsRunQueryCall(path.node.callee)) {
-          const arg = path.node.arguments[0];
-          if (t.isObjectExpression(arg)) {
-            const queryName = GetStringProperty(arg, 'QueryName');
-            if (queryName) queryNames.add(queryName);
+        inspectCall(path.node);
+      },
+      OptionalCallExpression(path: NodePath<t.OptionalCallExpression>) {
+        inspectCall(path.node);
+      },
+      JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
+        const nameNode = path.node.name;
+        const isQueryViewer =
+          (t.isJSXIdentifier(nameNode) && nameNode.name === 'QueryViewer') ||
+          (t.isJSXMemberExpression(nameNode) &&
+            t.isJSXIdentifier(nameNode.property) &&
+            nameNode.property.name === 'QueryViewer');
+        if (!isQueryViewer) {
+          return;
+        }
+        for (const attr of path.node.attributes) {
+          if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name === 'QueryName') {
+            if (t.isStringLiteral(attr.value) && attr.value.value) {
+              queryNames.add(attr.value.value);
+            } else if (t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {
+              const expr = Unwrap(attr.value.expression);
+              if (t.isStringLiteral(expr) && expr.value) {
+                queryNames.add(expr.value);
+              }
+            }
           }
         }
       },

@@ -30,7 +30,7 @@ import { SURFACE_DEFAULTS } from './compute-surface.js';
 /** Descriptor for a single primitive prop axis. */
 export interface PrimitivePropDescriptor {
   Name: string;
-  Kind: 'axis' | 'boolean' | 'nullable-boolean' | 'enum';
+  Kind: 'axis' | 'boolean' | 'nullable-boolean' | 'enum' | 'number-array';
   DefaultValue: string | boolean | null;
   BuiltInValues: readonly string[];
   OpenAxis: boolean;
@@ -1015,6 +1015,14 @@ export const CORE_STAT_TILE_DESCRIPTOR: PrimitiveComponentDescriptor = {
       BuiltInValues: ['false', 'true'],
       OpenAxis: false,
       Description: 'Enables sparkline slot metadata and styling.',
+    },
+    {
+      Name: 'SparklineValues',
+      Kind: 'number-array',
+      DefaultValue: null,
+      BuiltInValues: ['number[]'],
+      OpenAxis: false,
+      Description: 'Optional numeric series rendered as an inline sparkline inside the stat tile.',
     },
     {
       Name: 'AriaLabel',

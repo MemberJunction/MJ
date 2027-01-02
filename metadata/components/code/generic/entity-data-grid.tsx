@@ -356,7 +356,7 @@ function EntityDataGrid({
           setCacheMode('partial');
           onLoadError?.({
             error: resultError,
-            extraFilter: extraFilter ?? null,
+            extraFilter: extraFilter ?? undefined,
             entityName: effectiveEntityName,
           });
         }
@@ -367,7 +367,7 @@ function EntityDataGrid({
         setCacheMode('partial');
         onLoadError?.({
           error: msg,
-          extraFilter: extraFilter ?? null,
+          extraFilter: extraFilter ?? undefined,
           entityName: effectiveEntityName,
         });
       } finally {
@@ -549,7 +549,7 @@ function EntityDataGrid({
     }
   };
 
-  const handleFilter = (filterInfo: MJJsonValue) => {
+  const handleFilter = (filterInfo: { filterValue: string; matchingData: Array<Record<string, MJJsonValue>> }) => {
     const val =
       filterInfo && typeof filterInfo === 'object' && 'filterValue' in filterInfo && typeof filterInfo.filterValue === 'string'
         ? filterInfo.filterValue

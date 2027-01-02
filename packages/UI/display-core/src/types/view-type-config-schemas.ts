@@ -95,6 +95,8 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'allowCellFocus', Type: 'boolean', Description: 'Enable spreadsheet-style cell focus navigation.' },
       { Name: 'enableInlineEdit', Type: 'boolean', Description: 'Enable inline cell editing.' },
       { Name: 'enableQuickAddRow', Type: 'boolean', Description: 'Show inline + Quick-add row.' },
+      { Name: 'selectionMode', Type: 'string', Enum: ['none', 'single', 'multi', 'checkbox'], Description: 'Row selection interaction mode.' },
+      { Name: 'allowMultiSelect', Type: 'boolean', Description: 'Controls whether multi-row selection and the toolbar Select mode toggle are available.' },
       { Name: 'showBulkActionBar', Type: 'boolean', Description: 'Show floating bulk action bar.' },
       { Name: 'showTotalsFooter', Type: 'boolean', Description: 'Show sticky column totals footer.' },
       { Name: 'columnSummaries', Type: 'object', RecordKeyIsFieldReference: true, RecordValueEnum: ['none', 'count', 'sum', 'avg', 'min', 'max'], Description: 'Map of field -> summary operator.' },

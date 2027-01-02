@@ -232,7 +232,6 @@ export interface MJQueryViewerProps {
   Config?: Readonly<Record<string, unknown>>;
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
-  ShowParameterInputs?: boolean;
   MaxRows?: number;
   AriaLabel?: string;
   AriaLabelledBy?: string;
@@ -674,6 +673,7 @@ function createUserViewViewerComponent(
       ShowOpenInExplorer = true,
       ExtraFilter,
       MaxRows,
+      PageSize,
       ReadOnly = false,
       ClassName,
       Style,
@@ -969,6 +969,13 @@ function createUserViewViewerComponent(
       (effectiveViewDisplayConfig as SimpleDisplayConfiguration | null | undefined)?.defaultMode ??
       undefined;
 
+    const effectiveConfig = reactLib.useMemo(() => {
+      if (PageSize == null) {
+        return Config;
+      }
+      return { pageSize: PageSize, ...(Config ?? {}) };
+    }, [Config, PageSize]);
+
     return h(
       'div',
       {
@@ -984,7 +991,7 @@ function createUserViewViewerComponent(
         EntityName: activeView?.Entity ?? EntityName,
         ViewType: effectiveViewType,
         DisplayConfiguration: effectiveViewDisplayConfig,
-        Config,
+        Config: effectiveConfig,
         ShowViewTypeSwitcher,
         ReadOnly,
         AriaLabel,

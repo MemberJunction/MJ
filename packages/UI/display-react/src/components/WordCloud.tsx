@@ -2,7 +2,7 @@
  * Pure L1R `<WordCloud />` containment wrapper over `@memberjunction/display-core/dom` `MJWordCloudController`.
  */
 
-import { forwardRef, useMemo, useRef, type ReactNode } from 'react';
+import { forwardRef, useMemo, useRef } from 'react';
 import type {
   DisplayRecord,
   TagCloudItem,
@@ -27,7 +27,6 @@ import {
 /** Strict-PascalCase props for {@link WordCloud}. */
 export interface WordCloudProps extends CommonDisplayWidgetProps {
   Config?: TagCloudViewConfigSpec;
-  RenderTag?: (item: TagCloudItem, selected: boolean) => ReactNode;
   OnBeforeTagSelect?: (args: BeforeTagSelectEventArgs) => void;
   OnAfterTagSelect?: (args: AfterTagSelectEventArgs) => void;
 }

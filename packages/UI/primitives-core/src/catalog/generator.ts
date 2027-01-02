@@ -24,7 +24,7 @@ export interface CatalogPropEntry {
   builtInValues: string[];
   defaultValue: string | boolean | null;
   description: string;
-  kind: 'axis' | 'boolean' | 'nullable-boolean' | 'enum';
+  kind: 'axis' | 'boolean' | 'nullable-boolean' | 'enum' | 'number-array';
   name: string;
   openAxis: boolean;
 }
@@ -156,9 +156,11 @@ function formatPropLine(prop: CatalogPropEntry): string {
       ? 'boolean'
       : prop.kind === 'nullable-boolean'
         ? 'boolean | null'
-        : prop.openAxis
-          ? `${prop.builtInValues.map((v) => `'${v}'`).join(' | ')} | (string & Record<never, never>)`
-          : prop.builtInValues.map((v) => `'${v}'`).join(' | ');
+        : prop.kind === 'number-array'
+          ? 'readonly number[] | null'
+          : prop.openAxis
+            ? `${prop.builtInValues.map((v) => `'${v}'`).join(' | ')} | (string & Record<never, never>)`
+            : prop.builtInValues.map((v) => `'${v}'`).join(' | ');
   return `  /** ${prop.description} (default: ${JSON.stringify(prop.defaultValue)}) */\n  ${prop.name}?: ${valueUnion};`;
 }
 

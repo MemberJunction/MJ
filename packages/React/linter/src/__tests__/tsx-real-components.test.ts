@@ -311,6 +311,7 @@ describe('TSX type check — utilities surface', () => {
         function DealWidget({ utilities }: DealWidgetProps) {
           const load = async () => {
             const [a] = await utilities.rv.RunViews([{ EntityName: 'Deals', Fields: ['Name'] }]);
+            if (!a.Success) return '';
             return a.Results[0].Name.toUpperCase();
           };
           return <div>{typeof load}</div>;

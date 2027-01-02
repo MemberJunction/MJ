@@ -2,7 +2,7 @@
  * Pure L1R `<PivotTable />` containment wrapper over `@memberjunction/display-core/dom` `MJPivotController`.
  */
 
-import { forwardRef, useMemo, useRef, type ReactNode } from 'react';
+import { forwardRef, useMemo, useRef } from 'react';
 import type { PivotViewConfigSpec } from '@memberjunction/display-core';
 import { MJPivotController } from '@memberjunction/display-core/dom';
 import {
@@ -21,7 +21,6 @@ import {
 /** Strict-PascalCase props for {@link PivotTable}. */
 export interface PivotTableProps extends CommonDisplayWidgetProps {
   Config?: PivotViewConfigSpec;
-  RenderCell?: (context: { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null; Formatted: string }) => ReactNode;
   OnBeforePivotRowToggle?: (args: BeforePivotRowToggleEventArgs) => void;
   OnBeforePivotCellClick?: (args: BeforePivotCellClickEventArgs) => void;
   OnAfterPivotCellClick?: (args: AfterPivotCellClickEventArgs) => void;

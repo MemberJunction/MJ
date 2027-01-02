@@ -1,4 +1,4 @@
-import { Traverse, NodePath } from '../lint-utils';
+import { Traverse, NodePath, GetUtilitiesCallInfo, Unwrap } from '../lint-utils';
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
@@ -37,46 +37,10 @@ const VALID_SOURCE_TYPES = new Set(['Vector', 'FullText', 'Entity', 'Storage']);
  * Handles both direct and optional-chaining patterns.
  */
 function getSearchMethodName(callee: t.Node): string | null {
-  // Direct: utilities.search.Search(...)
-  if (t.isMemberExpression(callee) && t.isIdentifier(callee.property)) {
-    const methodName = callee.property.name;
-    if (methodName !== 'Search' && methodName !== 'PreviewSearch') return null;
-
-    const obj = callee.object;
-    // utilities.search.Method
-    if (
-      t.isMemberExpression(obj) &&
-      t.isIdentifier(obj.object) && obj.object.name === 'utilities' &&
-      t.isIdentifier(obj.property) && obj.property.name === 'search'
-    ) return methodName;
-
-    // utilities.search?.Method (optional on search)
-    if (
-      t.isOptionalMemberExpression(obj) &&
-      t.isIdentifier(obj.object) && obj.object.name === 'utilities' &&
-      t.isIdentifier(obj.property) && obj.property.name === 'search'
-    ) return methodName;
+  const info = GetUtilitiesCallInfo(callee);
+  if (info && info.service === 'search' && (info.method === 'Search' || info.method === 'PreviewSearch')) {
+    return info.method;
   }
-
-  // Optional call: utilities.search?.Search?.(...) or utilities.search.Search?.(...)
-  if (t.isOptionalMemberExpression(callee) && t.isIdentifier(callee.property)) {
-    const methodName = callee.property.name;
-    if (methodName !== 'Search' && methodName !== 'PreviewSearch') return null;
-
-    const obj = callee.object;
-    if (
-      t.isMemberExpression(obj) &&
-      t.isIdentifier(obj.object) && obj.object.name === 'utilities' &&
-      t.isIdentifier(obj.property) && obj.property.name === 'search'
-    ) return methodName;
-
-    if (
-      t.isOptionalMemberExpression(obj) &&
-      t.isIdentifier(obj.object) && obj.object.name === 'utilities' &&
-      t.isIdentifier(obj.property) && obj.property.name === 'search'
-    ) return methodName;
-  }
-
   return null;
 }
 
@@ -365,10 +329,13 @@ export class SearchCallValidationRule extends BaseLintRule {
       const line = path.node.loc?.start.line ?? 0;
       const column = path.node.loc?.start.column ?? 0;
 
+      const unwrappedArgs = path.node.arguments.map((arg) =>
+        t.isSpreadElement(arg) || t.isArgumentPlaceholder(arg) ? arg : (Unwrap(arg) as t.Expression),
+      );
       if (methodName === 'Search') {
-        validateSearchArgs(path.node.arguments, line, column, violations);
+        validateSearchArgs(unwrappedArgs, line, column, violations);
       } else if (methodName === 'PreviewSearch') {
-        validatePreviewSearchArgs(path.node.arguments, line, column, violations);
+        validatePreviewSearchArgs(unwrappedArgs, line, column, violations);
       }
     };
 
