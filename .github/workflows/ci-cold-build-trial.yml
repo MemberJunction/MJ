@@ -72,11 +72,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/mj-setup
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: ci-build-server-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-build-server
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: ci-build-angular-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-build-angular
