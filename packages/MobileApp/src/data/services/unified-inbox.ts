@@ -22,6 +22,14 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
+    ExtractInboxExternalOpenMetaFromMetadataObject,
+    MergeInboxExternalOpenMeta,
+    ParseInboxChannelTypeConfiguration,
+    ValidateSafeInboxClientOpenUrl,
+    type InboxChannelTypeConfiguration,
+    type InboxThreadExternalOpenMeta,
+} from '@memberjunction/inbox-core';
+import {
     SanitizeInboxMessageBody,
     SanitizeInboxSnippet,
     StripHtmlToCleanPlainText,
@@ -86,6 +94,7 @@ export interface UnifiedInboxThreadRow {
     readonly ID: string;
     readonly AccountID?: string | null;
     readonly OwnerUserID?: string | null;
+    readonly ProviderThreadID?: string | null;
     readonly Subject?: string | null;
     readonly Snippet?: string | null;
     readonly LastMessageAt?: Date | string | null;
@@ -113,6 +122,7 @@ export interface UnifiedInboxThreadRow {
 export interface UnifiedInboxMessageRow {
     readonly ID: string;
     readonly ThreadID: string;
+    readonly ProviderMessageID?: string | null;
     readonly AccountID?: string | null;
     readonly OwnerUserID?: string | null;
     readonly Direction?: string | null;
@@ -147,7 +157,10 @@ export interface UnifiedInboxAccountRow {
 export interface UnifiedInboxChannelTypeRow {
     readonly ID: string;
     readonly Name?: string | null;
+    readonly DisplayName?: string | null;
+    readonly DriverClass?: string | null;
     readonly CapabilitiesJSON?: string | null;
+    readonly Configuration?: string | null;
 }
 
 /** Optional sender, channel, capability, icon, and participant enrichment resolved from messages/accounts/summaries. */
@@ -161,6 +174,13 @@ export interface UnifiedInboxThreadEnrichment {
     readonly Participants?: readonly InboxThreadParticipant[];
     readonly ContainerName?: string | null;
     readonly SubContainerName?: string | null;
+    readonly ProviderThreadID?: string | null;
+    readonly ChannelDriverClass?: string | null;
+    readonly ChannelDisplayName?: string | null;
+    readonly ChannelTypeConfiguration?: InboxChannelTypeConfiguration | null;
+    readonly WebUrl?: string | null;
+    readonly ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
+    readonly AccountAddress?: string | null;
 }
 
 /** Result returned by {@link LoadInboxThreadMessagesFromMJ}. */
@@ -294,7 +314,13 @@ export function BuildUnifiedInboxMessagesExtraFilter(threadId: string, userId: s
 const MOBILE_CHANNEL_CAPS_CACHE_TTL_MS = 60_000; // 60s avoids per-refresh RPC chatter while picking up newly connected channels promptly
 const mobileChannelCapsCache = new Map<
     string,
-    { readonly ExpiresAtMs: number; readonly CapsByTypeId: UUIDMap<InboxThreadCapabilities>; readonly DriverByTypeId: UUIDMap<string> }
+    {
+        readonly ExpiresAtMs: number;
+        readonly CapsByTypeId: UUIDMap<InboxThreadCapabilities>;
+        readonly DriverByTypeId: UUIDMap<string>;
+        readonly ConfigByTypeId: UUIDMap<InboxChannelTypeConfiguration>;
+        readonly DisplayNameByTypeId: UUIDMap<string>;
+    }
 >();
 
 /**
@@ -395,6 +421,17 @@ export function MapUnifiedInboxThreadRow(
             : {}),
         ...(enrichment?.ContainerName ? { ContainerName: enrichment.ContainerName } : {}),
         ...(enrichment?.SubContainerName ? { SubContainerName: enrichment.SubContainerName } : {}),
+        ...(row.ProviderThreadID?.trim() || enrichment?.ProviderThreadID?.trim()
+            ? { ProviderThreadID: (row.ProviderThreadID ?? enrichment?.ProviderThreadID ?? '').trim() }
+            : {}),
+        ...(enrichment?.ChannelDriverClass ? { ChannelDriverClass: enrichment.ChannelDriverClass } : {}),
+        ...(enrichment?.ChannelDisplayName ? { ChannelDisplayName: enrichment.ChannelDisplayName } : {}),
+        ...(enrichment?.ChannelTypeConfiguration
+            ? { ChannelTypeConfiguration: enrichment.ChannelTypeConfiguration }
+            : {}),
+        ...(enrichment?.WebUrl ? { WebUrl: enrichment.WebUrl } : {}),
+        ...(enrichment?.ExternalOpenMeta ? { ExternalOpenMeta: enrichment.ExternalOpenMeta } : {}),
+        ...(enrichment?.AccountAddress ? { AccountAddress: enrichment.AccountAddress } : {}),
     };
 }
 
@@ -416,10 +453,14 @@ export function MapUnifiedInboxMessageRow(
 
     const trimmedHtml = row.BodyHTML?.trim() || null;
     const rawSourceKind = row.SourceChannelKind?.trim() || null;
+    const msgMeta = parseMessageMetadataObject(row.MetadataJSON);
+    const extractedMsgOpen = ExtractInboxExternalOpenMetaFromMetadataObject(msgMeta, row.ProviderMessageID);
 
     return {
         ID: row.ID,
         ThreadID: row.ThreadID,
+        ...(row.ProviderMessageID?.trim() ? { ProviderMessageID: row.ProviderMessageID.trim() } : {}),
+        ...(extractedMsgOpen.WebUrl ? { WebUrl: extractedMsgOpen.WebUrl } : {}),
         Direction: direction,
         MessageKind: row.MessageKind?.trim() || 'Original',
         SourceChannelKind: NormalizeInboxChannel(row.SourceChannelKind),
@@ -480,6 +521,12 @@ interface RawServerThreadSummary {
     readonly ThreadAvatarUrl?: string | null;
     readonly ContainerName?: string | null;
     readonly SubContainerName?: string | null;
+    readonly ContainerDeepLinkUrl?: string | null;
+    readonly ProviderThreadID?: string | null;
+    readonly ChannelDriverClass?: string | null;
+    readonly ChannelDisplayName?: string | null;
+    readonly WebUrl?: string | null;
+    readonly ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
     readonly Participants?: unknown;
 }
 
@@ -539,6 +586,8 @@ async function loadThreadEnrichmentMap(
     const accountMap = new UUIDMap<UnifiedInboxAccountRow>();
     const channelCapsByTypeId = new UUIDMap<InboxThreadCapabilities>();
     const driverByTypeId = new UUIDMap<string>();
+    const configByTypeId = new UUIDMap<InboxChannelTypeConfiguration>();
+    const displayNameByTypeId = new UUIDMap<string>();
     const cacheKey = NormalizeUUID(userId) || 'anon';
     const cachedCaps = mobileChannelCapsCache.get(cacheKey);
     const nowMs = Date.now();
@@ -548,6 +597,12 @@ async function loadThreadEnrichmentMap(
         }
         for (const [k, v] of cachedCaps.DriverByTypeId) {
             driverByTypeId.Set(k, v);
+        }
+        for (const [k, v] of cachedCaps.ConfigByTypeId) {
+            configByTypeId.Set(k, v);
+        }
+        for (const [k, v] of cachedCaps.DisplayNameByTypeId) {
+            displayNameByTypeId.Set(k, v);
         }
     } else {
         const opProvider = resolveRemoteOperationProvider(md);
@@ -567,12 +622,18 @@ async function loadThreadEnrichmentMap(
                             const caps = ParseMobileChannelCapabilities(ct.CapabilitiesJSON);
                             if (caps) channelCapsByTypeId.Set(ct.ID, caps);
                             if (ct.DriverClass) driverByTypeId.Set(ct.ID, ct.DriverClass);
+                            const parsedCfg = ParseInboxChannelTypeConfiguration(ct.Configuration);
+                            if (parsedCfg) configByTypeId.Set(ct.ID, parsedCfg);
+                            const dispName = (ct.DisplayName ?? ct.Name ?? '').trim();
+                            if (dispName) displayNameByTypeId.Set(ct.ID, dispName);
                         }
                         if (channelCapsByTypeId.Size > 0) {
                             mobileChannelCapsCache.set(cacheKey, {
                                 ExpiresAtMs: nowMs + MOBILE_CHANNEL_CAPS_CACHE_TTL_MS,
                                 CapsByTypeId: channelCapsByTypeId,
                                 DriverByTypeId: driverByTypeId,
+                                ConfigByTypeId: configByTypeId,
+                                DisplayNameByTypeId: displayNameByTypeId,
                             });
                         }
                     }
@@ -615,7 +676,7 @@ async function loadThreadEnrichmentMap(
             const ctRes = await rv.RunView<UnifiedInboxChannelTypeRow>(
                 {
                     EntityName: MJ_INBOX_CHANNEL_TYPES_ENTITY_NAME,
-                    Fields: ['ID', 'Name', 'CapabilitiesJSON'],
+                    Fields: ['ID', 'Name', 'DisplayName', 'DriverClass', 'CapabilitiesJSON', 'Configuration'],
                     ExtraFilter: `ID IN (${inClause})`,
                     MaxRows: typeIds.length,
                     ResultType: 'simple',
@@ -626,6 +687,11 @@ async function loadThreadEnrichmentMap(
                 for (const ct of ctRes.Results) {
                     const caps = ParseMobileChannelCapabilities(ct.CapabilitiesJSON);
                     if (caps) channelCapsByTypeId.Set(ct.ID, caps);
+                    if (ct.DriverClass) driverByTypeId.Set(ct.ID, ct.DriverClass);
+                    const parsedCfg = ParseInboxChannelTypeConfiguration(ct.Configuration);
+                    if (parsedCfg) configByTypeId.Set(ct.ID, parsedCfg);
+                    const dispName = (ct.DisplayName ?? ct.Name ?? '').trim();
+                    if (dispName) displayNameByTypeId.Set(ct.ID, dispName);
                 }
             }
         }
@@ -637,7 +703,7 @@ async function loadThreadEnrichmentMap(
         const msgRes = await rv.RunView<UnifiedInboxMessageRow>(
             {
                 EntityName: MJ_INBOX_MESSAGES_ENTITY_NAME,
-                Fields: ['ID', 'ThreadID', 'SenderName', 'SenderAddress', 'SourceChannelKind', 'MetadataJSON', 'ReceivedAt'],
+                Fields: ['ID', 'ThreadID', 'ProviderMessageID', 'SenderName', 'SenderAddress', 'SourceChannelKind', 'MetadataJSON', 'ReceivedAt'],
                 ExtraFilter: `ThreadID IN (${inClause}) AND OwnerUserID='${EscapeSQLString(userId)}'`,
                 OrderBy: 'ReceivedAt DESC, __mj_CreatedAt DESC',
                 MaxRows: MAX_ENRICHMENT_MESSAGES,
@@ -697,7 +763,26 @@ async function loadThreadEnrichmentMap(
             null;
         const channelSource = acct?.ChannelType ?? msg?.SourceChannelKind ?? row.ChannelDisplayName ?? row.SourceChannelKind;
         let resolvedCaps = acct?.ChannelTypeID ? channelCapsByTypeId.Get(acct.ChannelTypeID) : undefined;
-        const driverClass = acct?.ChannelTypeID ? driverByTypeId.Get(acct.ChannelTypeID) : undefined;
+        const driverClass =
+            (acct?.ChannelTypeID ? driverByTypeId.Get(acct.ChannelTypeID) : undefined) ??
+            serverSummary?.ChannelDriverClass ??
+            undefined;
+        const channelTypeConfig = acct?.ChannelTypeID ? configByTypeId.Get(acct.ChannelTypeID) : undefined;
+        const channelDisplayName =
+            (acct?.ChannelTypeID ? displayNameByTypeId.Get(acct.ChannelTypeID) : undefined) ??
+            serverSummary?.ChannelDisplayName ??
+            acct?.ChannelType ??
+            null;
+        const extractedFromMeta = ExtractInboxExternalOpenMetaFromMetadataObject(meta, msg?.ProviderMessageID);
+        const resolvedWebUrl =
+            ValidateSafeInboxClientOpenUrl(serverSummary?.WebUrl, { RequireHttps: true }) ??
+            ValidateSafeInboxClientOpenUrl(serverSummary?.ContainerDeepLinkUrl, { RequireHttps: true }) ??
+            extractedFromMeta.WebUrl ??
+            null;
+        const resolvedExternalOpenMeta = MergeInboxExternalOpenMeta(
+            serverSummary?.ExternalOpenMeta,
+            extractedFromMeta.Meta,
+        );
         const rawSourceKind = (msg?.SourceChannelKind ?? row.SourceChannelKind ?? '').trim().toLowerCase();
         // Multi-source synthetic container (LocalJsonMultiSource) carries mixed Email + Chat threads under one channel type;
         // chat-kind threads must not inherit mail Archive/Delete/Trash capabilities.
@@ -729,6 +814,13 @@ async function loadThreadEnrichmentMap(
             ...(participants.length > 0 ? { Participants: participants } : {}),
             ...(containerName ? { ContainerName: containerName } : {}),
             ...(subContainerName ? { SubContainerName: subContainerName } : {}),
+            ...(serverSummary?.ProviderThreadID ? { ProviderThreadID: serverSummary.ProviderThreadID } : {}),
+            ...(driverClass ? { ChannelDriverClass: driverClass } : {}),
+            ...(channelDisplayName ? { ChannelDisplayName: channelDisplayName } : {}),
+            ...(channelTypeConfig ? { ChannelTypeConfiguration: channelTypeConfig } : {}),
+            ...(resolvedWebUrl ? { WebUrl: resolvedWebUrl } : {}),
+            ...(resolvedExternalOpenMeta ? { ExternalOpenMeta: resolvedExternalOpenMeta } : {}),
+            ...(acct?.AddressOrHandle?.trim() ? { AccountAddress: acct.AddressOrHandle.trim() } : {}),
         });
     }
 
@@ -763,6 +855,7 @@ export async function LoadUnifiedInboxThreadsFromMJ(
                 'ID',
                 'AccountID',
                 'OwnerUserID',
+                'ProviderThreadID',
                 'Subject',
                 'Snippet',
                 'LastMessageAt',
@@ -848,6 +941,7 @@ export async function LoadUnifiedInboxThreadByIdFromMJ(
                 'ID',
                 'AccountID',
                 'OwnerUserID',
+                'ProviderThreadID',
                 'Subject',
                 'Snippet',
                 'LastMessageAt',
@@ -936,6 +1030,7 @@ export async function LoadInboxThreadMessagesFromMJ(
             Fields: [
                 'ID',
                 'ThreadID',
+                'ProviderMessageID',
                 'AccountID',
                 'OwnerUserID',
                 'Direction',
@@ -952,6 +1047,7 @@ export async function LoadInboxThreadMessagesFromMJ(
                 'IsRead',
                 'IsDraft',
                 'OutboxState',
+                'MetadataJSON',
                 '__mj_CreatedAt',
             ],
             ExtraFilter: BuildUnifiedInboxMessagesExtraFilter(cleanThreadId, userId),

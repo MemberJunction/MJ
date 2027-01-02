@@ -18,6 +18,7 @@ import {
   ParseTeamsChannelMessageProviderId,
   ParseTeamsChannelThreadProviderId,
   REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE,
+  ResolveTeamsChannelMessageReadState,
   TeamsDelegatedChannelsInboxProvider,
 } from '../registries/teams-channels-provider.js';
 import {
@@ -60,9 +61,17 @@ function makeInMemoryProvider() {
       }
       if (params.EntityName === 'MJ: Inbox Messages') {
         const filter = params.ExtraFilter ?? '';
+        const likeMatch = /ProviderMessageID LIKE '([^']+)'/i.exec(filter);
+        const likePrefix = likeMatch ? likeMatch[1].replace(/%$/, '') : null;
         const matched = messages.filter((m) => {
           const pmid = String(m['ProviderMessageID'] ?? '');
-          return !filter.includes('ProviderMessageID =') || filter.includes(`'${pmid}'`);
+          if (likePrefix !== null && !pmid.startsWith(likePrefix)) {
+            return false;
+          }
+          if (filter.includes('ProviderMessageID =') && !filter.includes(`'${pmid}'`)) {
+            return false;
+          }
+          return true;
         });
         return { Success: true, Results: matched };
       }
@@ -1695,6 +1704,214 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       expect(queuedMsg!['OutboxState']).toBe('Cancelled');
       expect(String(queuedMsg!['OutboxError'] ?? '')).toContain(REQUIRED_TEAMS_CHANNEL_MEMBER_READ_SCOPE);
       expect(postCalls).toHaveLength(0);
+    });
+  });
+
+  describe('read-state hardening (pre-baseline historical = read, post-baseline = unread, later self-reply = read)', () => {
+    it('ResolveTeamsChannelMessageReadState applies pre-baseline, backfill, post-baseline, and later self-reply rules', () => {
+      const baselineMs = Date.parse('2026-12-20T12:00:00.000Z');
+      const oldMsgMs = Date.parse('2026-12-10T09:00:00.000Z');
+      const newMsgMs = Date.parse('2026-12-21T15:00:00.000Z');
+      const laterSelfMs = Date.parse('2026-12-21T16:00:00.000Z');
+
+      // Initial channel sync marks historical messages from others as read
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: false,
+          CreatedMs: oldMsgMs,
+          ChannelBaselineMs: baselineMs,
+          IsInitialChannelSync: true,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }).IsRead,
+      ).toBe(true);
+
+      // Historical backfill ("Load older history 30d") marks pre-baseline messages as read
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: false,
+          CreatedMs: oldMsgMs,
+          ChannelBaselineMs: baselineMs,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: true,
+          LatestSelfMessageMs: null,
+        }).IsRead,
+      ).toBe(true);
+
+      // Post-baseline message from another teammate defaults to unread
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: false,
+          CreatedMs: newMsgMs,
+          ChannelBaselineMs: baselineMs,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }).IsRead,
+      ).toBe(false);
+
+      // Earlier teammate message in a thread where the user already sent a later reply is always read
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: false,
+          CreatedMs: newMsgMs,
+          ChannelBaselineMs: baselineMs,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: laterSelfMs,
+        }).IsRead,
+      ).toBe(true);
+
+      // Self-authored messages are always read
+      expect(
+        ResolveTeamsChannelMessageReadState({
+          IsSelf: true,
+          CreatedMs: newMsgMs,
+          ChannelBaselineMs: baselineMs,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }).IsRead,
+      ).toBe(true);
+    });
+
+    it('marks historical channel messages read on initial sync and marks post-baseline teammate messages unread unless user replied later', async () => {
+      const TEAM_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const CHANNEL_ID = '19:readstate001@thread.tacv2';
+      const token = makeFakeJwt({
+        scp: 'Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All ChannelMember.Read.All',
+        oid: 'self-oid-alice',
+        upn: 'alice@contoso.com',
+      });
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: UCA_M365_ID,
+        AccessToken: token,
+        ExternalEmail: 'alice@contoso.com',
+      } as never);
+
+      let syncPhase: 'initial' | 'incremental' = 'initial';
+      const historicalIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+      const postBaselineIso = new Date(Date.now() + 60_000).toISOString();
+      const postBaselineReplyIso = new Date(Date.now() + 120_000).toISOString();
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('/v1.0/me') && !url.includes('/joinedTeams')) {
+          return new Response(JSON.stringify({ id: 'self-oid-alice', displayName: 'Alice', mail: 'alice@contoso.com' }), { status: 200 });
+        }
+        if (url.includes('/me/joinedTeams')) {
+          return new Response(JSON.stringify({ value: [{ id: TEAM_ID, displayName: 'Engineering' }] }), { status: 200 });
+        }
+        if (url.includes(`/teams/${TEAM_ID}/channels`) && !url.includes('/messages')) {
+          return new Response(
+            JSON.stringify({
+              value: [{ id: CHANNEL_ID, displayName: 'General', membershipType: 'standard', webUrl: `https://teams.microsoft.com/l/channel/${CHANNEL_ID}/General?groupId=${TEAM_ID}` }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/messages/delta') || url.includes('/messages?$top')) {
+          if (syncPhase === 'initial') {
+            return new Response(
+              JSON.stringify({
+                value: [
+                  {
+                    id: '1000',
+                    messageType: 'message',
+                    createdDateTime: historicalIso,
+                    subject: 'Old launch recap',
+                    webUrl: `https://teams.microsoft.com/l/message/${CHANNEL_ID}/1000?groupId=${TEAM_ID}`,
+                    body: { contentType: 'text', content: 'Historical message from days ago' },
+                    from: { user: { id: 'teammate-bob', displayName: 'Bob' } },
+                  },
+                ],
+                '@odata.deltaLink': `https://graph.microsoft.com/v1.0/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}/messages/delta?$deltatoken=t1`,
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '2000',
+                  messageType: 'message',
+                  createdDateTime: postBaselineIso,
+                  subject: 'Fresh post-baseline alert',
+                  webUrl: `https://teams.microsoft.com/l/message/${CHANNEL_ID}/2000?groupId=${TEAM_ID}`,
+                  body: { contentType: 'text', content: 'Brand new incident update' },
+                  from: { user: { id: 'teammate-bob', displayName: 'Bob' } },
+                },
+                {
+                  id: '3000',
+                  messageType: 'message',
+                  createdDateTime: postBaselineIso,
+                  subject: 'Thread user already replied to',
+                  webUrl: `https://teams.microsoft.com/l/message/${CHANNEL_ID}/3000?groupId=${TEAM_ID}`,
+                  body: { contentType: 'text', content: 'Can you review PR #42?' },
+                  from: { user: { id: 'teammate-bob', displayName: 'Bob' } },
+                },
+              ],
+              '@odata.deltaLink': `https://graph.microsoft.com/v1.0/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}/messages/delta?$deltatoken=t2`,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/messages/3000/replies')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '3001',
+                  replyToId: '3000',
+                  messageType: 'message',
+                  createdDateTime: postBaselineReplyIso,
+                  body: { contentType: 'text', content: 'Approved and merged!' },
+                  from: { user: { id: 'self-oid-alice', displayName: 'Alice' } },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/replies')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const { provider, messages } = makeInMemoryProvider();
+      const policy = JSON.stringify({
+        channelSubscription: {
+          Mode: 'selected_only',
+          SelectedChannelIDs: [BuildTeamsChannelCompositeId(TEAM_ID, CHANNEL_ID)],
+          SuppressedChannelIDs: [],
+          FilterMode: 'all_messages',
+        },
+      });
+      const driver = new TeamsDelegatedChannelsInboxProvider();
+
+      // Phase 1: Initial sync — historical message must be IsRead: true and baseline persisted
+      const initRes = await driver.SyncAccount(makeContext(provider, policy, null), false);
+      expect(initRes.SyncedMessages).toBe(1);
+      const oldMsg = messages.find((m) => String(m['ProviderMessageID']).endsWith(':1000'));
+      expect(oldMsg?.['IsRead']).toBe(true);
+      const parsedCursor = JSON.parse(initRes.NextCursorJSON ?? '{}') as { channelBaselineMs?: Record<string, number> };
+      const channelKey = BuildTeamsChannelCompositeId(TEAM_ID, CHANNEL_ID);
+      expect(typeof parsedCursor.channelBaselineMs?.[channelKey]).toBe('number');
+
+      // Phase 2: Incremental sync — post-baseline message without self-reply is unread; thread with later self-reply is read
+      syncPhase = 'incremental';
+      const incRes = await driver.SyncAccount(makeContext(provider, policy, initRes.NextCursorJSON ?? null), false);
+      expect(incRes.SyncedMessages).toBe(3);
+      const freshUnreadMsg = messages.find((m) => String(m['ProviderMessageID']).endsWith(':2000'));
+      expect(freshUnreadMsg?.['IsRead']).toBe(false);
+      const repliedRootMsg = messages.find((m) => String(m['ProviderMessageID']).endsWith(':3000'));
+      expect(repliedRootMsg?.['IsRead']).toBe(true);
+      const selfReplyMsg = messages.find((m) => String(m['ProviderMessageID']).endsWith(':3001'));
+      expect(selfReplyMsg?.['IsRead']).toBe(true);
     });
   });
 });

@@ -26,6 +26,7 @@ import {
   ParseGoogleChatMessageProviderId,
   ParseGoogleChatSyncCursor,
   ParseGoogleChatThreadProviderId,
+  ResolveGoogleChatMessageReadState,
   SerializeGoogleChatSyncCursor,
   ShouldSyncGoogleChatSpace,
 } from '../registries/google-chat-channel-provider.js';
@@ -1372,6 +1373,209 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       expect(res.AdminConsentRequired).toBe(true);
       expect(res.MissingScopes?.length).toBeGreaterThan(0);
       expect(res.WarningMessage).toMatch(/Reconnect/i);
+    });
+  });
+
+  describe('read-state hardening (spaceReadState / threadReadState + graceful 403 fallback)', () => {
+    it('ResolveGoogleChatMessageReadState compares createTime against max(spaceReadState, threadReadState) and falls back cleanly on missing scope', () => {
+      const spaceReadIso = '2026-12-29T10:00:00.000Z';
+      const threadReadIso = '2026-12-29T12:00:00.000Z';
+
+      // Message between spaceReadTime and threadReadTime is read because threadReadTime is newer
+      expect(
+        ResolveGoogleChatMessageReadState({
+          IsOutbound: false,
+          MessageCreateTimeIso: '2026-12-29T11:00:00.000Z',
+          SpaceLastReadTimeIso: spaceReadIso,
+          ThreadLastReadTimeIso: threadReadIso,
+          ReadStateScopeUnavailable: false,
+          SpaceBaselineIso: null,
+          IsInitialSpaceSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: true });
+
+      // Message strictly newer than max(space, thread) read state is unread
+      expect(
+        ResolveGoogleChatMessageReadState({
+          IsOutbound: false,
+          MessageCreateTimeIso: '2026-12-29T12:05:00.000Z',
+          SpaceLastReadTimeIso: spaceReadIso,
+          ThreadLastReadTimeIso: threadReadIso,
+          ReadStateScopeUnavailable: false,
+          SpaceBaselineIso: null,
+          IsInitialSpaceSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }),
+      ).toEqual({ IsRead: false, HasExplicitReadState: true });
+
+      // When native read-state is unavailable (403), historical pre-baseline message degrades to read
+      expect(
+        ResolveGoogleChatMessageReadState({
+          IsOutbound: false,
+          MessageCreateTimeIso: '2026-12-01T10:00:00.000Z',
+          SpaceLastReadTimeIso: null,
+          ThreadLastReadTimeIso: null,
+          ReadStateScopeUnavailable: true,
+          SpaceBaselineIso: '2026-12-29T00:00:00.000Z',
+          IsInitialSpaceSync: true,
+          IsHistoricalBackfill: false,
+          LatestSelfMessageMs: null,
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: false });
+    });
+
+    it('uses native spaceReadState & threadReadState during SyncAccount and propagates MarkRead via PATCH', async () => {
+      const { provider, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-readstate-token',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      const patchCalls: Array<{ Url: string; Body: string }> = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/S_READ', displayName: 'Product Ops', spaceType: 'SPACE' }],
+          });
+        }
+        if (url.includes('/spaces/S_READ/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        if (url.includes('/users/me/spaces/S_READ/spaceReadState') && method === 'GET') {
+          return jsonResponse({
+            name: 'users/me/spaces/S_READ/spaceReadState',
+            lastReadTime: '2026-12-29T10:00:00.000Z',
+          });
+        }
+        if (url.includes('/users/me/spaces/S_READ/threads/T_NEW/threadReadState') && method === 'GET') {
+          return jsonResponse({
+            name: 'users/me/spaces/S_READ/threads/T_NEW/threadReadState',
+            lastReadTime: '2026-12-29T10:30:00.000Z',
+          });
+        }
+        if (url.includes('/users/me/spaces/S_READ/threads/T_NEW/threadReadState') && method === 'PATCH') {
+          patchCalls.push({ Url: url, Body: String(init?.body ?? '') });
+          return jsonResponse({
+            name: 'users/me/spaces/S_READ/threads/T_NEW/threadReadState',
+            lastReadTime: '2026-12-30T12:00:00.000Z',
+          });
+        }
+        if (url.includes('/spaces/S_READ/messages')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/S_READ/messages/m_read',
+                createTime: '2026-12-29T10:15:00.000Z',
+                text: 'Already read via threadReadState',
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                thread: { name: 'spaces/S_READ/threads/T_NEW' },
+              },
+              {
+                name: 'spaces/S_READ/messages/m_unread',
+                createTime: '2026-12-29T11:00:00.000Z',
+                text: 'Arrived after threadReadState',
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                thread: { name: 'spaces/S_READ/threads/T_NEW' },
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const ctx = createContext(provider);
+      const syncRes = await driver.SyncAccount(ctx, false);
+      expect(syncRes.SyncedMessages).toBe(2);
+      expect(messages.find((m) => m.ProviderMessageID.endsWith(':m_read'))?.IsRead).toBe(true);
+      expect(messages.find((m) => m.ProviderMessageID.endsWith(':m_unread'))?.IsRead).toBe(false);
+
+      const markRes = await driver.ApplyAction(ctx, {
+        Action: 'MarkRead',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('S_READ', 'T_NEW'),
+        MessageProviderIDs: [BuildGoogleChatMessageProviderId('S_READ', 'm_unread')],
+      });
+      expect(markRes.Success).toBe(true);
+      expect(markRes.PropagatedToSource).toBe(true);
+      expect(patchCalls).toHaveLength(1);
+      expect(patchCalls[0]?.Url).toContain('updateMask=lastReadTime');
+    });
+
+    it('gracefully degrades on HTTP 403 readState without failing sync and caches scope-unavailable across spaces', async () => {
+      const { provider, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-no-readstate-scope',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      let readStateCalls = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [
+              { name: 'spaces/S1', displayName: 'Space One', spaceType: 'SPACE' },
+              { name: 'spaces/S2', displayName: 'Space Two', spaceType: 'SPACE' },
+            ],
+          });
+        }
+        if (url.includes('/spaceReadState') || url.includes('/threadReadState')) {
+          readStateCalls++;
+          return jsonResponse({ error: { code: 403, message: 'Insufficient authentication scopes' } }, 403);
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        if (url.includes('/spaces/S1/messages')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/S1/messages/m1',
+                createTime: '2026-12-01T10:00:00.000Z',
+                text: 'Old space 1 history',
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                thread: { name: 'spaces/S1/threads/t1' },
+              },
+            ],
+          });
+        }
+        if (url.includes('/spaces/S2/messages')) {
+          return jsonResponse({
+            messages: [
+              {
+                name: 'spaces/S2/messages/m2',
+                createTime: '2026-12-01T11:00:00.000Z',
+                text: 'Old space 2 history',
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                thread: { name: 'spaces/S2/threads/t2' },
+              },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const res = await driver.SyncAccount(createContext(provider), false);
+      expect(res.ErrorMessage).toBeUndefined();
+      expect(res.SyncedMessages).toBe(2);
+      // Scope-unavailable flag cached on first 403 so space S2 doesn't make another readState call
+      expect(readStateCalls).toBe(1);
+      // Pre-sync historical messages default to read on graceful fallback
+      expect(messages.every((m) => m.IsRead === true)).toBe(true);
     });
   });
 });

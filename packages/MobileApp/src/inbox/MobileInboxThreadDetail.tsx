@@ -4,6 +4,7 @@ import {
     Image,
     Keyboard,
     KeyboardAvoidingView,
+    Linking,
     Platform,
     Pressable,
     ScrollView,
@@ -13,6 +14,7 @@ import {
     View,
 } from 'react-native';
 import { UUIDsEqual } from '@memberjunction/global';
+import type { InboxClientOpenTarget } from '@memberjunction/inbox-core';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
@@ -44,6 +46,8 @@ import {
     FormatCompactParticipantSummary,
     INBOX_CHANNEL_LABELS,
     MAX_INLINE_HEADER_LINK_PILLS,
+    OpenInboxClientTargetOnMobile,
+    ResolveMobileInboxClientOpenTarget,
     ResolveSafeMobileThreadIconUrl,
     type InboxChannel,
     type InboxLinkedEntity,
@@ -110,6 +114,8 @@ export interface MobileInboxThreadDetailProps {
     readonly OnDismissLinkedEntity?: (threadKey: string, link: InboxLinkedEntity) => void;
     /** Optional initial open state of Connected Records sheet (for deep links / verification). */
     readonly InitialConnectedSheetOpen?: boolean;
+    /** Optional override invoked when opening this thread in its native/web provider client (tests/hosts). */
+    readonly OnOpenInClient?: (target: InboxClientOpenTarget) => Promise<boolean> | boolean;
 }
 
 /** Resolves semantic accent color for an inbox channel badge (zero hardcoded hex). */
@@ -202,6 +208,7 @@ export function MobileInboxThreadDetail({
     OnConfirmLinkedEntity,
     OnDismissLinkedEntity,
     InitialConnectedSheetOpen = false,
+    OnOpenInClient,
 }: MobileInboxThreadDetailProps) {
     const { Colors, IsDark } = UseTheme();
     const styles = UseThemedStyles(createStyles);
@@ -253,6 +260,25 @@ export function MobileInboxThreadDetail({
     const [localInviteStatusOverride, setLocalInviteStatusOverride] = useState<
         'Accepted' | 'Tentative' | 'Declined' | null
     >(null);
+
+    const openInClientTarget = useMemo(
+        () => ResolveMobileInboxClientOpenTarget(Thread, messages),
+        [Thread, messages],
+    );
+
+    const handleOpenInClient = useCallback(async () => {
+        if (!openInClientTarget) {
+            return;
+        }
+        if (OnOpenInClient) {
+            await OnOpenInClient(openInClientTarget);
+            return;
+        }
+        await OpenInboxClientTargetOnMobile(openInClientTarget, {
+            CanOpenURL: (url) => Linking.canOpenURL(url),
+            OpenURL: (url) => Linking.openURL(url),
+        });
+    }, [openInClientTarget, OnOpenInClient]);
 
     // Reset draft composer ONLY when the thread identity itself changes (never when Star/Read updates Thread props!)
     useEffect(() => {
@@ -811,6 +837,23 @@ export function MobileInboxThreadDetail({
                                 <Text style={styles.unreadPillText}>Unread</Text>
                             </View>
                         ) : null}
+                        {openInClientTarget ? (
+                            <Pressable
+                                testID="inbox-detail-open-in-client"
+                                hitSlop={4}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Open in ${openInClientTarget.Label}`}
+                                onPress={() => {
+                                    void handleOpenInClient();
+                                }}
+                                style={styles.openInClientPill}
+                            >
+                                <Icons.ExternalLink size={12} color={Colors.brand} />
+                                <Text style={styles.openInClientPillText} numberOfLines={1}>
+                                    {`Open in ${openInClientTarget.Label}`}
+                                </Text>
+                            </Pressable>
+                        ) : null}
                     </View>
 
                     {effectiveLinkedEntities.length > 0 ? (
@@ -1310,6 +1353,22 @@ const createStyles = (Colors: MobileColorPalette) =>
             fontSize: 12,
             fontWeight: Type.medium,
             color: Colors.ink2,
+        },
+        openInClientPill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 9,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+            borderWidth: 1,
+            borderColor: Colors.line2,
+            backgroundColor: Colors.surface2,
+        },
+        openInClientPillText: {
+            fontSize: 11.5,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
         },
         sheetBackdrop: {
             flex: 1,

@@ -15,6 +15,7 @@ import {
 import {
   ParseSlackChannelSubscriptionPolicy,
   ParseSlackSyncCursor,
+  ResolveSlackMessageReadState,
   ShouldSyncSlackChannel,
   SlackInboxProvider,
 } from '../registries/slack-channel-provider.js';
@@ -868,5 +869,150 @@ describe('Slack Live Inbound Sync & Background Sync Inclusion', () => {
     const missingScopeRes = await slack.SyncAccount(makeSlackContext(provider2), false);
     expect(missingScopeRes.ErrorHealthStatus).toBe('Reauth Required');
     expect(missingScopeRes.ErrorMessage).toMatch(/missing required history scopes/i);
+  });
+
+  describe('read-state hardening (LastReadTs cursor + null/empty LastReadTs fallback)', () => {
+    it('ResolveSlackMessageReadState preserves LastReadTs comparison and degrades safely when LastReadTs is absent', () => {
+      // Native LastReadTs present: <= cursor is read, > cursor is unread
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767500000.000100',
+          LastReadTs: '1767500005.000000',
+          ChannelBaselineTs: null,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: true });
+
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767500010.000100',
+          LastReadTs: '1767500005.000000',
+          ChannelBaselineTs: null,
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: false, HasExplicitReadState: true });
+
+      // Null / zero LastReadTs on freshly-joined or backfilled channel: historical messages default to read
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767400000.000100',
+          LastReadTs: null,
+          ChannelBaselineTs: '1767500000.000000',
+          IsInitialChannelSync: true,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: false });
+
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767400000.000100',
+          LastReadTs: '0000000000.000000',
+          ChannelBaselineTs: '1767500000.000000',
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: true,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: false });
+
+      // Post-baseline message with null LastReadTs defaults to unread unless a later self-reply exists
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767500020.000100',
+          LastReadTs: null,
+          ChannelBaselineTs: '1767500000.000000',
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: null,
+        }),
+      ).toEqual({ IsRead: false, HasExplicitReadState: false });
+
+      expect(
+        ResolveSlackMessageReadState({
+          IsOutbound: false,
+          IsThreaded: false,
+          MessageTs: '1767500020.000100',
+          LastReadTs: null,
+          ChannelBaselineTs: '1767500000.000000',
+          IsInitialChannelSync: false,
+          IsHistoricalBackfill: false,
+          LatestSelfTsInThread: '1767500025.000100',
+        }),
+      ).toEqual({ IsRead: true, HasExplicitReadState: true });
+    });
+
+    it('marks historical Slack messages read when LastReadTs is absent on initial sync and persists channel baselines', async () => {
+      const { provider, messages } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'xoxp-slack-null-lastread',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes('/auth.test')) {
+          return jsonResponse({ ok: true, user_id: 'U_ALICE', team_id: 'T_ACME' });
+        }
+        if (urlStr.includes('/conversations.list')) {
+          return jsonResponse({
+            ok: true,
+            channels: [{ id: 'C_FRESH', is_channel: true, is_member: true, name: 'fresh-channel' }],
+          });
+        }
+        if (urlStr.includes('/conversations.info')) {
+          // Freshly joined channel with NO last_read returned
+          return jsonResponse({ ok: true, channel: { id: 'C_FRESH', name: 'fresh-channel', last_read: '' } });
+        }
+        if (urlStr.includes('/conversations.history')) {
+          return jsonResponse({
+            ok: true,
+            messages: [
+              {
+                ts: '1767000001.000100',
+                user: 'U_BOB',
+                text: 'Weeks-old onboarding message before user subscribed',
+              },
+            ],
+          });
+        }
+        if (urlStr.includes('/users.info')) {
+          return jsonResponse({
+            ok: true,
+            user: { id: 'U_BOB', team_id: 'T_ACME', profile: { display_name: 'Bob', email: 'bob@meridian.example' } },
+          });
+        }
+        return jsonResponse({ ok: true });
+      });
+
+      const slack = new SlackInboxProvider();
+      const res = await slack.SyncAccount(makeSlackContext(provider), false);
+      expect(res.ErrorMessage).toBeUndefined();
+      expect(res.SyncedMessages).toBe(1);
+      const oldMsg = messages.find((m) => m.ProviderMessageID === 'slack-C_FRESH-1767000001.000100');
+      expect(oldMsg?.IsRead).toBe(true);
+      const meta = JSON.parse(oldMsg?.MetadataJSON ?? '{}') as { slackTeamId?: string; webUrl?: string };
+      expect(meta.slackTeamId).toBe('T_ACME');
+      expect(meta.webUrl).toBe('https://app.slack.com/client/T_ACME/C_FRESH');
+      const parsedCursor = ParseSlackSyncCursor(res.NextCursorJSON, false);
+      expect(parsedCursor.ChannelBaselines?.['C_FRESH']).toBeTruthy();
+    });
   });
 });

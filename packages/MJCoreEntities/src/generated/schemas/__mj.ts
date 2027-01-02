@@ -35135,6 +35135,12 @@ export const MJInboxChannelTypeSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * SQL Data Type: bit
         * * Default Value: 1
         * * Description: Whether this channel type is active and available for account provisioning and sync.`),
+    Configuration: z.string().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJInboxChannelTypeEntity_InboxChannelTypeConfiguration
+        * * Description: Optional structured JSON configuration for extensible channel type settings (such as 2-tier Open in Native Client driver class key, declarative native/web URL templates, client label, and native client preference), typed via MJ JSONType.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At

@@ -70,3 +70,13 @@ export {
   CreateMJInboxProviderRendererRegistry,
   type MJInboxProviderRendererRegistryHandle,
 } from './lib/inbox-provider-renderer-registry';
+export {
+  EnsureMJInboxClientOpenClassFactoryBridge,
+  LoadInboxClientOpenDrivers,
+  MJBaseInboxClientOpenDriver,
+  MJGmailInboxClientOpenDriver,
+  MJGoogleChatInboxClientOpenDriver,
+  MJOutlookInboxClientOpenDriver,
+  MJSlackInboxClientOpenDriver,
+  MJTeamsInboxClientOpenDriver,
+} from './lib/inbox-client-open-registry';

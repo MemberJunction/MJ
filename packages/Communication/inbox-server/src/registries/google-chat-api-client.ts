@@ -10,6 +10,8 @@ import {
   ExtractGoogleChatThreadId,
   GOOGLE_CHAT_MEMBERSHIPS_SCOPE,
   GOOGLE_CHAT_REACTIONS_SCOPE,
+  GOOGLE_CHAT_READSTATE_READONLY_SCOPE,
+  GOOGLE_CHAT_READSTATE_SCOPE,
   GOOGLE_CHAT_READ_SCOPES,
   GOOGLE_CHAT_SEND_SCOPES,
   IsConsumerGoogleAccountEmail,
@@ -156,6 +158,17 @@ interface GoogleChatWireReaction {
 interface GoogleChatWireReactionsListResponse extends GoogleChatWireErrorEnvelope {
   reactions?: GoogleChatWireReaction[];
   nextPageToken?: string;
+}
+
+interface GoogleChatWireReadState extends GoogleChatWireErrorEnvelope {
+  name?: string;
+  lastReadTime?: string;
+}
+
+/** Normalized PascalCase Google Chat per-user space or thread read-state DTO. */
+export interface GoogleChatReadState {
+  Name: string;
+  LastReadTime: string | null;
 }
 
 /** Normalized PascalCase Google Chat space DTO. */
@@ -500,7 +513,7 @@ export function ClassifyGoogleChatApiError(params: {
 
 async function fetchGoogleChatJson<T>(params: {
   Url: string;
-  Method: 'GET' | 'POST' | 'DELETE';
+  Method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   AccessToken: string;
   Operation: string;
   Body?: unknown;
@@ -1004,4 +1017,133 @@ export async function DeleteGoogleChatReaction(
     AccountEmail: options?.AccountEmail,
     RequiredScopes: [GOOGLE_CHAT_REACTIONS_SCOPE],
   });
+}
+
+function mapWireReadState(raw: GoogleChatWireReadState, fallbackName: string): GoogleChatReadState {
+  const lastReadRaw = typeof raw.lastReadTime === 'string' ? raw.lastReadTime.trim() : '';
+  const validLastRead = lastReadRaw && Number.isFinite(Date.parse(lastReadRaw)) ? lastReadRaw : null;
+  return {
+    Name: raw.name?.trim() || fallbackName,
+    LastReadTime: validLastRead,
+  };
+}
+
+/**
+ * Fetch the authenticated user's read state for a Google Chat space via
+ * `GET https://chat.googleapis.com/v1/users/me/spaces/{space}/spaceReadState`.
+ * Returns `null` on HTTP 404 (user has not yet read the space); throws {@link GoogleChatApiError} on 403/401.
+ */
+export async function GetGoogleChatSpaceReadState(
+  accessToken: string,
+  spaceId: string,
+  options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
+): Promise<GoogleChatReadState | null> {
+  const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
+  if (!cleanSpace) return null;
+  try {
+    const raw = await fetchGoogleChatJson<GoogleChatWireReadState>({
+      Url: `${GOOGLE_CHAT_API_BASE_URL}/users/me/spaces/${encodeURIComponent(cleanSpace)}/spaceReadState`,
+      Method: 'GET',
+      AccessToken: accessToken,
+      Operation: 'users.spaces.getSpaceReadState',
+      AbortSignal: options?.AbortSignal,
+      AccountEmail: options?.AccountEmail,
+      RequiredScopes: [GOOGLE_CHAT_READSTATE_READONLY_SCOPE],
+    });
+    return mapWireReadState(raw, `users/me/spaces/${cleanSpace}/spaceReadState`);
+  } catch (err) {
+    if (err instanceof GoogleChatApiError && err.StatusCode === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Fetch the authenticated user's read state for a specific Google Chat thread via
+ * `GET https://chat.googleapis.com/v1/users/me/spaces/{space}/threads/{thread}/threadReadState`.
+ * Returns `null` on HTTP 404 (no thread read state recorded yet); throws {@link GoogleChatApiError} on 403/401.
+ */
+export async function GetGoogleChatThreadReadState(
+  accessToken: string,
+  spaceId: string,
+  threadId: string,
+  options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
+): Promise<GoogleChatReadState | null> {
+  const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
+  const cleanThread = ExtractGoogleChatThreadId(threadId, cleanSpace);
+  if (!cleanSpace || !cleanThread) return null;
+  try {
+    const raw = await fetchGoogleChatJson<GoogleChatWireReadState>({
+      Url: `${GOOGLE_CHAT_API_BASE_URL}/users/me/spaces/${encodeURIComponent(cleanSpace)}/threads/${encodeURIComponent(cleanThread)}/threadReadState`,
+      Method: 'GET',
+      AccessToken: accessToken,
+      Operation: 'users.spaces.threads.getThreadReadState',
+      AbortSignal: options?.AbortSignal,
+      AccountEmail: options?.AccountEmail,
+      RequiredScopes: [GOOGLE_CHAT_READSTATE_READONLY_SCOPE],
+    });
+    return mapWireReadState(raw, `users/me/spaces/${cleanSpace}/threads/${cleanThread}/threadReadState`);
+  } catch (err) {
+    if (err instanceof GoogleChatApiError && err.StatusCode === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Update the authenticated user's read watermark for a Google Chat space via
+ * `PATCH https://chat.googleapis.com/v1/users/me/spaces/{space}/spaceReadState?updateMask=lastReadTime`.
+ */
+export async function UpdateGoogleChatSpaceReadState(
+  accessToken: string,
+  spaceId: string,
+  lastReadTimeIso: string,
+  options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
+): Promise<GoogleChatReadState> {
+  const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
+  if (!cleanSpace) {
+    throw new InboxChannelError('Invalid Google Chat space ID for spaceReadState update.', 'Healthy', 'Definite');
+  }
+  const raw = await fetchGoogleChatJson<GoogleChatWireReadState>({
+    Url: `${GOOGLE_CHAT_API_BASE_URL}/users/me/spaces/${encodeURIComponent(cleanSpace)}/spaceReadState?updateMask=lastReadTime`,
+    Method: 'PATCH',
+    AccessToken: accessToken,
+    Operation: 'users.spaces.updateSpaceReadState',
+    Body: { lastReadTime: lastReadTimeIso },
+    AbortSignal: options?.AbortSignal,
+    AccountEmail: options?.AccountEmail,
+    RequiredScopes: [GOOGLE_CHAT_READSTATE_SCOPE],
+  });
+  return mapWireReadState(raw, `users/me/spaces/${cleanSpace}/spaceReadState`);
+}
+
+/**
+ * Update the authenticated user's read watermark for a Google Chat thread via
+ * `PATCH https://chat.googleapis.com/v1/users/me/spaces/{space}/threads/{thread}/threadReadState?updateMask=lastReadTime`.
+ */
+export async function UpdateGoogleChatThreadReadState(
+  accessToken: string,
+  spaceId: string,
+  threadId: string,
+  lastReadTimeIso: string,
+  options?: { AbortSignal?: AbortSignal; AccountEmail?: string | null },
+): Promise<GoogleChatReadState> {
+  const cleanSpace = ExtractGoogleChatSpaceId(spaceId);
+  const cleanThread = ExtractGoogleChatThreadId(threadId, cleanSpace);
+  if (!cleanSpace || !cleanThread) {
+    throw new InboxChannelError('Invalid Google Chat space/thread ID for threadReadState update.', 'Healthy', 'Definite');
+  }
+  const raw = await fetchGoogleChatJson<GoogleChatWireReadState>({
+    Url: `${GOOGLE_CHAT_API_BASE_URL}/users/me/spaces/${encodeURIComponent(cleanSpace)}/threads/${encodeURIComponent(cleanThread)}/threadReadState?updateMask=lastReadTime`,
+    Method: 'PATCH',
+    AccessToken: accessToken,
+    Operation: 'users.spaces.threads.updateThreadReadState',
+    Body: { lastReadTime: lastReadTimeIso },
+    AbortSignal: options?.AbortSignal,
+    AccountEmail: options?.AccountEmail,
+    RequiredScopes: [GOOGLE_CHAT_READSTATE_SCOPE],
+  });
+  return mapWireReadState(raw, `users/me/spaces/${cleanSpace}/threads/${cleanThread}/threadReadState`);
 }

@@ -177,6 +177,7 @@ function resolveProviderPresentation(driverClass: string): ProviderPresentation 
         'https://www.googleapis.com/auth/chat.messages',
         'https://www.googleapis.com/auth/chat.messages.reactions',
         'https://www.googleapis.com/auth/chat.memberships.readonly',
+        'https://www.googleapis.com/auth/chat.users.readstate',
       ],
       SupportsOAuthReconnect: true,
     };

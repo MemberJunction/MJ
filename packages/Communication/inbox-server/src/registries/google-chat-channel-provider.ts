@@ -19,6 +19,8 @@ import {
   InboxChannelError,
   PersistNormalizedSyncItems,
   ResolveEffectiveSyncReceivedAfter,
+  type InboxChannelActionInput,
+  type InboxChannelActionResult,
   type InboxChannelCapabilities,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
@@ -40,13 +42,18 @@ import {
   CreateGoogleChatReaction,
   DeleteGoogleChatReaction,
   GetGoogleChatSpace,
+  GetGoogleChatSpaceReadState,
+  GetGoogleChatThreadReadState,
   GoogleChatApiError,
   ListGoogleChatMessages,
   ListGoogleChatReactions,
   ListGoogleChatSpaceMembers,
   ListGoogleChatSpaces,
   ListGoogleChatThreadMessages,
+  UpdateGoogleChatSpaceReadState,
+  UpdateGoogleChatThreadReadState,
   type GoogleChatMessage,
+  type GoogleChatReadState,
   type GoogleChatSpace,
 } from './google-chat-api-client.js';
 import {
@@ -82,8 +89,13 @@ export {
   GOOGLE_CHAT_API_BASE_URL,
   GoogleChatApiError,
   ClassifyGoogleChatApiError,
+  GetGoogleChatSpaceReadState,
+  GetGoogleChatThreadReadState,
+  UpdateGoogleChatSpaceReadState,
+  UpdateGoogleChatThreadReadState,
   type GoogleChatErrorKind,
   type GoogleChatMessage,
+  type GoogleChatReadState,
   type GoogleChatSpace,
 } from './google-chat-api-client.js';
 export {
@@ -100,6 +112,8 @@ export {
   GOOGLE_CHAT_MESSAGE_READ_SCOPES,
   GOOGLE_CHAT_ORG_ENABLED_SETTING,
   GOOGLE_CHAT_REACTIONS_SCOPE,
+  GOOGLE_CHAT_READSTATE_READONLY_SCOPE,
+  GOOGLE_CHAT_READSTATE_SCOPE,
   GOOGLE_CHAT_READ_SCOPES,
   GOOGLE_CHAT_SEND_SCOPES,
   GOOGLE_CHAT_SPACE_AUDIENCE_PREFIX,
@@ -129,6 +143,66 @@ const GOOGLE_CHAT_REACTION_PALETTE: ReadonlyArray<string> = ['👍', '❤️', '
 
 /** Maximum newly-mentioned threads backfilled via `thread.name` filter per space per sync sweep. */
 const MAX_GOOGLE_CHAT_THREAD_BACKFILLS_PER_SPACE = 10; // bounds per-sweep API calls while preserving prior thread context
+
+/** Maximum distinct threads per space queried for `threadReadState` during a single sync sweep. */
+const MAX_GOOGLE_CHAT_THREAD_READSTATE_LOOKUPS = 40; // bounds per-space threadReadState HTTP calls per sweep
+
+/** Mutable per-sync-cycle read-state scope availability tracker (caches 403/401 degradation across spaces). */
+interface GoogleChatReadStateSyncGuard {
+  ScopeUnavailable: boolean;
+  SyncStartedAtIso: string;
+}
+
+/** Input for evaluating a Google Chat message's read state with native readState or pre-sync=read fallback. */
+export interface GoogleChatMessageReadStateInput {
+  IsOutbound: boolean;
+  MessageCreateTimeIso: string | null;
+  SpaceLastReadTimeIso: string | null;
+  ThreadLastReadTimeIso: string | null;
+  ReadStateScopeUnavailable: boolean;
+  IsInitialSpaceSync: boolean;
+  IsHistoricalBackfill: boolean;
+  SpaceBaselineIso: string | null;
+  LatestSelfMessageMs: number | null;
+}
+
+/**
+ * Evaluate read state for a Google Chat message:
+ * 1. Outbound messages are always read (`HasExplicitReadState: true`).
+ * 2. When native `spaceReadState` / `threadReadState` returned a valid `lastReadTime` and scope is
+ *    available, compare `createTime <= max(spaceReadState.lastReadTime, threadReadState.lastReadTime)`.
+ * 3. Messages at or before a later self-authored message in the same thread are read.
+ * 4. When `chat.users.readstate(.readonly)` is unavailable (HTTP 403/401) or no readState exists yet,
+ *    fall back cleanly to the pre-sync = read rule for initial sync / historical backfill messages.
+ */
+export function ResolveGoogleChatMessageReadState(
+  input: GoogleChatMessageReadStateInput,
+): { IsRead: boolean; HasExplicitReadState: boolean } {
+  if (input.IsOutbound) {
+    return { IsRead: true, HasExplicitReadState: true };
+  }
+  const msgMs = input.MessageCreateTimeIso ? Date.parse(input.MessageCreateTimeIso) : Number.NaN;
+  const effectiveLastReadIso = MaxIsoTimestamp(input.SpaceLastReadTimeIso, input.ThreadLastReadTimeIso);
+  if (!input.ReadStateScopeUnavailable && effectiveLastReadIso) {
+    const lastReadMs = Date.parse(effectiveLastReadIso);
+    if (Number.isFinite(lastReadMs) && Number.isFinite(msgMs)) {
+      return { IsRead: msgMs <= lastReadMs, HasExplicitReadState: true };
+    }
+  }
+  if (
+    input.LatestSelfMessageMs !== null &&
+    Number.isFinite(msgMs) &&
+    msgMs <= input.LatestSelfMessageMs
+  ) {
+    return { IsRead: true, HasExplicitReadState: true };
+  }
+  const baselineMs = input.SpaceBaselineIso ? Date.parse(input.SpaceBaselineIso) : Number.NaN;
+  const isBeforeBaseline = Number.isFinite(baselineMs) && (!Number.isFinite(msgMs) || msgMs < baselineMs);
+  if (input.IsInitialSpaceSync || isBeforeBaseline || (input.IsHistoricalBackfill && !Number.isFinite(baselineMs))) {
+    return { IsRead: true, HasExplicitReadState: false };
+  }
+  return { IsRead: false, HasExplicitReadState: false };
+}
 
 /**
  * Evaluates whether Google Chat has been explicitly enabled at the organization level via the
@@ -644,6 +718,71 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     return BuildGoogleChatThreadProviderId(target.SpaceID, created.ThreadID);
   }
 
+  public override async ApplyAction(
+    ctx: InboxChannelProviderContext,
+    input: InboxChannelActionInput,
+  ): Promise<InboxChannelActionResult> {
+    if (input.Action !== 'MarkRead') {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const target = ParseGoogleChatThreadProviderId(input.ThreadProviderID);
+    if (!target) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    let identity: GoogleChatDelegatedIdentity;
+    try {
+      identity = await this.resolveGoogleChatIdentity(ctx);
+    } catch {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
+    const lastReadIso =
+      input.CursorTimestamp && Number.isFinite(Date.parse(input.CursorTimestamp))
+        ? new Date(Date.parse(input.CursorTimestamp)).toISOString()
+        : new Date().toISOString();
+    try {
+      if (target.ThreadID) {
+        try {
+          await UpdateGoogleChatThreadReadState(
+            identity.AccessToken,
+            target.SpaceID,
+            target.ThreadID,
+            lastReadIso,
+            { AbortSignal: ctx.AbortSignal, AccountEmail: identity.ExternalEmail },
+          );
+          return { Success: true, PropagatedToSource: true, UpdatedCount: 1 };
+        } catch (threadErr) {
+          if (
+            threadErr instanceof GoogleChatApiError &&
+            (threadErr.StatusCode === 404 || threadErr.StatusCode === 405 || threadErr.StatusCode === 400)
+          ) {
+            await UpdateGoogleChatSpaceReadState(identity.AccessToken, target.SpaceID, lastReadIso, {
+              AbortSignal: ctx.AbortSignal,
+              AccountEmail: identity.ExternalEmail,
+            });
+            return { Success: true, PropagatedToSource: true, UpdatedCount: 1 };
+          }
+          throw threadErr;
+        }
+      }
+      await UpdateGoogleChatSpaceReadState(identity.AccessToken, target.SpaceID, lastReadIso, {
+        AbortSignal: ctx.AbortSignal,
+        AccountEmail: identity.ExternalEmail,
+      });
+      return { Success: true, PropagatedToSource: true, UpdatedCount: 1 };
+    } catch (err) {
+      // Degrade gracefully when the user's OAuth token lacks `chat.users.readstate` scope (403/401).
+      if (err instanceof GoogleChatApiError && (err.StatusCode === 403 || err.StatusCode === 401)) {
+        return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+      }
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        UpdatedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   public override async AddMessageReaction(
     ctx: InboxChannelProviderContext,
     input: InboxMessageReactionInput,
@@ -1008,6 +1147,11 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     const candidateState: GoogleChatSyncCursorState = {
       SpaceWatermarks: { ...storedCursor.SpaceWatermarks },
       PendingBackfills: { ...storedCursor.PendingBackfills },
+      SpaceBaselines: { ...(storedCursor.SpaceBaselines ?? {}) },
+    };
+    const readStateGuard: GoogleChatReadStateSyncGuard = {
+      ScopeUnavailable: false,
+      SyncStartedAtIso: new Date().toISOString(),
     };
     const collectedItems: NormalizedSyncItem[] = [];
     const unexpectedErrors: string[] = [];
@@ -1024,6 +1168,9 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       }
       const storedWatermark = !forceFullSync ? storedCursor.SpaceWatermarks[space.SpaceID] : undefined;
       const pendingBackfill = !forceFullSync ? storedCursor.PendingBackfills[space.SpaceID] ?? null : null;
+      const priorBaselineIso = candidateState.SpaceBaselines?.[space.SpaceID] ?? null;
+      const isInitialSpaceSync = !storedWatermark && !pendingBackfill && !priorBaselineIso;
+      const effectiveBaselineIso = priorBaselineIso ?? readStateGuard.SyncStartedAtIso;
       const effectiveSinceIso =
         pendingBackfill?.SinceIso ??
         MaxIsoTimestamp(storedWatermark, lookbackFloorIso) ??
@@ -1038,8 +1185,15 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           lookbackFloorIso,
           pendingBackfill,
           policy,
+          readStateGuard,
+          isInitialSpaceSync,
+          forceFullSync || Boolean(pendingBackfill),
+          effectiveBaselineIso,
         );
         succeededSpaces++;
+        if (candidateState.SpaceBaselines && !candidateState.SpaceBaselines[space.SpaceID]) {
+          candidateState.SpaceBaselines[space.SpaceID] = effectiveBaselineIso;
+        }
         collectedItems.push(...outcome.Items);
         this.applySpaceCursorOutcome(candidateState, space.SpaceID, outcome);
       } catch (err) {
@@ -1103,6 +1257,10 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     lookbackFloorIso: string,
     pendingBackfill: GoogleChatSpacePendingBackfill | null,
     policy: GoogleChatSubscriptionPolicy,
+    readStateGuard: GoogleChatReadStateSyncGuard,
+    isInitialSpaceSync: boolean,
+    isHistoricalBackfill: boolean,
+    spaceBaselineIso: string,
   ): Promise<GoogleChatSpaceSyncOutcome> {
     const pageRes = await ListGoogleChatMessages(identity.AccessToken, space.SpaceID, {
       SinceIso: effectiveSinceIso,
@@ -1136,7 +1294,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       lookbackFloorIso,
     );
 
-    // Avoid calling spaces.members.list on quiet spaces with zero kept messages.
+    // Avoid calling spaces.members.list or readState endpoints on quiet spaces with zero kept messages.
     if (keptMessages.length === 0) {
       return {
         Items: [],
@@ -1145,10 +1303,13 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       };
     }
 
-    const memberRes = await ListGoogleChatSpaceMembers(identity.AccessToken, space.SpaceID, {
-      AbortSignal: ctx.AbortSignal,
-      AccountEmail: identity.ExternalEmail,
-    });
+    const [memberRes, readStates] = await Promise.all([
+      ListGoogleChatSpaceMembers(identity.AccessToken, space.SpaceID, {
+        AbortSignal: ctx.AbortSignal,
+        AccountEmail: identity.ExternalEmail,
+      }),
+      this.fetchSpaceAndThreadReadStates(ctx, identity, space, keptMessages, readStateGuard),
+    ]);
     const memberByKey = new Map<string, GoogleChatMemberIdentity>();
     for (const m of memberRes.Members) {
       memberByKey.set(NormalizeGoogleChatUserKey(m.UserID), m);
@@ -1168,16 +1329,30 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       SelfEmail: identity.ExternalEmail,
     });
 
+    const isNamedSpace = IsGoogleChatNamedSpace(space.SpaceType, space.SingleUserBotDm);
     const firstTextByThreadId = new Map<string, string>();
+    const latestSelfMsByThreadKey = new Map<string, number>();
     for (const msg of keptMessages) {
       const key = msg.ThreadID || msg.MessageID;
       if (!firstTextByThreadId.has(key) && msg.Text.trim()) {
         firstTextByThreadId.set(key, msg.Text);
       }
+      const senderKey = NormalizeGoogleChatUserKey(msg.SenderUserID);
+      if (identity.SelfUserKey && senderKey && senderKey === identity.SelfUserKey) {
+        const selfThreadKey = isNamedSpace ? key : space.SpaceID;
+        const msgMs = Date.parse(msg.CreateTime ?? msg.LastUpdateTime ?? '');
+        const prev = latestSelfMsByThreadKey.get(selfThreadKey);
+        if (Number.isFinite(msgMs) && (prev === undefined || msgMs > prev)) {
+          latestSelfMsByThreadKey.set(selfThreadKey, msgMs);
+        }
+      }
     }
 
-    const items = keptMessages.map((msg) =>
-      this.mapMessageToNormalizedSyncItem(
+    const items = keptMessages.map((msg) => {
+      const selfThreadKey = isNamedSpace ? (msg.ThreadID || msg.MessageID) : space.SpaceID;
+      const threadLastReadIso =
+        msg.ThreadID ? (readStates.ThreadLastReadByThreadId.get(msg.ThreadID) ?? null) : null;
+      return this.mapMessageToNormalizedSyncItem(
         ctx,
         identity,
         space,
@@ -1188,14 +1363,89 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
         memberRosterUnverified,
         firstTextByThreadId,
         msg,
-      ),
-    );
+        {
+          SpaceLastReadTimeIso: readStates.SpaceLastReadTimeIso,
+          ThreadLastReadTimeIso: threadLastReadIso,
+          ReadStateScopeUnavailable: readStateGuard.ScopeUnavailable,
+          IsInitialSpaceSync: isInitialSpaceSync,
+          IsHistoricalBackfill: isHistoricalBackfill,
+          SpaceBaselineIso: spaceBaselineIso,
+          LatestSelfMessageMs: latestSelfMsByThreadKey.get(selfThreadKey) ?? null,
+        },
+      );
+    });
 
     return {
       Items: items,
       NextWatermarkIso: pageRes.Aborted ? null : highestCreateTime,
       PendingBackfill: nextPendingBackfill,
     };
+  }
+
+  private async fetchSpaceAndThreadReadStates(
+    ctx: InboxChannelProviderContext,
+    identity: GoogleChatDelegatedIdentity,
+    space: GoogleChatSpace,
+    messages: ReadonlyArray<GoogleChatMessage>,
+    readStateGuard: GoogleChatReadStateSyncGuard,
+  ): Promise<{ SpaceLastReadTimeIso: string | null; ThreadLastReadByThreadId: Map<string, string> }> {
+    const threadLastReadByThreadId = new Map<string, string>();
+    if (readStateGuard.ScopeUnavailable || ctx.AbortSignal?.aborted) {
+      return { SpaceLastReadTimeIso: null, ThreadLastReadByThreadId: threadLastReadByThreadId };
+    }
+
+    let spaceLastReadTimeIso: string | null = null;
+    try {
+      const spaceReadState: GoogleChatReadState | null = await GetGoogleChatSpaceReadState(
+        identity.AccessToken,
+        space.SpaceID,
+        { AbortSignal: ctx.AbortSignal, AccountEmail: identity.ExternalEmail },
+      );
+      spaceLastReadTimeIso = spaceReadState?.LastReadTime ?? null;
+    } catch (err) {
+      if (err instanceof GoogleChatApiError && (err.StatusCode === 403 || err.StatusCode === 401)) {
+        readStateGuard.ScopeUnavailable = true;
+      }
+      return { SpaceLastReadTimeIso: null, ThreadLastReadByThreadId: threadLastReadByThreadId };
+    }
+
+    if (!IsGoogleChatNamedSpace(space.SpaceType, space.SingleUserBotDm)) {
+      return { SpaceLastReadTimeIso: spaceLastReadTimeIso, ThreadLastReadByThreadId: threadLastReadByThreadId };
+    }
+
+    const distinctThreadIds: string[] = [];
+    const seen = new Set<string>();
+    for (const msg of messages) {
+      const tid = msg.ThreadID?.trim();
+      if (tid && !seen.has(tid)) {
+        seen.add(tid);
+        distinctThreadIds.push(tid);
+        if (distinctThreadIds.length >= MAX_GOOGLE_CHAT_THREAD_READSTATE_LOOKUPS) break;
+      }
+    }
+
+    for (const threadId of distinctThreadIds) {
+      if (readStateGuard.ScopeUnavailable || ctx.AbortSignal?.aborted) break;
+      try {
+        const threadReadState = await GetGoogleChatThreadReadState(
+          identity.AccessToken,
+          space.SpaceID,
+          threadId,
+          { AbortSignal: ctx.AbortSignal, AccountEmail: identity.ExternalEmail },
+        );
+        if (threadReadState?.LastReadTime) {
+          threadLastReadByThreadId.set(threadId, threadReadState.LastReadTime);
+        }
+      } catch (err) {
+        if (err instanceof GoogleChatApiError && (err.StatusCode === 403 || err.StatusCode === 401)) {
+          readStateGuard.ScopeUnavailable = true;
+          break;
+        }
+        // Non-fatal per-thread readState failure: continue with spaceReadState / pre-sync fallback.
+      }
+    }
+
+    return { SpaceLastReadTimeIso: spaceLastReadTimeIso, ThreadLastReadByThreadId: threadLastReadByThreadId };
   }
 
   private async filterMessagesBySubscriptionMode(
@@ -1324,6 +1574,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     memberRosterUnverified: boolean,
     firstTextByThreadId: ReadonlyMap<string, string>,
     msg: GoogleChatMessage,
+    readStateCtx: Omit<GoogleChatMessageReadStateInput, 'IsOutbound' | 'MessageCreateTimeIso'>,
   ): NormalizedSyncItem {
     const isNamedSpace = IsGoogleChatNamedSpace(space.SpaceType, space.SingleUserBotDm);
     const threadKey = isNamedSpace ? (msg.ThreadID || msg.MessageID) : null;
@@ -1386,9 +1637,13 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       ? SanitizeInboundInboxMessageTier0({ Subject: subject, BodyPlainText: msg.Text, BodyHTML: null })
       : null;
 
-    const deepLink = isNamedSpace
-      ? (space.SpaceUri ?? BuildGoogleChatDeepLink(space.SpaceID, false))
-      : null;
+    const spaceWebUrl = space.SpaceUri ?? BuildGoogleChatDeepLink(space.SpaceID, !isNamedSpace);
+    const deepLink = isNamedSpace ? spaceWebUrl : null;
+    const readState = ResolveGoogleChatMessageReadState({
+      IsOutbound: isOutbound,
+      MessageCreateTimeIso: msg.CreateTime ?? msg.LastUpdateTime ?? null,
+      ...readStateCtx,
+    });
 
     return {
       ProviderThreadID: providerThreadId,
@@ -1414,8 +1669,8 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       ...(attachments.length > 0 ? { Attachments: attachments } : {}),
       SentAt: isOutbound ? eventDate : null,
       ReceivedAt: eventDate,
-      IsRead: isOutbound,
-      HasExplicitReadState: isOutbound,
+      IsRead: readState.IsRead,
+      HasExplicitReadState: readState.HasExplicitReadState,
       IsArchived: false,
       OutboundVerified: isOutbound,
       ...(isExternalSpace ? { AuthoritativeIsExternal: true } : {}),
@@ -1438,6 +1693,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           : {
               isDirectMessage: true,
             }),
+        ...(spaceWebUrl ? { webUrl: spaceWebUrl } : {}),
         googleChatSpaceId: space.SpaceID,
         googleChatSpaceType: space.SpaceType,
         googleChatThreadId: msg.ThreadID,

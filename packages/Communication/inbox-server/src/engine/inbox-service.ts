@@ -64,6 +64,8 @@ import {
   ApplyOptimisticMeetingRsvp,
   ChannelSubscriptionConfigsEqual,
   ExtractChannelContainerMetadataFromObject,
+  ExtractInboxExternalOpenMetaFromMetadataObject,
+  MergeInboxExternalOpenMeta,
   NormalizeChannelSubContainerName,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
@@ -90,6 +92,7 @@ import {
   type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
   type InboxRecipientCandidate,
+  type InboxThreadExternalOpenMeta,
 } from '@memberjunction/inbox-core';
 import {
   IsInboxChannelDriverEnabledForOrg,
@@ -1307,6 +1310,12 @@ export interface InboxThreadSummary {
   SubContainerName?: string | null;
   /** Strictly validated `https://` deep-link URL to open this post/channel in the source provider. */
   ContainerDeepLinkUrl?: string | null;
+  /** Provider-assigned external thread identifier (`MJ: Inbox Threads.ProviderThreadID`). */
+  ProviderThreadID?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this thread in the source provider web client. */
+  WebUrl?: string | null;
+  /** Structured external provider IDs for 2-tier "Open in Native Client" resolution. */
+  ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
   /** Latest normalized meeting invite metadata on the thread for compact list previews. */
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
@@ -26408,6 +26417,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     type SummaryMessageRow = Pick<
       MJInboxMessageEntity,
       | 'ThreadID'
+      | 'ProviderMessageID'
       | 'Direction'
       | 'SourceChannelKind'
       | 'SenderName'
@@ -26427,6 +26437,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const rv = RunView.FromMetadataProvider(provider);
     const allSummaryFields: Array<keyof SummaryMessageRow> = [
       'ThreadID',
+      'ProviderMessageID',
       'Direction',
       'SourceChannelKind',
       'SenderName',
@@ -26667,6 +26678,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       let containerName: string | null = null;
       let subContainerName: string | null = null;
       let containerDeepLinkUrl: string | null = null;
+      let threadWebUrl: string | null = null;
+      let externalOpenMeta: InboxThreadExternalOpenMeta | null = null;
       let isDirectMessageConversation = false;
       for (const m of nonDrafts) {
         const isCommittedOrQueued =
@@ -26681,14 +26694,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isCommittedOrQueued && m.AttachmentsJSON) {
           attachmentCount += CountNonEmptyAttachments(m.AttachmentsJSON);
         }
-        if (
-          m.MetadataJSON &&
-          (!channelIconUrl || !containerName || !subContainerName || !containerDeepLinkUrl || !isDirectMessageConversation)
-        ) {
+        if (m.MetadataJSON) {
           try {
             const parsedMeta: unknown = JSON.parse(m.MetadataJSON);
             if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
               const metaObj = parsedMeta as Record<string, unknown>;
+              const openExtracted = ExtractInboxExternalOpenMetaFromMetadataObject(metaObj, m.ProviderMessageID);
+              if (openExtracted.WebUrl) {
+                threadWebUrl = openExtracted.WebUrl;
+              }
+              if (openExtracted.Meta) {
+                externalOpenMeta = MergeInboxExternalOpenMeta(openExtracted.Meta, externalOpenMeta);
+              }
               const convKind = typeof metaObj['conversationKind'] === 'string'
                 ? metaObj['conversationKind'].trim().toLowerCase()
                 : '';
@@ -26727,6 +26744,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           } catch {
             // ignore malformed metadata JSON
           }
+        } else if (m.ProviderMessageID?.trim()) {
+          externalOpenMeta = MergeInboxExternalOpenMeta(
+            { ExternalMessageID: m.ProviderMessageID.trim() },
+            externalOpenMeta,
+          );
         }
         const isEligibleCorrespondent =
           m.OutboxState === 'None' || m.OutboxState === 'Sent';
@@ -26925,6 +26947,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerDeepLinkUrl
           ? { ContainerDeepLinkUrl: containerDeepLinkUrl }
           : {}),
+        ...(thread.ProviderThreadID?.trim() ? { ProviderThreadID: thread.ProviderThreadID.trim() } : {}),
+        ...(threadWebUrl || containerDeepLinkUrl ? { WebUrl: threadWebUrl ?? containerDeepLinkUrl } : {}),
+        ...(externalOpenMeta
+          ? {
+              ExternalOpenMeta: isDirectMessageConversation
+                ? { ...externalOpenMeta, IsDirectMessage: true }
+                : externalOpenMeta,
+            }
+          : isDirectMessageConversation
+            ? { ExternalOpenMeta: { IsDirectMessage: true } }
+            : {}),
         ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {

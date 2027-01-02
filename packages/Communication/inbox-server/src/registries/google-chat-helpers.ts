@@ -54,6 +54,13 @@ export const GOOGLE_CHAT_REACTIONS_SCOPE = 'https://www.googleapis.com/auth/chat
 /** Google Workspace OAuth scope required for resolving space membership rosters. */
 export const GOOGLE_CHAT_MEMBERSHIPS_SCOPE = 'https://www.googleapis.com/auth/chat.memberships.readonly';
 
+/** Google Workspace OAuth scope for reading per-user space/thread read states (`spaceReadState`, `threadReadState`). */
+export const GOOGLE_CHAT_READSTATE_READONLY_SCOPE =
+  'https://www.googleapis.com/auth/chat.users.readstate.readonly';
+
+/** Google Workspace OAuth scope for reading and updating per-user space/thread read states. */
+export const GOOGLE_CHAT_READSTATE_SCOPE = 'https://www.googleapis.com/auth/chat.users.readstate';
+
 /** Google Chat space classification returned by `spaces.list` / `spaces.get`. */
 export type GoogleChatSpaceType = 'SPACE' | 'GROUP_CHAT' | 'DIRECT_MESSAGE' | 'SPACE_TYPE_UNSPECIFIED';
 
@@ -68,6 +75,8 @@ export interface GoogleChatSpacePendingBackfill {
 export interface GoogleChatSyncCursorState {
   SpaceWatermarks: Record<string, string>;
   PendingBackfills: Record<string, GoogleChatSpacePendingBackfill>;
+  /** Per-space initial sync baseline ISO timestamp preserved across full syncs for pre-sync=read fallback. */
+  SpaceBaselines?: Record<string, string>;
   ResumeFromSpaceID?: string;
 }
 
@@ -357,13 +366,13 @@ export function ShouldSyncGoogleChatSpace(
   return false;
 }
 
-/** Parse persisted incremental cursor JSON for Google Chat, resetting cleanly on `forceFullSync`. */
+/** Parse persisted incremental cursor JSON for Google Chat, resetting watermarks on `forceFullSync` while preserving space baselines. */
 export function ParseGoogleChatSyncCursor(
   cursorJson: string | null | undefined,
   forceFullSync: boolean = false,
 ): GoogleChatSyncCursorState {
-  const empty: GoogleChatSyncCursorState = { SpaceWatermarks: {}, PendingBackfills: {} };
-  if (forceFullSync || !cursorJson || !cursorJson.trim()) {
+  const empty: GoogleChatSyncCursorState = { SpaceWatermarks: {}, PendingBackfills: {}, SpaceBaselines: {} };
+  if (!cursorJson || !cursorJson.trim()) {
     return empty;
   }
   try {
@@ -371,6 +380,41 @@ export function ParseGoogleChatSyncCursor(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
     const obj = parsed as Record<string, unknown>;
     const rawWatermarks = obj['spaceWatermarks'];
+    const rawBaselines = obj['spaceBaselines'];
+    const baselines: Record<string, string> = {};
+    if (rawBaselines && typeof rawBaselines === 'object' && !Array.isArray(rawBaselines)) {
+      let count = 0;
+      for (const [k, v] of Object.entries(rawBaselines as Record<string, unknown>)) {
+        if (count >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (spaceId && typeof v === 'string' && Number.isFinite(Date.parse(v))) {
+          baselines[spaceId] = v.trim();
+          count++;
+        }
+      }
+    }
+    const priorSyncedAt =
+      typeof obj['syncedAt'] === 'string' && Number.isFinite(Date.parse(obj['syncedAt']))
+        ? obj['syncedAt'].trim()
+        : null;
+    if (rawWatermarks && typeof rawWatermarks === 'object' && !Array.isArray(rawWatermarks)) {
+      let count = Object.keys(baselines).length;
+      for (const [k, v] of Object.entries(rawWatermarks as Record<string, unknown>)) {
+        if (count >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (spaceId && baselines[spaceId] === undefined) {
+          const fallbackIso =
+            (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v.trim() : null) ?? priorSyncedAt;
+          if (fallbackIso) {
+            baselines[spaceId] = fallbackIso;
+            count++;
+          }
+        }
+      }
+    }
+    if (forceFullSync) {
+      return { SpaceWatermarks: {}, PendingBackfills: {}, SpaceBaselines: baselines };
+    }
     const rawBackfills = obj['pendingBackfills'];
     const watermarks: Record<string, string> = {};
     if (rawWatermarks && typeof rawWatermarks === 'object' && !Array.isArray(rawWatermarks)) {
@@ -408,6 +452,7 @@ export function ParseGoogleChatSyncCursor(
     return {
       SpaceWatermarks: watermarks,
       PendingBackfills: backfills,
+      SpaceBaselines: baselines,
       ...(resumeId ? { ResumeFromSpaceID: resumeId } : {}),
     };
   } catch {
@@ -441,6 +486,11 @@ export function SerializeGoogleChatSyncCursor(
   }
   base['spaceWatermarks'] = state.SpaceWatermarks;
   base['pendingBackfills'] = serializedBackfills;
+  if (state.SpaceBaselines && Object.keys(state.SpaceBaselines).length > 0) {
+    base['spaceBaselines'] = state.SpaceBaselines;
+  } else {
+    delete base['spaceBaselines'];
+  }
   if (state.ResumeFromSpaceID) {
     base['resumeFromSpaceId'] = state.ResumeFromSpaceID;
   } else {

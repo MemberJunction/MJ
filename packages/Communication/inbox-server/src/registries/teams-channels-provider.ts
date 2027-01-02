@@ -221,10 +221,59 @@ interface PersistedTeamsChannelCursor {
   channelDeltaLinks?: Record<string, string>;
   channelNextLinks?: Record<string, string>;
   channelBackfillFloorMs?: Record<string, number>;
+  channelBaselineMs?: Record<string, number>;
   channelActiveRoots?: Record<string, Record<string, string>>;
   channelActiveRootPollOffset?: Record<string, number>;
   channelRootModified?: Record<string, Record<string, string>>;
   nextChannelStartIndex?: number;
+}
+
+/** Input for resolving Teams channel message read state without Graph per-user read viewpoints. */
+export interface TeamsChannelMessageReadStateInput {
+  IsSelf: boolean;
+  CreatedMs: number;
+  IsInitialChannelSync: boolean;
+  IsHistoricalBackfill: boolean;
+  ChannelBaselineMs: number | null;
+  LatestSelfMessageMs: number | null;
+}
+
+/**
+ * Determine whether a Microsoft Teams channel message should be marked read on sync.
+ *
+ * Microsoft Graph (v1.0 & beta) does not expose per-user `isRead` / `viewpoint` on channel
+ * messages. To avoid flooding unread counts on initial channel subscription or historical
+ * backfill (`Load older history (30d)`):
+ * - Self-authored messages are always read.
+ * - Messages created at or before a later self-authored reply in the same thread are read.
+ * - Messages synced during initial channel sync, historical backfill, or created before the
+ *   channel's established baseline sync timestamp are marked read.
+ * - Only new post-baseline messages from others without a later self reply remain unread.
+ */
+export function ResolveTeamsChannelMessageReadState(
+  input: TeamsChannelMessageReadStateInput,
+): { IsRead: boolean; HasExplicitReadState: boolean } {
+  if (input.IsSelf) {
+    return { IsRead: true, HasExplicitReadState: true };
+  }
+  if (
+    input.LatestSelfMessageMs !== null &&
+    Number.isFinite(input.CreatedMs) &&
+    input.CreatedMs <= input.LatestSelfMessageMs
+  ) {
+    return { IsRead: true, HasExplicitReadState: true };
+  }
+  const isBeforeBaseline =
+    input.ChannelBaselineMs !== null &&
+    Number.isFinite(input.ChannelBaselineMs) &&
+    (!Number.isFinite(input.CreatedMs) || input.CreatedMs < input.ChannelBaselineMs);
+  if (input.IsInitialChannelSync || isBeforeBaseline) {
+    return { IsRead: true, HasExplicitReadState: false };
+  }
+  if (input.IsHistoricalBackfill && input.ChannelBaselineMs === null) {
+    return { IsRead: true, HasExplicitReadState: false };
+  }
+  return { IsRead: false, HasExplicitReadState: false };
 }
 
 interface GraphFetchOutcome<T> {
@@ -449,39 +498,24 @@ function parsePersistedTeamsChannelCursor(
   cursorJson: string | null | undefined,
   forceFullSync: boolean,
 ): PersistedTeamsChannelCursor {
-  if (forceFullSync || !cursorJson || !cursorJson.trim()) {
-    return {
-      channelDeltaLinks: {},
-      channelNextLinks: {},
-      channelBackfillFloorMs: {},
-      channelActiveRoots: {},
-      channelActiveRootPollOffset: {},
-      channelRootModified: {},
-    };
+  const emptyCursor = (): PersistedTeamsChannelCursor => ({
+    channelDeltaLinks: {},
+    channelNextLinks: {},
+    channelBackfillFloorMs: {},
+    channelBaselineMs: {},
+    channelActiveRoots: {},
+    channelActiveRootPollOffset: {},
+    channelRootModified: {},
+  });
+  if (!cursorJson || !cursorJson.trim()) {
+    return emptyCursor();
   }
   try {
     const parsed: unknown = JSON.parse(cursorJson);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {
-        channelDeltaLinks: {},
-        channelNextLinks: {},
-        channelBackfillFloorMs: {},
-        channelActiveRoots: {},
-        channelActiveRootPollOffset: {},
-        channelRootModified: {},
-      };
+      return emptyCursor();
     }
     const obj = parsed as Record<string, unknown>;
-    const sanitizeLinkMap = (raw: unknown): Record<string, string> => {
-      const out: Record<string, string> = {};
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-        if (typeof v !== 'string') continue;
-        const safe = AssertTrustedTeamsGraphLink(v);
-        if (safe) out[k] = safe;
-      }
-      return out;
-    };
     const sanitizeNumberMap = (raw: unknown): Record<string, number> => {
       const out: Record<string, number> = {};
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -489,6 +523,37 @@ function parsePersistedTeamsChannelCursor(
         if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
           out[k] = v;
         }
+      }
+      return out;
+    };
+    const priorSyncedAt = typeof obj['syncedAt'] === 'string' ? obj['syncedAt'] : undefined;
+    const priorSyncedAtMs = priorSyncedAt ? Date.parse(priorSyncedAt) : Number.NaN;
+    const preservedBaselines = sanitizeNumberMap(obj['channelBaselineMs']);
+    // Preserve prior channel baselines even across `forceFullSync` ("Load older history (30d)") so
+    // backfilled historical messages stay read instead of flooding the unread count.
+    if (forceFullSync) {
+      const rawOldDeltas = obj['channelDeltaLinks'];
+      if (rawOldDeltas && typeof rawOldDeltas === 'object' && !Array.isArray(rawOldDeltas)) {
+        const fallbackMs = Number.isFinite(priorSyncedAtMs) ? priorSyncedAtMs : Date.now();
+        for (const chId of Object.keys(rawOldDeltas as Record<string, unknown>)) {
+          if (preservedBaselines[chId] === undefined) {
+            preservedBaselines[chId] = fallbackMs;
+          }
+        }
+      }
+      return {
+        ...emptyCursor(),
+        syncedAt: priorSyncedAt,
+        channelBaselineMs: preservedBaselines,
+      };
+    }
+    const sanitizeLinkMap = (raw: unknown): Record<string, string> => {
+      const out: Record<string, string> = {};
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v !== 'string') continue;
+        const safe = AssertTrustedTeamsGraphLink(v);
+        if (safe) out[k] = safe;
       }
       return out;
     };
@@ -524,10 +589,11 @@ function parsePersistedTeamsChannelCursor(
     };
     const rawStartIdx = obj['nextChannelStartIndex'];
     return {
-      syncedAt: typeof obj['syncedAt'] === 'string' ? obj['syncedAt'] : undefined,
+      syncedAt: priorSyncedAt,
       channelDeltaLinks: sanitizeLinkMap(obj['channelDeltaLinks']),
       channelNextLinks: sanitizeLinkMap(obj['channelNextLinks']),
       channelBackfillFloorMs: sanitizeNumberMap(obj['channelBackfillFloorMs']),
+      channelBaselineMs: preservedBaselines,
       channelActiveRoots: sanitizeNestedStringMap(obj['channelActiveRoots'], MAX_TRACKED_ACTIVE_ROOTS_PER_CHANNEL),
       channelActiveRootPollOffset: sanitizeOffsetMap(obj['channelActiveRootPollOffset']),
       channelRootModified: sanitizeNestedStringMap(obj['channelRootModified'], MAX_ROOT_MODIFIED_ENTRIES_PER_CHANNEL),
@@ -537,14 +603,7 @@ function parsePersistedTeamsChannelCursor(
           : undefined,
     };
   } catch {
-    return {
-      channelDeltaLinks: {},
-      channelNextLinks: {},
-      channelBackfillFloorMs: {},
-      channelActiveRoots: {},
-      channelActiveRootPollOffset: {},
-      channelRootModified: {},
-    };
+    return emptyCursor();
   }
 }
 
@@ -807,11 +866,15 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     const subscribedChannels = discoveredChannels.filter((ch) => ShouldIncludeChannel(ch.ID, subscription));
     const priorCursor = parsePersistedTeamsChannelCursor(ctx.Account.SyncCursorJSON, forceFullSync);
 
+    const syncStartedAtMs = Date.now();
+    const priorSyncedAtMs = priorCursor.syncedAt ? Date.parse(priorCursor.syncedAt) : Number.NaN;
+
     // Carry forward all prior per-channel cursor entries so a channel temporarily omitted from
     // discovery (archived/transient 403/abort) never loses its deltaLink or backfill floor.
     const nextDeltaLinks: Record<string, string> = { ...(priorCursor.channelDeltaLinks ?? {}) };
     const nextContinueLinks: Record<string, string> = { ...(priorCursor.channelNextLinks ?? {}) };
     const nextBackfillFloorMs: Record<string, number> = { ...(priorCursor.channelBackfillFloorMs ?? {}) };
+    const nextBaselineMs: Record<string, number> = { ...(priorCursor.channelBaselineMs ?? {}) };
     const nextActiveRoots: Record<string, Record<string, string>> = {};
     for (const [chId, roots] of Object.entries(priorCursor.channelActiveRoots ?? {})) {
       nextActiveRoots[chId] = { ...roots };
@@ -830,6 +893,7 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         channelDeltaLinks: nextDeltaLinks,
         ...(hasPendingBackfill ? { channelNextLinks: nextContinueLinks } : {}),
         ...(Object.keys(nextBackfillFloorMs).length > 0 ? { channelBackfillFloorMs: nextBackfillFloorMs } : {}),
+        ...(Object.keys(nextBaselineMs).length > 0 ? { channelBaselineMs: nextBaselineMs } : {}),
         ...(Object.keys(nextActiveRoots).length > 0 ? { channelActiveRoots: nextActiveRoots } : {}),
         ...(Object.keys(nextActiveRootPollOffset).length > 0 ? { channelActiveRootPollOffset: nextActiveRootPollOffset } : {}),
         ...(Object.keys(nextRootModified).length > 0 ? { channelRootModified: nextRootModified } : {}),
@@ -886,6 +950,13 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
 
       const existingDeltaLink = nextDeltaLinks[channel.ID] ?? null;
       const existingNextLink = nextContinueLinks[channel.ID] ?? null;
+      const existingBaselineMs = nextBaselineMs[channel.ID] ?? null;
+      const isInitialChannelSync = !existingDeltaLink && !existingNextLink && existingBaselineMs === null;
+      // Establish a durable per-channel baseline cutoff so initial channel syncs and historical
+      // backfills (`forceFullSync` / 410 Gone resets) never flood unread counts with older posts.
+      const channelBaselineMs =
+        existingBaselineMs ??
+        (existingDeltaLink && Number.isFinite(priorSyncedAtMs) ? priorSyncedAtMs : syncStartedAtMs);
       const effectiveFloorMs = existingNextLink
         ? (nextBackfillFloorMs[channel.ID] ?? freshBackfillFloorMs)
         : freshBackfillFloorMs;
@@ -903,6 +974,9 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
           selfIdentity,
           existingDeltaLink,
           existingNextLink,
+          isInitialChannelSync,
+          isHistoricalBackfill: forceFullSync || Boolean(existingNextLink && !existingDeltaLink),
+          channelBaselineMs,
           priorActiveRoots: nextActiveRoots[channel.ID] ?? {},
           priorActiveRootPollOffset: nextActiveRootPollOffset[channel.ID] ?? 0,
           priorRootModified: nextRootModified[channel.ID] ?? {},
@@ -936,12 +1010,16 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         delete nextDeltaLinks[channel.ID];
         delete nextContinueLinks[channel.ID];
         delete nextBackfillFloorMs[channel.ID];
+        delete nextBaselineMs[channel.ID];
         delete nextActiveRoots[channel.ID];
         delete nextActiveRootPollOffset[channel.ID];
         delete nextRootModified[channel.ID];
         continue;
       }
       channelsSucceeded++;
+      if (nextBaselineMs[channel.ID] === undefined) {
+        nextBaselineMs[channel.ID] = channelBaselineMs;
+      }
       syncedThreads += channelSync.SyncedThreads;
       syncedMessages += channelSync.SyncedMessages;
       newMessageIds.push(...channelSync.NewMessageIDs);
@@ -1806,6 +1884,9 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     selfIdentity: ReturnType<TeamsDelegatedChannelsInboxProvider['buildSelfIdentity']>;
     existingDeltaLink: string | null;
     existingNextLink: string | null;
+    isInitialChannelSync: boolean;
+    isHistoricalBackfill: boolean;
+    channelBaselineMs: number | null;
     priorActiveRoots: Record<string, string>;
     priorActiveRootPollOffset: number;
     priorRootModified: Record<string, string>;
@@ -1997,6 +2078,9 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         rosterVerified,
         selfIdentity: params.selfIdentity,
         receivedAfterMs: usedPriorDelta ? 0 : params.receivedAfterMs,
+        isInitialChannelSync: params.isInitialChannelSync,
+        isHistoricalBackfill: params.isHistoricalBackfill || deltaRes.ResetFromGone,
+        channelBaselineMs: params.channelBaselineMs,
       });
       syncedThreads += persisted.SyncedThreads;
       syncedMessages += persisted.SyncedMessages;
@@ -2058,6 +2142,9 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
         rosterVerified,
         selfIdentity: params.selfIdentity,
         receivedAfterMs: 0,
+        isInitialChannelSync: false,
+        isHistoricalBackfill: params.isHistoricalBackfill,
+        channelBaselineMs: params.channelBaselineMs,
       });
       syncedThreads += persisted.SyncedThreads;
       syncedMessages += persisted.SyncedMessages;
@@ -2330,8 +2417,29 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     rosterVerified: boolean;
     selfIdentity: ReturnType<TeamsDelegatedChannelsInboxProvider['buildSelfIdentity']>;
     receivedAfterMs: number;
+    isInitialChannelSync: boolean;
+    isHistoricalBackfill: boolean;
+    channelBaselineMs: number | null;
   }): Promise<{ SyncedThreads: number; SyncedMessages: number; NewMessageIDs: string[]; FirstError?: string }> {
     const effectiveSelfId = params.memberRoster.SelfUserId ?? params.selfIdentity.UserId;
+    // Track the latest self-authored message in this thread so earlier messages are never left unread.
+    let latestSelfMessageMs: number | null = null;
+    let latestSelfProviderMsgId: string | null = null;
+    for (const candidate of params.messages) {
+      const candidateId = candidate.id?.trim();
+      if (!candidateId) continue;
+      if (!isMessageAuthoredBySelf(candidate, params.memberRoster, effectiveSelfId)) continue;
+      const ms = candidate.createdDateTime ? Date.parse(candidate.createdDateTime) : Number.NaN;
+      if (Number.isFinite(ms) && (latestSelfMessageMs === null || ms >= latestSelfMessageMs)) {
+        latestSelfMessageMs = ms;
+        latestSelfProviderMsgId = BuildTeamsChannelMessageProviderId(
+          params.teamId,
+          params.channelId,
+          params.rootMsgId,
+          candidateId,
+        );
+      }
+    }
     const channelHasExternal =
       Boolean(params.channelModel.IsShared) || params.memberRoster.Participants.some((p) => p.IsExternal);
     const externalParticipants: InboxRecipient[] = params.memberRoster.Participants
@@ -2425,6 +2533,16 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
       const authoritativeIsExternal =
         channelHasExternal || senderExternal ? true : params.rosterVerified ? false : undefined;
 
+      const readState = ResolveTeamsChannelMessageReadState({
+        IsSelf: isSelf,
+        CreatedMs: createdMs,
+        IsInitialChannelSync: params.isInitialChannelSync,
+        IsHistoricalBackfill: params.isHistoricalBackfill,
+        ChannelBaselineMs: params.channelBaselineMs,
+        LatestSelfMessageMs: latestSelfMessageMs,
+      });
+      const messageWebUrl = ValidateSafeHttpsUrl(m.webUrl) ?? channelDeepLinkUrl;
+
       try {
         const res = await UpsertSyncedMessage(
           { ...params.ctx, ChannelDriver: this },
@@ -2443,8 +2561,16 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
             Attachments: body.Attachments.length > 0 ? body.Attachments : undefined,
             SentAt: isSelf ? eventDate : null,
             ReceivedAt: eventDate,
-            IsRead: isSelf,
-            HasExplicitReadState: isSelf,
+            IsRead: readState.IsRead,
+            HasExplicitReadState: readState.HasExplicitReadState,
+            ...(latestSelfMessageMs !== null
+              ? {
+                  TeamsLatestConfirmedOutbound: {
+                    ID: latestSelfProviderMsgId,
+                    TimestampMs: latestSelfMessageMs,
+                  },
+                }
+              : {}),
             OutboundVerified: isSelf,
             AuthoritativeIsExternal: authoritativeIsExternal,
             ThreadExternalParticipants: externalParticipants,
@@ -2452,6 +2578,7 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
               containerName: params.channelModel.GroupName ?? null,
               subContainerName: params.channelModel.Name,
               ...(channelDeepLinkUrl ? { containerDeepLinkUrl: channelDeepLinkUrl } : {}),
+              ...(messageWebUrl ? { webUrl: messageWebUrl } : {}),
               teamsTeamId: params.teamId,
               teamsTeamName: params.channelModel.GroupName ?? null,
               teamsChannelId: params.channelId,

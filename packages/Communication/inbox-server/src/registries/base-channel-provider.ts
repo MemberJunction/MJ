@@ -5101,6 +5101,22 @@ function extractParentFolderIdFromSourceItem(sourceItem: unknown): string | null
   return null;
 }
 
+function extractWebLinkFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as { webLink?: unknown; webUrl?: unknown; WebUrl?: unknown };
+  for (const candidate of [obj.webLink, obj.webUrl, obj.WebUrl]) {
+    if (typeof candidate === 'string') {
+      const safe = ValidateSafeHttpsUrl(candidate);
+      if (safe) {
+        return safe;
+      }
+    }
+  }
+  return null;
+}
+
 interface ExtractedSourceItemMetadata {
   DeclaredBody: DeclaredSourceBody;
   InternetMessageID: string | null;
@@ -5116,6 +5132,7 @@ interface ExtractedSourceItemMetadata {
   IsEventMessage?: boolean;
   RawEventMessage?: unknown;
   NotificationDedup?: InboxMessageNotificationDedupMetadata;
+  WebUrl?: string | null;
 }
 
 /**
@@ -5391,6 +5408,7 @@ async function fetchAllMessagesPaged(
         IsOrgShared: isOrgShared,
       });
       const isEventMessage = IsOutlookEventMessageSource(sourceArr[i]);
+      const webLink = extractWebLinkFromSourceItem(sourceArr[i]);
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
@@ -5404,7 +5422,8 @@ async function fetchAllMessagesPaged(
         sourceTags.length > 0 ||
         reactions.length > 0 ||
         isEventMessage ||
-        notificationDedup !== null
+        notificationDedup !== null ||
+        webLink !== null
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
@@ -5420,6 +5439,7 @@ async function fetchAllMessagesPaged(
           ...(reactions.length > 0 ? { Reactions: reactions } : {}),
           ...(isEventMessage ? { IsEventMessage: true, RawEventMessage: sourceArr[i] } : {}),
           ...(notificationDedup ? { NotificationDedup: notificationDedup } : {}),
+          ...(webLink ? { WebUrl: webLink } : {}),
         });
       }
     }
@@ -8387,6 +8407,7 @@ export interface GraphTeamsChatMessage {
   lastModifiedDateTime?: string;
   deletedDateTime?: string | null;
   subject?: string | null;
+  webUrl?: string | null;
   body?: { contentType?: string; content?: string };
   from?: {
     user?: GraphTeamsChatUser | null;
@@ -8406,6 +8427,7 @@ interface GraphTeamsChat {
   id?: string;
   topic?: string | null;
   chatType?: string;
+  webUrl?: string | null;
   lastUpdatedDateTime?: string;
   viewpoint?: GraphTeamsChatViewpoint | null;
   lastMessagePreview?: {
@@ -11129,6 +11151,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           ChatLastMessageReadDateTime: effectiveChatWatermark.WatermarkIso,
         });
 
+        const chatMessageWebUrl = ValidateSafeHttpsUrl(m.webUrl) ?? ValidateSafeHttpsUrl(chat.webUrl);
+
         try {
           const res = await upsertSyncedMessage({ ...ctx, ChannelDriver: this }, {
             ProviderThreadID: `teams-${chatId}`,
@@ -11157,6 +11181,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
               teamsChatId: chatId,
               teamsMessageId: msgId,
               chatType: chat.chatType ?? null,
+              ...(chatMessageWebUrl ? { webUrl: chatMessageWebUrl } : {}),
               ...(hasValidWatermark && chatReadWatermark ? { teamsReadWatermark: chatReadWatermark } : {}),
               ...(effectiveChatWatermark.PromotedFromOutbound && effectiveChatWatermark.WatermarkIso
                 ? { teamsOutboundReadWatermark: effectiveChatWatermark.WatermarkIso }
@@ -17648,6 +17673,9 @@ async function persistFetchedMessages(
         }
         if (sourceMeta?.NotificationDedup) {
           extraMeta['mjNotification'] = sourceMeta.NotificationDedup;
+        }
+        if (sourceMeta?.WebUrl) {
+          extraMeta['webUrl'] = sourceMeta.WebUrl;
         }
         return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
       })(),

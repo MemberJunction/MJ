@@ -274,6 +274,8 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'https://www.googleapis.com/auth/chat.messages.create',
             'https://www.googleapis.com/auth/chat.messages.reactions',
             'https://www.googleapis.com/auth/chat.memberships.readonly',
+            'https://www.googleapis.com/auth/chat.users.readstate.readonly',
+            'https://www.googleapis.com/auth/chat.users.readstate',
         ],
         CredentialNames: ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'],
         EnvPrefix: 'OAUTH_GOOGLE',

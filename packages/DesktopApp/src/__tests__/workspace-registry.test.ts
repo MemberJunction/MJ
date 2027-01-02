@@ -214,10 +214,15 @@ describe('IsAllowedWindowNavigation', () => {
 });
 
 describe('ClassifyWindowOpenUrl', () => {
-    it('allows safe https, http, and mailto URLs to open externally', () => {
+    it('allows safe https, http, mailto, and native inbox client URLs to open externally', () => {
         expect(ClassifyWindowOpenUrl('https://docs.memberjunction.org/guide?page=1#intro')).toBe('open-external');
         expect(ClassifyWindowOpenUrl('http://example.com/path')).toBe('open-external');
         expect(ClassifyWindowOpenUrl('mailto:support@memberjunction.org?subject=Help')).toBe('open-external');
+        expect(ClassifyWindowOpenUrl('msteams:/l/message/19:gen/100?groupId=t1')).toBe('open-external');
+        expect(ClassifyWindowOpenUrl('slack://channel?team=T1&id=C1')).toBe('open-external');
+        expect(ClassifyWindowOpenUrl('ms-outlook://emails/message?id=AAMk1')).toBe('open-external');
+        expect(ClassifyWindowOpenUrl('googlegmail:///mail/u/0/#all/18f0abc')).toBe('open-external');
+        expect(ClassifyWindowOpenUrl('gchat://room/AAAA1')).toBe('open-external');
     });
 
     it('denies dangerous schemes, malformed URLs, control chars, and oversized URLs', () => {
