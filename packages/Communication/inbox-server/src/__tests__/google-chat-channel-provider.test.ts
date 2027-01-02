@@ -2061,6 +2061,161 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       const parsedCursor4 = ParseGoogleChatSyncCursor(res4.NextCursorJSON, false);
       expect(parsedCursor4.PendingReadStateThreads?.['S_MAN']).toContain('T_MAN');
     });
+
+    it('retries deferred Google Chat thread lookups after transient HTTP 503, preserves manual unread across full sync, seeds missing thread baseline independently, and surfaces failed MarkUnread Save()', async () => {
+      // 1. Transient HTTP 503 on T40 deferred lookup retains T40 until recovery -> all 41 unread!
+      const { provider: p503, messages: msgs503 } = createInMemoryInboxProvider();
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        ConnectedAccountID: CONNECTED_ACCOUNT_ID,
+        AccessToken: 'gchat-503-retry-token',
+        ExternalEmail: 'alice@meridian.example',
+      } as never);
+
+      let quiet = false;
+      let failT40Once = true;
+      const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/S503', displayName: 'Retry Space', spaceType: 'SPACE' }],
+          });
+        }
+        if (url.includes('/spaceReadState')) {
+          return jsonResponse({});
+        }
+        if (quiet && failT40Once && url.includes('/threads/T40/threadReadState')) {
+          failT40Once = false;
+          return jsonResponse({ error: { code: 503, message: 'Service Unavailable' } }, 503);
+        }
+        if (url.includes('/threadReadState')) {
+          return jsonResponse({ lastReadTime: at(3) });
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        return jsonResponse({
+          messages: quiet
+            ? []
+            : Array.from({ length: 41 }, (_, i) => ({
+                name: `spaces/S503/messages/m${i}`,
+                text: `reply ${i}`,
+                threadReply: true,
+                thread: { name: `spaces/S503/threads/T${i}` },
+                sender: { name: 'users/2002', displayName: 'Bob' },
+                createTime: at(2),
+              })),
+        });
+      });
+
+      const driver = new GoogleChatInboxProvider();
+      const s1 = await driver.SyncAccount(createContext(p503), false);
+      quiet = true;
+      const ctx503 = createContext(p503);
+      ctx503.Account.SyncCursorJSON = s1.NextCursorJSON ?? null;
+      const s2 = await driver.SyncAccount(ctx503, false);
+      // T40 suffered a transient 503 on sweep 2, so it MUST remain pending for sweep 3!
+      expect(ParseGoogleChatSyncCursor(s2.NextCursorJSON, false).PendingReadStateThreads?.['S503']).toContain('T40');
+      ctx503.Account.SyncCursorJSON = s2.NextCursorJSON ?? null;
+      await driver.SyncAccount(ctx503, false);
+      expect(msgs503.filter((m) => !m.IsRead)).toHaveLength(41);
+
+      // 2. Full sync preserves manual unread override, missing threadWatermarkIso seeds independently, and failed MarkUnread Save() returns Success: false
+      const { provider: pFull, threads: tFull, messages: mFull } = createInMemoryInboxProvider();
+      let threadReadTime: string | null = null;
+      let spaceReadTime = '2026-12-29T12:00:00.000Z';
+      let quietFull = false;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({
+            spaces: [{ name: 'spaces/SFULL', displayName: 'Full Sync', spaceType: 'SPACE' }],
+          });
+        }
+        if (url.includes('/spaceReadState')) {
+          return jsonResponse({ lastReadTime: spaceReadTime });
+        }
+        if (url.includes('/threadReadState')) {
+          return threadReadTime ? jsonResponse({ lastReadTime: threadReadTime }) : jsonResponse({}, 404);
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        return jsonResponse({
+          messages: quietFull
+            ? []
+            : [
+                {
+                  name: 'spaces/SFULL/messages/m1',
+                  createTime: '2026-12-29T11:00:00.000Z',
+                  text: 'Threaded reply',
+                  threadReply: true,
+                  sender: { name: 'users/2002', displayName: 'Bob' },
+                  thread: { name: 'spaces/SFULL/threads/TFULL' },
+                },
+              ],
+        });
+      });
+
+      threadReadTime = '2026-12-29T11:30:00.000Z';
+      const f1 = await driver.SyncAccount(createContext(pFull), false);
+      expect(mFull[0]?.IsRead).toBe(true);
+
+      // Simulate MarkUnread when spaceReadState succeeds ('12:00') but threadReadState returns 404 (null)
+      mFull[0]!.IsRead = false;
+      tFull[0]!.IsRead = false;
+      tFull[0]!.UnreadCount = 1;
+      threadReadTime = null;
+      const markRes = await driver.ApplyAction(createContext(pFull), {
+        Action: 'MarkUnread',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('SFULL', 'TFULL'),
+        MessageProviderIDs: [],
+      });
+      expect(markRes.Success).toBe(true);
+
+      // Force a full sync with unchanged watermarks -> manual unread must survive!
+      threadReadTime = '2026-12-29T11:30:00.000Z';
+      const fFullCtx = createContext(pFull);
+      fFullCtx.Account.SyncCursorJSON = f1.NextCursorJSON ?? null;
+      await driver.SyncAccount(fFullCtx, true);
+      expect(mFull[0]?.IsRead).toBe(false);
+
+      // Sweep 1 (quiet) sees threadReadTime = '11:30' and seeds missing threadWatermarkIso (still unread)
+      quietFull = true;
+      const qCtx1 = createContext(pFull);
+      qCtx1.Account.SyncCursorJSON = f1.NextCursorJSON ?? null;
+      await driver.SyncAccount(qCtx1, false);
+      expect(mFull[0]?.IsRead).toBe(false);
+
+      // Sweep 2 (quiet) sees threadReadTime advance strictly to '12:15' -> retires override & marks read!
+      threadReadTime = '2026-12-29T12:15:00.000Z';
+      const qCtx2 = createContext(pFull);
+      qCtx2.Account.SyncCursorJSON = f1.NextCursorJSON ?? null;
+      await driver.SyncAccount(qCtx2, false);
+      expect(mFull[0]?.IsRead).toBe(true);
+
+      // Failed Save() during MarkUnread returns Success: false instead of silently succeeding
+      const origRunView = pFull.RunView;
+      pFull.RunView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        const res = await (origRunView as unknown as (p: { EntityName: string; ExtraFilter?: string }) => Promise<{ Success: boolean; Results: Array<Record<string, unknown>> }>)(params);
+        if (params.EntityName === 'MJ: Inbox Messages') {
+          return {
+            ...res,
+            Results: res.Results.map((row) => ({ ...row, Save: async () => false })),
+          };
+        }
+        return res;
+      }) as typeof pFull.RunView;
+      const failedMarkUnread = await driver.ApplyAction(createContext(pFull), {
+        Action: 'MarkUnread',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('SFULL', 'TFULL'),
+        MessageProviderIDs: [],
+      });
+      expect(failedMarkUnread.Success).toBe(false);
+    });
   });
 });
 

@@ -586,6 +586,71 @@ export function MaxIsoTimestamp(a: string | null | undefined, b: string | null |
   return bNs > aNs ? b!.trim() : a!.trim();
 }
 
+/** Local manual MarkUnread override persisted in Google Chat message `MetadataJSON`. */
+export interface GoogleChatManualUnreadOverride {
+  SpaceWatermarkIso: string | null;
+  ThreadWatermarkIso: string | null;
+  MarkedAtIso: string;
+}
+
+/** Parse a persisted `gchatManualUnreadOverride` marker from `MetadataJSON`, if present. */
+export function ExtractGoogleChatManualUnreadOverride(
+  raw: string | null | undefined,
+): GoogleChatManualUnreadOverride | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const ov = (parsed as Record<string, unknown>)['gchatManualUnreadOverride'];
+    if (!ov || typeof ov !== 'object' || Array.isArray(ov)) return null;
+    const rec = ov as Record<string, unknown>;
+    const markedAtIso =
+      typeof rec['markedAtIso'] === 'string' && rec['markedAtIso'].trim()
+        ? rec['markedAtIso'].trim()
+        : null;
+    if (!markedAtIso) return null;
+    const spaceWatermarkIso =
+      typeof rec['spaceWatermarkIso'] === 'string' && rec['spaceWatermarkIso'].trim()
+        ? rec['spaceWatermarkIso'].trim()
+        : null;
+    const threadWatermarkIso =
+      typeof rec['threadWatermarkIso'] === 'string' && rec['threadWatermarkIso'].trim()
+        ? rec['threadWatermarkIso'].trim()
+        : null;
+    return {
+      SpaceWatermarkIso: spaceWatermarkIso,
+      ThreadWatermarkIso: threadWatermarkIso,
+      MarkedAtIso: markedAtIso,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Determine whether a local Google Chat manual unread override still blocks native read reconciliation
+ * for a given message (`IsThreadReply` evaluates strictly against `ThreadWatermarkIso`).
+ */
+export function IsGoogleChatManualUnreadOverrideActive(params: {
+  Override: GoogleChatManualUnreadOverride | null;
+  SpaceWatermarkIso: string | null;
+  ThreadWatermarkIso: string | null;
+  IsThreadReply: boolean;
+}): boolean {
+  const { Override, SpaceWatermarkIso, ThreadWatermarkIso, IsThreadReply } = params;
+  if (!Override) return false;
+  if (IsThreadReply) {
+    if (!Override.ThreadWatermarkIso || !ThreadWatermarkIso) return true;
+    const cmp = CompareRfc3339Timestamps(ThreadWatermarkIso, Override.ThreadWatermarkIso);
+    return cmp === null || cmp <= 0;
+  }
+  const baseline = MaxIsoTimestamp(Override.SpaceWatermarkIso, Override.ThreadWatermarkIso);
+  const current = MaxIsoTimestamp(SpaceWatermarkIso, ThreadWatermarkIso);
+  if (!baseline || !current) return true;
+  const cmp = CompareRfc3339Timestamps(current, baseline);
+  return cmp === null || cmp <= 0;
+}
+
 /**
  * Convert Google Chat `emojiReactionSummaries` (and optional detailed reactions) into
  * canonical MJ {@link InboxMessageReaction} buckets.

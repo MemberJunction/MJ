@@ -97,6 +97,7 @@ import {
 import {
   IsInboxChannelDriverEnabledForOrg,
   MaxIsoTimestamp,
+  SyncLocalGoogleChatManualUnreadOverride,
 } from '../registries/google-chat-channel-provider.js';
 import {
   ClearInboxRecipientSearchCache,
@@ -20665,10 +20666,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         account.AccountScope === 'Org Shared'
           ? await LoadAndResolveOrgInboxPolicy(provider, user)
           : await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        // Even with external writeback disabled, persist local Google Chat manual unread overrides
+        // so subsequent quiet/full syncs do not silently erase the user's local Mark Unread choice.
+        if (channelType?.DriverClass === 'GoogleChat' && channelType.IsActive) {
+          const hasMarkUnread = actions.some((a) => a.Action === 'MarkUnread');
+          const hasMarkRead = actions.some((a) => a.Action === 'MarkRead');
+          if (hasMarkUnread || hasMarkRead) {
+            const localCtx = this.buildChannelContext(provider, user, channelType, account);
+            await SyncLocalGoogleChatManualUnreadOverride(
+              localCtx,
+              thread.ProviderThreadID,
+              hasMarkUnread ? 'record' : 'clear',
+            );
+          }
+        }
         return { Propagated: false, SkippedWritebackDisabled: true };
       }
-      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (!channelType || !channelType.IsActive) return { Propagated: false, SkippedInactive: true };
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const msgLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);

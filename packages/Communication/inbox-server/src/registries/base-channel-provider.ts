@@ -152,6 +152,10 @@ import {
   ParseOutlookGraphEventMessage,
 } from '../parsers/outlook-meeting-parser.js';
 import {
+  ExtractGoogleChatManualUnreadOverride,
+  IsGoogleChatManualUnreadOverrideActive,
+} from './google-chat-helpers.js';
+import {
   BuildComposeTargetProviderThreadId,
   BuildLocalJsonSourceCapabilities,
   CollectLocalJsonMultiSourceItems,
@@ -3708,6 +3712,10 @@ async function upsertSyncedMessage(
     TeamsRawWatermarkMs?: number | null;
     /** Latest confirmed outbound message observed for this Teams chat for locked override checks. */
     TeamsLatestConfirmedOutbound?: { ID: string | null; TimestampMs: number } | null;
+    /** Native Google Chat `spaceReadState.lastReadTime` observed on this sync for manual unread override checks. */
+    GoogleChatSpaceReadWatermarkIso?: string | null;
+    /** Native Google Chat `threadReadState.lastReadTime` observed on this sync for manual unread override checks. */
+    GoogleChatThreadReadWatermarkIso?: string | null;
     IsArchived?: boolean;
     IsDeleted?: boolean;
     /**
@@ -4053,6 +4061,38 @@ async function upsertSyncedMessage(
                   )
                 ) {
                   blockedByFreshOverride = true;
+                }
+              } else if (ctx.ChannelType.DriverClass === 'GoogleChat' && providerReadTarget === true) {
+                const freshMeta = await loadFreshMetaOnce();
+                const freshGChatOverride = ExtractGoogleChatManualUnreadOverride(freshMeta);
+                if (freshGChatOverride) {
+                  let isThreadReply = false;
+                  try {
+                    const parsedMeta = freshMeta ? (JSON.parse(freshMeta) as Record<string, unknown>) : null;
+                    isThreadReply = parsedMeta?.['gchatThreadReply'] === true;
+                  } catch {
+                    isThreadReply = false;
+                  }
+                  const active = IsGoogleChatManualUnreadOverrideActive({
+                    Override: freshGChatOverride,
+                    SpaceWatermarkIso: data.GoogleChatSpaceReadWatermarkIso ?? null,
+                    ThreadWatermarkIso: data.GoogleChatThreadReadWatermarkIso ?? null,
+                    IsThreadReply: isThreadReply,
+                  });
+                  if (active) {
+                    blockedByFreshOverride = true;
+                  } else {
+                    // Watermark genuinely advanced past override baseline — retire override marker.
+                    try {
+                      const parsed = existingEntity.MetadataJSON
+                        ? (JSON.parse(existingEntity.MetadataJSON) as Record<string, unknown>)
+                        : {};
+                      delete parsed['gchatManualUnreadOverride'];
+                      existingEntity.MetadataJSON = JSON.stringify(parsed);
+                    } catch {
+                      // Non-fatal metadata cleanup
+                    }
+                  }
                 }
               }
               if (!blockedByFreshOverride) {
@@ -17142,6 +17182,8 @@ export interface NormalizedSyncItem {
   ReceivedAt?: Date | null;
   IsRead?: boolean;
   HasExplicitReadState?: boolean;
+  GoogleChatSpaceReadWatermarkIso?: string | null;
+  GoogleChatThreadReadWatermarkIso?: string | null;
   IsArchived?: boolean;
   /** When true, persists the synced item's thread directly in `Status = 'Trash'` (Deleted view). */
   IsDeleted?: boolean;
@@ -17486,6 +17528,12 @@ export async function PersistNormalizedSyncItems(
           ReceivedAt: item.ReceivedAt,
           IsRead: item.IsRead,
           HasExplicitReadState: item.HasExplicitReadState,
+          ...(item.GoogleChatSpaceReadWatermarkIso !== undefined
+            ? { GoogleChatSpaceReadWatermarkIso: item.GoogleChatSpaceReadWatermarkIso }
+            : {}),
+          ...(item.GoogleChatThreadReadWatermarkIso !== undefined
+            ? { GoogleChatThreadReadWatermarkIso: item.GoogleChatThreadReadWatermarkIso }
+            : {}),
           IsArchived: item.IsArchived,
           IsDeleted: item.IsDeleted,
           OutboundVerified: item.OutboundVerified,
