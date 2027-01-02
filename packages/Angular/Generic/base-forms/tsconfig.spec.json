@@ -35,6 +35,7 @@
     "src/lib/panel-slot/form-panel-slot.component.ts",
     "src/lib/panel-slot/form-panel-slot.component.dom.test.ts",
     "src/lib/panel-slot/form-panel-slot.contributions.dom.test.ts",
+    "src/lib/panel-slot/form-panel-slot.live-redraw.dom.test.ts",
     "src/lib/panel-slot/form-contributions.component.ts",
     "src/lib/panel-slot/form-contributions.component.dom.test.ts",
     "src/lib/container/record-form-container.component.ts",
