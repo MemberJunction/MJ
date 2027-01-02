@@ -8,8 +8,8 @@
  * responsive mobile viewport scaling.
  */
 
-import { useCallback, useMemo, useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
+import { createElement, useCallback, useMemo, useState } from 'react';
+import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -199,6 +199,19 @@ export function HtmlWebViewRenderer({ Html, MinHeight = INITIAL_HTML_WEBVIEW_HEI
         }
         return false;
     }, []);
+
+    if (Platform.OS === 'web') {
+        return (
+            <View style={[styles.container, { height: Math.max(MinHeight, 360) }]} testID="html-webview-renderer">
+                {createElement('iframe', {
+                    srcDoc: documentHtml,
+                    sandbox: 'allow-scripts',
+                    title: 'HTML Artifact',
+                    style: { width: '100%', height: '100%', border: 'none', backgroundColor: 'transparent' },
+                })}
+            </View>
+        );
+    }
 
     return (
         <View style={[styles.container, { height }]} testID="html-webview-renderer">

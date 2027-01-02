@@ -18,6 +18,26 @@ import {
 import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { ParseChartSpec, type ChartSpec } from '@/components/charts/chart-spec';
+import { ExtractHumanReadablePreview } from '@/artifacts/parsers/artifact-preview';
+import {
+    LooksLikeMermaidDiagram,
+    ParseDiagramArtifact,
+    ParseMermaidText,
+    type ParsedDiagramModel,
+} from '@/artifacts/parsers/diagram-parser';
+import {
+    ParseRichDocumentArtifact,
+    type ParsedRichDocument,
+} from '@/artifacts/parsers/rich-document-parser';
+import {
+    ParseSlideDeckArtifact,
+    type ParsedSlideDeck,
+} from '@/artifacts/parsers/slide-deck-parser';
+import {
+    ParseCsvToWorkbook,
+    ParseWorkbookArtifact,
+    type ParsedWorkbook,
+} from '@/artifacts/parsers/spreadsheet-parser';
 import { ToInteractiveSpec } from '@/data/services/interactive-components';
 import {
     ArtifactAgentInScope,
@@ -31,6 +51,11 @@ import {
 /** The renderer the UI should use for an artifact's content, chosen by {@link classify}. */
 export type ArtifactRenderKind =
     | 'user-view'
+    | 'rich-doc'
+    | 'spreadsheet'
+    | 'slide-deck'
+    | 'diagram'
+    | 'data'
     | 'json-table'
     | 'json'
     | 'markdown'
@@ -109,6 +134,14 @@ export type LoadedArtifact = {
     kind: ArtifactRenderKind;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** When kind is user-view, the live view reference (ViewID / EntityName / ExtraFilter / ViewType). */
     UserViewRef?: UserViewArtifactRef;
+    /** When kind is rich-doc, the parsed ProseMirror/EditorJS/report/media document. */
+    RichDoc?: ParsedRichDocument;
+    /** When kind is spreadsheet, the parsed workbook or CSV grid. */
+    Workbook?: ParsedWorkbook;
+    /** When kind is slide-deck, the parsed presentation slides. */
+    SlideDeck?: ParsedSlideDeck;
+    /** When kind is diagram, the parsed visual diagram / workflow / whiteboard / Mermaid model. */
+    Diagram?: ParsedDiagramModel;
     /** When kind is json-table, parsed rows. */
     Rows?: Record<string, unknown>[];
     /** When kind is json (object), parsed object. */
@@ -135,6 +168,10 @@ export type LoadedArtifact = {
 type Classification = {
     kind: ArtifactRenderKind;
     userViewRef?: UserViewArtifactRef;
+    richDoc?: ParsedRichDocument;
+    workbook?: ParsedWorkbook;
+    slideDeck?: ParsedSlideDeck;
+    diagram?: ParsedDiagramModel;
     rows?: Record<string, unknown>[];
     json?: unknown;
     chart?: ChartSpec;
@@ -204,27 +241,73 @@ function languageFromTypeName(typeName: string): string | undefined {
     return undefined;
 }
 
+/** True when a parsed JSON object matches a Query Builder / Data Snapshot / Search Result Set payload. */
+function isStructuredDataPayload(parsed: unknown): boolean {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.tables) && obj.tables.length > 0) return true;
+    if (Array.isArray(obj.rows) && (Array.isArray(obj.columns) || obj.rows.length > 0)) return true;
+    if (typeof obj.queryId === 'string' && obj.queryId.trim().length > 0) return true;
+    if (typeof obj.QueryID === 'string' && obj.QueryID.trim().length > 0) return true;
+    if (typeof obj.savedQueryId === 'string' && obj.savedQueryId.trim().length > 0) return true;
+    if (typeof obj.SavedQueryID === 'string' && obj.SavedQueryID.trim().length > 0) return true;
+    if (obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)) {
+        const meta = obj.metadata as Record<string, unknown>;
+        if (typeof meta.sql === 'string' && meta.sql.trim().length > 0) return true;
+    }
+    return false;
+}
+
 /**
  * Classify raw artifact content into a render kind + any parsed payload.
- * Order: user-view / chart / interactive / json (structured JSON) → SVG → HTML → code → markdown → text.
+ * Order:
+ * - Structured JSON: user-view → spreadsheet → slide-deck → diagram → rich-doc → chart →
+ *   interactive → data → json-table → json (rendered via structured JsonInspectorView)
+ * - Non-JSON: CSV spreadsheet → SVG → HTML → Mermaid diagram → chart → code → markdown → text.
  */
-function classify(typeName: string, content: string): Classification {
+export function ClassifyArtifactContent(
+    typeName: string,
+    content: string,
+    contentType?: string | null,
+): Classification {
     const trimmed = content.trim();
     const t = typeName.toLowerCase();
+    const c = (contentType ?? '').trim().toLowerCase();
 
-    // Structured JSON first (User Views, charts, interactive components, record tables, generic objects).
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             const userViewRef = ExtractUserViewArtifactRef(typeName, parsed);
             if (userViewRef) return { kind: 'user-view', userViewRef, json: parsed };
+
+            const workbook = ParseWorkbookArtifact(parsed);
+            if (workbook) return { kind: 'spreadsheet', workbook, json: parsed };
+
+            const slideDeck = ParseSlideDeckArtifact(parsed);
+            if (slideDeck) return { kind: 'slide-deck', slideDeck, json: parsed };
+
+            const diagram = ParseDiagramArtifact(parsed, typeName);
+            if (diagram) return { kind: 'diagram', diagram, json: parsed };
+
+            const richDoc = ParseRichDocumentArtifact(parsed, typeName);
+            if (richDoc) return { kind: 'rich-doc', richDoc, json: parsed };
+
+            // Structured data payloads (Query Builder / Data Snapshot / Search Result Set) with
+            // inline rows/tables/queryId MUST stay on `data` even when they also carry `chartSpec`
+            // so DataArtifactView renders Chart + Cards + Table + SQL together.
+            if (isStructuredDataPayload(parsed)) {
+                return { kind: 'data', json: parsed };
+            }
+
             const chart = ParseChartSpec(parsed);
             if (chart) return { kind: 'chart', chart, json: parsed };
+
             // Interactive react-runtime component specs carry both a `name` and a
             // `code` body — charts (chartType/data) and plain data JSON never do,
             // so this branch can't reclassify them.
             const spec = ToInteractiveSpec(parsed, typeName);
             if (spec) return { kind: 'interactive', spec };
+
             if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null) {
                 return { kind: 'json-table', rows: parsed as Record<string, unknown>[] };
             }
@@ -234,14 +317,29 @@ function classify(typeName: string, content: string): Classification {
         }
     }
 
+    if (t === 'csv' || c === 'text/csv') {
+        const csvWorkbook = ParseCsvToWorkbook(trimmed, typeName || 'CSV');
+        if (csvWorkbook) return { kind: 'spreadsheet', workbook: csvWorkbook };
+    }
+
     if (t.includes('svg') || looksLikeSvg(trimmed)) return { kind: 'svg' };
     if (t.includes('html') || looksLikeHtml(trimmed)) return { kind: 'html' };
+
+    if (LooksLikeMermaidDiagram(trimmed)) {
+        const mermaidDiagram = ParseMermaidText(trimmed, typeName || 'Diagram');
+        if (mermaidDiagram) return { kind: 'diagram', diagram: mermaidDiagram };
+    }
+
     if (t.includes('chart')) return { kind: 'chart' };
     if (t.includes('code') || t.includes('sql') || t.includes('script')) {
         return { kind: 'code', language: languageFromTypeName(typeName) };
     }
     if (t.includes('markdown') || t.includes('report') || t.includes('document') || /[#*`]/.test(trimmed)) return { kind: 'markdown' };
     return { kind: 'text' };
+}
+
+function classify(typeName: string, content: string, contentType?: string | null): Classification {
+    return ClassifyArtifactContent(typeName, content, contentType);
 }
 
 /**
@@ -276,6 +374,10 @@ export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: n
             content: '',
             kind: 'desktop-fallback',
             UserViewRef: undefined,
+            RichDoc: undefined,
+            Workbook: undefined,
+            SlideDeck: undefined,
+            Diagram: undefined,
             Rows: undefined,
             Json: undefined,
             chart: undefined,
@@ -289,7 +391,7 @@ export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: n
         };
     }
 
-    const classified = classify(artifact.TypeName, rawContent);
+    const classified = classify(artifact.TypeName, rawContent, version.MimeType);
     return {
         ...artifact,
         name: version.Name || artifact.name,
@@ -300,6 +402,10 @@ export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: n
         content: rawContent,
         kind: classified.kind,
         UserViewRef: classified.userViewRef,
+        RichDoc: classified.richDoc,
+        Workbook: classified.workbook,
+        SlideDeck: classified.slideDeck,
+        Diagram: classified.diagram,
         Rows: classified.rows,
         Json: classified.json,
         chart: classified.chart,
@@ -398,7 +504,8 @@ export async function LoadArtifact(
             active = versionItems[0];
         }
         const content = active?.Content ?? '';
-        const { kind, userViewRef, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
+        const { kind, userViewRef, richDoc, workbook, slideDeck, diagram, rows, json, chart, spec, language } =
+            classify(artifact.ArtifactType ?? '', content);
 
         return {
             id: artifact.ID,
@@ -418,6 +525,10 @@ export async function LoadArtifact(
             content,
             kind,
             UserViewRef: userViewRef,
+            RichDoc: richDoc,
+            Workbook: workbook,
+            SlideDeck: slideDeck,
+            Diagram: diagram,
             Rows: rows,
             Json: json,
             chart,
@@ -503,8 +614,27 @@ async function loadStandaloneArtifact(
     currentUser: UserInfo,
     versionId?: string | null,
 ): Promise<LoadedArtifact | null> {
+    let resolvedArtifactId = artifactId.trim();
     const standalone = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
-    const loaded = await standalone.Load(artifactId);
+    let loaded = resolvedArtifactId ? await standalone.Load(resolvedArtifactId) : false;
+    if (!loaded && versionId?.trim()) {
+        // Support Project Record Links targeting `MJ: Artifact Versions` directly by resolving parent ArtifactID.
+        const parentRes = await new RunView().RunView<{ ArtifactID?: string | null }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ID='${EscapeSQLString(versionId.trim())}'`,
+                Fields: ['ArtifactID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        const parentId = parentRes.Success ? parentRes.Results?.[0]?.ArtifactID?.trim() : undefined;
+        if (parentId) {
+            resolvedArtifactId = parentId;
+            loaded = await standalone.Load(resolvedArtifactId);
+        }
+    }
     if (!loaded) return null;
     // Match message-card visibility: internal System Only artifacts are not exposed on mobile.
     if (standalone.Visibility === 'System Only') return null;
@@ -616,7 +746,8 @@ async function loadStandaloneArtifact(
         };
     }
 
-    const { kind, userViewRef, rows, json, chart, spec, language } = classify(typeName, rawContent);
+    const { kind, userViewRef, richDoc, workbook, slideDeck, diagram, rows, json, chart, spec, language } =
+        classify(typeName, rawContent, active?.MimeType);
 
     return {
         id: standalone.ID,
@@ -632,6 +763,10 @@ async function loadStandaloneArtifact(
         content: rawContent,
         kind,
         UserViewRef: userViewRef,
+        RichDoc: richDoc,
+        Workbook: workbook,
+        SlideDeck: slideDeck,
+        Diagram: diagram,
         Rows: rows,
         Json: json,
         chart,
@@ -900,18 +1035,16 @@ export async function LoadConversationDetailArtifactsMap(
 function categorize(typeName: string, content: string): ArtifactTypeCategory {
     const kind = classify(typeName, content).kind;
     if (kind === 'chart') return 'chart';
-    if (kind === 'json-table' || kind === 'user-view') return 'table';
+    if (kind === 'json-table' || kind === 'user-view' || kind === 'spreadsheet' || kind === 'data') return 'table';
     const t = typeName.toLowerCase();
     if (t.includes('chart') || t.includes('graph')) return 'chart';
-    if (t.includes('table') || t.includes('grid') || t.includes('data') || t.includes('view')) return 'table';
+    if (t.includes('table') || t.includes('grid') || t.includes('data') || t.includes('view') || t.includes('sheet') || t.includes('csv')) return 'table';
     return 'document';
 }
 
-/** Build a one-line preview from a description or the head of the content. */
-function previewOf(description: string | null, content: string): string {
-    const source = (description && description.trim()) || content.trim();
-    const firstLine = source.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
-    return firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine;
+/** Build a clean, human-readable one-line preview (never raw JSON). */
+function previewOf(description: string | null, content: string, typeName: string = ''): string {
+    return ExtractHumanReadablePreview(description, content, typeName);
 }
 
 /** SQL-quote and escape a list of ids for an `IN (...)` clause. */
@@ -1004,7 +1137,7 @@ export async function LoadConversationArtifacts(conversationId: string, contextU
         description: Ref.Description,
         TypeName: Ref.TypeName,
         Category: categorize(Ref.TypeName, ''),
-        Preview: previewOf(Ref.Description, ''),
+        Preview: previewOf(Ref.Description, '', Ref.TypeName),
         AgentId: AgentId,
         AgentName: AgentId ? (agentNameById.get(AgentId) ?? null) : null,
         Source: 'artifact',
@@ -1025,7 +1158,7 @@ export async function LoadConversationArtifacts(conversationId: string, contextU
             description: artifact.Description,
             TypeName: typeName,
             Category: categorize(typeName, content),
-            Preview: previewOf(artifact.Description, content),
+            Preview: previewOf(artifact.Description, content, typeName),
             AgentId: agentId,
             AgentName: agentId ? (agentNameById.get(agentId) ?? null) : null,
             Source: 'conversation-artifact',

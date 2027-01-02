@@ -10,6 +10,10 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+    ExtractHumanReadablePreview,
+    ResolveArtifactVisualMeta,
+} from '@/artifacts/parsers/artifact-preview';
 import { Icons } from '@/components/Icon';
 import { LoadRecentArtifacts, type RecentArtifactRow } from '@/data/services/artifacts';
 import { useMJ } from '@/providers/mj-provider';
@@ -86,39 +90,51 @@ export function MobileArtifactsListScreen({ ShowHeader = true }: MobileArtifacts
                         </Text>
                     </View>
                 ) : (
-                    items.map((item) => (
-                        <Pressable
-                            key={item.ID}
-                            testID={`artifact-row-${item.ID}`}
-                            accessibilityRole="button"
-                            onPress={() =>
-                                router.push({
-                                    pathname: '/artifact/[id]',
-                                    params: {
-                                        id: item.ID,
-                                        ...(item.Source ? { source: item.Source } : {}),
-                                    },
-                                })
-                            }
-                            style={styles.card}
-                        >
-                            <View style={styles.cardHeader}>
-                                <Text style={styles.cardTitle} numberOfLines={1}>
-                                    {item.Name || 'Untitled Artifact'}
-                                </Text>
-                                {item.ArtifactType ? (
-                                    <View style={styles.typePill}>
-                                        <Text style={styles.typePillText}>{item.ArtifactType}</Text>
+                    items.map((item) => {
+                        const visual = ResolveArtifactVisualMeta(item.ArtifactType);
+                        const Glyph = Icons[visual.Icon];
+                        const cleanDesc = ExtractHumanReadablePreview(
+                            item.Description,
+                            undefined,
+                            item.ArtifactType ?? '',
+                        );
+                        return (
+                            <Pressable
+                                key={item.ID}
+                                testID={`artifact-row-${item.ID}`}
+                                accessibilityRole="button"
+                                onPress={() =>
+                                    router.push({
+                                        pathname: '/artifact/[id]',
+                                        params: {
+                                            id: item.ID,
+                                            ...(item.Source ? { source: item.Source } : {}),
+                                        },
+                                    })
+                                }
+                                style={styles.card}
+                            >
+                                <View style={styles.cardHeader}>
+                                    <View style={[styles.cardIcon, { backgroundColor: Colors[visual.TintKey] }]}>
+                                        <Glyph size={15} color={Colors.inverse} strokeWidth={2.1} />
                                     </View>
+                                    <Text style={styles.cardTitle} numberOfLines={1}>
+                                        {item.Name || 'Untitled Artifact'}
+                                    </Text>
+                                    {item.ArtifactType ? (
+                                        <View style={styles.typePill}>
+                                            <Text style={styles.typePillText}>{item.ArtifactType}</Text>
+                                        </View>
+                                    ) : null}
+                                </View>
+                                {cleanDesc ? (
+                                    <Text style={styles.cardDesc} numberOfLines={2}>
+                                        {cleanDesc}
+                                    </Text>
                                 ) : null}
-                            </View>
-                            {item.Description ? (
-                                <Text style={styles.cardDesc} numberOfLines={2}>
-                                    {item.Description}
-                                </Text>
-                            ) : null}
-                        </Pressable>
-                    ))
+                            </Pressable>
+                        );
+                    })
                 )}
             </ScrollView>
         </>
@@ -171,6 +187,14 @@ const createStyles = (Colors: MobileColorPalette) =>
             ...Shadow.card,
         },
         cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+        cardIcon: {
+            width: 30,
+            height: 30,
+            borderRadius: 8,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+        },
         cardTitle: { flex: 1, fontSize: 15, fontWeight: Type.semibold, color: Colors.ink },
         typePill: {
             paddingHorizontal: 8,

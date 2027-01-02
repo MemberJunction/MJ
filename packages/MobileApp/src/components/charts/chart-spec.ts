@@ -19,6 +19,15 @@ export type ChartSpec = {
     Kind: ChartKind;
     title?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     Data: ChartDatum[];
+    /** Optional multi-series payload (e.g. from Apache ECharts `Chart` artifacts). */
+    MultiSeries?: {
+        readonly Categories: readonly string[];
+        readonly Series: ReadonlyArray<{
+            readonly Name: string;
+            readonly Data: readonly number[];
+            readonly Kind?: ChartKind;
+        }>;
+    };
 };
 
 /** Build a categorical chart palette from a resolved {@link MobileColorPalette}. */
@@ -147,16 +156,117 @@ function extractData(obj: Record<string, unknown>, labels: string[]): ChartDatum
     return [];
 }
 
+/** Unwrap an Apache ECharts option object from MJ `Chart` envelopes (`{ engine: 'echarts', option }`, etc.). */
+function unwrapEChartsOption(obj: Record<string, unknown>, depth: number = 0): Record<string, unknown> | null {
+    if (depth > 3) return null;
+    if (obj.engine === 'echarts' && isRecord(obj.option) && 'series' in obj.option) {
+        return obj.option;
+    }
+    if (isRecord(obj.chartSpec)) {
+        const inner = unwrapEChartsOption(obj.chartSpec, depth + 1);
+        if (inner) return inner;
+    }
+    if (isRecord(obj.chart) && isRecord(obj.chart.option) && 'series' in obj.chart.option) {
+        return obj.chart.option;
+    }
+    for (const key of ['echartsOption', 'chartOption', 'option'] as const) {
+        const candidate = obj[key];
+        if (isRecord(candidate) && 'series' in candidate) return candidate;
+    }
+    if ('series' in obj && (isRecord(obj.xAxis) || Array.isArray(obj.xAxis) || isRecord(obj.yAxis) || isRecord(obj.title))) {
+        return obj;
+    }
+    return null;
+}
+
+/** Extract category labels from an ECharts `xAxis` or `yAxis` object/array. */
+function readEChartsCategories(opt: Record<string, unknown>): string[] {
+    const pickAxis = (axis: unknown): string[] => {
+        const entry = Array.isArray(axis) ? axis[0] : axis;
+        if (!isRecord(entry) || !Array.isArray(entry.data)) return [];
+        return entry.data.map((item) =>
+            isRecord(item) ? String(item.value ?? item.name ?? '') : String(item ?? ''),
+        );
+    };
+    const fromX = pickAxis(opt.xAxis);
+    if (fromX.length > 0) return fromX;
+    return pickAxis(opt.yAxis);
+}
+
+/** Parse an Apache ECharts option object into our native {@link ChartSpec}. */
+function parseEChartsOption(opt: Record<string, unknown>): ChartSpec | null {
+    const rawSeries = Array.isArray(opt.series)
+        ? opt.series.filter(isRecord)
+        : isRecord(opt.series)
+          ? [opt.series]
+          : [];
+    if (rawSeries.length === 0) return null;
+
+    const firstSeries = rawSeries[0];
+    const kind = normalizeKind(firstSeries.type) ?? 'bar';
+    const categories = readEChartsCategories(opt);
+    const titleObj = isRecord(opt.title) ? opt.title : null;
+    const title =
+        (titleObj && typeof titleObj.text === 'string' && titleObj.text.trim() ? titleObj.text.trim() : undefined) ??
+        (typeof opt.title === 'string' && opt.title.trim() ? opt.title.trim() : undefined);
+
+    const firstData = Array.isArray(firstSeries.data) ? firstSeries.data : [];
+    const primaryPoints: ChartDatum[] = firstData.some(isRecord)
+        ? parseObjectRows(firstData)
+        : zipValues(firstData, categories);
+    if (primaryPoints.length === 0) return null;
+
+    let multiSeries: ChartSpec['MultiSeries'];
+    if (rawSeries.length > 1 && categories.length > 0 && kind !== 'pie') {
+        const parsedSeries = rawSeries
+            .map((s, idx) => {
+                const rawArr = Array.isArray(s.data) ? s.data : [];
+                const nums = rawArr.map((v) => {
+                    if (isRecord(v)) return toNumber(v.value ?? v.y) ?? 0;
+                    return toNumber(v) ?? 0;
+                });
+                if (nums.length === 0) return null;
+                return {
+                    Name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Series ${idx + 1}`,
+                    Data: nums,
+                    Kind: normalizeKind(s.type) ?? undefined,
+                };
+            })
+            .filter((s): s is NonNullable<typeof s> => s !== null);
+        if (parsedSeries.length > 1) {
+            multiSeries = { Categories: categories, Series: parsedSeries };
+        }
+    }
+
+    return {
+        Kind: kind,
+        title,
+        Data: primaryPoints,
+        ...(multiSeries ? { MultiSeries: multiSeries } : {}),
+    };
+}
+
 /**
  * Parse an arbitrary parsed-JSON value into a `ChartSpec`, or return `null` when
- * the shape isn't recognizably a chart. Requires an explicit chart-type hint (or
- * a `series` field) so ordinary JSON objects aren't mistaken for charts.
+ * the shape isn't recognizably a chart. Handles Chart.js-style specs, wrapped
+ * `{ chartSpec }`, AND Apache ECharts `Chart` artifacts (`application/vnd.mj.echarts+json`).
  *
  * @param input Parsed JSON (object expected).
  * @returns A normalized `ChartSpec`, or `null` if not a chart payload.
  */
 export function ParseChartSpec(input: unknown): ChartSpec | null {
     if (!isRecord(input)) return null;
+
+    if (isRecord(input.chartSpec)) {
+        const nested = ParseChartSpec(input.chartSpec);
+        if (nested) return nested;
+    }
+
+    const echartsOpt = unwrapEChartsOption(input);
+    if (echartsOpt) {
+        const fromECharts = parseEChartsOption(echartsOpt);
+        if (fromECharts) return fromECharts;
+    }
 
     const kind = readKind(input);
     const hasSeries = Array.isArray(input.series) || Array.isArray(input.datasets);

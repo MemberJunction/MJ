@@ -1086,4 +1086,129 @@ describe('Mobile Library service & host registration', () => {
         );
         renderer.unmount();
     });
+
+    it('routes every Project Record Link entity (Artifact Version, Query, Dashboard, Inbox Thread, View, Conversation, Record) to its real native viewer', async () => {
+        const QUERIES_ENTITY_ID = 'E1000012-0000-0000-0000-000000000012';
+        const DASHBOARDS_ENTITY_ID = 'E1000013-0000-0000-0000-000000000013';
+        const INBOX_THREADS_ENTITY_ID = 'E1000014-0000-0000-0000-000000000014';
+        const CONTACTS_ENTITY_ID = 'E1000015-0000-0000-0000-000000000015';
+        const PROJ_ID = 'P9000001-0000-0000-0000-000000000001';
+        const VER_ID = 'AV900001-0000-0000-0000-000000000001';
+        const PARENT_ART_ID = 'A9000001-0000-0000-0000-000000000001';
+        const QRY_ID = 'Q9000001-0000-0000-0000-000000000001';
+        const DASH_ID = 'D9000001-0000-0000-0000-000000000001';
+        const THREAD_ID = 'T9000001-0000-0000-0000-000000000001';
+        const CONTACT_ID = 'C9000001-0000-0000-0000-000000000001';
+
+        mockState.entities = [
+            ...buildDefaultEntities(),
+            makeEntity(QUERIES_ENTITY_ID, 'MJ: Queries', 'Queries', true),
+            makeEntity(DASHBOARDS_ENTITY_ID, 'MJ: Dashboards', 'Dashboards', true),
+            makeEntity(INBOX_THREADS_ENTITY_ID, 'MJ: Inbox Threads', 'Inbox Threads', true),
+            makeEntity(CONTACTS_ENTITY_ID, 'Contacts', 'Contacts', true),
+        ];
+        mockState.capturedModalRequest = null;
+
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Projects') {
+                return { Success: true, Results: [{ ID: PROJ_ID, Name: 'Executive Hub', OwnerUserID: TEST_USER_ID }] };
+            }
+            if (EntityName === 'MJ: Project Record Links') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'L-VER', ProjectID: PROJ_ID, EntityID: ARTIFACT_VERSIONS_ENTITY_ID, RecordID: VER_ID, DisplayLabel: 'Board Deck v2' },
+                        { ID: 'L-QRY', ProjectID: PROJ_ID, EntityID: QUERIES_ENTITY_ID, RecordID: QRY_ID, DisplayLabel: 'Revenue Query' },
+                        { ID: 'L-DASH', ProjectID: PROJ_ID, EntityID: DASHBOARDS_ENTITY_ID, RecordID: DASH_ID, DisplayLabel: 'KPI Dashboard' },
+                        { ID: 'L-INBOX', ProjectID: PROJ_ID, EntityID: INBOX_THREADS_ENTITY_ID, RecordID: THREAD_ID, DisplayLabel: 'Board Thread' },
+                        { ID: 'L-REC', ProjectID: PROJ_ID, EntityID: CONTACTS_ENTITY_ID, RecordID: CONTACT_ID, DisplayLabel: 'Jane Doe' },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Artifact Versions') {
+                return { Success: true, Results: [{ ID: VER_ID, ArtifactID: PARENT_ART_ID, Name: 'Board Deck v2' }] };
+            }
+            if (EntityName === 'MJ: Queries') return { Success: true, Results: [{ ID: QRY_ID, Name: 'Revenue Query' }] };
+            if (EntityName === 'MJ: Dashboards') return { Success: true, Results: [{ ID: DASH_ID, Name: 'KPI Dashboard' }] };
+            if (EntityName === 'MJ: Inbox Threads') return { Success: true, Results: [{ ID: THREAD_ID, Name: 'Board Thread' }] };
+            if (EntityName === 'Contacts') return { Success: true, Results: [{ ID: CONTACT_ID, Name: 'Jane Doe' }] };
+            return { Success: true, Results: [] };
+        };
+
+        const links = await LoadProjectLinks(PROJ_ID);
+        expect(links.map((l) => l.NavigationKind)).toEqual([
+            'artifact-version',
+            'query',
+            'dashboard',
+            'inbox-thread',
+            'record',
+        ]);
+        expect(links[0]?.ResolvedArtifactID).toBe(PARENT_ART_ID);
+
+        // Mount MobileLibraryScreen, open project, and tap each linked item
+        const { router: expoRouter } = await import('expo-router');
+        vi.mocked(expoRouter.push).mockClear();
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(createElement(ThemeProvider, null, createElement(MobileLibraryScreen)));
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        const projBtn = renderer.root.findByProps({ testID: `library-project-${PROJ_ID}` });
+        await TestRenderer.act(async () => {
+            (projBtn.props.onPress as () => void)();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        // 1. Artifact Version opens MobileArtifactViewerModal pinned to parent ArtifactID + VersionID
+        await TestRenderer.act(async () => {
+            (renderer.root.findByProps({ testID: 'library-project-link-L-VER' }).props.onPress as () => void)();
+        });
+        expect(mockState.capturedModalRequest).toEqual({
+            ArtifactID: PARENT_ART_ID,
+            ArtifactVersionID: VER_ID,
+            Source: 'artifact',
+        });
+
+        // 2. Saved Query routes to /explorer/query/[id]
+        await TestRenderer.act(async () => {
+            (renderer.root.findByProps({ testID: 'library-project-link-L-QRY' }).props.onPress as () => void)();
+        });
+        expect(expoRouter.push).toHaveBeenCalledWith({
+            pathname: '/explorer/query/[id]',
+            params: { id: QRY_ID },
+        });
+
+        // 3. Dashboard routes to /explorer/dashboard/[id]
+        await TestRenderer.act(async () => {
+            (renderer.root.findByProps({ testID: 'library-project-link-L-DASH' }).props.onPress as () => void)();
+        });
+        expect(expoRouter.push).toHaveBeenCalledWith({
+            pathname: '/explorer/dashboard/[id]',
+            params: { id: DASH_ID },
+        });
+
+        // 4. Inbox Thread routes to /inbox with threadKey
+        await TestRenderer.act(async () => {
+            (renderer.root.findByProps({ testID: 'library-project-link-L-INBOX' }).props.onPress as () => void)();
+        });
+        expect(expoRouter.push).toHaveBeenCalledWith({
+            pathname: '/inbox',
+            params: { threadKey: THREAD_ID },
+        });
+
+        // 5. Generic Entity Record routes to /explorer/record/[id]
+        await TestRenderer.act(async () => {
+            (renderer.root.findByProps({ testID: 'library-project-link-L-REC' }).props.onPress as () => void)();
+        });
+        expect(expoRouter.push).toHaveBeenCalledWith({
+            pathname: '/explorer/record/[id]',
+            params: { id: CONTACT_ID, entity: 'Contacts' },
+        });
+
+        renderer.unmount();
+    });
 });

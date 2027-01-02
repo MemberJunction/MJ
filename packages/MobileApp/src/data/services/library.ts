@@ -52,6 +52,18 @@ export interface MobileLibraryProject {
     readonly UpdatedAt: Date | null;
 }
 
+/** Native navigation target kind for a linked item inside a Project Hub. */
+export type MobileLibraryProjectLinkKind =
+    | 'artifact'
+    | 'artifact-version'
+    | 'user-view'
+    | 'query'
+    | 'dashboard'
+    | 'conversation'
+    | 'inbox-thread'
+    | 'collection'
+    | 'record';
+
 /** One record linked to a Project via `MJ: Project Record Links` or direct `ProjectID`. */
 export interface MobileLibraryProjectLink {
     readonly ID: string;
@@ -63,7 +75,9 @@ export interface MobileLibraryProjectLink {
     readonly DisplayLabel: string;
     readonly IsPinned: boolean;
     readonly Notes: string | null;
-    readonly NavigationKind: 'artifact' | 'user-view' | 'conversation' | 'record';
+    readonly NavigationKind: MobileLibraryProjectLinkKind;
+    /** Parent `MJ: Artifacts.ID` resolved when `NavigationKind === 'artifact-version'`. */
+    readonly ResolvedArtifactID?: string | null;
 }
 
 /** Detailed snapshot when drilling into a Project in Mobile Library. */
@@ -226,12 +240,22 @@ function isGrantActiveAt(row: ResourcePermissionGrantRow, nowMs: number): boolea
     return true;
 }
 
-function resolveLinkNavigationKind(entityName: string): MobileLibraryProjectLink['NavigationKind'] {
+/** Maps an MJ entity name to the real native mobile viewer destination for Project links. */
+export function ResolveProjectLinkNavigationKind(entityName: string): MobileLibraryProjectLinkKind {
     const lower = entityName.trim().toLowerCase();
     if (lower === 'mj: artifacts' || lower === 'mj: conversation artifacts') return 'artifact';
+    if (lower === 'mj: artifact versions' || lower === 'mj: conversation artifact versions') return 'artifact-version';
     if (lower === 'mj: user views') return 'user-view';
+    if (lower === 'mj: queries') return 'query';
+    if (lower === 'mj: dashboards') return 'dashboard';
     if (lower === 'mj: conversations') return 'conversation';
+    if (lower === 'mj: inbox threads' || lower === 'mj: user notifications') return 'inbox-thread';
+    if (lower === 'mj: collections') return 'collection';
     return 'record';
+}
+
+function resolveLinkNavigationKind(entityName: string): MobileLibraryProjectLinkKind {
+    return ResolveProjectLinkNavigationKind(entityName);
 }
 
 function buildUserRolePermissionClause(escapedUserId: string, user: UserInfo): string {
@@ -666,6 +690,35 @@ export async function LoadProjectLinks(
         }
 
         const verifiedLinks = await verifyReadableLinksBatch(rv, md, res.Results ?? [], currentUser);
+
+        // Batch-resolve parent ArtifactID for any linked `MJ: Artifact Versions` rows (zero N+1).
+        const versionLinkIds = verifiedLinks
+            .filter((entry) => entry.Entity.Name.trim().toLowerCase() === 'mj: artifact versions')
+            .map((entry) => entry.Link.RecordID!)
+            .filter(Boolean);
+        const parentArtifactByVersionId = new UUIDMap<string>();
+        if (versionLinkIds.length > 0 && canReadEntity(md.EntityByName('MJ: Artifact Versions'), currentUser)) {
+            for (const chunk of chunkItems(versionLinkIds)) {
+                const parentRes = await rv.RunView<{ ID: string; ArtifactID?: string | null }>(
+                    {
+                        EntityName: 'MJ: Artifact Versions',
+                        ExtraFilter: `ID IN (${quotedIds(chunk)})`,
+                        Fields: ['ID', 'ArtifactID'],
+                        IgnoreMaxRows: true,
+                        ResultType: 'simple',
+                    },
+                    currentUser,
+                );
+                if (parentRes.Success) {
+                    for (const row of parentRes.Results ?? []) {
+                        if (row.ID && row.ArtifactID) {
+                            parentArtifactByVersionId.Set(row.ID, row.ArtifactID);
+                        }
+                    }
+                }
+            }
+        }
+
         for (const entry of verifiedLinks) {
             const { Link, Entity, ResolvedTitle, NormalizedKey } = entry;
             const displayName = Entity.DisplayNameOrName || Entity.DisplayName || Entity.Name;
@@ -673,6 +726,8 @@ export async function LoadProjectLinks(
             if (kind === 'conversation') {
                 seenConversationKeys.add(NormalizedKey);
             }
+            const resolvedArtifactId =
+                kind === 'artifact-version' ? (parentArtifactByVersionId.Get(Link.RecordID!) ?? null) : null;
             links.push({
                 ID: Link.ID || `${Entity.ID}-${Link.RecordID}`,
                 ProjectID: Link.ProjectID,
@@ -684,6 +739,7 @@ export async function LoadProjectLinks(
                 IsPinned: Link.IsPinned === true,
                 Notes: Link.Notes?.trim() || null,
                 NavigationKind: kind,
+                ...(resolvedArtifactId ? { ResolvedArtifactID: resolvedArtifactId } : {}),
             });
         }
     }

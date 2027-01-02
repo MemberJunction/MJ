@@ -4,30 +4,46 @@ import * as Clipboard from 'expo-clipboard';
 import { SvgXml } from 'react-native-svg';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
 import { Chart } from '@/components/charts/Chart';
+import { ViewChart } from '@/components/charts/ViewChart';
 import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
 import type { LoadedArtifact } from '@/data/services/artifacts';
 import { DesktopFallback } from '@/interactive/InteractiveComponentRenderer';
 import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ResolveMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
 import { HtmlWebViewRenderer, ShouldUseHtmlWebView } from '@/artifacts/HtmlWebViewRenderer';
+import { IsDataArtifact } from '@/artifacts/renderers/data-artifact-match';
+import { DataArtifactView } from '@/artifacts/renderers/DataArtifactView';
+import { DiagramArtifactView } from '@/artifacts/renderers/DiagramArtifactView';
+import { JsonInspectorView } from '@/artifacts/renderers/JsonInspectorView';
+import {
+    MarkdownDocumentView,
+    RichDocumentArtifactView,
+} from '@/artifacts/renderers/RichDocumentArtifactView';
+import { SlideDeckArtifactView } from '@/artifacts/renderers/SlideDeckArtifactView';
+import { SpreadsheetArtifactView } from '@/artifacts/renderers/SpreadsheetArtifactView';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * @fileoverview Rendering an artifact's CONTENT, wherever it is being shown (full-screen
- * Mobile Artifact Viewer modal, `/artifact/[id]` route, or dashboard panels).
+ * Mobile Artifact Viewer modal, Library drill-down, Chat sheet, `/artifact/[id]` route,
+ * or dashboard panels).
  *
- * Supports:
- * - **User View artifacts**: live {@link MobileUserViewViewer} (Chart/Combo Chart, Cards, Table)
- *   + 1-tap "Open in Data Explorer"
- * - **Registered renderers** (e.g. `Data` query artifacts via `DataArtifactRenderer`)
- * - **Markdown / Report / Document artifacts**: full `@memberjunction/markdown-core` {@link MarkdownView}
- * - **JSON / Code / SQL artifacts**: scrollable syntax-highlighted monospaced viewer with 1-click Copy
- * - **HTML / SVG / Interactive Chart / Component artifacts**: safe sandboxed WebView (`HtmlWebViewRenderer` /
- *   `ComponentRenderer`) or native `SvgXml` / `HtmlRenderer` / `Chart`
+ * Dispatches every MJ artifact kind to its real native viewer — NEVER dumping raw JSON
+ * for Docs, Sheets, Slides, Diagrams, Workflows, Whiteboards, ECharts Charts, Data/Queries,
+ * User Views, HTML, or Reports:
+ * - **User View**: live {@link MobileUserViewViewer} (Chart / Cards / Table + Open in Data Explorer)
+ * - **MJ Docs / Rich Text / Narrative Reports / ML Results / Media Briefs**: {@link RichDocumentArtifactView}
+ * - **MJ Sheets / Workbooks / CSV**: {@link SpreadsheetArtifactView}
+ * - **MJ Slides / Presentations**: {@link SlideDeckArtifactView}
+ * - **MJ Diagrams / Workflows / Whiteboards / Mermaid**: {@link DiagramArtifactView}
+ * - **Data / Query Builder / Search Result Set**: {@link DataArtifactView} (Chart / Cards / Table + Open Query)
+ * - **Charts (Chart.js / ECharts / multi-series)**: {@link ViewChart} / {@link Chart}
+ * - **HTML / Interactive Web / Components**: sandboxed {@link HtmlWebViewRenderer} / {@link ComponentRenderer}
+ * - **Markdown Documents**: {@link MarkdownDocumentView} (frontmatter + live `:::mj-block` cards + MarkdownView)
+ * - **Genuine arbitrary JSON**: structured collapsible {@link JsonInspectorView} with `Raw JSON` toggle
  */
 
 /** Horizontal padding a host applies around this content, used to size charts. */
@@ -43,7 +59,7 @@ export interface ArtifactContentViewProps {
 }
 
 /**
- * Dispatches a loaded artifact to its renderer.
+ * Dispatches a loaded artifact to its native renderer.
  */
 export function ArtifactContentView({
     artifact,
@@ -81,21 +97,63 @@ export function ArtifactContentView({
     }
 
     const Registered = ResolveMobileArtifactRenderer(artifact.TypeName, artifact.ContentType);
-    if (Registered) {
+    const hasSpecializedKindOverData =
+        IsDataArtifact(artifact.TypeName, artifact.ContentType) &&
+        (artifact.kind === 'chart' ||
+            artifact.kind === 'spreadsheet' ||
+            artifact.kind === 'slide-deck' ||
+            artifact.kind === 'diagram' ||
+            artifact.kind === 'rich-doc');
+    if (Registered && !hasSpecializedKindOverData) {
         return (
             <Registered
                 TypeName={artifact.TypeName}
                 ContentType={artifact.ContentType}
                 Content={artifact.content}
                 Name={artifact.name}
+                OnBeforeNavigate={OnBeforeNavigate}
             />
         );
     }
 
     switch (artifact.kind) {
+        case 'spreadsheet':
+            return artifact.Workbook ? (
+                <SpreadsheetArtifactView Workbook={artifact.Workbook} />
+            ) : (
+                <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
+            );
+        case 'slide-deck':
+            return artifact.SlideDeck ? (
+                <SlideDeckArtifactView Deck={artifact.SlideDeck} OnBeforeNavigate={OnBeforeNavigate} />
+            ) : (
+                <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
+            );
+        case 'diagram':
+            return artifact.Diagram ? (
+                <DiagramArtifactView Diagram={artifact.Diagram} />
+            ) : (
+                <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
+            );
+        case 'rich-doc':
+            return artifact.RichDoc ? (
+                <RichDocumentArtifactView Document={artifact.RichDoc} OnBeforeNavigate={OnBeforeNavigate} />
+            ) : (
+                <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
+            );
+        case 'data':
+            return (
+                <DataArtifactView
+                    TypeName={artifact.TypeName}
+                    ContentType={artifact.ContentType}
+                    Content={artifact.content}
+                    Name={artifact.name}
+                    OnBeforeNavigate={OnBeforeNavigate}
+                />
+            );
         case 'json-table':
             return (
-                <View style={styles.cards}>
+                <View style={styles.cards} testID="artifact-json-table">
                     {(artifact.Rows ?? []).slice(0, 100).map((row, idx) => {
                         const keys = Object.keys(row).slice(0, 6);
                         return (
@@ -114,14 +172,46 @@ export function ArtifactContentView({
                 </View>
             );
         case 'json':
-            return <CodeView code={JSON.stringify(artifact.Json, null, 2)} language="json" />;
+            return <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />;
         case 'chart':
             return artifact.chart ? (
-                <View style={styles.chartCard}>
-                    <Chart Spec={artifact.chart} Width={contentWidth - 28} />
+                <View style={styles.chartCard} testID="artifact-chart-view">
+                    {artifact.chart.MultiSeries ? (
+                        <ViewChart
+                            Projection={{
+                                Categories: [...artifact.chart.MultiSeries.Categories],
+                                CategoryIsOverflow: artifact.chart.MultiSeries.Categories.map(() => false),
+                                OverflowCategoryIndex: -1,
+                                Series: artifact.chart.MultiSeries.Series.map((s) => ({
+                                    Name: s.Name,
+                                    Data: [...s.Data],
+                                    SeriesRenderType: s.Kind === 'line' ? 'line' : 'bar',
+                                    AxisIndex: 0,
+                                })),
+                                AllSeriesNames: artifact.chart.MultiSeries.Series.map((s) => s.Name),
+                                GrandTotal: artifact.chart.MultiSeries.Series.reduce(
+                                    (sum, s) => sum + s.Data.reduce((a, b) => a + b, 0),
+                                    0,
+                                ),
+                                TotalRecords: artifact.chart.MultiSeries.Categories.length,
+                                RestrictedByFls: false,
+                                TruncatedCategoryCount: 0,
+                            }}
+                            Config={{
+                                ChartType: artifact.chart.Kind === 'line' ? 'line' : 'bar',
+                                CategoryField: 'Category',
+                                ValueField: artifact.chart.MultiSeries.Series[0]?.Name,
+                                Op: 'sum',
+                            }}
+                            Width={contentWidth - 28}
+                            Title={artifact.chart.title}
+                        />
+                    ) : (
+                        <Chart Spec={artifact.chart} Width={contentWidth - 28} />
+                    )}
                 </View>
             ) : (
-                <CodeView code={JSON.stringify(artifact.Json ?? artifact.content, null, 2)} language="json" />
+                <JsonInspectorView Value={artifact.Json} RawJson={artifact.content} />
             );
         case 'interactive':
             return <InteractiveArtifact artifact={artifact} />;
@@ -140,7 +230,7 @@ export function ArtifactContentView({
         case 'code':
             return <CodeView code={artifact.content} language={artifact.Language} />;
         case 'markdown':
-            return <MarkdownView value={artifact.content} />;
+            return <MarkdownDocumentView Content={artifact.content} OnBeforeNavigate={OnBeforeNavigate} />;
         case 'text':
         default:
             return (
@@ -163,7 +253,7 @@ function InteractiveArtifact({ artifact }: { artifact: LoadedArtifact }) {
 
 /**
  * Syntax-highlighted, horizontally-scrollable monospaced viewer with 1-click Copy
- * for JSON, SQL, and Code artifacts.
+ * for SQL and Code artifacts.
  */
 function CodeView({ code, language }: { code: string; language?: string }) {
     const { Colors } = UseTheme();

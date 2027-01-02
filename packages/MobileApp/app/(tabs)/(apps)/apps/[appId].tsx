@@ -119,7 +119,7 @@ export default function AppShellScreen() {
     const Body = resource?.Component ?? null;
 
     return (
-        <SafeAreaView style={styles.screen} edges={['top']}>
+        <SafeAreaView style={styles.screen} edges={['top', 'left', 'right']}>
             <View style={styles.header}>
                 <Pressable
                     onPress={() => router.back()}
