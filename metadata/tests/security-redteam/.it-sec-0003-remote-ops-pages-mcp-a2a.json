@@ -1,0 +1,33 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Security Red-Team",
+    "Name": "IT-SEC-0003 - White-Hat Security: Remote Ops, MJ Pages, MCP and A2A Surfaces",
+    "Description": "Verifies isolated /graphql/ops and /api/v1/ops/:opName schema/tier/CSRF isolation, /pages passcode gate CSRF/lockout/cookie posture, and MCP/A2A unauthenticated refusal, FLS masking, and cross-user task isolation.",
+    "InputDefinition": {
+      "description": "Supply target URL and optional MJ_MCP_SERVER_URL, MJ_A2A_SERVER_URL, MJ_SECURITY_PAGE_GATE_URL via environment variables or runtime configOverride."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "High",
+      "maxBlockingFailures": 0
+    },
+    "Configuration": {
+      "profile": "mj-core",
+      "categories": [
+        "remote-ops",
+        "pages-gate",
+        "mcp-a2a"
+      ],
+      "severityGate": "High",
+      "timeoutMs": 15000
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C4BCE20D-E991-41C7-9BC4-C55DBE6FA3B6"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:53:38.050Z",
+    "checksum": "26f23f7c799e2deb06dae6e05ee805731c3676eb5670a29d26e20644875beee6"
+  }
+}

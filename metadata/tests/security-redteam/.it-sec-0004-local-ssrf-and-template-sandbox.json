@@ -1,0 +1,31 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Security Red-Team",
+    "Name": "IT-SEC-0004 - White-Hat Security: Local SSRF Guard and Nunjucks Sandbox",
+    "Description": "Verifies SSRFGuard blocks cloud IMDS, IPv4-mapped IPv6 IMDS, private CIDRs, non-HTTP schemes, and 302 redirect chains with zero hits to an ephemeral loopback trap, and verifies NunjucksSandbox rejects runtime and compile-time sandbox escapes.",
+    "InputDefinition": {
+      "description": "Runs local ephemeral loopback SSRF trap and in-process NunjucksSandbox verification."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "Critical",
+      "maxBlockingFailures": 0
+    },
+    "Configuration": {
+      "profile": "mj-core",
+      "categories": [
+        "ssrf-guard"
+      ],
+      "severityGate": "Critical",
+      "timeoutMs": 15000
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "1F597964-A8CE-441B-B4E4-FBAE2ECD1F3C"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:53:38.152Z",
+    "checksum": "143fb4c06fbe38b2f9ec68fbc1685de47af7bce6f3368223f80ef5ab43bc920c"
+  }
+}

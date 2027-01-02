@@ -1,0 +1,15 @@
+{
+  "fields": {
+    "Name": "Security Red-Team",
+    "Description": "Runs pluggable live-stack white-hat security verification probes (BaseSecurityProbe subclasses registered via ClassFactory) against MJAPI, isolated Remote Ops, MJ Pages, MCP/A2A, SSRF/Nunjucks guards, and installed BizApps estates, logging SHA-256 bound scorecards into MJ: Test Runs.",
+    "DriverClass": "SecurityRedTeamTestDriver",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F0629D54-1A71-47B8-B4A6-B11C50C3E094"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:53:10.491Z",
+    "checksum": "0c7d774ca211b4332167875bba36ee0ae5dcfd33d881f6e9ec51b488a730812e"
+  }
+}

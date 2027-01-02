@@ -1,0 +1,32 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Security Red-Team",
+    "Name": "IT-SEC-0001 - White-Hat Security: Core HTTP, Auth, GraphQL/WS and Limits",
+    "Description": "Verifies /healthcheck hygiene, unauthenticated GraphQL/REST/WS refusal, forged JWT rejection, CORS posture, graphql-ws subscription-only enforcement, GraphQL depth/alias/batch limits, and SQL/error redaction.",
+    "InputDefinition": {
+      "description": "Supply target URL and principal credentials via MJ_API_URL / MJ_OWNER_API_KEY / MJ_STANDARD_API_KEY or runtime configOverride."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "High",
+      "maxBlockingFailures": 0
+    },
+    "Configuration": {
+      "profile": "mj-core",
+      "categories": [
+        "http-surface",
+        "graphql-limits"
+      ],
+      "severityGate": "High",
+      "timeoutMs": 15000
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F54BE88F-99E9-4DFB-B49F-15F3B77632AF"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:53:37.877Z",
+    "checksum": "68e435bba46f595ad136b2810d943064f7cc7ebcca2aeef60f1b4ba7318cebfa"
+  }
+}

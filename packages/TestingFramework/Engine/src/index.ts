@@ -21,7 +21,11 @@ export * from './drivers/RubricCalibrationTestDriver';
 export * from './drivers/RecordedReplayDriver';
 export * from './drivers/PlaywrightTestDriver';
 export * from './drivers/HarborTaskDriver';
+export * from './drivers/SecurityRedTeamTestDriver';
 export * from './drivers/calibration';
+
+// Extensible White-Hat Security Verification Harness (BaseSecurityProbe registry, built-in probes, scorecard)
+export * from './security';
 
 // Replay & Run Tape
 export * from './replay';
