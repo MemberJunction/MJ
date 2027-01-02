@@ -1134,15 +1134,16 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         this.invalidatePrivacyLookupIndexes();
         RegisterAIPrivacyViolationFactory((message) => new AIPrivacyViolationError(null, [], message));
         RegisterAIPrivacyDefaultRequirementsProvider(() => {
+            if (
+                this.IsPropertyPermissionConstrained('_privacyApplicationSettings') ||
+                this.IsPropertyPermissionConstrained('_configurations')
+            ) {
+                throw new PermissionConstrainedError('AIEngineBase', this.PermissionConstrainedEntities);
+            }
             const ids: string[] = [];
-            // Read cached arrays directly (never via GetConfigData) and independently so neither
-            // lookup can throw PermissionConstrainedError or mask the other.
-            const setting = this._privacyApplicationSettings.find(
-                (s) => typeof s.Name === 'string' && s.Name.trim().toLowerCase() === 'ai.defaultprivacyrequirementid'
-            );
-            const rawInst = setting?.Value?.trim();
-            if (rawInst && rawInst.length > 0) {
-                ids.push(rawInst);
+            const inst = this.selectInstanceDefaultPrivacyRequirementID(this._privacyApplicationSettings);
+            if (inst) {
+                ids.push(inst);
             }
             const defaultCfg = this._configurations.find(
                 (c) => c.IsDefault === true && typeof c.Status === 'string' && c.Status.trim().toLowerCase() === 'active'
@@ -5044,16 +5045,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         return this._modelDevelopersByModelID;
     }
 
+    private selectInstanceDefaultPrivacyRequirementID(settings: ReadonlyArray<MJApplicationSettingEntity>): string | null {
+        const isPrivacyDefaultSetting = (s: MJApplicationSettingEntity): boolean =>
+            typeof s.Name === 'string' && s.Name.trim().toLowerCase() === 'ai.defaultprivacyrequirementid';
+        const globalRow = settings.find((s) => isPrivacyDefaultSetting(s) && !s.ApplicationID);
+        const row = globalRow ?? settings.find(isPrivacyDefaultSetting);
+        const val = row?.Value?.trim();
+        return val && val.length > 0 ? val : null;
+    }
+
     /**
      * Global instance-wide default `AIPrivacyRequirement.ID` configured via `MJ: Application Settings`
      * (`Name = 'AI.DefaultPrivacyRequirementID'`), preferring a global (`ApplicationID IS NULL`) row.
      */
     public get InstanceDefaultPrivacyRequirementID(): string | null {
         const settings = this.GetConfigData<MJApplicationSettingEntity>('_privacyApplicationSettings');
-        const globalRow = settings.find(s => s.Name === 'AI.DefaultPrivacyRequirementID' && !s.ApplicationID);
-        const row = globalRow ?? settings.find(s => s.Name === 'AI.DefaultPrivacyRequirementID');
-        const val = row?.Value?.trim();
-        return val && val.length > 0 ? val : null;
+        return this.selectInstanceDefaultPrivacyRequirementID(settings);
     }
 
     /**

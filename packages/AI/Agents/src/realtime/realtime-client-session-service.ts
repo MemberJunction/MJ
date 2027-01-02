@@ -1518,7 +1518,7 @@ export class RealtimeClientSessionService {
                     );
                     return null;
                 }
-                return this.instantiateRealtimeVendor(model, matchedVendor, resolveKey);
+                return this.instantiateRealtimeVendor(model, matchedVendor, resolveKey, scope, platform, coAgent.ID);
             }
             const apiKey = resolveKey(snapshot.driverClass);
             if (apiKey) {
@@ -3314,7 +3314,7 @@ export class RealtimeClientSessionService {
             }
             const resolveKey = this.buildKeyChain(resolve, credentialScope, platform, model.ID);
             for (const vendor of ListRealtimeVendorsForModel(model.ID)) {
-                const resolution = this.instantiateRealtimeVendor(model, vendor, resolveKey);
+                const resolution = this.instantiateRealtimeVendor(model, vendor, resolveKey, credentialScope, platform, coAgent.ID);
                 if (resolution?.Model.SupportsClientDirect && RealtimeModelShowsAvatar(resolution, AIEngine.Instance)) {
                     return resolution;
                 }
@@ -3541,12 +3541,12 @@ export class RealtimeClientSessionService {
     ): RealtimeModelResolution | null {
         const resolveKey = this.buildKeyChain(resolve, credentialScope, platform, model.ID);
         const vendor = this.selectRealtimeVendor(model.ID, resolveKey, credentialScope);
-        const first = vendor ? this.instantiateRealtimeVendor(model, vendor, resolveKey) : null;
+        const first = vendor ? this.instantiateRealtimeVendor(model, vendor, resolveKey, credentialScope, platform) : null;
         if (!vendor || !first) {
             return first;
         }
         return ChooseRealtimeVendorForAvatar(vendor, first, ListRealtimeVendorsForModel(model.ID), showsAvatar, {
-            Instantiate: (other) => this.instantiateRealtimeVendor(model, other, resolveKey),
+            Instantiate: (other) => this.instantiateRealtimeVendor(model, other, resolveKey, credentialScope, platform),
             RendersAvatar: (resolution) => RealtimeModelShowsAvatar(resolution, AIEngine.Instance),
             // A stand-in does client-direct sessions when the first one does.
             Accepts: (resolution) => resolution.Model.SupportsClientDirect || !first.Model.SupportsClientDirect,
@@ -3574,13 +3574,14 @@ export class RealtimeClientSessionService {
     }
 
     /** Instantiates a vendor's realtime driver with its key from the chain; `null` when the key or the driver is missing. */
-    private instantiateRealtimeVendor(model: MJAIModelEntityExtended, vendor: RealtimeVendorSelection, resolveKey: AIAPIKeyResolver): RealtimeModelResolution | null {
+    private instantiateRealtimeVendor(model: MJAIModelEntityExtended, vendor: RealtimeVendorSelection, resolveKey: AIAPIKeyResolver, credentialScope: AICredentialScope = 'Any', platform: RealtimePlatformCredentials = RealtimePlatformCredentials.None, agentId?: string): RealtimeModelResolution | null {
         const apiKey = resolveKey(vendor.DriverClass);
         if (!apiKey) {
             return null;
         }
 
-        const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: vendor.VendorID, ModelVendorID: vendor.ModelVendorID, DriverClass: vendor.DriverClass }, () => this.createModelInstance(vendor.DriverClass, apiKey));
+        const platformCred = platform.CredentialForModelVendor(vendor.ModelVendorID);
+        const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: vendor.VendorID, ModelVendorID: vendor.ModelVendorID, DriverClass: vendor.DriverClass, AgentId: agentId, CredentialScope: credentialScope, PlatformCredential: platformCred ? { CredentialID: platformCred.CredentialID, Source: platformCred.Source } : undefined }, () => this.createModelInstance(vendor.DriverClass, apiKey));
         if (!instance) {
             return null;
         }
