@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
 import {
@@ -415,7 +416,7 @@ describe('End-to-end: a realistic TSX widget through ComponentLinter', () => {
   });
 });
 
-describe('Metadata generic viewing components & pure-TS utility parts pass React linter + TypeCheckTsxComponentSpec', () => {
+describe('Metadata generic components stay pure JS for 6.2 compatibility & TSX/TS display specs pass linter (#8309)', () => {
   const metadataGenericSpecDir = resolve(
     dirname(fileURLToPath(import.meta.url)),
     '../../../../../metadata/components/spec/generic',
@@ -430,50 +431,126 @@ describe('Metadata generic viewing components & pure-TS utility parts pass React
     return { ...raw, code };
   }
 
-  const registrySpecsByName = new Map<string, ComponentSpec>();
-  for (const fileName of [
-    'viewing-query-helpers.spec.json',
-    'viewing-filter-helpers.spec.json',
-    'filter-pill-bar.spec.json',
-    'record-card-grid.spec.json',
-    'kanban-board.spec.json',
-    'pivot-matrix.spec.json',
-    'entity-data-grid.spec.json',
-    'user-view-viewer.spec.json',
+  const expectedJsGenericSpecs = [
+    'ai-insights-panel.spec.json',
+    'data-export-panel.spec.json',
     'data-grid.spec.json',
+    'entity-data-grid.spec.json',
     'exportable-data.spec.json',
-  ]) {
+    'mj-form-field.spec.json',
+    'mj-form-fields.spec.json',
+    'open-record-button.spec.json',
+    'simple-chart.spec.json',
+    'simple-drilldown-chart.spec.json',
+    'simple-map.spec.json',
+    'single-record-view.spec.json',
+  ];
+
+  it.each(expectedJsGenericSpecs)('generic component %s is pure JS (no TSX/TS syntax or Generic/Viewing deps)', (fileName) => {
+    const raw = JSON.parse(readFileSync(resolve(metadataGenericSpecDir, fileName), 'utf8')) as ComponentSpec;
+    expect(raw.language).toBeUndefined();
+    expect(typeof raw.code).toBe('string');
+    expect((raw.code as string).endsWith('.js')).toBe(true);
+    for (const dep of raw.dependencies ?? []) {
+      expect(dep.namespace).not.toBe('Generic/Viewing');
+    }
+
     const loaded = loadMetadataSpecByFilename(fileName);
-    registrySpecsByName.set(loaded.name, loaded);
-  }
+    expect(loaded.code.length).toBeGreaterThan(0);
+    // Verify pure JS/JSX (rejects any TypeScript-only syntax under a 6.2 JS parser)
+    const transpiled = ts.transpileModule(loaded.code, {
+      fileName: fileName.replace('.spec.json', '.jsx'),
+      reportDiagnostics: true,
+      compilerOptions: {
+        allowJs: true,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.React,
+      },
+    });
+    const syntaxErrors = (transpiled.diagnostics ?? []).filter((d) => d.category === ts.DiagnosticCategory.Error);
+    expect(syntaxErrors).toEqual([]);
+  });
 
-  it.each([
-    'ViewingQueryHelpers',
-    'ViewingFilterHelpers',
-    'FilterPillBar',
-    'RecordCardGrid',
-    'KanbanBoard',
-    'PivotMatrix',
-    'EntityDataGrid',
-    'UserViewViewer',
-  ])('%s passes TypeCheckTsxComponentSpec and ComponentLinter with zero critical/high errors', async (componentName) => {
-    const spec = registrySpecsByName.get(componentName)!;
-    expect(spec).toBeDefined();
+  it('restored EntityDataGrid has only DataGrid and ExportableData dependencies and required entityName prop', () => {
+    const edg = loadMetadataSpecByFilename('entity-data-grid.spec.json');
+    expect(edg.dependencies?.map((d) => d.name)).toEqual(['DataGrid', 'ExportableData']);
+    expect(edg.properties?.find((p) => p.name === 'entityName')?.required).toBe(true);
+  });
 
-    const componentResolver = (name: string) => registrySpecsByName.get(name);
-    const typeCheck = TypeCheckTsxComponentSpec(spec, { componentResolver });
-    expect(blocking(typeCheck)).toEqual([]);
+  it('pure-TS utility and TSX display-consuming specs pass TypeCheckTsxComponentSpec and ComponentLinter', async () => {
+    const helperSpec: ComponentSpec = {
+      name: 'ViewingHelpersInline',
+      title: 'Viewing Helpers Inline',
+      description: 'Inline pure-TS utility helper fixture',
+      type: 'utility',
+      language: 'ts',
+      erasableSyntaxOnly: true,
+      location: 'embedded',
+      functionalRequirements: 'Normalize display mode strings',
+      technicalDesign: 'Pure TS utility part',
+      exampleUsage: "ViewingHelpersInline.normalizeMode('kanban')",
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+      properties: [],
+      events: [],
+      dependencies: [],
+      code: `
+        export type Mode = 'grid' | 'kanban' | 'pivot';
+        export function normalizeMode(raw: string | undefined | null): Mode {
+          if (raw === 'kanban' || raw === 'pivot') return raw;
+          return 'grid';
+        }
+      `,
+    };
 
-    const lint = await ComponentLinter.LintComponent(
-      spec.code,
-      spec.name,
-      spec,
-      false,
-      undefined,
-      false,
-      { componentResolver },
-    );
-    expect(lint.violations.filter((v) => v.severity === 'critical' || v.severity === 'high')).toEqual([]);
-    expect(lint.success).toBe(true);
+    const viewerSpec: ComponentSpec = {
+      name: 'DealsDisplayPanel',
+      title: 'Deals Display Panel',
+      description: 'TSX component consuming host displays and a pure-TS utility',
+      type: 'report',
+      language: 'tsx',
+      erasableSyntaxOnly: true,
+      location: 'embedded',
+      functionalRequirements: 'Render a host KanbanBoard display',
+      technicalDesign: 'Uses props.displays.KanbanBoard',
+      exampleUsage: '<DealsDisplayPanel />',
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+      properties: [],
+      events: [],
+      dependencies: [
+        { name: 'ViewingHelpersInline', namespace: 'Test/Utilities', location: 'embedded', language: 'ts', type: 'utility' } as ComponentSpec['dependencies'] extends Array<infer T> ? T : never,
+      ],
+      code: `
+        function DealsDisplayPanel({ displays, components }: DealsDisplayPanelProps) {
+          const mode = components.ViewingHelpersInline.normalizeMode('kanban');
+          const HostKanban = displays?.KanbanBoard;
+          if (!HostKanban) return <div data-mode={mode}>Unavailable</div>;
+          const rows: Record<string, MJJsonValue>[] = [{ ID: '1', Name: 'Alpha', Stage: 'Open' }];
+          return <HostKanban Data={rows} Config={{ groupByField: 'Stage', titleField: 'Name' }} />;
+        }
+      `,
+    };
+
+    const byName = new Map<string, ComponentSpec>([
+      [helperSpec.name, helperSpec],
+      [viewerSpec.name, viewerSpec],
+    ]);
+    const componentResolver = (name: string) => byName.get(name);
+
+    for (const spec of [helperSpec, viewerSpec]) {
+      const typeCheck = TypeCheckTsxComponentSpec(spec, { componentResolver });
+      expect(blocking(typeCheck)).toEqual([]);
+
+      const lint = await ComponentLinter.LintComponent(
+        spec.code,
+        spec.name,
+        spec,
+        false,
+        undefined,
+        false,
+        { componentResolver },
+      );
+      expect(lint.violations.filter((v) => v.severity === 'critical' || v.severity === 'high')).toEqual([]);
+      expect(lint.success).toBe(true);
+    }
   });
 });

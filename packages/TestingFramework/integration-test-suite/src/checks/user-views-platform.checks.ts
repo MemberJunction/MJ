@@ -526,13 +526,12 @@ async function checkUvp5ViewerQueryPlannerAndEditSession(ctx: IntegrationCheckCo
     Assert(CanInlineEditField(cache, 'Description').editable, 'UVP5: Standard Description field must be inline-editable for Owner');
 }
 
-// ─── UVP6: Shipped Viewing ComponentSpecs & Pure-TS Utilities ─────────────────
+// ─── UVP6: Restored JS EntityDataGrid & Removed Generic/Viewing Cleanup (#8309) ─
 
 async function checkUvp6ViewingComponentSpecs(ctx: IntegrationCheckContext): Promise<void> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const names = [
+    const removedNames = [
         'UserViewViewer',
-        'EntityDataGrid',
         'FilterPillBar',
         'RecordCardGrid',
         'KanbanBoard',
@@ -540,7 +539,8 @@ async function checkUvp6ViewingComponentSpecs(ctx: IntegrationCheckContext): Pro
         'ViewingQueryHelpers',
         'ViewingFilterHelpers',
     ];
-    const inList = names.map((n) => `'${n}'`).join(', ');
+    const queryNames = ['EntityDataGrid', ...removedNames];
+    const inList = queryNames.map((n) => `'${n}'`).join(', ');
     const compRes = await rv.RunView<MJComponentEntityType>(
         {
             EntityName: 'MJ: Components',
@@ -551,20 +551,23 @@ async function checkUvp6ViewingComponentSpecs(ctx: IntegrationCheckContext): Pro
     );
     Assert(compRes.Success, `UVP6: RunView on MJ: Components failed: ${compRes.ErrorMessage}`);
 
-    for (const expectedName of names) {
-        const row = compRes.Results.find((c) => c.Name === expectedName);
-        Assert(row !== undefined, `UVP6: MJ: Components must include shipped viewing component '${expectedName}'`);
-        Assert(Boolean(row!.Specification), `UVP6: '${expectedName}' must have a non-empty Specification`);
-        const spec: ParsedComponentSpec = JSON.parse(row!.Specification!);
-        if (expectedName === 'ViewingQueryHelpers' || expectedName === 'ViewingFilterHelpers') {
-            AssertEqual(spec.language, 'ts', `UVP6: '${expectedName}' must declare language='ts'`);
-            AssertEqual(spec.type, 'utility', `UVP6: '${expectedName}' must declare type='utility'`);
-        } else if (expectedName === 'UserViewViewer') {
-            Assert(
-                Array.isArray(spec.dataRequirements?.views) || spec.language === 'tsx',
-                'UVP6: UserViewViewer must carry valid TSX / views specification',
-            );
-        }
+    const edgRow = compRes.Results.find((c) => c.Name === 'EntityDataGrid');
+    Assert(edgRow !== undefined, "UVP6: MJ: Components must include restored JS 'EntityDataGrid'");
+    Assert(Boolean(edgRow!.Specification), "UVP6: 'EntityDataGrid' must have a non-empty Specification");
+    const edgSpec: ParsedComponentSpec = JSON.parse(edgRow!.Specification!);
+    Assert(
+        edgSpec.language !== 'tsx' && edgSpec.language !== 'ts',
+        `UVP6: 'EntityDataGrid' must remain pure JS for 6.2 compatibility (got language=${String(edgSpec.language)})`,
+    );
+
+    for (const removedName of removedNames) {
+        const leftover = compRes.Results.find(
+            (c) => c.Name === removedName && c.Namespace === 'Generic/Viewing',
+        );
+        Assert(
+            leftover === undefined,
+            `UVP6: Generic/Viewing component '${removedName}' should be removed before 6.3 LTS (#8309)`,
+        );
     }
 }
 
