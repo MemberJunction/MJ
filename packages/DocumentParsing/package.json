@@ -18,7 +18,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "exceljs": "^4.4.0",
-    "mammoth": "^1.11.0",
+    "mammoth": "^1.12.3",
     "pdf-parse": "^1.1.4"
   },
   "devDependencies": {
