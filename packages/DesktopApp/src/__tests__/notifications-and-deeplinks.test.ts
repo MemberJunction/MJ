@@ -150,8 +150,24 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
 
         expect(ExtractMjDeepLinkFromArgv(['app.exe', 'mj://approval/APPR-3'])).toBe('mj://approval/APPR-3');
         expect(await router.OpenExternalSafeUrl('https://releases.memberjunction.org')).toBe(true);
+        expect(await router.OpenExternalSafeUrl('msteams:/l/message/19:gen/100?groupId=t1')).toBe(true);
+        expect(await router.OpenExternalSafeUrl('slack://channel?team=T1&id=C1&message=1767500001.000100')).toBe(true);
+        expect(await router.OpenExternalSafeUrl('ms-outlook://emails/message?id=AAMk123')).toBe(true);
+        expect(await router.OpenExternalSafeUrl('googlegmail:///mail/u/0/#all/18f0abc')).toBe(true);
+        expect(await router.OpenExternalSafeUrl('gchat://room/AAAA123')).toBe(true);
         expect(await router.OpenExternalSafeUrl('javascript:alert(1)')).toBe(false);
-        expect(shellExternal.OpenedUrls).toEqual(['https://releases.memberjunction.org']);
+        expect(await router.OpenExternalSafeUrl('file:///etc/passwd')).toBe(false);
+        expect(await router.OpenExternalSafeUrl('cmd://exec?c=whoami')).toBe(false);
+        expect(await router.OpenExternalSafeUrl('smb://internal/share')).toBe(false);
+        expect(await router.OpenExternalSafeUrl('data:text/html,<h1>x</h1>')).toBe(false);
+        expect(shellExternal.OpenedUrls).toEqual([
+            'https://releases.memberjunction.org',
+            'msteams:/l/message/19:gen/100?groupId=t1',
+            'slack://channel?team=T1&id=C1&message=1767500001.000100',
+            'ms-outlook://emails/message?id=AAMk123',
+            'googlegmail:///mail/u/0/#all/18f0abc',
+            'gchat://room/AAAA123',
+        ]);
 
         router.Dispose();
     });

@@ -54,6 +54,13 @@ export const GOOGLE_CHAT_REACTIONS_SCOPE = 'https://www.googleapis.com/auth/chat
 /** Google Workspace OAuth scope required for resolving space membership rosters. */
 export const GOOGLE_CHAT_MEMBERSHIPS_SCOPE = 'https://www.googleapis.com/auth/chat.memberships.readonly';
 
+/** Google Workspace OAuth scope for reading per-user space/thread read states (`spaceReadState`, `threadReadState`). */
+export const GOOGLE_CHAT_READSTATE_READONLY_SCOPE =
+  'https://www.googleapis.com/auth/chat.users.readstate.readonly';
+
+/** Google Workspace OAuth scope for reading and updating per-user space/thread read states. */
+export const GOOGLE_CHAT_READSTATE_SCOPE = 'https://www.googleapis.com/auth/chat.users.readstate';
+
 /** Google Chat space classification returned by `spaces.list` / `spaces.get`. */
 export type GoogleChatSpaceType = 'SPACE' | 'GROUP_CHAT' | 'DIRECT_MESSAGE' | 'SPACE_TYPE_UNSPECIFIED';
 
@@ -68,6 +75,10 @@ export interface GoogleChatSpacePendingBackfill {
 export interface GoogleChatSyncCursorState {
   SpaceWatermarks: Record<string, string>;
   PendingBackfills: Record<string, GoogleChatSpacePendingBackfill>;
+  /** Per-space initial sync baseline ISO timestamp preserved across full syncs for pre-sync=read fallback. */
+  SpaceBaselines?: Record<string, string>;
+  /** Per-space deferred thread IDs whose native `threadReadState` lookup exceeded the per-sweep cap. */
+  PendingReadStateThreads?: Record<string, string[]>;
   ResumeFromSpaceID?: string;
 }
 
@@ -357,13 +368,13 @@ export function ShouldSyncGoogleChatSpace(
   return false;
 }
 
-/** Parse persisted incremental cursor JSON for Google Chat, resetting cleanly on `forceFullSync`. */
+/** Parse persisted incremental cursor JSON for Google Chat, resetting watermarks on `forceFullSync` while preserving space baselines. */
 export function ParseGoogleChatSyncCursor(
   cursorJson: string | null | undefined,
   forceFullSync: boolean = false,
 ): GoogleChatSyncCursorState {
-  const empty: GoogleChatSyncCursorState = { SpaceWatermarks: {}, PendingBackfills: {} };
-  if (forceFullSync || !cursorJson || !cursorJson.trim()) {
+  const empty: GoogleChatSyncCursorState = { SpaceWatermarks: {}, PendingBackfills: {}, SpaceBaselines: {} };
+  if (!cursorJson || !cursorJson.trim()) {
     return empty;
   }
   try {
@@ -371,6 +382,41 @@ export function ParseGoogleChatSyncCursor(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
     const obj = parsed as Record<string, unknown>;
     const rawWatermarks = obj['spaceWatermarks'];
+    const rawBaselines = obj['spaceBaselines'];
+    const baselines: Record<string, string> = {};
+    if (rawBaselines && typeof rawBaselines === 'object' && !Array.isArray(rawBaselines)) {
+      let count = 0;
+      for (const [k, v] of Object.entries(rawBaselines as Record<string, unknown>)) {
+        if (count >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (spaceId && typeof v === 'string' && Number.isFinite(Date.parse(v))) {
+          baselines[spaceId] = v.trim();
+          count++;
+        }
+      }
+    }
+    const priorSyncedAt =
+      typeof obj['syncedAt'] === 'string' && Number.isFinite(Date.parse(obj['syncedAt']))
+        ? obj['syncedAt'].trim()
+        : null;
+    if (rawWatermarks && typeof rawWatermarks === 'object' && !Array.isArray(rawWatermarks)) {
+      let count = Object.keys(baselines).length;
+      for (const [k, v] of Object.entries(rawWatermarks as Record<string, unknown>)) {
+        if (count >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (spaceId && baselines[spaceId] === undefined) {
+          const fallbackIso =
+            (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v.trim() : null) ?? priorSyncedAt;
+          if (fallbackIso) {
+            baselines[spaceId] = fallbackIso;
+            count++;
+          }
+        }
+      }
+    }
+    if (forceFullSync) {
+      return { SpaceWatermarks: {}, PendingBackfills: {}, SpaceBaselines: baselines };
+    }
     const rawBackfills = obj['pendingBackfills'];
     const watermarks: Record<string, string> = {};
     if (rawWatermarks && typeof rawWatermarks === 'object' && !Array.isArray(rawWatermarks)) {
@@ -401,6 +447,33 @@ export function ParseGoogleChatSyncCursor(
         }
       }
     }
+    const rawPendingReadStateThreads = obj['pendingReadStateThreads'];
+    const pendingReadStateThreads: Record<string, string[]> = {};
+    if (
+      rawPendingReadStateThreads &&
+      typeof rawPendingReadStateThreads === 'object' &&
+      !Array.isArray(rawPendingReadStateThreads)
+    ) {
+      let spaceCount = 0;
+      for (const [k, v] of Object.entries(rawPendingReadStateThreads as Record<string, unknown>)) {
+        if (spaceCount >= MAX_GOOGLE_CHAT_CURSOR_SPACES) break;
+        const spaceId = ExtractGoogleChatSpaceId(k);
+        if (!spaceId || !Array.isArray(v)) continue;
+        const validIds: string[] = [];
+        for (const rawTid of v) {
+          if (typeof rawTid === 'string') {
+            const tid = ExtractGoogleChatThreadId(rawTid, spaceId);
+            if (tid && !validIds.includes(tid)) {
+              validIds.push(tid);
+            }
+          }
+        }
+        if (validIds.length > 0) {
+          pendingReadStateThreads[spaceId] = validIds;
+          spaceCount++;
+        }
+      }
+    }
     const resumeId =
       typeof obj['resumeFromSpaceId'] === 'string'
         ? ExtractGoogleChatSpaceId(obj['resumeFromSpaceId']) ?? undefined
@@ -408,6 +481,10 @@ export function ParseGoogleChatSyncCursor(
     return {
       SpaceWatermarks: watermarks,
       PendingBackfills: backfills,
+      SpaceBaselines: baselines,
+      ...(Object.keys(pendingReadStateThreads).length > 0
+        ? { PendingReadStateThreads: pendingReadStateThreads }
+        : {}),
       ...(resumeId ? { ResumeFromSpaceID: resumeId } : {}),
     };
   } catch {
@@ -441,6 +518,16 @@ export function SerializeGoogleChatSyncCursor(
   }
   base['spaceWatermarks'] = state.SpaceWatermarks;
   base['pendingBackfills'] = serializedBackfills;
+  if (state.SpaceBaselines && Object.keys(state.SpaceBaselines).length > 0) {
+    base['spaceBaselines'] = state.SpaceBaselines;
+  } else {
+    delete base['spaceBaselines'];
+  }
+  if (state.PendingReadStateThreads && Object.keys(state.PendingReadStateThreads).length > 0) {
+    base['pendingReadStateThreads'] = state.PendingReadStateThreads;
+  } else {
+    delete base['pendingReadStateThreads'];
+  }
   if (state.ResumeFromSpaceID) {
     base['resumeFromSpaceId'] = state.ResumeFromSpaceID;
   } else {
@@ -450,14 +537,122 @@ export function SerializeGoogleChatSyncCursor(
   return JSON.stringify(base);
 }
 
-/** Return the chronologically newer ISO-8601 timestamp string of two candidates. */
+const RFC3339_FRACTIONAL_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * Parse an RFC-3339 / ISO-8601 timestamp into exact epoch nanoseconds (`bigint`) so sub-millisecond
+ * provider timestamps (e.g. Google Chat `11:00:00.123456Z`) never lose precision during comparison.
+ */
+export function ParseRfc3339ToEpochNanos(raw: string | null | undefined): bigint | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = RFC3339_FRACTIONAL_RE.exec(trimmed);
+  if (match) {
+    const wholeSecMs = Date.parse(`${match[1]}${match[3]}`);
+    if (!Number.isFinite(wholeSecMs)) return null;
+    const fracNanos = match[2] ? BigInt(match[2].padEnd(9, '0').slice(0, 9)) : 0n;
+    return BigInt(Math.trunc(wholeSecMs)) * 1_000_000n + fracNanos;
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return BigInt(Math.trunc(ms)) * 1_000_000n;
+}
+
+/**
+ * Compare two RFC-3339 / ISO-8601 timestamps with full nanosecond precision.
+ * Returns `-1`, `0`, or `1`, or `null` if either timestamp is invalid.
+ */
+export function CompareRfc3339Timestamps(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): number | null {
+  const aNs = ParseRfc3339ToEpochNanos(a);
+  const bNs = ParseRfc3339ToEpochNanos(b);
+  if (aNs === null || bNs === null) return null;
+  if (aNs < bNs) return -1;
+  if (aNs > bNs) return 1;
+  return 0;
+}
+
+/** Return the chronologically newer ISO-8601/RFC-3339 timestamp string of two candidates verbatim. */
 export function MaxIsoTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
-  const aMs = a ? Date.parse(a) : Number.NaN;
-  const bMs = b ? Date.parse(b) : Number.NaN;
-  if (!Number.isFinite(aMs) && !Number.isFinite(bMs)) return null;
-  if (!Number.isFinite(aMs)) return b!.trim();
-  if (!Number.isFinite(bMs)) return a!.trim();
-  return bMs > aMs ? b!.trim() : a!.trim();
+  const aNs = ParseRfc3339ToEpochNanos(a);
+  const bNs = ParseRfc3339ToEpochNanos(b);
+  if (aNs === null && bNs === null) return null;
+  if (aNs === null) return b!.trim();
+  if (bNs === null) return a!.trim();
+  return bNs > aNs ? b!.trim() : a!.trim();
+}
+
+/** Local manual MarkUnread override persisted in Google Chat message `MetadataJSON`. */
+export interface GoogleChatManualUnreadOverride {
+  SpaceWatermarkIso: string | null;
+  ThreadWatermarkIso: string | null;
+  MarkedAtIso: string;
+}
+
+/** Parse a persisted `gchatManualUnreadOverride` marker from `MetadataJSON`, if present. */
+export function ExtractGoogleChatManualUnreadOverride(
+  raw: string | null | undefined,
+): GoogleChatManualUnreadOverride | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const ov = (parsed as Record<string, unknown>)['gchatManualUnreadOverride'];
+    if (!ov || typeof ov !== 'object' || Array.isArray(ov)) return null;
+    const rec = ov as Record<string, unknown>;
+    const markedAtIso =
+      typeof rec['markedAtIso'] === 'string' && rec['markedAtIso'].trim()
+        ? rec['markedAtIso'].trim()
+        : null;
+    if (!markedAtIso) return null;
+    const spaceWatermarkIso =
+      typeof rec['spaceWatermarkIso'] === 'string' && rec['spaceWatermarkIso'].trim()
+        ? rec['spaceWatermarkIso'].trim()
+        : null;
+    const threadWatermarkIso =
+      typeof rec['threadWatermarkIso'] === 'string' && rec['threadWatermarkIso'].trim()
+        ? rec['threadWatermarkIso'].trim()
+        : null;
+    return {
+      SpaceWatermarkIso: spaceWatermarkIso,
+      ThreadWatermarkIso: threadWatermarkIso,
+      MarkedAtIso: markedAtIso,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Determine whether a local Google Chat manual unread override still blocks native read reconciliation
+ * for a given message (`IsThreadReply` evaluates strictly against `ThreadWatermarkIso`).
+ */
+export function IsGoogleChatManualUnreadOverrideActive(params: {
+  Override: GoogleChatManualUnreadOverride | null;
+  SpaceWatermarkIso: string | null;
+  ThreadWatermarkIso: string | null;
+  IsThreadReply: boolean;
+}): boolean {
+  const { Override, SpaceWatermarkIso, ThreadWatermarkIso, IsThreadReply } = params;
+  if (!Override) return false;
+  if (IsThreadReply) {
+    if (!Override.ThreadWatermarkIso || !ThreadWatermarkIso) return true;
+    const cmp = CompareRfc3339Timestamps(ThreadWatermarkIso, Override.ThreadWatermarkIso);
+    return cmp === null || cmp <= 0;
+  }
+  // If either observed native watermark was missing when MarkUnread ran, keep override active
+  // until the missing baseline is seeded so a pre-existing watermark cannot masquerade as an advance.
+  if (SpaceWatermarkIso && !Override.SpaceWatermarkIso) return true;
+  if (ThreadWatermarkIso && !Override.ThreadWatermarkIso) return true;
+  const baseline = MaxIsoTimestamp(Override.SpaceWatermarkIso, Override.ThreadWatermarkIso);
+  const current = MaxIsoTimestamp(SpaceWatermarkIso, ThreadWatermarkIso);
+  if (!baseline || !current) return true;
+  const cmp = CompareRfc3339Timestamps(current, baseline);
+  return cmp === null || cmp <= 0;
 }
 
 /**

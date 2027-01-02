@@ -152,6 +152,10 @@ import {
   ParseOutlookGraphEventMessage,
 } from '../parsers/outlook-meeting-parser.js';
 import {
+  ExtractGoogleChatManualUnreadOverride,
+  IsGoogleChatManualUnreadOverrideActive,
+} from './google-chat-helpers.js';
+import {
   BuildComposeTargetProviderThreadId,
   BuildLocalJsonSourceCapabilities,
   CollectLocalJsonMultiSourceItems,
@@ -3708,6 +3712,10 @@ async function upsertSyncedMessage(
     TeamsRawWatermarkMs?: number | null;
     /** Latest confirmed outbound message observed for this Teams chat for locked override checks. */
     TeamsLatestConfirmedOutbound?: { ID: string | null; TimestampMs: number } | null;
+    /** Native Google Chat `spaceReadState.lastReadTime` observed on this sync for manual unread override checks. */
+    GoogleChatSpaceReadWatermarkIso?: string | null;
+    /** Native Google Chat `threadReadState.lastReadTime` observed on this sync for manual unread override checks. */
+    GoogleChatThreadReadWatermarkIso?: string | null;
     IsArchived?: boolean;
     IsDeleted?: boolean;
     /**
@@ -4053,6 +4061,38 @@ async function upsertSyncedMessage(
                   )
                 ) {
                   blockedByFreshOverride = true;
+                }
+              } else if (ctx.ChannelType.DriverClass === 'GoogleChat' && providerReadTarget === true) {
+                const freshMeta = await loadFreshMetaOnce();
+                const freshGChatOverride = ExtractGoogleChatManualUnreadOverride(freshMeta);
+                if (freshGChatOverride) {
+                  let isThreadReply = false;
+                  try {
+                    const parsedMeta = freshMeta ? (JSON.parse(freshMeta) as Record<string, unknown>) : null;
+                    isThreadReply = parsedMeta?.['gchatThreadReply'] === true;
+                  } catch {
+                    isThreadReply = false;
+                  }
+                  const active = IsGoogleChatManualUnreadOverrideActive({
+                    Override: freshGChatOverride,
+                    SpaceWatermarkIso: data.GoogleChatSpaceReadWatermarkIso ?? null,
+                    ThreadWatermarkIso: data.GoogleChatThreadReadWatermarkIso ?? null,
+                    IsThreadReply: isThreadReply,
+                  });
+                  if (active) {
+                    blockedByFreshOverride = true;
+                  } else {
+                    // Watermark genuinely advanced past override baseline — retire override marker.
+                    try {
+                      const parsed = existingEntity.MetadataJSON
+                        ? (JSON.parse(existingEntity.MetadataJSON) as Record<string, unknown>)
+                        : {};
+                      delete parsed['gchatManualUnreadOverride'];
+                      existingEntity.MetadataJSON = JSON.stringify(parsed);
+                    } catch {
+                      // Non-fatal metadata cleanup
+                    }
+                  }
                 }
               }
               if (!blockedByFreshOverride) {
@@ -4480,21 +4520,31 @@ async function upsertSyncedMessage(
       if (!effectiveIsRead) {
         thread.UnreadCount = (thread.UnreadCount ?? 0) + 1;
         thread.IsRead = false;
-      } else if (isVerifiedOutbound && isNewestMessage && !HasPendingLocalReadStatePush(thread.ID)) {
-        let blockedByThreadOverride = false;
-        if (isTeamsChannel) {
-          const thrMsgs = await rv.RunView<Pick<MJInboxMessageEntity, 'MetadataJSON'>>(
+      } else if (isVerifiedOutbound && !HasPendingLocalReadStatePush(thread.ID)) {
+        const isEmailChannel =
+          data.SourceChannelKind === 'Email' ||
+          ctx.ChannelType.DriverClass === 'OutlookGraph' ||
+          ctx.ChannelType.DriverClass === 'GmailOAuth';
+        if (isEmailChannel) {
+          // Email servers provide authoritative per-message read state; never overwrite earlier
+          // explicitly-unread inbound emails when an older sent reply is backfilled out of order.
+          if (isNewestMessage) {
+            thread.IsRead = true;
+            thread.UnreadCount = 0;
+          }
+        } else {
+          let blockedByThreadOverride = false;
+          const thrMsgs = await rv.RunView<MJInboxMessageEntity>(
             {
               EntityName: 'MJ: Inbox Messages',
               ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
-              Fields: ['ID', 'MetadataJSON'],
               IgnoreMaxRows: true,
               BypassCache: true,
-              ResultType: 'simple',
+              ResultType: 'entity_object',
             },
             lookupUser,
           );
-          if (thrMsgs.Success) {
+          if (thrMsgs.Success && isTeamsChannel) {
             for (const row of thrMsgs.Results) {
               const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
               if (
@@ -4509,10 +4559,48 @@ async function upsertSyncedMessage(
               }
             }
           }
-        }
-        if (!blockedByThreadOverride) {
-          thread.IsRead = true;
-          thread.UnreadCount = 0;
+          if (!blockedByThreadOverride) {
+            const outboundTimeMs = eventTime.getTime();
+            let remainingUnread = 0;
+            let inspectedPersistedRows = false;
+            if (thrMsgs.Success && thrMsgs.Results.length > 0) {
+              for (const row of thrMsgs.Results) {
+                if (row.ThreadID && !UUIDsEqual(row.ThreadID, thread.ID)) {
+                  continue;
+                }
+                inspectedPersistedRows = true;
+                if (row.IsDraft || row.OutboxState === 'Cancelled' || row.OutboxState === 'Failed') {
+                  continue;
+                }
+                if (row.Direction !== 'Inbound' || row.IsRead) {
+                  continue;
+                }
+                const rowRawTime = row.SentAt ?? row.ReceivedAt;
+                const rowMs = rowRawTime ? new Date(rowRawTime).getTime() : Number.NaN;
+                if (!Number.isFinite(rowMs) || rowMs <= outboundTimeMs) {
+                  const prevIsRead = row.IsRead;
+                  row.IsRead = true;
+                  const savedRow =
+                    typeof row.Save === 'function'
+                      ? await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => row.Save())
+                      : true;
+                  if (!savedRow) {
+                    row.IsRead = prevIsRead;
+                    remainingUnread++;
+                  }
+                } else {
+                  remainingUnread++;
+                }
+              }
+            }
+            if (inspectedPersistedRows) {
+              thread.UnreadCount = remainingUnread;
+              thread.IsRead = remainingUnread === 0;
+            } else if (isNewestMessage) {
+              thread.IsRead = true;
+              thread.UnreadCount = 0;
+            }
+          }
         }
       }
       let wokeSnoozedThread = false;
@@ -5101,6 +5189,22 @@ function extractParentFolderIdFromSourceItem(sourceItem: unknown): string | null
   return null;
 }
 
+function extractWebLinkFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return null;
+  }
+  const obj = sourceItem as { webLink?: unknown; webUrl?: unknown; WebUrl?: unknown };
+  for (const candidate of [obj.webLink, obj.webUrl, obj.WebUrl]) {
+    if (typeof candidate === 'string') {
+      const safe = ValidateSafeHttpsUrl(candidate);
+      if (safe) {
+        return safe;
+      }
+    }
+  }
+  return null;
+}
+
 interface ExtractedSourceItemMetadata {
   DeclaredBody: DeclaredSourceBody;
   InternetMessageID: string | null;
@@ -5116,6 +5220,7 @@ interface ExtractedSourceItemMetadata {
   IsEventMessage?: boolean;
   RawEventMessage?: unknown;
   NotificationDedup?: InboxMessageNotificationDedupMetadata;
+  WebUrl?: string | null;
 }
 
 /**
@@ -5391,6 +5496,7 @@ async function fetchAllMessagesPaged(
         IsOrgShared: isOrgShared,
       });
       const isEventMessage = IsOutlookEventMessageSource(sourceArr[i]);
+      const webLink = extractWebLinkFromSourceItem(sourceArr[i]);
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
@@ -5404,7 +5510,8 @@ async function fetchAllMessagesPaged(
         sourceTags.length > 0 ||
         reactions.length > 0 ||
         isEventMessage ||
-        notificationDedup !== null
+        notificationDedup !== null ||
+        webLink !== null
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
@@ -5420,6 +5527,7 @@ async function fetchAllMessagesPaged(
           ...(reactions.length > 0 ? { Reactions: reactions } : {}),
           ...(isEventMessage ? { IsEventMessage: true, RawEventMessage: sourceArr[i] } : {}),
           ...(notificationDedup ? { NotificationDedup: notificationDedup } : {}),
+          ...(webLink ? { WebUrl: webLink } : {}),
         });
       }
     }
@@ -8387,6 +8495,7 @@ export interface GraphTeamsChatMessage {
   lastModifiedDateTime?: string;
   deletedDateTime?: string | null;
   subject?: string | null;
+  webUrl?: string | null;
   body?: { contentType?: string; content?: string };
   from?: {
     user?: GraphTeamsChatUser | null;
@@ -8406,6 +8515,7 @@ interface GraphTeamsChat {
   id?: string;
   topic?: string | null;
   chatType?: string;
+  webUrl?: string | null;
   lastUpdatedDateTime?: string;
   viewpoint?: GraphTeamsChatViewpoint | null;
   lastMessagePreview?: {
@@ -11129,6 +11239,8 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           ChatLastMessageReadDateTime: effectiveChatWatermark.WatermarkIso,
         });
 
+        const chatMessageWebUrl = ValidateSafeHttpsUrl(m.webUrl) ?? ValidateSafeHttpsUrl(chat.webUrl);
+
         try {
           const res = await upsertSyncedMessage({ ...ctx, ChannelDriver: this }, {
             ProviderThreadID: `teams-${chatId}`,
@@ -11157,6 +11269,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
               teamsChatId: chatId,
               teamsMessageId: msgId,
               chatType: chat.chatType ?? null,
+              ...(chatMessageWebUrl ? { webUrl: chatMessageWebUrl } : {}),
               ...(hasValidWatermark && chatReadWatermark ? { teamsReadWatermark: chatReadWatermark } : {}),
               ...(effectiveChatWatermark.PromotedFromOutbound && effectiveChatWatermark.WatermarkIso
                 ? { teamsOutboundReadWatermark: effectiveChatWatermark.WatermarkIso }
@@ -17069,6 +17182,8 @@ export interface NormalizedSyncItem {
   ReceivedAt?: Date | null;
   IsRead?: boolean;
   HasExplicitReadState?: boolean;
+  GoogleChatSpaceReadWatermarkIso?: string | null;
+  GoogleChatThreadReadWatermarkIso?: string | null;
   IsArchived?: boolean;
   /** When true, persists the synced item's thread directly in `Status = 'Trash'` (Deleted view). */
   IsDeleted?: boolean;
@@ -17413,6 +17528,12 @@ export async function PersistNormalizedSyncItems(
           ReceivedAt: item.ReceivedAt,
           IsRead: item.IsRead,
           HasExplicitReadState: item.HasExplicitReadState,
+          ...(item.GoogleChatSpaceReadWatermarkIso !== undefined
+            ? { GoogleChatSpaceReadWatermarkIso: item.GoogleChatSpaceReadWatermarkIso }
+            : {}),
+          ...(item.GoogleChatThreadReadWatermarkIso !== undefined
+            ? { GoogleChatThreadReadWatermarkIso: item.GoogleChatThreadReadWatermarkIso }
+            : {}),
           IsArchived: item.IsArchived,
           IsDeleted: item.IsDeleted,
           OutboundVerified: item.OutboundVerified,
@@ -17648,6 +17769,9 @@ async function persistFetchedMessages(
         }
         if (sourceMeta?.NotificationDedup) {
           extraMeta['mjNotification'] = sourceMeta.NotificationDedup;
+        }
+        if (sourceMeta?.WebUrl) {
+          extraMeta['webUrl'] = sourceMeta.WebUrl;
         }
         return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
       })(),

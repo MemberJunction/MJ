@@ -355,9 +355,18 @@ export function IsAllowedWindowNavigation(targetUrl: string, boundOrigin: string
     return normalizedTarget === normalizedBound;
 }
 
+const ALLOWED_WINDOW_OPEN_NATIVE_CLIENT_SCHEMES: ReadonlySet<string> = new Set<string>([
+    'msteams:',
+    'slack:',
+    'ms-outlook:',
+    'googlegmail:',
+    'gchat:',
+]);
+
 /**
- * Classifies a `setWindowOpenHandler` URL as either `'open-external'` (safe `https:`, `http:`, `mailto:` URL
- * with no control chars and within length bounds) or `'deny'` (`file:`, `javascript:`, `data:`, `app:`, `about:`, etc.).
+ * Classifies a `setWindowOpenHandler` URL as either `'open-external'` (safe `https:`, `http:`, `mailto:`,
+ * or allowlisted native client URI schemes `msteams:`, `slack:`, `ms-outlook:`, `googlegmail:`, `gchat:`
+ * with no control chars and within length bounds) or `'deny'` (`file:`, `javascript:`, `data:`, `cmd:`, `smb:`, etc.).
  */
 export function ClassifyWindowOpenUrl(targetUrl: string): WindowOpenClassification {
     if (typeof targetUrl !== 'string') {
@@ -373,11 +382,19 @@ export function ClassifyWindowOpenUrl(targetUrl: string): WindowOpenClassificati
     } catch {
         return 'deny';
     }
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol === 'https:' || protocol === 'http:') {
         return parsed.hostname.length > 0 && parsed.origin !== 'null' ? 'open-external' : 'deny';
     }
-    if (parsed.protocol === 'mailto:') {
+    if (protocol === 'mailto:') {
         return parsed.pathname.trim().length > 0 ? 'open-external' : 'deny';
+    }
+    if (ALLOWED_WINDOW_OPEN_NATIVE_CLIENT_SCHEMES.has(protocol)) {
+        if (parsed.username.length > 0 || parsed.password.length > 0) {
+            return 'deny';
+        }
+        const afterScheme = trimmed.slice(protocol.length).replace(/^\/+/, '');
+        return afterScheme.length > 0 ? 'open-external' : 'deny';
     }
     return 'deny';
 }

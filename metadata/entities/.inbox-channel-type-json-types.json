@@ -1,0 +1,28 @@
+[
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: Inbox Channel Types.Configuration so CodeGen emits a typed ConfigurationObject accessor.",
+      "Source: metadata/entities/JSONType-interfaces/InboxChannelTypeConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Channel Types"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "InboxChannelTypeConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/InboxChannelTypeConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Channel Types&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Channel Types"
+    }
+  }
+]

@@ -7,6 +7,14 @@
  * Ships ZERO hardcoded sample threads in production (initial threads default to `[]`).
  */
 
+import {
+    ResolveInboxClientOpenTarget,
+    ValidateSafeInboxClientOpenUrl,
+    type InboxChannelTypeConfiguration,
+    type InboxClientOpenTarget,
+    type InboxThreadExternalOpenMeta,
+} from '@memberjunction/inbox-core';
+
 /** 10-second undo grace window after a 1-tap archive or snooze triage action. */
 export const INBOX_UNDO_WINDOW_MS = 10_000; // 10s user undo grace period before finalizing triage action
 
@@ -169,6 +177,20 @@ export interface InboxThreadItem {
     readonly ContainerName?: string | null;
     /** Optional sub-container / channel name without leading `#`. */
     readonly SubContainerName?: string | null;
+    /** Provider-assigned external thread identifier (`MJ: Inbox Threads.ProviderThreadID`). */
+    readonly ProviderThreadID?: string | null;
+    /** Channel provider driver class (e.g. `'TeamsDelegatedChannels'`, `'OutlookGraph'`, `'Slack'`). */
+    readonly ChannelDriverClass?: string | null;
+    /** Human-facing channel display name (e.g. `'Teams'`, `'Outlook'`, `'Slack'`). */
+    readonly ChannelDisplayName?: string | null;
+    /** Parsed `MJ: Inbox Channel Types.Configuration` JSONType object driving 2-tier Open-in-Client resolution. */
+    readonly ChannelTypeConfiguration?: InboxChannelTypeConfiguration | null;
+    /** Validated HTTPS web URL for opening this thread in the source provider. */
+    readonly WebUrl?: string | null;
+    /** Provider-agnostic external IDs surfaced for 2-tier Open-in-Client resolution. */
+    readonly ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
+    /** Connected account email/handle address (e.g. Gmail `authuser` parameter). */
+    readonly AccountAddress?: string | null;
 }
 
 /**
@@ -195,10 +217,128 @@ export function CanDeleteInboxThread(
     return Boolean(thread?.Capabilities?.SupportsDelete === true);
 }
 
+/** Minimal Linking interface accepted by {@link OpenInboxClientTargetOnMobile}. */
+export interface MobileExternalLinkingAdapter {
+    CanOpenURL(url: string): Promise<boolean>;
+    OpenURL(url: string): Promise<unknown>;
+}
+
+/**
+ * Resolves the "Open in `<Provider>`" target for a mobile {@link InboxThreadItem} + loaded messages
+ * using the canonical L0 2-tier resolver (`@memberjunction/inbox-core`).
+ */
+export function ResolveMobileInboxClientOpenTarget(
+    thread: InboxThreadItem,
+    messages?: readonly InboxMessageItem[],
+): InboxClientOpenTarget | null {
+    const nonDrafts = (messages ?? []).filter((m) => !m.IsDraft);
+    const latestMsg = nonDrafts[nonDrafts.length - 1] ?? null;
+    const firstMsg = nonDrafts[0] ?? null;
+    const webUrl = thread.WebUrl ?? latestMsg?.WebUrl ?? firstMsg?.WebUrl ?? null;
+    const meta = thread.ExternalOpenMeta ?? null;
+    const inferredDriverClass =
+        thread.ChannelDriverClass ??
+        (thread.Channel === 'outlook'
+            ? 'OutlookGraph'
+            : thread.Channel === 'slack'
+              ? 'Slack'
+              : thread.Channel === 'teams'
+                ? (thread.ContainerName || thread.SubContainerName
+                    ? 'TeamsDelegatedChannels'
+                    : 'TeamsDelegatedChat')
+                : null);
+
+    return ResolveInboxClientOpenTarget({
+        ChannelDriverClass: inferredDriverClass,
+        ChannelDisplayName: thread.ChannelDisplayName ?? INBOX_CHANNEL_LABELS[thread.Channel],
+        Configuration: thread.ChannelTypeConfiguration ?? null,
+        WebUrl: webUrl,
+        ExternalThreadID: thread.ProviderThreadID ?? null,
+        ExternalMessageID:
+            meta?.ExternalMessageID ??
+            latestMsg?.ProviderMessageID ??
+            firstMsg?.ProviderMessageID ??
+            null,
+        TeamID: meta?.TeamID ?? null,
+        ChannelID: meta?.ChannelID ?? null,
+        ChatID: meta?.ChatID ?? null,
+        RootMessageID: meta?.RootMessageID ?? null,
+        SpaceID: meta?.SpaceID ?? null,
+        ThreadID: meta?.ThreadID ?? null,
+        AccountAddress: thread.AccountAddress ?? null,
+        IsDirectMessage: meta?.IsDirectMessage,
+    });
+}
+
+/**
+ * Opens an {@link InboxClientOpenTarget} on mobile via a `Linking`-compatible adapter, preferring
+ * `NativeUrl` (when installed/openable) and falling back cleanly to `WebUrl`.
+ * Every URL is strictly re-validated against the safe client-open scheme allowlist.
+ */
+export async function OpenInboxClientTargetOnMobile(
+    target: InboxClientOpenTarget,
+    linkingApi: MobileExternalLinkingAdapter,
+): Promise<{ readonly Opened: boolean; readonly Url: string | null; readonly Mode: 'native' | 'web' | null }> {
+    const nativeUrl = ValidateSafeInboxClientOpenUrl(target.NativeUrl, { RequireNativeScheme: true });
+    const webUrl = ValidateSafeInboxClientOpenUrl(target.WebUrl, { RequireHttps: true });
+
+    const tryNative = async (): Promise<{
+        readonly Opened: boolean;
+        readonly Url: string;
+        readonly Mode: 'native';
+    } | null> => {
+        if (!nativeUrl) return null;
+        try {
+            const canOpenNative = await linkingApi.CanOpenURL(nativeUrl);
+            if (canOpenNative) {
+                await linkingApi.OpenURL(nativeUrl);
+                return { Opened: true, Url: nativeUrl, Mode: 'native' };
+            }
+        } catch {
+            // Native app unavailable or scheme blocked; fall back cleanly to HTTPS webUrl.
+        }
+        return null;
+    };
+
+    const tryWeb = async (): Promise<{
+        readonly Opened: boolean;
+        readonly Url: string;
+        readonly Mode: 'web';
+    } | null> => {
+        if (!webUrl) return null;
+        try {
+            await linkingApi.OpenURL(webUrl);
+            return { Opened: true, Url: webUrl, Mode: 'web' };
+        } catch {
+            return { Opened: false, Url: webUrl, Mode: 'web' };
+        }
+    };
+
+    if (target.PreferNative === false) {
+        const webRes = await tryWeb();
+        if (webRes?.Opened) return webRes;
+        const nativeRes = await tryNative();
+        if (nativeRes?.Opened) return nativeRes;
+        return webRes ?? { Opened: false, Url: null, Mode: null };
+    }
+
+    const nativeRes = await tryNative();
+    if (nativeRes?.Opened) return nativeRes;
+
+    const webRes = await tryWeb();
+    if (webRes) return webRes;
+
+    return { Opened: false, Url: null, Mode: null };
+}
+
 /** One message inside an `MJ: Inbox Threads` conversation (`MJ: Inbox Messages`). */
 export interface InboxMessageItem {
     readonly ID: string;
     readonly ThreadID: string;
+    /** Optional external provider message ID (`MJ: Inbox Messages.ProviderMessageID`). */
+    readonly ProviderMessageID?: string | null;
+    /** Optional validated HTTPS web URL for opening this message in the source provider. */
+    readonly WebUrl?: string | null;
     readonly Direction: 'Inbound' | 'Outbound';
     readonly MessageKind: string;
     readonly SourceChannelKind: InboxChannel;

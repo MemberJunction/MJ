@@ -1,5 +1,9 @@
 import type { RecordPreviewData } from '@memberjunction/record-preview-core';
 import type { ChannelSubscriptionConfig } from '../engines/channel-subscription.engine.js';
+import type {
+  InboxChannelTypeConfiguration,
+  InboxThreadExternalOpenMeta,
+} from '../engines/client-open.engine.js';
 
 /**
  * Pure L0 Unified Inbox data models (zero framework, zero DOM, zero MJ runtime deps).
@@ -423,6 +427,8 @@ export interface InboxChannelTypeModel {
   BrandToken?: string | null;
   IsActive: boolean;
   Capabilities: InboxChannelCapabilitiesModel;
+  /** Optional typed JSON configuration from `MJ: Inbox Channel Types.Configuration`. */
+  Configuration?: InboxChannelTypeConfiguration | null;
   DeclaredActions?: InboxProviderActionDescriptorModel[];
 }
 
@@ -1967,6 +1973,10 @@ export interface InboxMessageModel extends InboxRecordSources {
   EntityLinks?: readonly InboxEntityLinkModel[];
   ID: string;
   ThreadID: string;
+  /** Provider-assigned external message identifier (e.g. Graph message ID, Slack ts, Gmail message ID). */
+  ProviderMessageID?: string | null;
+  /** Validated HTTPS deep-link URL to open this message in the source provider's web client. */
+  WebUrl?: string | null;
   MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward' | 'Draft';
   Direction: 'Inbound' | 'Outbound';
   SourceChannelKind?: InboxSourceChannelKind | null;
@@ -2107,6 +2117,12 @@ export interface InboxThreadModel extends InboxRecordSources {
   SubContainerName?: string | null;
   /** Strictly validated `https://` deep-link URL to open this post/channel directly in the source provider. */
   ContainerDeepLinkUrl?: string | null;
+  /** Provider-assigned external thread/conversation identifier (`MJ: Inbox Threads.ProviderThreadID`). */
+  ProviderThreadID?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this thread in the source provider's web client. */
+  WebUrl?: string | null;
+  /** Structured external IDs surfaced for 2-tier "Open in Native Client" resolution. */
+  ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
   /** Server-authoritative reaction capabilities for this thread's provider and channel type. */
   ReactionCapabilities?: InboxReactionCapabilities;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';

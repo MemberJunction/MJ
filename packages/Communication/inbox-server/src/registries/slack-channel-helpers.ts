@@ -49,6 +49,8 @@ export interface SlackChannelPendingBackfill {
 export interface SlackSyncCursorState {
   SyncedAt?: string;
   ChannelCursors: Record<string, string>;
+  /** Per-channel initial sync baseline Slack ts preserved across full syncs for null-LastReadTs fallback. */
+  ChannelBaselines?: Record<string, string>;
   PendingBackfills: Record<string, SlackChannelPendingBackfill>;
   ThreadCursors: Record<string, Record<string, string>>;
   /** Per-channel rotation offset for polling tracked threads when >10 active threads exist. */
@@ -229,6 +231,15 @@ export function ParseSlackSyncCursor(cursorJson: string | null | undefined): Sla
         }
       }
     }
+    const rawBaselines = obj['channelBaselines'];
+    const channelBaselines: Record<string, string> = {};
+    if (rawBaselines && typeof rawBaselines === 'object' && !Array.isArray(rawBaselines)) {
+      for (const [key, val] of Object.entries(rawBaselines as Record<string, unknown>)) {
+        if (key.trim() && typeof val === 'string' && val.trim()) {
+          channelBaselines[key.trim()] = val.trim();
+        }
+      }
+    }
     const threadPollOffsets: Record<string, number> = {};
     const rawOffsets = obj['threadPollOffsets'];
     if (rawOffsets && typeof rawOffsets === 'object' && !Array.isArray(rawOffsets)) {
@@ -245,6 +256,7 @@ export function ParseSlackSyncCursor(cursorJson: string | null | undefined): Sla
     return {
       SyncedAt: syncedAt,
       ChannelCursors: channelCursors,
+      ...(Object.keys(channelBaselines).length > 0 ? { ChannelBaselines: channelBaselines } : {}),
       PendingBackfills: parsePendingBackfillsMap(obj['pendingBackfills']),
       ThreadCursors: parseThreadCursorsMap(obj['threadCursors']),
       ...(Object.keys(threadPollOffsets).length > 0 ? { ThreadPollOffsets: threadPollOffsets } : {}),
@@ -293,12 +305,16 @@ export function SerializeSlackCursorJson(
     }
   }
   delete baseObj['channelCursors'];
+  delete baseObj['channelBaselines'];
   delete baseObj['pendingBackfills'];
   delete baseObj['threadCursors'];
   delete baseObj['threadPollOffsets'];
   delete baseObj['resumeFromChannelId'];
 
   if (Object.keys(state.ChannelCursors).length > 0) baseObj['channelCursors'] = { ...state.ChannelCursors };
+  if (state.ChannelBaselines && Object.keys(state.ChannelBaselines).length > 0) {
+    baseObj['channelBaselines'] = { ...state.ChannelBaselines };
+  }
   if (Object.keys(state.PendingBackfills).length > 0) baseObj['pendingBackfills'] = { ...state.PendingBackfills };
   if (state.ResumeFromChannelID) baseObj['resumeFromChannelId'] = state.ResumeFromChannelID;
 

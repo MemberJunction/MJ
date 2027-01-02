@@ -22,6 +22,19 @@ export const DEFAULT_MOBILE_BUNDLE_ID = 'org.memberjunction.mobile';
 export const DEFAULT_MOBILE_UPDATE_CHANNEL = 'production';
 export const DEFAULT_MOBILE_SPLASH_BG = '#0F2A44';
 
+/**
+ * Native client URI schemes queried by Unified Inbox "Open in <Provider>" on iOS
+ * (`LSApplicationQueriesSchemes`) and Android (`<queries>` via `./plugins/with-inbox-native-client-queries`).
+ */
+export const INBOX_NATIVE_CLIENT_URL_SCHEMES: ReadonlyArray<string> = [
+    'msteams',
+    'slack',
+    'ms-outlook',
+    'googlegmail',
+    'gchat',
+];
+const INBOX_ANDROID_QUERIES_PLUGIN = './plugins/with-inbox-native-client-queries';
+
 type IOSPrivacyCollectedDataType = NonNullable<
     NonNullable<NonNullable<ExpoConfig['ios']>['privacyManifests']>['NSPrivacyCollectedDataTypes']
 >[number];
@@ -332,7 +345,7 @@ function buildBrandedPlugins(
     accentHex: string | undefined
 ): NonNullable<ExpoConfig['plugins']> {
     const existing = Array.isArray(basePlugins) ? [...basePlugins] : [];
-    return existing.map((entry) => {
+    const mapped: NonNullable<ExpoConfig['plugins']> = existing.map((entry) => {
         if (Array.isArray(entry) && entry[0] === 'expo-image-picker') {
             return [
                 'expo-image-picker',
@@ -371,6 +384,32 @@ function buildBrandedPlugins(
         }
         return entry;
     });
+    const hasAndroidQueriesPlugin = mapped.some(
+        (entry) =>
+            entry === INBOX_ANDROID_QUERIES_PLUGIN ||
+            (Array.isArray(entry) && entry[0] === INBOX_ANDROID_QUERIES_PLUGIN)
+    );
+    if (!hasAndroidQueriesPlugin) {
+        mapped.push(INBOX_ANDROID_QUERIES_PLUGIN);
+    }
+    return mapped;
+}
+
+function mergeIosQuerySchemes(baseInfoPlist: Record<string, unknown> | undefined): string[] {
+    const existing = Array.isArray(baseInfoPlist?.LSApplicationQueriesSchemes)
+        ? (baseInfoPlist.LSApplicationQueriesSchemes as unknown[]).filter(
+              (s): s is string => typeof s === 'string' && s.trim().length > 0
+          )
+        : [];
+    const seen = new Set(existing.map((s) => s.trim().toLowerCase()));
+    const merged = [...existing];
+    for (const scheme of INBOX_NATIVE_CLIENT_URL_SCHEMES) {
+        if (!seen.has(scheme)) {
+            merged.push(scheme);
+            seen.add(scheme);
+        }
+    }
+    return merged;
 }
 
 function resolveExpoUpdatesConfig(
@@ -551,6 +590,7 @@ export function ResolveMobileExpoConfig(
             },
             infoPlist: {
                 ...(baseConfig.ios?.infoPlist ?? {}),
+                LSApplicationQueriesSchemes: mergeIosQuerySchemes(baseConfig.ios?.infoPlist),
                 NSMicrophoneUsageDescription: `${displayName} uses your microphone for live voice conversations with agents and meetings.`,
                 NSCameraUsageDescription: `${displayName} uses the camera for video meetings and capturing photos to attach to conversations and records.`,
                 NSFaceIDUsageDescription: `${displayName} uses Face ID to unlock the app.`,
