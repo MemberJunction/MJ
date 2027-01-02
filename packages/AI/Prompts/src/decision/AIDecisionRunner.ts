@@ -1,6 +1,6 @@
 import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { LogStatus } from '@memberjunction/core';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { TemplateEngineBase } from '@memberjunction/templates-base-types';
 import {
@@ -14,6 +14,7 @@ import {
   ErrorAnalyzer,
   IsRequestAborted,
   ModelUsage,
+  RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
 import {
   MJAIPromptEntityExtended,
@@ -265,8 +266,10 @@ export class AIDecisionRunner extends BaseModelRunner {
     candidates: ModelVendorCandidate[],
     params: AIDecisionParams
   ): DecisionSelection | string {
-    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+    const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
       candidates,
+      prompt,
+      params,
       c => this.HasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, params),
       true
     );
@@ -438,14 +441,23 @@ export class AIDecisionRunner extends BaseModelRunner {
       return this.failedDecision(limitError.Message, limitError.ErrorType);
     }
     let apiKey = '';
-    if (this.DriverRequiresCredentials(candidate.driverClass)) {
-      try {
-        apiKey = await this.ResolveCredentialForExecution(candidate.driverClass, prompt.ID, candidate.model.ID, candidate.vendorId, params);
-      } catch (err: unknown) {
-        return this.failedDecision(err instanceof Error ? err.message : String(err), 'Authentication');
+    let requirementIds: ReadonlyArray<string> | undefined;
+    try {
+      const verified = await this.ResolveAndVerifyDriverCredential(
+        candidate,
+        prompt,
+        params,
+        this.DriverRequiresCredentials(candidate.driverClass)
+      );
+      apiKey = verified.apiKey;
+      requirementIds = verified.requirementIds;
+    } catch (err: unknown) {
+      if (err instanceof AIPrivacyViolationError) {
+        throw err;
       }
+      return this.failedDecision(err instanceof Error ? err.message : String(err), 'Authentication');
     }
-    const driver = this.createDriver(candidate, apiKey, params);
+    const driver = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate, apiKey, params));
     if (typeof driver === 'string') {
       return this.failedDecision(driver, 'ModelError');
     }

@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (694 classes)
+// @memberjunction/core-entities (698 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -213,6 +213,7 @@ import {
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -227,6 +228,9 @@ import {
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -813,10 +817,13 @@ import {
     MJEntityDocumentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 
-// @memberjunction/ai-engine-base (8 classes)
+// @memberjunction/ai-engine-base (11 classes)
 import {
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -1484,6 +1491,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -1498,16 +1506,19 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
-    MJAIVendorTypeEntity,
-    MJAPIApplicationEntity,
-    MJAPIApplicationScopeEntity,
-    MJAPIKeyApplicationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIVendorTypeEntity,
+    MJAPIApplicationEntity,
+    MJAPIApplicationScopeEntity,
+    MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
@@ -1704,14 +1715,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityPermissionEntity,
     MJEntityRecordDocumentEntity,
     MJEntityRelationshipDisplayComponentEntity,
-    MJEntityRelationshipEntity,
-    MJEntitySettingEntity,
-    MJEntityUniqueKeyEntity,
-    MJEnvironmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityRelationshipEntity,
+    MJEntitySettingEntity,
+    MJEntityUniqueKeyEntity,
+    MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
@@ -1908,14 +1919,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
-    MJResourcePermissionEntity,
-    MJResourcePermissionEntityExtended,
-    MJResourceTypeEntity,
-    MJRoleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJResourcePermissionEntity,
+    MJResourcePermissionEntityExtended,
+    MJResourceTypeEntity,
+    MJRoleEntity,
     MJRowLevelSecurityFilterEntity,
     MJRubricBandEntity,
     MJRubricCategoryEntity,
@@ -2088,6 +2099,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityDocumentEntityExtended,
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -2109,6 +2123,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GridViewType,
     HierarchyViewType,
     KanbanViewType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MapViewType,
     PivotViewType,
     TagCloudViewType,
@@ -2116,10 +2134,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularFormDetailContributionDriver,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -2313,6 +2327,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
@@ -2320,10 +2338,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
     AdminTopMembersWidgetComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AdminUsageAIComponent,
     AdminUsageContentComponent,
     AdminUsageMembersComponent,
@@ -2508,7 +2522,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1168;
+export const CLASS_REGISTRATIONS_COUNT = 1175;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

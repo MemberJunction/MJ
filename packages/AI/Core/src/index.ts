@@ -54,3 +54,4 @@ export * from './generic/realtimeVideoFrames';
 export * from './generic/realtimeVideoOutput';
 export * from './generic/fmp4Reader';
 export * from './generic/baseRealtimeEventProcessor';
+export * from './generic/privacyGuard';

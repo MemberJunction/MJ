@@ -1,7 +1,7 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
-import { AIModelConfiguration, ApplyPlattCalibration, BaseDecision, BaseReranker, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
+import { AIModelConfiguration, ApplyPlattCalibration, BaseDecision, BaseReranker, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, RegisterAIPrivacyDefaultRequirementsProvider, RegisterAIPrivacyViolationFactory, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
          MJAIModelActionEntity,
          MJAIPromptModelEntity, MJAIPromptTypeEntity, MJAIResultCacheEntity, MJAIVendorTypeDefinitionEntity,
@@ -44,7 +44,13 @@ import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgent
          MJAIPersonaVendorEntity,
          MJAIModelPersonaEntity,
          MJAIAgentPersonaEntity,
+         MJAIVendorAgreementEntity,
+         MJAIVendorAgreementTermEntity,
+         MJAIVendorAgreementCredentialEntity,
+         MJAIPrivacyRequirementEntity,
+         MJApplicationSettingEntity,
          ArtifactMetadataEngine, FileStorageEngineBase, type MJAIAgentEntity} from "@memberjunction/core-entities";
+import { AIPrivacyPolicyEvaluator, AIPrivacyViolationError, ReadPrivacyRequirementID } from "./AIPrivacyPolicyEvaluator";
 import { BasePriceUnitType, NormalizedUsage } from "./PriceUnitTypes";
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from "./AIAgentPermissionHelper";
 import { AISkillPermissionHelper, EffectiveSkillPermissions } from "./AISkillPermissionHelper";
@@ -175,6 +181,8 @@ export interface EffectiveAgentProperties {
     Configuration: IAgentConfiguration;
     /** Merged admin-configured `helperPlugins` across AgentType -> Category -> BaseAgent chain -> Agent. */
     HelperPlugins: AgentHelperPluginEntry[];
+    /** Monotonic list of `AIPrivacyRequirement.ID` values accumulated down the `BaseAgentID` inheritance chain (root -> leaf). */
+    PrivacyRequirementIDs: ReadonlyArray<string>;
 }
 
 /**
@@ -352,6 +360,11 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentPermissions: MJAIAgentPermissionEntity[] = [];
     private _agentConfigurations: MJAIAgentConfigurationEntity[] = [];
     private _credentialBindings: MJAICredentialBindingEntity[] = [];
+    private _vendorAgreements: MJAIVendorAgreementEntity[] = [];
+    private _vendorAgreementTerms: MJAIVendorAgreementTermEntity[] = [];
+    private _vendorAgreementCredentials: MJAIVendorAgreementCredentialEntity[] = [];
+    private _privacyRequirements: MJAIPrivacyRequirementEntity[] = [];
+    private _privacyApplicationSettings: MJApplicationSettingEntity[] = [];
     private _modalities: MJAIModalityEntity[] = [];
     private _agentModalities: MJAIAgentModalityEntity[] = [];
     private _modelModalities: MJAIModelModalityEntity[] = [];
@@ -408,6 +421,13 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _configurationsByID: Map<string, MJAIConfigurationEntity> | null = null;
     private _modelVendorsByModelID: Map<string, MJAIModelVendorEntity[]> | null = null;
     private _promptModelsByPromptID: Map<string, MJAIPromptModelEntity[]> | null = null;
+    private _privacyRequirementsByID: Map<string, MJAIPrivacyRequirementEntity> | null = null;
+    private _vendorAgreementsByID: Map<string, MJAIVendorAgreementEntity> | null = null;
+    private _activeStandardAgreementByVendorID: Map<string, MJAIVendorAgreementEntity> | null = null;
+    private _activeAgreementCredentialByCredentialID: Map<string, MJAIVendorAgreementCredentialEntity> | null = null;
+    private _termsByAgreementID: Map<string, MJAIVendorAgreementTermEntity[]> | null = null;
+    private _modelDevelopersByModelID: Map<string, MJAIModelVendorEntity[]> | null = null;
+    private _privacyEvaluator: AIPrivacyPolicyEvaluator | null = null;
 
     private _agentsByID: Map<string, MJAIAgentEntityExtended> | null = null;
     private _agentsByName: Map<string, MJAIAgentEntityExtended> | null = null;
@@ -627,6 +647,32 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 CacheLocal: true
             },
             {
+                PropertyName: '_vendorAgreements',
+                EntityName: 'MJ: AI Vendor Agreements',
+                CacheLocal: true
+            },
+            {
+                PropertyName: '_vendorAgreementTerms',
+                EntityName: 'MJ: AI Vendor Agreement Terms',
+                CacheLocal: true
+            },
+            {
+                PropertyName: '_vendorAgreementCredentials',
+                EntityName: 'MJ: AI Vendor Agreement Credentials',
+                CacheLocal: true
+            },
+            {
+                PropertyName: '_privacyRequirements',
+                EntityName: 'MJ: AI Privacy Requirements',
+                CacheLocal: true
+            },
+            {
+                PropertyName: '_privacyApplicationSettings',
+                EntityName: 'MJ: Application Settings',
+                CacheLocal: true,
+                Filter: { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'AI.DefaultPrivacyRequirementID' }] }
+            },
+            {
                 PropertyName: '_modalities',
                 EntityName: 'MJ: AI Modalities',
                 CacheLocal: true
@@ -804,7 +850,30 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         '_agentPersonas',
         '_agentPermissions',
         '_agentNotes',
+        '_vendorAgreements',
+        '_vendorAgreementTerms',
+        '_vendorAgreementCredentials',
+        '_privacyRequirements',
+        '_privacyApplicationSettings',
     ]);
+
+    private static readonly PRIVACY_INDEX_PROPERTIES: ReadonlySet<string> = new Set([
+        '_vendorAgreements',
+        '_vendorAgreementTerms',
+        '_vendorAgreementCredentials',
+        '_privacyRequirements',
+        '_privacyApplicationSettings',
+        '_modelVendors',
+    ]);
+
+    protected invalidatePrivacyLookupIndexes(): void {
+        this._privacyRequirementsByID = null;
+        this._vendorAgreementsByID = null;
+        this._activeStandardAgreementByVendorID = null;
+        this._activeAgreementCredentialByCredentialID = null;
+        this._termsByAgreementID = null;
+        this._modelDevelopersByModelID = null;
+    }
 
     protected override canUseImmediateMutation(config: BaseEnginePropertyConfig, skipAdditionalLoadingCheck: boolean = false): boolean {
         const independent = AIEngineBase.IMMEDIATE_MUTATION_PROPERTIES.has(config.PropertyName);
@@ -819,6 +888,9 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     ): void {
         if (config.PropertyName === '_agentNotes' && changeType !== 'refresh') {
             this.syncAgentNotesCollections();
+        }
+        if (AIEngineBase.PRIVACY_INDEX_PROPERTIES.has(config.PropertyName)) {
+            this.invalidatePrivacyLookupIndexes();
         }
         super.NotifyDataChange(config, data, changeType, affectedEntity);
     }
@@ -1059,6 +1131,28 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         this._configurationsByID = null;
         this._modelVendorsByModelID = null;
         this._promptModelsByPromptID = null;
+        this.invalidatePrivacyLookupIndexes();
+        RegisterAIPrivacyViolationFactory((message) => new AIPrivacyViolationError(null, [], message));
+        RegisterAIPrivacyDefaultRequirementsProvider(() => {
+            if (
+                this.IsPropertyPermissionConstrained('_privacyApplicationSettings') ||
+                this.IsPropertyPermissionConstrained('_configurations')
+            ) {
+                throw new PermissionConstrainedError('AIEngineBase', this.PermissionConstrainedEntities);
+            }
+            const ids: string[] = [];
+            const inst = this.selectInstanceDefaultPrivacyRequirementID(this._privacyApplicationSettings);
+            if (inst) {
+                ids.push(inst);
+            }
+            const defaultCfg = this._configurations.find(
+                (c) => c.IsDefault === true && typeof c.Status === 'string' && c.Status.trim().toLowerCase() === 'active'
+            );
+            if (defaultCfg?.DefaultPrivacyRequirementID) {
+                ids.push(defaultCfg.DefaultPrivacyRequirementID);
+            }
+            return ids;
+        });
         this._agentsByID = null;
         this._agentsByName = null;
         this._childAgentsByParentID = null;
@@ -3343,6 +3437,9 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 : null,
             Configuration: mergedConfiguration,
             HelperPlugins: helperPlugins,
+            PrivacyRequirementIDs: nodes
+                .map((n) => ReadPrivacyRequirementID(n))
+                .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
         };
     }
 
@@ -4537,13 +4634,25 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         return this._inferenceProviderTypeID ?? undefined;
     }
 
-    /** Memoized ID of the "Model Developer" vendor-type definition (used only as a fallback). */
-    private get modelDeveloperTypeID(): string | undefined {
+    /** Memoized ID of the "Model Developer" vendor-type definition. */
+    public get ModelDeveloperTypeID(): string | undefined {
         if (this._modelDeveloperTypeID === undefined) {
             this._modelDeveloperTypeID =
                 this._vendorTypeDefinitions.find(vt => vt.Name === 'Model Developer')?.ID ?? null;
         }
         return this._modelDeveloperTypeID ?? undefined;
+    }
+
+    /**
+     * Returns true when the given model-vendor record represents a *model developer*
+     * (the organization that trained/released the model).
+     */
+    public IsModelDeveloper(modelVendor: MJAIModelVendorEntity): boolean {
+        const devTypeID = this.ModelDeveloperTypeID;
+        if (!devTypeID) {
+            return false;
+        }
+        return UUIDsEqual(modelVendor.TypeID, devTypeID);
     }
 
     /**
@@ -4560,7 +4669,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         const inferenceTypeID = this.InferenceProviderTypeID;
         if (!inferenceTypeID) {
             // Fallback: no Inference Provider type loaded — treat non-developers as inference providers.
-            return !UUIDsEqual(modelVendor.TypeID, this.modelDeveloperTypeID);
+            return !UUIDsEqual(modelVendor.TypeID, this.ModelDeveloperTypeID);
         }
         return UUIDsEqual(modelVendor.TypeID, inferenceTypeID);
     }
@@ -4842,6 +4951,145 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
     public get CredentialBindings(): MJAICredentialBindingEntity[] {
         return this.GetConfigData<MJAICredentialBindingEntity>('_credentialBindings');
+    }
+
+    public get VendorAgreements(): MJAIVendorAgreementEntity[] {
+        return this.GetConfigData<MJAIVendorAgreementEntity>('_vendorAgreements');
+    }
+
+    public get VendorAgreementTerms(): MJAIVendorAgreementTermEntity[] {
+        return this.GetConfigData<MJAIVendorAgreementTermEntity>('_vendorAgreementTerms');
+    }
+
+    public get VendorAgreementCredentials(): MJAIVendorAgreementCredentialEntity[] {
+        return this.GetConfigData<MJAIVendorAgreementCredentialEntity>('_vendorAgreementCredentials');
+    }
+
+    public get PrivacyRequirements(): MJAIPrivacyRequirementEntity[] {
+        return this.GetConfigData<MJAIPrivacyRequirementEntity>('_privacyRequirements');
+    }
+
+    public get PrivacyRequirementsByID(): Map<string, MJAIPrivacyRequirementEntity> {
+        if (!this._privacyRequirementsByID) {
+            this._privacyRequirementsByID = new Map(this._privacyRequirements.map(r => [NormalizeUUID(r.ID), r]));
+        }
+        return this._privacyRequirementsByID;
+    }
+
+    public get VendorAgreementsByID(): Map<string, MJAIVendorAgreementEntity> {
+        if (!this._vendorAgreementsByID) {
+            this._vendorAgreementsByID = new Map(this._vendorAgreements.map(a => [NormalizeUUID(a.ID), a]));
+        }
+        return this._vendorAgreementsByID;
+    }
+
+    public get ActiveStandardAgreementByVendorID(): Map<string, MJAIVendorAgreementEntity> {
+        if (!this._activeStandardAgreementByVendorID) {
+            const map = new Map<string, MJAIVendorAgreementEntity>();
+            for (const agreement of this._vendorAgreements) {
+                if (agreement.AgreementType === 'Standard' && agreement.Status === 'Active') {
+                    map.set(NormalizeUUID(agreement.VendorID), agreement);
+                }
+            }
+            this._activeStandardAgreementByVendorID = map;
+        }
+        return this._activeStandardAgreementByVendorID;
+    }
+
+    public get ActiveAgreementCredentialByCredentialID(): Map<string, MJAIVendorAgreementCredentialEntity> {
+        if (!this._activeAgreementCredentialByCredentialID) {
+            const map = new Map<string, MJAIVendorAgreementCredentialEntity>();
+            for (const link of this._vendorAgreementCredentials) {
+                if (link.Status === 'Active') {
+                    map.set(NormalizeUUID(link.CredentialID), link);
+                }
+            }
+            this._activeAgreementCredentialByCredentialID = map;
+        }
+        return this._activeAgreementCredentialByCredentialID;
+    }
+
+    public get TermsByAgreementID(): Map<string, MJAIVendorAgreementTermEntity[]> {
+        if (!this._termsByAgreementID) {
+            const map = new Map<string, MJAIVendorAgreementTermEntity[]>();
+            for (const term of this._vendorAgreementTerms) {
+                const key = NormalizeUUID(term.AgreementID);
+                const bucket = map.get(key);
+                if (bucket) {
+                    bucket.push(term);
+                } else {
+                    map.set(key, [term]);
+                }
+            }
+            this._termsByAgreementID = map;
+        }
+        return this._termsByAgreementID;
+    }
+
+    public get ModelDevelopersByModelID(): Map<string, MJAIModelVendorEntity[]> {
+        if (!this._modelDevelopersByModelID) {
+            const map = new Map<string, MJAIModelVendorEntity[]>();
+            for (const mv of this._modelVendors) {
+                if (this.IsModelDeveloper(mv)) {
+                    const key = NormalizeUUID(mv.ModelID);
+                    const bucket = map.get(key);
+                    if (bucket) {
+                        bucket.push(mv);
+                    } else {
+                        map.set(key, [mv]);
+                    }
+                }
+            }
+            this._modelDevelopersByModelID = map;
+        }
+        return this._modelDevelopersByModelID;
+    }
+
+    private selectInstanceDefaultPrivacyRequirementID(settings: ReadonlyArray<MJApplicationSettingEntity>): string | null {
+        const isPrivacyDefaultSetting = (s: MJApplicationSettingEntity): boolean =>
+            typeof s.Name === 'string' && s.Name.trim().toLowerCase() === 'ai.defaultprivacyrequirementid';
+        const globalRow = settings.find((s) => isPrivacyDefaultSetting(s) && !s.ApplicationID);
+        const row = globalRow ?? settings.find(isPrivacyDefaultSetting);
+        const val = row?.Value?.trim();
+        return val && val.length > 0 ? val : null;
+    }
+
+    /**
+     * Global instance-wide default `AIPrivacyRequirement.ID` configured via `MJ: Application Settings`
+     * (`Name = 'AI.DefaultPrivacyRequirementID'`), preferring a global (`ApplicationID IS NULL`) row.
+     */
+    public get InstanceDefaultPrivacyRequirementID(): string | null {
+        const settings = this.GetConfigData<MJApplicationSettingEntity>('_privacyApplicationSettings');
+        return this.selectInstanceDefaultPrivacyRequirementID(settings);
+    }
+
+    /**
+     * Returns all non-null `PrivacyRequirementID` entries along an agent's `BaseAgentID` inheritance
+     * chain (`root -> ... -> leaf`), preserving monotonic ordering without exposing restricted fields.
+     */
+    public GetAgentPrivacyRequirementChain(agentId: string): ReadonlyArray<{ ID: string; Tier: 'BaseAgent' | 'Agent' }> {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const result: Array<{ ID: string; Tier: 'BaseAgent' | 'Agent' }> = [];
+        for (let i = 0; i < chain.length; i++) {
+            const reqId = ReadPrivacyRequirementID(chain[i]);
+            if (reqId) {
+                result.push({ ID: reqId, Tier: i === chain.length - 1 ? 'Agent' : 'BaseAgent' });
+            }
+        }
+        return result;
+    }
+
+    /** O(1)/cached lookup for a prompt by ID. */
+    public GetPromptByID(promptId: string): MJAIPromptEntityExtended | undefined {
+        return this._prompts.find(p => UUIDsEqual(p.ID, promptId));
+    }
+
+    /** Shared {@link AIPrivacyPolicyEvaluator} backed by this engine's live cached catalog. */
+    public get PrivacyEvaluator(): AIPrivacyPolicyEvaluator {
+        if (!this._privacyEvaluator) {
+            this._privacyEvaluator = new AIPrivacyPolicyEvaluator(this);
+        }
+        return this._privacyEvaluator;
     }
 
     /**

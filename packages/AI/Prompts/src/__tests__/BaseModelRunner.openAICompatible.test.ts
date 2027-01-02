@@ -29,6 +29,11 @@ const engineMock = vi.hoisted(() => ({
 
 vi.mock('../PlatformCredentialResolver', () => ({
     ResolvePlatformAICredential: platformCredentialMock.ResolvePlatformAICredential,
+    ResolvePlatformAICredentialDetailed: async (...args: Parameters<typeof platformCredentialMock.ResolvePlatformAICredential>) => {
+        const value = await platformCredentialMock.ResolvePlatformAICredential(...args);
+        return value !== undefined ? { Value: value, CredentialID: 'mock-cred-id', Source: 'VendorDefault' as const } : undefined;
+    },
+    PeekPlatformAICredentialIdentity: () => null,
     FindVendorDefaultCredential: platformCredentialMock.FindVendorDefaultCredential,
 }));
 

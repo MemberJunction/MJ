@@ -118,10 +118,8 @@ import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
 import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
-import {
-    CollectDelegatedRunArtifacts,
-    ExtractDirectActionArtifacts,
-} from './realtime-artifact-helpers';
+import { ApplyRealtimePrivacyAuditFields, AssertRealtimePrivacyCompliance, CreatePrivacyAuthorizedRealtimeDriverSync, type RealtimePrivacyAuditFields } from './realtime-privacy-guard';
+import { CollectDelegatedRunArtifacts, ExtractDirectActionArtifacts } from './realtime-artifact-helpers';
 import {
     ExtractRelayTicketId,
     InstanceBoundMintSnapshotKind,
@@ -1225,12 +1223,13 @@ export class RealtimeClientSessionService {
         }
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, sessionParams, undefined, contextUser, 'RealtimeClientSessionService.PrepareClientSession', input.APIKeys, input.CredentialScope);
         const mintResult = await MintSessionWithParallelObservability({
             Mint: () => resolution.Model.CreateClientSession(sessionParams),
             CreateObservability: () => this.createCoAgentObservabilityRun(
                 coAgent, promptID, resolution.ModelID, resolution.VendorID,
                 input.UserID || contextUser?.ID, input.AgentSessionID,
-                contextUser, provider, input.ConversationID,
+                contextUser, provider, input.ConversationID, privacyAudit,
             ),
             OnMintFailedWithObs: (failedObs, errorMessage) => this.FinalizeCoAgentRun(
                 failedObs.CoAgentRunID!, failedObs.PromptRunID ?? null,
@@ -1444,10 +1443,8 @@ export class RealtimeClientSessionService {
         }
 
         try {
-            const clientConfig = await resolution.Model.RefreshClientSessionCredential(
-                clampedParams,
-                snapshot.existingSessionConfig,
-            );
+            await AssertRealtimePrivacyCompliance(coAgent, resolution, clampedParams, undefined, contextUser, 'RealtimeClientSessionService.RefreshClientSessionCredential', input.APIKeys, snapshot.credentialScope);
+            const clientConfig = await resolution.Model.RefreshClientSessionCredential(clampedParams, snapshot.existingSessionConfig);
             this.stampClientConfigTiming(clientConfig, clampedParams, resolution.Model);
             const newRelayTicketId = ExtractRelayTicketId(clientConfig.RelayUrl);
             if (newRelayTicketId) {
@@ -1521,11 +1518,11 @@ export class RealtimeClientSessionService {
                     );
                     return null;
                 }
-                return this.instantiateRealtimeVendor(model, matchedVendor, resolveKey);
+                return this.instantiateRealtimeVendor(model, matchedVendor, resolveKey, scope, platform, coAgent.ID);
             }
             const apiKey = resolveKey(snapshot.driverClass);
             if (apiKey) {
-                const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+                const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: snapshot.vendorID, ModelVendorID: snapshot.modelVendorID, DriverClass: snapshot.driverClass, AgentId: coAgent.ID, ApiKeys: apiKeys, CredentialScope: scope }, () => this.createModelInstance(snapshot.driverClass, apiKey));
                 if (instance) {
                     return {
                         Model: instance,
@@ -1543,7 +1540,7 @@ export class RealtimeClientSessionService {
 
         const apiKey = resolveKey(snapshot.driverClass);
         if (apiKey) {
-            const instance = this.createModelInstance(snapshot.driverClass, apiKey);
+            const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: snapshot.modelID, VendorID: snapshot.vendorID, ModelVendorID: snapshot.modelVendorID, DriverClass: snapshot.driverClass, AgentId: coAgent.ID, ApiKeys: apiKeys, CredentialScope: scope }, () => this.createModelInstance(snapshot.driverClass, apiKey));
             if (instance) {
                 return {
                     Model: instance,
@@ -1743,10 +1740,11 @@ export class RealtimeClientSessionService {
         let localToolHandler: BridgeLocalToolHandler | undefined;
 
         const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const privacyAudit = await AssertRealtimePrivacyCompliance(coAgent, resolution, prep.SessionParams, undefined, contextUser, 'RealtimeClientSessionService.WireBridgeRealtimeSession', input.APIKeys, input.CredentialScope);
         const obs = await this.createCoAgentObservabilityRun(
             coAgent, promptID, resolution.ModelID, resolution.VendorID,
             input.UserID || contextUser?.ID, input.AgentSessionID,
-            contextUser, provider, input.ConversationID,
+            contextUser, provider, input.ConversationID, privacyAudit,
         );
         this.logMissingCoAgentObservability(coAgent, promptID, obs, input.AgentSessionID, 'WireBridgeRealtimeSession');
         const usage = this.wireBridgeUsage(session, obs?.PromptRunID, contextUser, provider);
@@ -2401,14 +2399,11 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider,
         conversationID?: string,
+        privacyAudit?: RealtimePrivacyAuditFields,
     ): Promise<{ CoAgentRunID: string; PromptRunID?: string; CoAgentRunStepID?: string } | null> {
-        const coAgentRunID = await this.createCoAgentRun(
-            coAgent, userID, agentSessionID, conversationID, contextUser, provider,
-        );
-        if (!coAgentRunID) {
-            return null;
-        }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
+        const coAgentRunID = await this.createCoAgentRun(coAgent, userID, agentSessionID, conversationID, contextUser, provider);
+        if (!coAgentRunID) return null;
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID, privacyAudit);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -2520,6 +2515,7 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider,
         userID?: string,
+        privacyAudit?: RealtimePrivacyAuditFields,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
@@ -2535,6 +2531,7 @@ export class RealtimeClientSessionService {
             promptRun.RunAt = new Date();
             promptRun.RunType = 'Single';
             promptRun.Status = 'Running';
+            ApplyRealtimePrivacyAuditFields(promptRun, privacyAudit);
             if (await promptRun.Save()) {
                 return promptRun.ID;
             }
@@ -3317,7 +3314,7 @@ export class RealtimeClientSessionService {
             }
             const resolveKey = this.buildKeyChain(resolve, credentialScope, platform, model.ID);
             for (const vendor of ListRealtimeVendorsForModel(model.ID)) {
-                const resolution = this.instantiateRealtimeVendor(model, vendor, resolveKey);
+                const resolution = this.instantiateRealtimeVendor(model, vendor, resolveKey, credentialScope, platform, coAgent.ID);
                 if (resolution?.Model.SupportsClientDirect && RealtimeModelShowsAvatar(resolution, AIEngine.Instance)) {
                     return resolution;
                 }
@@ -3544,12 +3541,12 @@ export class RealtimeClientSessionService {
     ): RealtimeModelResolution | null {
         const resolveKey = this.buildKeyChain(resolve, credentialScope, platform, model.ID);
         const vendor = this.selectRealtimeVendor(model.ID, resolveKey, credentialScope);
-        const first = vendor ? this.instantiateRealtimeVendor(model, vendor, resolveKey) : null;
+        const first = vendor ? this.instantiateRealtimeVendor(model, vendor, resolveKey, credentialScope, platform) : null;
         if (!vendor || !first) {
             return first;
         }
         return ChooseRealtimeVendorForAvatar(vendor, first, ListRealtimeVendorsForModel(model.ID), showsAvatar, {
-            Instantiate: (other) => this.instantiateRealtimeVendor(model, other, resolveKey),
+            Instantiate: (other) => this.instantiateRealtimeVendor(model, other, resolveKey, credentialScope, platform),
             RendersAvatar: (resolution) => RealtimeModelShowsAvatar(resolution, AIEngine.Instance),
             // A stand-in does client-direct sessions when the first one does.
             Accepts: (resolution) => resolution.Model.SupportsClientDirect || !first.Model.SupportsClientDirect,
@@ -3577,13 +3574,14 @@ export class RealtimeClientSessionService {
     }
 
     /** Instantiates a vendor's realtime driver with its key from the chain; `null` when the key or the driver is missing. */
-    private instantiateRealtimeVendor(model: MJAIModelEntityExtended, vendor: RealtimeVendorSelection, resolveKey: AIAPIKeyResolver): RealtimeModelResolution | null {
+    private instantiateRealtimeVendor(model: MJAIModelEntityExtended, vendor: RealtimeVendorSelection, resolveKey: AIAPIKeyResolver, credentialScope: AICredentialScope = 'Any', platform: RealtimePlatformCredentials = RealtimePlatformCredentials.None, agentId?: string): RealtimeModelResolution | null {
         const apiKey = resolveKey(vendor.DriverClass);
         if (!apiKey) {
             return null;
         }
 
-        const instance = this.createModelInstance(vendor.DriverClass, apiKey);
+        const platformCred = platform.CredentialForModelVendor(vendor.ModelVendorID);
+        const instance = CreatePrivacyAuthorizedRealtimeDriverSync({ ModelID: model.ID, VendorID: vendor.VendorID, ModelVendorID: vendor.ModelVendorID, DriverClass: vendor.DriverClass, AgentId: agentId, CredentialScope: credentialScope, PlatformCredential: platformCred ? { CredentialID: platformCred.CredentialID, Source: platformCred.Source } : undefined }, () => this.createModelInstance(vendor.DriverClass, apiKey));
         if (!instance) {
             return null;
         }

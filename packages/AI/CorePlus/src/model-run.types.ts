@@ -168,6 +168,20 @@ export class AIModelRunParams {
   CredentialScope?: AICredentialScope;
 
   /**
+   * Optional `MJ: AI Privacy Requirements.ID` demanded by this individual run.
+   * Monotonic tighten-only: composes via field-wise strictness lattice join with any
+   * instance, `AIConfiguration`, `AIAgent`, or `AIPrompt` privacy requirements and can
+   * never loosen or bypass them.
+   */
+  PrivacyRequirementID?: string;
+
+  /**
+   * Internal monotonic list of `MJ: AI Privacy Requirements.ID` values inherited from enclosing
+   * agent, parent-agent, or prompt execution scopes. Tightens only; never loosens.
+   */
+  InheritedPrivacyRequirementIDs?: string[];
+
+  /**
    * Whether to enable verbose logging during prompt execution.
    * When true, detailed information about model selection, API key checking,
    * and execution steps will be logged.
