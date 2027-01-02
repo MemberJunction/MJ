@@ -64,10 +64,11 @@ import {
     SettleProposalFromAgentRequest,
     StampServerCreatedCanonGovernanceSchema,
 } from '@memberjunction/core-entities';
-import { MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
+import { MJAIAgentEntityExtended, ExecuteAgentParams, HumanTaskWithdrawContext, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { ComposeAgentRequestUserMessage } from './helpers/AgentApprovalFormBridgeHelper';
 import { DispatchAgentRequestLifecycleNotificationIfNeeded } from './helpers/AgentRequestNotificationBridge';
+import { StartAfterCommit } from './helpers/StartAfterCommit';
 import { ContainsApprovalBindingMarker, ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
@@ -681,7 +682,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         return null;
     }
 
-    /** Triggers agent resumption or AgentWake after saving a non-Canon request. */
+    /**
+     * Resumes or wakes the agent after saving a non-Canon request. Whether to is decided now, from this
+     * save; the run starts once the caller's transaction commits, so a rolled-back answer starts nothing.
+     */
     private dispatchPostSaveAgentWake(
         wasNewRecord: boolean,
         wasRequested: boolean,
@@ -699,22 +703,28 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             this.ResumingAgentRunID == null &&
             this.OriginatingTaskID == null;
         if (shouldResume) {
-            this.resumeAgent().catch(error => {
-                LogError(`Failed to resume agent for request ${this.ID}: ${(error as Error).message}`, undefined, error);
-            });
+            StartAfterCommit(md, () => {
+                this.resumeAgent().catch(error => {
+                    LogError(`Failed to resume agent for request ${this.ID}: ${(error as Error).message}`, undefined, error);
+                });
+            }, `Resume agent for request ${this.ID}`);
             return;
         }
         if (this.OriginatingAgentRunID != null || this.ResumingAgentRunID != null || this.OriginatingTaskID != null || this.AgentID == null) {
             return;
         }
         if (wasRequested && isNowResponded) {
-            AgentWakeTriggerService.Instance.TriggerWakeOnAgentRequestResolution(this, this.ContextCurrentUser, md).catch(error => {
-                LogError(`Failed to schedule resolution wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
-            });
+            StartAfterCommit(md, () => {
+                AgentWakeTriggerService.Instance.TriggerWakeOnAgentRequestResolution(this, this.ContextCurrentUser, md).catch(error => {
+                    LogError(`Failed to schedule resolution wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
+                });
+            }, `Resolution wake for request ${this.ID}`);
         } else if (wasNewRecord && this.Status === 'Requested') {
-            AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(this, this.ContextCurrentUser, md).catch(error => {
-                LogError(`Failed to schedule incoming inter-agent wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
-            });
+            StartAfterCommit(md, () => {
+                AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(this, this.ContextCurrentUser, md).catch(error => {
+                    LogError(`Failed to schedule incoming inter-agent wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
+                });
+            }, `Incoming inter-agent wake for request ${this.ID}`);
         }
     }
 
@@ -792,7 +802,8 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
 
     /**
      * The request was answered here (the inbox, the conversation, an API save), so the copy its human-task
-     * provider raised is no longer needed. Best-effort and not awaited: the answer is already saved.
+     * provider raised is no longer needed. Best-effort and not awaited, and only once the answer is
+     * committed: the provider's copy cannot be restored if the caller's transaction rolls back.
      */
     private withdrawProviderTask(): void {
         const key = this.HumanTaskProvider;
@@ -803,15 +814,18 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             LogError(`Agent request ${this.ID} was answered, but its human-task provider "${key}" could not be told to withdraw its copy (${humanProvider ? 'no context user' : 'not registered'})`);
             return;
         }
-        humanProvider.WithdrawTask({
+        const withdrawal: HumanTaskWithdrawContext = {
             Subject: { Kind: 'AgentRequest', AgentRequestID: this.ID, AgentRunID: this.OriginatingAgentRunID ?? null },
             Reason: 'completed-elsewhere',
             ExternalReference: this.HumanTaskExternalReference,
             ContextUser: contextUser,
             Provider: md,
-        }).catch(error => {
-            LogError(`Human-task provider "${key}" failed to withdraw its copy of agent request ${this.ID}: ${(error as Error).message}`, undefined, error);
-        });
+        };
+        StartAfterCommit(md, () => {
+            humanProvider.WithdrawTask(withdrawal).catch(error => {
+                LogError(`Human-task provider "${key}" failed to withdraw its copy of agent request ${this.ID}: ${(error as Error).message}`, undefined, error);
+            });
+        }, `Withdraw the human-task copy of agent request ${this.ID}`);
     }
 
     /**

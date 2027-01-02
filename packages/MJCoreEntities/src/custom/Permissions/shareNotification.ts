@@ -1,4 +1,5 @@
-import { IMetadataProvider, LogError } from '@memberjunction/core';
+import { LogError } from '@memberjunction/core';
+import type { DatabaseProviderBase, IMetadataProvider } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 
 import { MJUserEntity, MJUserNotificationEntity } from '../../generated/entity_subclasses';
@@ -175,6 +176,26 @@ export async function CreateShareNotification(input: ShareNotificationInput): Pr
     }
 
     return defaultInAppDispatch(input);
+}
+
+/**
+ * {@link CreateShareNotification}, sent once the caller's open transaction commits. A `Save()` override
+ * calls this: the share may be part of a larger transaction, and a share that is rolled back must not
+ * tell anyone about it. With no transaction open it is sent straight away. Not awaited, because the
+ * committer waits for its post-commit tasks and a notification can send email.
+ */
+export function CreateShareNotificationAfterCommit(input: ShareNotificationInput): void {
+    const send = (): void => void CreateShareNotification(input);
+    if (hasPostCommitQueue(input.Provider)) {
+        input.Provider.RunAfterCommit(async () => send(), `Share notification for ${input.ResourceTypeLabel} ${input.ResourceRecordID}`);
+    } else {
+        send();
+    }
+}
+
+/** True when `provider` can defer work until its transaction commits. Checked by shape, so a wrapped provider counts too. */
+function hasPostCommitQueue(provider: IMetadataProvider): provider is IMetadataProvider & Pick<DatabaseProviderBase, 'RunAfterCommit'> {
+    return 'RunAfterCommit' in provider && typeof provider.RunAfterCommit === 'function';
 }
 
 /**

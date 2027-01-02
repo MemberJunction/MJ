@@ -67,7 +67,7 @@ vi.mock('../engines/dashboards', () => ({
 }));
 
 vi.mock('../custom/Permissions/shareNotification', () => ({
-    CreateShareNotification: mocks.createShareNotification,
+    CreateShareNotificationAfterCommit: mocks.createShareNotification,
 }));
 
 vi.mock('../generated/entity_subclasses', () => {

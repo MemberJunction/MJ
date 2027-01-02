@@ -160,7 +160,7 @@ vi.mock('../engines/conversations', () => ({
 }));
 
 vi.mock('../custom/Permissions/shareNotification', () => ({
-    CreateShareNotification: mocks.createShareNotification,
+    CreateShareNotificationAfterCommit: mocks.createShareNotification,
     MarkEntityShareNotificationDispatched: vi.fn(),
 }));
 
@@ -220,6 +220,17 @@ describe('MJResourcePermissionEntityExtended update and delete authorization', (
 
         expect(saved).toBe(false);
         expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('sends the approval notice through the after-commit path', async () => {
+        const entity = storedGrant(UUID_GRANTEE, 'Requested', resourceOwner);
+        entity.Status = 'Approved';
+
+        expect(await entity.Save()).toBe(true);
+
+        // The mock stands in for CreateShareNotificationAfterCommit; share-notification-after-commit.test.ts covers the wait.
+        expect(mocks.createShareNotification).toHaveBeenCalledTimes(1);
+        expect(mocks.createShareNotification).toHaveBeenCalledWith(expect.objectContaining({ GranteeUserID: UUID_GRANTEE }));
     });
 
     it('refuses a user who is not the owner moving another user\'s grant to themselves', async () => {

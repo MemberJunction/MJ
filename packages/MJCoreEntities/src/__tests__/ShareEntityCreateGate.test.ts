@@ -219,7 +219,7 @@ vi.mock('../generated/entity_subclasses', () => {
 });
 
 vi.mock('../custom/Permissions/shareNotification', () => ({
-    CreateShareNotification: mocks.createShareNotification,
+    CreateShareNotificationAfterCommit: mocks.createShareNotification,
 }));
 
 import { EntityInfo, EntityPermissionType, UserInfo, type IMetadataProvider } from '@memberjunction/core';

@@ -3,7 +3,7 @@ import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { MJResourcePermissionEntity, MJResourceTypeEntity, MJUserEntity } from "../../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissionEngine";
 import { ConversationEngine } from "../../engines/conversations";
-import { CreateShareNotification, MarkEntityShareNotificationDispatched } from "../Permissions/shareNotification";
+import { CreateShareNotificationAfterCommit, MarkEntityShareNotificationDispatched } from "../Permissions/shareNotification";
 import { AsShareMetadataProvider, CheckShareManagePermission } from "../Permissions/BaseShareEntityExtended";
 
 /** `MJ: Resource Types.ID` for Conversations. */
@@ -353,7 +353,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                     const resourceTypeName = rt?.Name ?? this.ResourceType ?? undefined;
                     const resourceTypeLabel = resolveSingularResourceTypeLabel(this.ResourceType ?? rt?.Name);
 
-                    // All three workflow branches now route through CreateShareNotification so
+                    // All three workflow branches now route through CreateShareNotificationAfterCommit so
                     // NotificationEngine honors the recipient's per-channel preferences (in-app /
                     // email / SMS) and the "Resource Shared" email template renders uniformly.
                     // Fire-and-forget — save itself already succeeded, and the dispatcher falls
@@ -362,7 +362,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                         const requester = await p.GetEntityObject<MJUserEntity>('MJ: Users', this.ContextCurrentUser);
                         await requester.Load(this.UserID);
                         if (recordOwnerID) {
-                            void CreateShareNotification({
+                            CreateShareNotificationAfterCommit({
                                 Provider: p,
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: this.UserID!, // the *requester* is the actor; the owner receives
@@ -385,7 +385,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                         return true;
                     }
                     else if (statusChangedfromRequested) {
-                        void CreateShareNotification({
+                        CreateShareNotificationAfterCommit({
                             Provider: p,
                             ContextUser: this.ContextCurrentUser,
                             GrantorUserID: this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID!,
@@ -410,7 +410,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                         const grantorId = this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID;
                         if (grantorId && !UUIDsEqual(grantorId, this.UserID!)) {
                             MarkEntityShareNotificationDispatched(this);
-                            void CreateShareNotification({
+                            CreateShareNotificationAfterCommit({
                                 Provider: p,
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: grantorId,
@@ -438,7 +438,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                         const grantorId = this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID;
                         if (grantorId && this.RoleID) {
                             MarkEntityShareNotificationDispatched(this);
-                            void CreateShareNotification({
+                            CreateShareNotificationAfterCommit({
                                 Provider: p,
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: grantorId,
