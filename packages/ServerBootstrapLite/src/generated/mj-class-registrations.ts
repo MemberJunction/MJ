@@ -2139,7 +2139,7 @@ import {
     XMLParserAction,
 } from '@memberjunction/core-actions';
 
-// @memberjunction/inbox-server (129 classes)
+// @memberjunction/inbox-server (130 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2199,6 +2199,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
+    InboxGetPersonProfileServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
@@ -4282,6 +4283,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetNotificationServerOperation,
     InboxGetParticipantAvatarServerOperation,
+    InboxGetPersonProfileServerOperation,
     InboxGetThreadServerOperation,
     InboxGetUnifiedAvailabilityServerOperation,
     InboxGetViewCountsServerOperation,
@@ -4443,11 +4445,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
-    WorkQueueListDeadLettersServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
@@ -4473,7 +4475,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2004;
+export const CLASS_REGISTRATIONS_COUNT = 2005;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

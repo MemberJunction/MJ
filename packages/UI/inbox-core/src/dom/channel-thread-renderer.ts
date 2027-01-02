@@ -18,6 +18,11 @@ import {
   type InboxChatQuotedReplyModel,
 } from '../engines/chat-stream.engine.js';
 import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
+import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
+import {
+  BuildInboxPersonSeed,
+  HasActionablePersonIdentity,
+} from '../engines/person-hovercard.engine.js';
 import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
 import type {
   InboxMessageModel,
@@ -215,6 +220,22 @@ function buildChannelMessageCard(
       : message.SenderName || 'Unknown';
   const authorNameEl = CreateEl(doc, 'span', 'mj-inbox-channel-post-author', senderLabel);
   authorNameEl.dataset['testid'] = `inbox-channel-author-${message.ID}`;
+  if (ctx.OnBindPersonHover && !message.IsDraft) {
+    const seed = BuildInboxPersonSeed({
+      Address: message.SenderAddress,
+      DisplayName: senderLabel,
+      ExternalUserID: message.SenderExternalUserID,
+      AccountID: ctx.Thread.AccountID,
+      ProviderType: ctx.Thread.ChannelDriverClass,
+      IsUuidAddress: Boolean(message.SenderAddress && IsUuidIdentifier(message.SenderAddress)),
+    });
+    if (HasActionablePersonIdentity(seed)) {
+      authorNameEl.tabIndex = 0;
+      authorNameEl.setAttribute('role', 'button');
+      authorNameEl.setAttribute('aria-label', `View profile for ${senderLabel}`);
+      ctx.OnBindPersonHover(authorNameEl, authorNameEl, seed, `channel-author::${message.ID}`, true);
+    }
+  }
   authorLine.appendChild(authorNameEl);
 
   if (isSelf) {
@@ -361,6 +382,22 @@ function buildAuthorAvatar(
   );
   const lookupId = ResolveMessageSenderAvatarLookupId(message, ctx.Thread);
   AttachLazyAvatarPhoto(avatar, ctx.Thread.AccountID, lookupId, ctx.ResolveParticipantAvatar, displayName);
+  if (ctx.OnBindPersonHover && !message.IsDraft) {
+    const seed = BuildInboxPersonSeed({
+      Address: message.SenderAddress,
+      DisplayName: displayName,
+      ExternalUserID: message.SenderExternalUserID,
+      AccountID: ctx.Thread.AccountID,
+      ProviderType: ctx.Thread.ChannelDriverClass,
+      IsUuidAddress: Boolean(message.SenderAddress && IsUuidIdentifier(message.SenderAddress)),
+    });
+    if (HasActionablePersonIdentity(seed)) {
+      avatar.tabIndex = 0;
+      avatar.setAttribute('role', 'button');
+      avatar.setAttribute('aria-label', `View profile for ${displayName}`);
+      ctx.OnBindPersonHover(avatar, avatar, seed, `channel-avatar::${message.ID}`, true);
+    }
+  }
   return avatar;
 }
 

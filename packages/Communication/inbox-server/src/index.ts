@@ -41,6 +41,7 @@ export * from './front-door/front-door-context.js';
 export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-recipient-search.js';
+export * from './engine/inbox-person-profile.js';
 export * from './engine/inbox-account-sync-lease.js';
 export * from './engine/inbox-background-sync-policy.js';
 export * from './engine/inbox-service.js';
@@ -97,6 +98,7 @@ import {
   type InboxCheckAgentEmailAvailabilityInput,
   type InboxCheckAgentEmailAvailabilityOutput,
   InboxSearchRecipientsServerOperation,
+  InboxGetPersonProfileServerOperation,
 } from './operations/inbox-remote-operations.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { RunView } from '@memberjunction/core';
@@ -209,6 +211,7 @@ export function LoadInboxServer(): void {
   void InboxListDiscoverableChannelsServerOperation;
   void InboxUpdateChannelSubscriptionServerOperation;
   void InboxSearchRecipientsServerOperation;
+  void InboxGetPersonProfileServerOperation;
   void TeamsDelegatedChannelsInboxProvider;
   void GoogleChatInboxProvider;
   void InboxServiceBackgroundSyncExecutor;

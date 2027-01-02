@@ -5757,6 +5757,7 @@ export class MJInboxConnectedWorkspaceComponent
       },
       OnResolveParticipantAvatar: (accountID, userIdentifier) =>
         getAdapter().GetParticipantAvatar(accountID, userIdentifier),
+      OnResolvePersonProfile: (seed) => getAdapter().GetPersonProfile(seed),
       OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
       OnLayoutChange: (prefs) => this.saveLayoutPrefsToUserSettings(prefs),
       OnRemoteSearch: (query) => getAdapter().SearchThreads(query, this.activeAccountID),
