@@ -115,7 +115,7 @@
     "@memberjunction/nunjucks-sandbox": "6.3.0-edge.8",
     "nwsapi": "^2.2.23",
     "papaparse": "^5.5.3",
-    "parse5": "^8.0.0",
+    "parse5": "^8.1.1",
     "pdfjs-dist": "^4.10.38",
     "pdfkit": "^0.17.2",
     "playwright": "^1.58.1",
