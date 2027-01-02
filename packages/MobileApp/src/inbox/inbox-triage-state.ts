@@ -128,6 +128,8 @@ export interface InboxThreadItem {
     readonly Preview: string;
     readonly SenderName: string;
     readonly Channel: InboxChannel;
+    /** Original source kind before unsupported channels fall back to the email icon. */
+    readonly RawSourceChannelKind?: string | null;
     readonly ReceivedLabel: string;
     readonly IsUnread: boolean;
     readonly IsShared: boolean;

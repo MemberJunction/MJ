@@ -3,6 +3,11 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import { useDashboards, useEntities, useQueries } from '@/hooks/useExplorer';
+import {
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -25,8 +30,11 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export function EntityList() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const entities = useEntities();
     const [search, setSearch] = useState('');
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
+    const bottomPad = Math.max(viewport.Insets.bottom + 16, 32);
 
     const filtered = useMemo(() => {
         if (!entities) return null;
@@ -38,7 +46,8 @@ export function EntityList() {
     return (
         <View style={styles.body}>
             <SearchBox Value={search} OnChange={setSearch} Placeholder="Search entities" />
-            <ScrollView contentContainerStyle={styles.list}>
+            <ScrollView contentContainerStyle={[styles.list, listHorizPad, { paddingBottom: bottomPad }]}>
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 {filtered === null ? (
                     <Text style={styles.loading}>Loading…</Text>
                 ) : filtered.length === 0 ? (
@@ -54,6 +63,7 @@ export function EntityList() {
                         />
                     ))
                 )}
+                </View>
             </ScrollView>
         </View>
     );
@@ -63,8 +73,11 @@ export function EntityList() {
 export function QueryList() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const queries = useQueries();
     const [search, setSearch] = useState('');
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
+    const bottomPad = Math.max(viewport.Insets.bottom + 16, 32);
 
     const filtered = useMemo(() => {
         if (!queries) return null;
@@ -76,7 +89,8 @@ export function QueryList() {
     return (
         <View style={styles.body}>
             <SearchBox Value={search} OnChange={setSearch} Placeholder="Search queries" />
-            <ScrollView contentContainerStyle={styles.list}>
+            <ScrollView contentContainerStyle={[styles.list, listHorizPad, { paddingBottom: bottomPad }]}>
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 {filtered === null ? (
                     <Text style={styles.loading}>Loading…</Text>
                 ) : filtered.length === 0 ? (
@@ -92,6 +106,7 @@ export function QueryList() {
                         />
                     ))
                 )}
+                </View>
             </ScrollView>
         </View>
     );
@@ -107,11 +122,15 @@ export function QueryList() {
 export function DashboardList() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const dashboards = useDashboards();
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
+    const bottomPad = Math.max(viewport.Insets.bottom + 16, 32);
 
     return (
         <View style={styles.body}>
-            <ScrollView contentContainerStyle={[styles.list, styles.listTop]}>
+            <ScrollView contentContainerStyle={[styles.list, styles.listTop, listHorizPad, { paddingBottom: bottomPad }]}>
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 {dashboards === null ? (
                     <Text style={styles.loading}>Loading…</Text>
                 ) : dashboards.length === 0 ? (
@@ -129,6 +148,7 @@ export function DashboardList() {
                         />
                     ))
                 )}
+                </View>
             </ScrollView>
         </View>
     );
@@ -146,8 +166,15 @@ function SearchBox({
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const searchHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     return (
-        <View style={styles.search}>
+        <View
+            style={[
+                styles.search,
+                { marginLeft: searchHorizPad.paddingLeft, marginRight: searchHorizPad.paddingRight },
+            ]}
+        >
             <Icons.Search size={16} color={Colors.ink3} />
             <TextInput
                 value={Value}
@@ -207,7 +234,8 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         paddingHorizontal: 12,
     },
     searchInput: { flex: 1, fontSize: 14, color: Colors.ink },
-    list: { paddingHorizontal: 12, paddingBottom: 32, gap: 6 },
+    list: { paddingBottom: 32, gap: 6 },
+    landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
     // The unsearchable list has no search box above it to provide the top gap.
     listTop: { paddingTop: 12 },
     loading: { textAlign: 'center', color: Colors.ink3, fontSize: 13, paddingVertical: 24, paddingHorizontal: 24, lineHeight: 19 },

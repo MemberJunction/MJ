@@ -11,12 +11,18 @@
  * - Interactive tap-to-inspect callout showing exact category + series values
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import type { ChartDataSeries, ChartProjection, ChartSeriesConfig } from '@memberjunction/viewing-core';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import {
+    DEFAULT_PORTRAIT_CHART_HEIGHT_PX,
+    LANDSCAPE_CHART_CALLOUT_PX,
+    MIN_CHART_CANVAS_HEIGHT_PX,
+    MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX,
+} from '@/navigation/chrome-layout';
 import { ChartColorAt } from './chart-spec';
 
 /** Props for {@link ViewChart}. */
@@ -24,6 +30,10 @@ export interface ViewChartProps {
     readonly Projection: ChartProjection;
     readonly Config: ChartSeriesConfig;
     readonly Width: number;
+    /** Optional dynamic SVG height (px); used in landscape to fill 100% of remaining viewport. */
+    readonly Height?: number;
+    /** Compact landscape layout: tighter SVG padding, inline legend, no duplicate title. */
+    readonly CompactLandscape?: boolean;
     readonly Title?: string | null;
     readonly ShowDataLabels?: boolean;
     readonly ShowLegend?: boolean;
@@ -31,11 +41,15 @@ export interface ViewChartProps {
     readonly SecondaryAxisLabel?: string | null;
     /** Optional drill-down callback invoked when the user taps "View records" on an inspected category. */
     readonly OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
+    /** Notified when the tap-to-inspect category callout opens or closes so landscape hosts can reserve height. */
+    readonly OnCalloutVisibilityChange?: (visible: boolean) => void;
 }
 
-const CHART_HEIGHT = 230; // Tall enough for dual Y-axes, angled X labels, and bar value annotations
+const CHART_HEIGHT = DEFAULT_PORTRAIT_CHART_HEIGHT_PX; // Default portrait height for dual Y-axes, angled X labels, and bar annotations
 const PAD_TOP = 22; // Room above tallest bar/point for data labels
+const PAD_TOP_LANDSCAPE = 16; // Compact top margin in full-bleed landscape canvas
 const PAD_BOTTOM = 44; // Room for X-axis category labels
+const PAD_BOTTOM_LANDSCAPE = 28; // Tighter X-axis margin in full-bleed landscape canvas
 const PAD_LEFT = 42; // Room for primary Y-axis ticks on 390px screens
 const PAD_RIGHT_SINGLE = 14; // Right margin for single-axis charts
 const PAD_RIGHT_DUAL = 40; // Room for secondary Y-axis ticks in combo charts
@@ -43,7 +57,10 @@ const MIN_CATEGORY_SLOT_PX = 18; // Fits full 12-month dual-axis combo charts in
 const SCROLLABLE_CATEGORY_SLOT_PX = 28; // Comfortable horizontal scroll width when > 12 periods/categories are plotted
 const COMPACT_CATEGORY_FIT_LIMIT = 12; // Up to 12 categories fit cleanly inside 390px without horizontal scrolling
 const COMPACT_LABEL_SLOT_THRESHOLD_PX = 28; // Thin out bar data labels when slots are narrow so labels never collide
-const PIE_DIAMETER = 152; // Outer donut diameter on mobile
+const PIE_DIAMETER = 152; // Outer donut diameter on mobile portrait
+const MAX_LANDSCAPE_PIE_DIAMETER = 220; // Upper cap for landscape donut diameter so legend stays balanced
+const MIN_LANDSCAPE_PIE_DIAMETER = 132; // Minimum donut diameter on short landscape screens
+const MIN_LANDSCAPE_PIE_DIAMETER_WITH_CALLOUT = 104; // Reduced minimum donut diameter when inspection callout is open
 const PIE_INNER_RATIO = 0.56; // Donut hole ratio for donut charts
 
 /** Compact numeric formatter for axes and bar data labels. */
@@ -129,16 +146,40 @@ export function ViewChart({
     Projection,
     Config,
     Width,
+    Height,
+    CompactLandscape = false,
     Title,
     ShowDataLabels = true,
     ShowLegend = true,
     PrimaryAxisLabel,
     SecondaryAxisLabel,
     OnDrillDownCategory,
+    OnCalloutVisibilityChange,
 }: ViewChartProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+    const hasActiveCallout =
+        selectedIdx !== null && selectedIdx >= 0 && selectedIdx < Projection.Categories.length;
+
+    useEffect(() => {
+        OnCalloutVisibilityChange?.(hasActiveCallout);
+    }, [hasActiveCallout, OnCalloutVisibilityChange]);
+
+    const minCanvasHeight =
+        CompactLandscape && hasActiveCallout
+            ? MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX
+            : MIN_CHART_CANVAS_HEIGHT_PX;
+    const rawSvgHeight =
+        Height !== undefined && Number.isFinite(Height)
+            ? Height -
+              (CompactLandscape && hasActiveCallout && !OnCalloutVisibilityChange
+                  ? LANDSCAPE_CHART_CALLOUT_PX
+                  : 0)
+            : CHART_HEIGHT;
+    const svgHeight = Math.max(minCanvasHeight, Math.round(rawSvgHeight));
+    const padTop = CompactLandscape ? PAD_TOP_LANDSCAPE : PAD_TOP;
+    const padBottom = CompactLandscape ? PAD_BOTTOM_LANDSCAPE : PAD_BOTTOM;
 
     if (Projection.RestrictedByFls) {
         return (
@@ -156,7 +197,9 @@ export function ViewChart({
             <ScatterChartView
                 Projection={Projection}
                 Width={Width}
-                Title={Title}
+                Height={svgHeight}
+                CompactLandscape={CompactLandscape}
+                Title={CompactLandscape ? null : Title}
                 ShowLegend={ShowLegend}
             />
         );
@@ -172,11 +215,18 @@ export function ViewChart({
     }
 
     if (Config.ChartType === 'pie' || Config.ChartType === 'donut') {
+        const minPieDiameter = hasActiveCallout
+            ? MIN_LANDSCAPE_PIE_DIAMETER_WITH_CALLOUT
+            : MIN_LANDSCAPE_PIE_DIAMETER;
+        const pieDiameter = CompactLandscape
+            ? Math.min(MAX_LANDSCAPE_PIE_DIAMETER, Math.max(minPieDiameter, svgHeight - 24))
+            : PIE_DIAMETER;
         return (
             <PieOrDonutChartView
                 Projection={Projection}
                 IsDonut={Config.ChartType === 'donut'}
-                Title={Title}
+                Diameter={pieDiameter}
+                Title={CompactLandscape ? null : Title}
                 ShowLegend={ShowLegend}
                 SelectedIdx={selectedIdx}
                 OnSelect={setSelectedIdx}
@@ -206,15 +256,15 @@ export function ViewChart({
             : MIN_CATEGORY_SLOT_PX;
     const minSvgWidth = Math.max(Width, PAD_LEFT + padRight + Projection.Categories.length * slotFloorPx);
     const plotW = Math.max(1, minSvgWidth - PAD_LEFT - padRight);
-    const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-    const baselineY = PAD_TOP + plotH;
+    const plotH = Math.max(1, svgHeight - padTop - padBottom);
+    const baselineY = padTop + plotH;
     const categoryCount = Projection.Categories.length;
     const slotW = plotW / Math.max(1, categoryCount);
 
     const yFor = (val: number, axisIndex: 0 | 1): number => {
         const bounds = axisIndex === 1 ? secondaryBounds : primaryBounds;
         const range = bounds.Max - bounds.Min || 1;
-        return PAD_TOP + plotH * (1 - (val - bounds.Min) / range);
+        return padTop + plotH * (1 - (val - bounds.Min) / range);
     };
 
     const barSeriesList = Projection.Series.map((s, originalIdx) => ({ Series: s, ColorIdx: originalIdx })).filter(
@@ -233,8 +283,11 @@ export function ViewChart({
     const shouldDrawDataLabels = ShowDataLabels && categoryCount <= 14;
 
     return (
-        <View style={styles.container} testID={`view-chart-${Config.ChartType}`}>
-            {Title ? <Text style={styles.title}>{Title}</Text> : null}
+        <View
+            style={[styles.container, CompactLandscape && styles.containerLandscape]}
+            testID={`view-chart-${Config.ChartType}`}
+        >
+            {Title && !CompactLandscape ? <Text style={styles.title}>{Title}</Text> : null}
 
             {(PrimaryAxisLabel || (hasSecondaryAxis && SecondaryAxisLabel)) ? (
                 <View style={styles.axisHeaderRow}>
@@ -254,10 +307,10 @@ export function ViewChart({
                 showsHorizontalScrollIndicator={minSvgWidth > Width}
                 contentContainerStyle={styles.scrollContent}
             >
-                <Svg width={minSvgWidth} height={CHART_HEIGHT}>
+                <Svg width={minSvgWidth} height={svgHeight}>
                     {/* Horizontal gridlines + Primary & Secondary Y-axis ticks */}
                     {yTickFractions.map((frac, idx) => {
-                        const y = PAD_TOP + plotH * (1 - frac);
+                        const y = padTop + plotH * (1 - frac);
                         const primaryVal = primaryBounds.Min + (primaryBounds.Max - primaryBounds.Min) * frac;
                         const secondaryVal = secondaryBounds.Min + (secondaryBounds.Max - secondaryBounds.Min) * frac;
                         return (
@@ -299,7 +352,7 @@ export function ViewChart({
                     {selectedIdx !== null && selectedIdx >= 0 && selectedIdx < categoryCount ? (
                         <Rect
                             x={PAD_LEFT + selectedIdx * slotW}
-                            y={PAD_TOP}
+                            y={padTop}
                             width={slotW}
                             height={plotH}
                             fill={Colors.brandSoft}
@@ -393,7 +446,7 @@ export function ViewChart({
                         if (points.length === 0) return null;
 
                         const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
-                        const areaBaseY = Math.max(PAD_TOP, Math.min(baselineY, yFor(0, axisIndex)));
+                        const areaBaseY = Math.max(padTop, Math.min(baselineY, yFor(0, axisIndex)));
                         const areaPath =
                             isArea && points.length > 1
                                 ? `${linePath} L${points[points.length - 1].x},${areaBaseY} L${points[0].x},${areaBaseY} Z`
@@ -457,9 +510,9 @@ export function ViewChart({
                                 ) : null}
                                 <Rect
                                     x={PAD_LEFT + idx * slotW}
-                                    y={PAD_TOP}
+                                    y={padTop}
                                     width={slotW}
-                                    height={plotH + PAD_BOTTOM}
+                                    height={plotH + padBottom}
                                     fill="transparent"
                                     onPress={() => setSelectedIdx((prev) => (prev === idx ? null : idx))}
                                 />
@@ -545,6 +598,7 @@ const MAX_PIE_SLICES = 10; // Keeps mobile pie/donut slices and legend 1-to-1 re
 function PieOrDonutChartView({
     Projection,
     IsDonut,
+    Diameter,
     Title,
     ShowLegend,
     SelectedIdx,
@@ -553,6 +607,7 @@ function PieOrDonutChartView({
 }: {
     Projection: ChartProjection;
     IsDonut: boolean;
+    Diameter: number;
     Title?: string | null;
     ShowLegend: boolean;
     SelectedIdx: number | null;
@@ -600,7 +655,7 @@ function PieOrDonutChartView({
               ]
             : positiveItems;
 
-    const radius = PIE_DIAMETER / 2;
+    const radius = Diameter / 2;
     const inner = IsDonut ? radius * PIE_INNER_RATIO : 0;
 
     let cursor = -90;
@@ -617,7 +672,7 @@ function PieOrDonutChartView({
         <View style={styles.container} testID={`view-chart-${IsDonut ? 'donut' : 'pie'}`}>
             {Title ? <Text style={styles.title}>{Title}</Text> : null}
             <View style={styles.pieRow}>
-                <Svg width={PIE_DIAMETER} height={PIE_DIAMETER}>
+                <Svg width={Diameter} height={Diameter}>
                     {slices.map((s) => (
                         <Path
                             key={`slice-${s.idx}`}
@@ -705,11 +760,15 @@ function polar(center: number, radius: number, degrees: number): { x: number; y:
 function ScatterChartView({
     Projection,
     Width,
+    Height,
+    CompactLandscape,
     Title,
     ShowLegend,
 }: {
     Projection: ChartProjection;
     Width: number;
+    Height: number;
+    CompactLandscape: boolean;
     Title?: string | null;
     ShowLegend: boolean;
 }) {
@@ -738,31 +797,36 @@ function ScatterChartView({
         if (pt.Y < minY) minY = pt.Y;
         if (pt.Y > maxY) maxY = pt.Y;
     }
+    const padTop = CompactLandscape ? PAD_TOP_LANDSCAPE : PAD_TOP;
+    const padBottom = CompactLandscape ? PAD_BOTTOM_LANDSCAPE : PAD_BOTTOM;
     const rangeX = maxX - minX || 1;
     const rangeY = maxY - minY || 1;
     const plotW = Math.max(1, Width - PAD_LEFT - PAD_RIGHT_SINGLE);
-    const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
+    const plotH = Math.max(1, Height - padTop - padBottom);
 
     const toSvgX = (x: number): number => PAD_LEFT + ((x - minX) / rangeX) * plotW;
-    const toSvgY = (y: number): number => PAD_TOP + plotH * (1 - (y - minY) / rangeY);
+    const toSvgY = (y: number): number => padTop + plotH * (1 - (y - minY) / rangeY);
     const seriesNames = Array.from(new Set(points.map((p) => p.Series)));
 
     return (
-        <View style={styles.container} testID="view-chart-scatter">
+        <View
+            style={[styles.container, CompactLandscape && styles.containerLandscape]}
+            testID="view-chart-scatter"
+        >
             {Title ? <Text style={styles.title}>{Title}</Text> : null}
-            <Svg width={Width} height={CHART_HEIGHT}>
+            <Svg width={Width} height={Height}>
                 <Line
                     x1={PAD_LEFT}
-                    y1={PAD_TOP + plotH}
+                    y1={padTop + plotH}
                     x2={Width - PAD_RIGHT_SINGLE}
-                    y2={PAD_TOP + plotH}
+                    y2={padTop + plotH}
                     stroke={Colors.line2}
                     strokeWidth={1}
                 />
-                <SvgText x={PAD_LEFT - 6} y={PAD_TOP + 6} fill={Colors.ink3} fontSize={10} textAnchor="end">
+                <SvgText x={PAD_LEFT - 6} y={padTop + 6} fill={Colors.ink3} fontSize={10} textAnchor="end">
                     {FormatCompactChartValue(maxY)}
                 </SvgText>
-                <SvgText x={PAD_LEFT - 6} y={PAD_TOP + plotH} fill={Colors.ink3} fontSize={10} textAnchor="end">
+                <SvgText x={PAD_LEFT - 6} y={padTop + plotH} fill={Colors.ink3} fontSize={10} textAnchor="end">
                     {FormatCompactChartValue(minY)}
                 </SvgText>
                 {points.slice(0, 300).map((pt, idx) => {
@@ -808,6 +872,9 @@ const createStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         container: {
             gap: 8,
+        },
+        containerLandscape: {
+            gap: 4,
         },
         title: {
             fontSize: Type.body,

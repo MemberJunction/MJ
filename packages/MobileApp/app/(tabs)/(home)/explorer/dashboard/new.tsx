@@ -11,6 +11,12 @@ import {
     type QueryListItem, type DashboardArtifactOption,
 } from '@/data/services/explorer';
 import { useMJ } from '@/providers/mj-provider';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -71,7 +77,10 @@ function KindChip({ Kind }: { Kind: PickedPanel['Kind'] }) {
 export default function NewDashboardScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { status } = useMJ();
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const [name, setName] = useState('');
     const [search, setSearch] = useState('');
     const [picked, setPicked] = useState<PickedPanel[]>([]);
@@ -155,8 +164,14 @@ export default function NewDashboardScreen() {
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-                <View style={styles.header}>
-                    <Pressable hitSlop={8} style={styles.iconBtn} accessibilityLabel="Back" onPress={() => router.back()}>
+                <View
+                    style={[
+                        styles.header,
+                        viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                        headerHorizPad,
+                    ]}
+                >
+                    <Pressable hitSlop={8} style={styles.iconBtn} accessibilityLabel="Back" onPress={() => NavigateBackOrFallback()}>
                         <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                     </Pressable>
                     <Text style={styles.headerTitle}>New dashboard</Text>
@@ -174,7 +189,14 @@ export default function NewDashboardScreen() {
                     </Pressable>
                 </View>
 
-                <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+                <ScrollView
+                    contentContainerStyle={[
+                        styles.body,
+                        bodyHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom + 16, 32) },
+                    ]}
+                    keyboardShouldPersistTaps="handled"
+                >
                     <TextInput
                         style={styles.nameInput}
                         placeholder="Dashboard name"

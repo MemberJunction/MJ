@@ -3,6 +3,7 @@ import type { ComponentType } from 'react';
 import { RegisterClass } from '@memberjunction/global';
 import { DashboardView } from '@/components/dashboard/DashboardView';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
+import { ComputeHorizontalSafePadding, UseMobileViewport } from '@/navigation/chrome-layout';
 import { UseThemedStyles } from '@/theme/ThemeContext';
 import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BaseMobileResource, type MobileResourceProps } from './BaseMobileResource';
@@ -67,9 +68,11 @@ export class DashboardMobileResource extends BaseMobileResource {
 /** Renders a generic `Views` nav item — the saved `MJ: User Views` record named by `RecordID`. */
 function HostedUserView({ NavItem }: MobileResourceProps) {
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
     if (!NavItem.RecordID) {
         return (
-            <View style={styles.centered}>
+            <View style={[styles.centered, horizPad]}>
                 <Text style={styles.title}>{NavItem.Label} is not configured</Text>
                 <Text style={styles.muted}>
                     This navigation item points at a saved view but does not name one.
@@ -78,7 +81,13 @@ function HostedUserView({ NavItem }: MobileResourceProps) {
         );
     }
     return (
-        <ScrollView contentContainerStyle={styles.viewScroll}>
+        <ScrollView
+            contentContainerStyle={[
+                styles.viewScroll,
+                horizPad,
+                { paddingBottom: Math.max(viewport.Insets.bottom + 16, 40) },
+            ]}
+        >
             <MobileUserViewViewer Target={{ ViewID: NavItem.RecordID }} />
         </ScrollView>
     );

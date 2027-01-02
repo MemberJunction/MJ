@@ -19,9 +19,17 @@ import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_LABEL,
+    GetShowChatThreadSwitcher,
     SetDefaultAgent,
+    SetShowChatThreadSwitcher,
     SetVoiceResponses,
 } from '@/data/preferences';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { IsBiometricAvailable } from '@/auth/biometric';
 import { RegisterForPushNotifications, UnregisterDeviceToken } from '@/data/services/notifications';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -53,6 +61,7 @@ function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): str
 export default function ProfileScreen() {
     const { Colors, Appearance, SetAppearance, CycleAppearance, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { signOut, authMethod, status, activeServerUrl } = useMJ();
     const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
@@ -60,8 +69,12 @@ export default function ProfileScreen() {
     const [defaultAgentName] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
     const [voiceOnRaw] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
     const voiceOn = voiceOnRaw ?? true;
+    const [showThreadSwitcherRaw] = useMMKVBoolean(PrefKeys.showChatThreadSwitcher, PrefsStorage);
+    const showThreadSwitcher = showThreadSwitcherRaw ?? GetShowChatThreadSwitcher();
     const [pushOn, setPushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const [faceIdOn, setFaceIdOn] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 18);
+    const scrollHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     // Face ID app lock — usable only when biometrics hardware is present and enrolled.
     const [biometricAvailable, setBiometricAvailable] = useState(false);
@@ -126,12 +139,28 @@ export default function ProfileScreen() {
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
-                <Text style={styles.title}>Profile &amp; settings</Text>
-                <Text style={styles.headerSub}>{connectionLabel} · {BrandDisplayName}</Text>
+            <View
+                testID="profile-header"
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && styles.headerLandscape,
+                    headerHorizPad,
+                ]}
+            >
+                <Text style={[styles.title, viewport.IsLandscape && styles.titleLandscape]} numberOfLines={1}>
+                    Profile &amp; settings
+                </Text>
+                <Text style={styles.headerSub} numberOfLines={1}>
+                    {connectionLabel} · {BrandDisplayName}
+                </Text>
             </View>
 
-            <ScrollView style={styles.body} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            <ScrollView
+                style={styles.body}
+                contentContainerStyle={[styles.scrollContent, scrollHorizPad]}
+                showsVerticalScrollIndicator={false}
+            >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 <View style={styles.profileCard}>
                     <View style={styles.avBig}><Text style={styles.avBigText}>{initials}</Text></View>
                     <Text style={styles.name}>{displayName}</Text>
@@ -187,6 +216,14 @@ export default function ProfileScreen() {
                         </View>
                     </View>
                     <ToggleRow
+                        testID="setting-chat-thread-switcher"
+                        icon={<Icons.MessageSquare size={16} color={Colors.ink2} strokeWidth={2} />}
+                        label="Show quick thread switcher in Chat"
+                        sub="Recent thread pills below Chat header in portrait"
+                        value={showThreadSwitcher}
+                        onToggle={() => SetShowChatThreadSwitcher(!showThreadSwitcher)}
+                    />
+                    <ToggleRow
                         icon={<Icons.Mic size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Voice responses"
                         sub="Speak agent replies aloud"
@@ -229,6 +266,7 @@ export default function ProfileScreen() {
                 <Text style={styles.versionFooter}>
                     {FormatAppVersionFooter(authMethod, { BrandDisplayName })}
                 </Text>
+                </View>
             </ScrollView>
 
             <AgentPicker
@@ -276,7 +314,7 @@ function SettingRow({ icon, label, sub, value, arrow, onPress, testID, first }: 
     );
 }
 
-function ToggleRow({ icon, label, sub, value, onToggle, disabled, first }: {
+function ToggleRow({ icon, label, sub, value, onToggle, disabled, first, testID }: {
     icon: React.ReactNode;
     label: string;
     sub?: string;
@@ -284,10 +322,15 @@ function ToggleRow({ icon, label, sub, value, onToggle, disabled, first }: {
     onToggle: () => void;
     disabled?: boolean;
     first?: boolean;
+    testID?: string;
 }) {
     const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
+            testID={testID}
+            accessibilityRole="switch"
+            accessibilityLabel={label}
+            accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
             style={({ pressed }) => [
                 styles.row,
                 !first && styles.rowDivider,
@@ -313,20 +356,29 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.surface },
     body: { flex: 1, backgroundColor: Colors.bg },
     scrollContent: { paddingTop: 14, paddingBottom: 36 },
+    landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
     header: {
-        paddingHorizontal: 18,
         paddingTop: 10,
         paddingBottom: 12,
         backgroundColor: Colors.surface,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: Colors.line2,
     },
+    headerLandscape: {
+        height: COMPACT_HEADER_HEIGHT_PX,
+        paddingTop: 0,
+        paddingBottom: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+    },
     title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    titleLandscape: { fontSize: 17 },
     headerSub: { fontSize: 12.5, color: Colors.ink3, marginTop: 2 },
 
     profileCard: {
         alignItems: 'center',
-        marginHorizontal: 16,
         paddingVertical: 22,
         paddingHorizontal: 20,
         backgroundColor: Colors.surface,
@@ -362,13 +414,12 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     orgDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Colors.positive },
     orgText: { fontSize: 12, color: Colors.ink2, fontWeight: Type.semibold },
 
-    sectionLabel: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8, fontSize: 11.5, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.3 },
+    sectionLabel: { paddingHorizontal: 4, paddingTop: 20, paddingBottom: 8, fontSize: 11.5, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.3 },
     group: {
         backgroundColor: Colors.surface,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
         borderRadius: Radius.lg,
-        marginHorizontal: 16,
         ...Shadow.card,
         overflow: 'hidden',
     },
@@ -413,11 +464,10 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
 
     toggle: { width: 44, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
     toggleOff: { backgroundColor: Colors.line3 },
-    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#ffffff', alignSelf: 'flex-end', ...Shadow.card },
+    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: Colors.inverse, alignSelf: 'flex-end', ...Shadow.card },
     toggleKnobOff: { alignSelf: 'flex-start' },
 
     signOut: {
-        marginHorizontal: 16,
         marginTop: 22,
         marginBottom: 12,
         padding: 14,

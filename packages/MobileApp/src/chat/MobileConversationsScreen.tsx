@@ -7,6 +7,12 @@ import { Icons } from '@/components/Icon';
 import { GroupConversations } from '@/data/adapt';
 import type { ConversationSummary } from '@/data/types';
 import { useConversations } from '@/hooks/useConversations';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -30,6 +36,7 @@ export function MobileConversationsScreen({
 }: MobileConversationsScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { status } = useMJ();
     const { Conversations: conversations, Loading: loading, Error: error, Refresh: refresh } = useConversations();
 
@@ -39,13 +46,24 @@ export function MobileConversationsScreen({
     }, [conversations, Colors]);
 
     const totalCount = conversations?.length ?? 0;
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 18);
+    const scrollHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     const content = (
         <>
             {ShowHeader ? (
-                <View style={styles.navTop}>
-                    <View style={styles.titleStack}>
-                        <Text style={styles.title}>Conversations</Text>
+                <View
+                    testID="conversations-header"
+                    style={[
+                        styles.navTop,
+                        viewport.IsLandscape && styles.navTopLandscape,
+                        headerHorizPad,
+                    ]}
+                >
+                    <View style={[styles.titleStack, viewport.IsLandscape && styles.titleStackLandscape]}>
+                        <Text style={[styles.title, viewport.IsLandscape && styles.titleLandscape]}>
+                            Conversations
+                        </Text>
                         {totalCount > 0 ? (
                             <Text style={styles.subtitle}>
                                 {totalCount} thread{totalCount === 1 ? '' : 's'}
@@ -66,7 +84,11 @@ export function MobileConversationsScreen({
 
             <ScrollView
                 style={styles.body}
-                contentContainerStyle={styles.scroll}
+                contentContainerStyle={[
+                    styles.scroll,
+                    scrollHorizPad,
+                    !ShowHeader && { paddingBottom: Math.max(viewport.Insets.bottom, Spacing.xxxl) },
+                ]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
@@ -76,6 +98,7 @@ export function MobileConversationsScreen({
                     />
                 }
             >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 <View style={styles.actions}>
                     <Pressable
                         onPress={() => router.push('/new-conversation')}
@@ -119,7 +142,7 @@ export function MobileConversationsScreen({
 
                 {grouped?.Pinned.length ? (
                     <>
-                        <Section label="Pinned" icon={<Icons.Pin size={11} color="#c9a76b" />} />
+                        <Section label="Pinned" icon={<Icons.Pin size={11} color={Colors.agentAnalyst} />} />
                         <View style={styles.listCard}>
                             {grouped.Pinned.map((conv, idx) => (
                                 <ConversationRow key={conv.Id} conv={conv} first={idx === 0} />
@@ -162,6 +185,7 @@ export function MobileConversationsScreen({
                 ) : null}
 
                 {ShowFooterNav ? <FooterNav /> : null}
+                </View>
             </ScrollView>
         </>
     );
@@ -224,7 +248,7 @@ function ConversationRow({ conv, first }: { conv: ConversationSummary; first: bo
                             <Text style={styles.liveText}>live</Text>
                         </View>
                     ) : null}
-                    {conv.Pinned ? <Icons.Pin size={10} color="#c9a76b" /> : null}
+                    {conv.Pinned ? <Icons.Pin size={10} color={Colors.agentAnalyst} /> : null}
                     {conv.UnreadCount ? (
                         <View style={styles.badge}>
                             <Text style={styles.badgeText}>{conv.UnreadCount}</Text>
@@ -297,27 +321,34 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 18,
         paddingVertical: 8,
         backgroundColor: Colors.surface,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: Colors.line2,
     },
+    navTopLandscape: {
+        minHeight: COMPACT_HEADER_HEIGHT_PX,
+        height: COMPACT_HEADER_HEIGHT_PX,
+        paddingVertical: 0,
+    },
     titleStack: { flex: 1 },
+    titleStackLandscape: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
     title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    titleLandscape: { fontSize: 17 },
     subtitle: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
     headerAddBtn: {
-        width: 34,
-        height: 34,
-        borderRadius: 17,
+        width: 32,
+        height: 32,
+        borderRadius: 16,
         backgroundColor: Colors.brand,
         alignItems: 'center',
         justifyContent: 'center',
     },
     pressed: { opacity: 0.85 },
     scroll: { paddingBottom: Spacing.xxxl },
+    landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
 
-    actions: { flexDirection: 'row', gap: Spacing.sm, paddingHorizontal: 16, paddingTop: 14 },
+    actions: { flexDirection: 'row', gap: Spacing.sm, paddingTop: 14 },
     newButton: {
         flex: 1,
         height: 46,
@@ -331,7 +362,7 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     },
     newButtonText: { color: Colors.inverse, fontSize: 15, fontWeight: Type.semibold },
 
-    errorBox: { marginTop: 12, marginHorizontal: 16, padding: 12, backgroundColor: Colors.dangerSoft, borderRadius: Radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
+    errorBox: { marginTop: 12, padding: 12, backgroundColor: Colors.dangerSoft, borderRadius: Radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
     errorText: { fontSize: 13, color: Colors.danger, lineHeight: 19 },
     errorRetry: { color: Colors.danger, fontSize: 13, fontWeight: Type.semibold, marginTop: 6 },
 
@@ -343,11 +374,10 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     emptyTitle: { fontSize: 18, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.2 },
     emptyBody: { fontSize: 14, color: Colors.ink2, textAlign: 'center', lineHeight: 21 },
 
-    section: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8 },
+    section: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 4, paddingTop: 20, paddingBottom: 8 },
     sectionLabel: { fontSize: 11.5, fontWeight: Type.bold, letterSpacing: 1.3, color: Colors.ink3, textTransform: 'uppercase' },
 
     listCard: {
-        marginHorizontal: 16,
         backgroundColor: Colors.surface,
         borderRadius: Radius.lg,
         borderWidth: StyleSheet.hairlineWidth,
@@ -372,7 +402,7 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     badge: { backgroundColor: Colors.brand, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999 },
     badgeText: { fontSize: 10.5, fontWeight: Type.bold, color: Colors.inverse },
 
-    footerWrap: { marginTop: 24, paddingHorizontal: 16 },
+    footerWrap: { marginTop: 24 },
     footerHeading: { fontSize: 11.5, fontWeight: Type.bold, letterSpacing: 1.3, color: Colors.ink3, paddingHorizontal: 4, marginBottom: 8 },
     footerCard: {
         backgroundColor: Colors.surface,
