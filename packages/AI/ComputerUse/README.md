@@ -262,6 +262,12 @@ for (const step of result.Steps) {
 }
 ```
 
+### Attach to a hosted Chrome over CDP
+
+When a browser host supplies a raw CDP WebSocket, set `BrowserConfig.ConnectType = 'cdp'` explicitly. Both CDP and Playwright servers may use `wss://`. Choose the transport that the host documents for the URL it issued.
+
+Start with a disposable browser and the isolated context default. For example, [Cloudbrowser's virtual browser guide](https://cloudbrowser.tv/virtual-browser) shows where to create a browser-level CDP URL. Use the [hosted Chrome recipe](docs/EXTERNAL_BROWSER_ATTACH.md#recipe-d--attach-to-a-hosted-chrome-with-a-raw-cdp-websocket) to check the connection without running a model or visiting an external site.
+
 ## Architecture
 
 ### Core Components
