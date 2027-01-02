@@ -1193,6 +1193,13 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
           return jsonResponse({
             messages: [
               {
+                name: 'spaces/ENG1/messages/m-ancient',
+                createTime: '2025-01-01T00:00:00.000Z',
+                text: 'Too old beyond org lookback floor',
+                sender: { name: 'users/2002', displayName: 'Bob', type: 'HUMAN' },
+                thread: { name: 'spaces/ENG1/threads/t-hist' },
+              },
+              {
                 name: 'spaces/ENG1/messages/m-root',
                 createTime: '2026-12-29T09:00:00.000Z',
                 text: 'Original thread context before Alice was mentioned',
@@ -1228,7 +1235,13 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       });
 
       const driver = new GoogleChatInboxProvider();
+      // Stored space watermark is NEWER than m-root (2026-12-29T09:00:00Z), proving backfill uses org lookbackFloorIso, not the watermark!
+      const storedCursor = SerializeGoogleChatSyncCursor(null, {
+        SpaceWatermarks: { ENG1: '2026-12-30T09:00:00.000Z' },
+        PendingBackfills: {},
+      });
       const ctx = createContext(provider, {
+        SyncCursorJSON: storedCursor,
         SyncPolicyJSON: JSON.stringify({
           channelSubscription: {
             Mode: 'all_except_suppressed',

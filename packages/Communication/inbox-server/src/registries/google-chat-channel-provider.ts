@@ -1030,6 +1030,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           identity,
           space,
           effectiveSinceIso,
+          lookbackFloorIso,
           pendingBackfill,
           policy,
         );
@@ -1094,6 +1095,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     identity: GoogleChatDelegatedIdentity,
     space: GoogleChatSpace,
     effectiveSinceIso: string,
+    lookbackFloorIso: string,
     pendingBackfill: GoogleChatSpacePendingBackfill | null,
     policy: GoogleChatSubscriptionPolicy,
   ): Promise<GoogleChatSpaceSyncOutcome> {
@@ -1126,7 +1128,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       space,
       pageRes.Messages,
       policy.FilterMode,
-      effectiveSinceIso,
+      lookbackFloorIso,
     );
 
     // Avoid calling spaces.members.list on quiet spaces with zero kept messages.
