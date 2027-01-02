@@ -327,8 +327,6 @@ describe('InboxRemoteDataAdapter MeetingInvite hydration, RSVP & revocation scru
             ],
           },
         ],
-        MessagesByThread: {},
-        EntityLinksByThread: {},
         Rules: [],
         PromotionSinks: [],
         PromotionTargets: [],
