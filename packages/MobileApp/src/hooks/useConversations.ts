@@ -131,6 +131,11 @@ export function UseArtifact(
     const [artifact, setArtifact] = useState<LoadedArtifact | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<Error | null>(null);
+    const [reloadTick, setReloadTick] = useState(0);
+
+    const refresh = useCallback(() => {
+        setReloadTick((t) => t + 1);
+    }, []);
 
     useEffect(() => {
         if (status !== 'ready' || !artifactId) {
@@ -153,9 +158,9 @@ export function UseArtifact(
             }
         })();
         return () => { cancelled = true; };
-    }, [status, artifactId, source, versionId]);
+    }, [status, artifactId, source, versionId, reloadTick]);
 
-    return { artifact, loading, error };
+    return { artifact, loading, error, refresh };
 }
 
 /** @deprecated Use {@link UseArtifact}. */

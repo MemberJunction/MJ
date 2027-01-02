@@ -73,6 +73,8 @@ export type InboxTriageCommitHandler = (
 export interface MobileInboxScreenProps {
     /** Optional deep-linked thread key (`/inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
+    /** When true alongside `InitialThreadKey`, automatically opens the thread detail panel. */
+    readonly InitialOpenThreadDetail?: boolean;
     /** Optional deep-linked notification ID (`/inbox?notificationId=<id>`), opening the notification immediately. */
     readonly InitialNotificationId?: string | null;
     /** Optional injected threads for deterministic unit/component testing (bypasses live store). */
@@ -151,6 +153,7 @@ const SURFACE_TABS: ReadonlyArray<{
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
+    InitialOpenThreadDetail = false,
     InitialNotificationId = null,
     InitialThreads,
     OnCommitTriage,
@@ -194,7 +197,9 @@ export function MobileInboxScreen({
     );
     const [fixtureHasAttachmentsOnly, setFixtureHasAttachmentsOnly] = useState<boolean>(false);
     const [fixtureDensity, setFixtureDensity] = useState<InboxDensity>('comfortable');
-    const [openThreadKey, setOpenThreadKey] = useState<string | null>(InitialNotificationId ?? null);
+    const [openThreadKey, setOpenThreadKey] = useState<string | null>(
+        InitialNotificationId ?? (InitialOpenThreadDetail && InitialThreadKey ? InitialThreadKey : null),
+    );
     const [searchQuery, setSearchQuery] = useState<string>(InitialSearchQuery);
     const [activeMode, setActiveMode] = useState<MobileInboxSurfaceMode>(
         InitialActiveMode ?? 'inbox',
@@ -208,10 +213,19 @@ export function MobileInboxScreen({
 
     // Keep deep-linked selection synchronized and refresh/resolve absent warm deep-linked threads.
     useEffect(() => {
-        if (!isFixtureMode && InitialThreadKey) {
-            void MobileInboxStore.Instance.EnsureThreadVisible(InitialThreadKey);
+        if (InitialThreadKey && InitialOpenThreadDetail) {
+            setActiveMode('inbox');
+            setOpenThreadKey(InitialThreadKey);
         }
-    }, [isFixtureMode, InitialThreadKey]);
+        if (!isFixtureMode && InitialThreadKey) {
+            void MobileInboxStore.Instance.EnsureThreadVisible(
+                InitialThreadKey,
+                undefined,
+                undefined,
+                InitialOpenThreadDetail ? { PreferredSource: 'inbox' } : undefined,
+            );
+        }
+    }, [isFixtureMode, InitialThreadKey, InitialOpenThreadDetail]);
 
     // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source
     // (including across cold starts before first Refresh), ensure the exact notification is

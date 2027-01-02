@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { ResolveArtifactVisualMeta } from '@/artifacts/parsers/artifact-preview';
 import { Icons } from '@/components/Icon';
 import type { ArtifactSource } from '@/data/services/artifacts';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -9,9 +10,9 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
  * @fileoverview The artifact card that sits under the assistant turn that produced it.
  *
  * Shows a recognizable type icon, artifact name, crisp type badge (e.g. `User View`,
- * `Report`, `Chart`, `JSON`, `HTML`, `Component`, `Markdown`), and a version chip (`v1`, `v2`).
- * Tapping invokes `OnPress` (opening the full-screen Mobile Artifact Viewer sheet in chat)
- * or navigates to `/artifact/[id]` when no callback is provided.
+ * `Report`, `Chart`, `JSON`, `HTML`, `Component`, `Markdown`, `Presentation`, `Diagram`,
+ * `Excel Spreadsheet`), and a version chip (`v1`, `v2`). Tapping invokes `OnPress`
+ * (opening the full-screen Mobile Artifact Viewer sheet in chat) or navigates to `/artifact/[id]`.
  */
 
 /** Icon and tint for an artifact type, so the card is recognizable before the label is read. */
@@ -19,37 +20,8 @@ export function ArtifactCardAppearance(
     typeName: string | null | undefined,
     Colors: MobileColorPalette,
 ): { Icon: keyof typeof Icons; Tint: string } {
-    const t = (typeName ?? '').toLowerCase();
-    if (t.includes('user view') || t === 'view') {
-        return { Icon: 'Grid', Tint: Colors.brand };
-    }
-    if (t.includes('chart') || t.includes('graph') || t.includes('dashboard')) {
-        return { Icon: 'Sparkle', Tint: Colors.agentResearch };
-    }
-    if (t.includes('image') || t.includes('svg')) {
-        return { Icon: 'Image', Tint: Colors.agentResearch };
-    }
-    if (t.includes('data') || t.includes('csv') || t.includes('excel') || t.includes('spreadsheet')) {
-        return { Icon: 'Database', Tint: Colors.agentForecaster };
-    }
-    if (
-        t.includes('sql') ||
-        t.includes('json') ||
-        t.includes('xml') ||
-        t.includes('code') ||
-        t.includes('script') ||
-        t.includes('python') ||
-        t.includes('java')
-    ) {
-        return { Icon: 'Sliders', Tint: Colors.agentAnalyst };
-    }
-    if (t.includes('html')) {
-        return { Icon: 'Monitor', Tint: Colors.agentEmailDrafter };
-    }
-    if (t.includes('component')) {
-        return { Icon: 'Sparkle', Tint: Colors.agentEmailDrafter };
-    }
-    return { Icon: 'FileText', Tint: Colors.brand };
+    const meta = ResolveArtifactVisualMeta(typeName);
+    return { Icon: meta.Icon, Tint: Colors[meta.TintKey] };
 }
 
 /** What the card shows. */
