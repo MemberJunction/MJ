@@ -134,7 +134,7 @@ export async function LoadConversations(contextUser?: UserInfo): Promise<Convers
         byConv.get(d.ConversationID)!.push(d);
     }
 
-    const agents = await loadParticipantAgents(rv, currentUser, allDetails);
+    const agents = await loadParticipantAgents(rv, md, currentUser, allDetails);
     return conversations.map((conv) => buildListItem(conv, rowsOnMain(conv, byConv.get(conv.ID) ?? []), agents));
 }
 
@@ -144,6 +144,7 @@ export async function LoadConversations(contextUser?: UserInfo): Promise<Convers
  */
 async function loadParticipantAgents(
     rv: RunView,
+    md: Metadata,
     user: UserInfo | undefined,
     details: readonly Pick<ListDetailRow, 'AgentID'>[],
 ): Promise<UUIDMap<AgentDisplay>> {
@@ -152,7 +153,7 @@ async function loadParticipantAgents(
     for (const row of details) if (row.AgentID) missing.Add(row.AgentID);
     if (!missing.Size) return agents;
 
-    if (user && user === Metadata.Provider?.CurrentUser) {
+    if (user && user === md.CurrentUser) {
         for (const agent of MentionAutocomplete.Instance.getAvailableAgents()) {
             if (missing.Delete(agent.ID)) {
                 agents.Set(agent.ID, { ID: agent.ID, Name: agent.Name, LogoURL: agent.LogoURL, IconClass: agent.IconClass });
@@ -288,7 +289,7 @@ export async function LoadConversation(
     }
 
     const details = (detailsResult.Results as MJConversationDetailEntity[]) ?? [];
-    const agents = await loadParticipantAgents(rv, currentUser, details);
+    const agents = await loadParticipantAgents(rv, md, currentUser, details);
     const messages: ConversationMessage[] = details.map((detail) => {
         const Agent = agents.Get(detail.AgentID);
         return { detail, Agent, agentName: Agent?.Name ?? null };

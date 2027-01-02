@@ -46,6 +46,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
 // The realtime-session helpers are not under test; the real runtime would load the whole entity layer.
 vi.mock('@memberjunction/conversations-runtime', () => ({
+    MentionAutocomplete: { Instance: { getAvailableAgents: () => [
+        { ID: A2, Name: 'Sage', LogoURL: 'https://example.org/sage.png', IconClass: 'fa-robot' },
+    ] } },
     CollectRealtimeSessionIDs: () => [],
     MapRealtimeSessionMeta: () => new Map(),
     REALTIME_SESSION_META_FIELDS: [],
@@ -111,6 +114,16 @@ afterEach(() => {
 });
 
 describe('LoadConversations — Main rows', () => {
+    it('reuses cached logos without querying the catalog for known participants', async () => {
+        state.route = routeList({
+            conversations: [conversationRow(C1)],
+            details: [{ ...detail(C1, 1, null), Role: 'AI', AgentID: A2.toLowerCase() }],
+        });
+        const list = await LoadConversations();
+        expect(list[0].Agents[0]).toMatchObject({ ID: A2, Name: 'Sage', LogoURL: 'https://example.org/sage.png' });
+        expect(state.calls.some(call => call.EntityName === 'MJ: AI Agents')).toBe(false);
+    });
+
     it('counts only the Main rows of every conversation and shows the newest Main row', async () => {
         state.route = routeList({
             conversations: [conversationRow(C1), conversationRow(C2)],
