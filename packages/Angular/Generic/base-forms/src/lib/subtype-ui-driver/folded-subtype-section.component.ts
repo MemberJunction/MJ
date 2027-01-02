@@ -28,6 +28,7 @@ import type { FormNavigationEvent } from '../types/navigation-events';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
 import { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
+import { MarkMountedComponentForCheck } from '../panel-slot/refresh-mounted-panel-view';
 import {
     EntitySubtypeUIDriverBase,
     ResolveGeneratedSubtypeFieldSpecs,
@@ -555,7 +556,7 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
         inst.Surface = 'form-section';
         inst.FormComponent = this._formComponent;
         inst.FormContext = this.FormContext;
-        this.mountedUIDriverRef.changeDetectorRef.markForCheck();
+        MarkMountedComponentForCheck(this.mountedUIDriverRef);
     }
 
     private destroyMountedUIDriver(): void {

@@ -29,6 +29,7 @@ import {
 } from './form-contribution';
 import { CollectFormContributionRegistrations } from './collect-form-contribution-registrations';
 import { MountFormContribution } from './mount-form-contribution';
+import { RefreshMountedPanelView } from './refresh-mounted-panel-view';
 import { PanelHideKey } from './panel-hides';
 import { FORM_PLACEMENT_PREVIEW } from './placement-preview';
 import { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
@@ -141,9 +142,7 @@ export class FormPanelSlotComponent implements OnInit, OnChanges, OnDestroy {
             this.notifyMountedPanels(record);
         });
         this.recordRefresh?.VersionPreviewChanged$.pipe(takeUntil(this.destroy$)).subscribe(() => {
-            for (const ref of this.mounted) {
-                ref.changeDetectorRef.detectChanges();
-            }
+            this.refreshMountedPanels();
         });
         // Rows can arrive after the first paint (cold engine, a contribution saved in another
         // tab). Without this the slot would keep showing whatever it mounted first. The engine's
@@ -197,9 +196,24 @@ export class FormPanelSlotComponent implements OnInit, OnChanges, OnDestroy {
     }
 
     private notifyMountedPanels(record: BaseEntity): void {
-        for (const ref of this.mounted) {
-            ref.instance.OnRecordRefreshed(record);
-            ref.changeDetectorRef.detectChanges();
+        for (const ref of [...this.mounted]) {
+            if (ref.hostView?.destroyed) continue;
+            try {
+                ref.instance.OnRecordRefreshed(record);
+                RefreshMountedPanelView(ref);
+            } catch (e) {
+                LogError(`[mj-form-panel-slot] Failed to refresh panel for ${this.Entity}:${this.Slot}: ${e instanceof Error ? e.message : String(e)}`);
+            }
+        }
+    }
+
+    private refreshMountedPanels(): void {
+        for (const ref of [...this.mounted]) {
+            try {
+                RefreshMountedPanelView(ref);
+            } catch (e) {
+                LogError(`[mj-form-panel-slot] Failed to redraw panel for ${this.Entity}:${this.Slot}: ${e instanceof Error ? e.message : String(e)}`);
+            }
         }
     }
 

@@ -26,6 +26,7 @@ import {
 import { CollectFormContributionRegistrations } from './collect-form-contribution-registrations';
 import { FORM_PLACEMENT_PREVIEW } from './placement-preview';
 import { MountFormContribution } from './mount-form-contribution';
+import { RefreshMountedPanelView } from './refresh-mounted-panel-view';
 import { FormRecordRefreshCoordinator } from '../form-record-refresh.coordinator';
 import { FormSlotCoordinator } from './form-slot-coordinator.service';
 
@@ -79,10 +80,10 @@ export class FormFieldPanelSlotComponent implements OnInit, OnChanges, OnDestroy
 
     public ngOnInit(): void {
         this.recordRefresh?.Refreshed$.pipe(takeUntil(this.destroy$)).subscribe((record) => {
-            for (const ref of this.mounted) {
-                ref.instance.OnRecordRefreshed(record);
-                ref.changeDetectorRef.detectChanges();
-            }
+            this.notifyMountedPanels(record);
+        });
+        this.recordRefresh?.VersionPreviewChanged$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+            this.refreshMountedPanels();
         });
         // The engine's subject replays the current rows on subscribe, which ngOnChanges has
         // already mounted.
@@ -174,6 +175,28 @@ export class FormFieldPanelSlotComponent implements OnInit, OnChanges, OnDestroy
             if (aSort !== bSort) return bSort - aSort;
             return b.Priority - a.Priority;
         });
+    }
+
+    private notifyMountedPanels(record: BaseEntity): void {
+        for (const ref of [...this.mounted]) {
+            if (ref.hostView?.destroyed) continue;
+            try {
+                ref.instance.OnRecordRefreshed(record);
+                RefreshMountedPanelView(ref);
+            } catch (e) {
+                LogError(`[mj-form-field-panel-slot] Failed to refresh a panel on ${this.Entity}: ${e instanceof Error ? e.message : String(e)}`);
+            }
+        }
+    }
+
+    private refreshMountedPanels(): void {
+        for (const ref of [...this.mounted]) {
+            try {
+                RefreshMountedPanelView(ref);
+            } catch (e) {
+                LogError(`[mj-form-field-panel-slot] Failed to redraw a panel on ${this.Entity}: ${e instanceof Error ? e.message : String(e)}`);
+            }
+        }
     }
 
     private unmountAll(): void {

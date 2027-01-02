@@ -25,6 +25,7 @@ import {
   type FormContributionRegistration,
 } from '../panel-slot/form-contribution';
 import { MountFormContribution } from '../panel-slot/mount-form-contribution';
+import { RefreshMountedPanelView, ResolveMountedComponentCdr } from '../panel-slot/refresh-mounted-panel-view';
 import type { FormContext } from '../types/form-types';
 import { EmbeddedFormPanelHostAdapter } from './embedded-form-panel-host-adapter';
 
@@ -380,7 +381,7 @@ export class AngularFormDetailContributionDriver extends BaseFormDetailContribut
       }
       adapter.UpdateRecord(freshEntity);
       compRef.setInput('Record', freshEntity);
-      compRef.changeDetectorRef.detectChanges();
+      RefreshMountedPanelView(compRef);
     };
 
     const currentEntity = await store.Acquire(
@@ -416,7 +417,7 @@ export class AngularFormDetailContributionDriver extends BaseFormDetailContribut
         throw new Error(`Unable to instantiate form contribution for ${entityName}.`);
       }
 
-      adapter.SetCdr(compRef.changeDetectorRef);
+      adapter.SetCdr(ResolveMountedComponentCdr(compRef) ?? compRef.changeDetectorRef);
       this.bindPanelInputs(compRef, currentEntity, adapter, formContext, matched);
       compRef.changeDetectorRef.detectChanges();
     } catch (err) {
