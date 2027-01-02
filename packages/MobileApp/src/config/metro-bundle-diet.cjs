@@ -137,7 +137,7 @@ function toPosix(filePath) {
  * @returns {boolean} True when the file is an unused viewing-core dist module.
  */
 function IsUnusedViewingCoreDistFile(normalized) {
-  const match = normalized.match(/\/packages\/UI\/viewing-core\/dist\/(.+\.js)$/);
+  const match = normalized.match(/\/(?:packages\/UI\/viewing-core|@memberjunction\/viewing-core)\/dist\/(.+\.js)$/);
   if (!match) {
     return false;
   }
@@ -149,7 +149,7 @@ function IsUnusedViewingCoreDistFile(normalized) {
  * @returns {boolean} True when the file is an unused desktop-only display-core dist module.
  */
 function IsUnusedDisplayCoreDistFile(normalized) {
-  const match = normalized.match(/\/packages\/UI\/display-core\/dist\/(.+\.js)$/);
+  const match = normalized.match(/\/(?:packages\/UI\/display-core|@memberjunction\/display-core)\/dist\/(.+\.js)$/);
   if (!match) {
     return false;
   }
@@ -161,7 +161,7 @@ function IsUnusedDisplayCoreDistFile(normalized) {
  * @returns {boolean} True when the file is an unused desktop-only inbox-core dist module.
  */
 function IsUnusedInboxCoreDistFile(normalized) {
-  const match = normalized.match(/\/packages\/UI\/inbox-core\/dist\/(.+\.js)$/);
+  const match = normalized.match(/\/(?:packages\/UI\/inbox-core|@memberjunction\/inbox-core)\/dist\/(.+\.js)$/);
   if (!match) {
     return false;
   }

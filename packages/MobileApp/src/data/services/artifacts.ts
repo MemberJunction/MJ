@@ -317,6 +317,32 @@ export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: n
 export type ArtifactSource = 'artifact' | 'conversation-artifact';
 
 /**
+ * Thrown when an explicitly requested artifact version record does not exist or is no longer
+ * accessible, distinguishing missing/deleted versions from transient backend errors such as
+ * `"Service unavailable"`.
+ */
+export class ArtifactVersionUnavailableError extends Error {
+    public readonly VersionID: string;
+    public readonly ArtifactLabel?: string;
+
+    constructor(versionId: string, artifactLabel?: string) {
+        const message = artifactLabel
+            ? `Requested artifact version "${versionId}" is unavailable for artifact "${artifactLabel}".`
+            : `Artifact version "${versionId}" is unavailable.`;
+        super(message);
+        this.name = 'ArtifactVersionUnavailableError';
+        this.VersionID = versionId;
+        this.ArtifactLabel = artifactLabel;
+        Object.setPrototypeOf(this, new.target.prototype);
+    }
+}
+
+/** Type guard identifying {@link ArtifactVersionUnavailableError} instances. */
+export function IsArtifactVersionUnavailableError(err: unknown): err is ArtifactVersionUnavailableError {
+    return err instanceof ArtifactVersionUnavailableError;
+}
+
+/**
  * Load an artifact and its latest version content, classified for rendering.
  *
  * When `sourceHint === 'artifact'`, loads directly from `MJ: Artifacts` + `MJ: Artifact Versions`
@@ -361,9 +387,16 @@ export async function LoadArtifact(
             ContentSizeBytes: null,
             CreatedAt: v.__mj_CreatedAt ? new Date(v.__mj_CreatedAt) : null,
         }));
-        const active =
-            (versionId ? versionItems.find((v) => UUIDsEqual(v.ID, versionId)) : undefined) ??
-            versionItems[0];
+        const requestedVersionId = versionId?.trim() || null;
+        let active: ArtifactVersionItem | undefined;
+        if (requestedVersionId) {
+            active = versionItems.find((v) => UUIDsEqual(v.ID, requestedVersionId));
+            if (!active) {
+                throw new ArtifactVersionUnavailableError(requestedVersionId, artifact.Name || artifactId);
+            }
+        } else {
+            active = versionItems[0];
+        }
         const content = active?.Content ?? '';
         const { kind, userViewRef, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
 
@@ -450,7 +483,11 @@ export async function LoadArtifactVersionContent(
     if (!res.Success) {
         throw new Error(res.ErrorMessage || `Could not load content for artifact version "${trimmed}".`);
     }
-    return res.Results?.[0]?.Content ?? '';
+    const row = res.Results?.[0];
+    if (!row) {
+        throw new ArtifactVersionUnavailableError(trimmed);
+    }
+    return row.Content ?? '';
 }
 
 /**
@@ -518,14 +555,27 @@ async function loadStandaloneArtifact(
         };
     });
 
-    const activeIdx = versionId
-        ? versionItems.findIndex((v) => UUIDsEqual(v.ID, versionId))
-        : 0;
-    const resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
+    const requestedVersionId = versionId?.trim() || null;
+    let resolvedIdx = 0;
+    if (requestedVersionId) {
+        const activeIdx = versionItems.findIndex((v) => UUIDsEqual(v.ID, requestedVersionId));
+        if (activeIdx < 0) {
+            throw new ArtifactVersionUnavailableError(requestedVersionId, standalone.Name || artifactId);
+        }
+        resolvedIdx = activeIdx;
+    }
     let active = versionItems[resolvedIdx];
 
     if (active && active.ContentMode !== 'File' && !active.ContentLoaded) {
-        const loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
+        let loadedContent: string;
+        try {
+            loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
+        } catch (err) {
+            if (requestedVersionId && IsArtifactVersionUnavailableError(err)) {
+                throw new ArtifactVersionUnavailableError(requestedVersionId, standalone.Name || artifactId);
+            }
+            throw err;
+        }
         active = { ...active, Content: loadedContent, ContentLoaded: true };
         versionItems[resolvedIdx] = active;
     }
@@ -1157,9 +1207,14 @@ async function loadArtifactIdsInCollections(
         },
         currentUser,
     );
-    const versionIds = versionResult.Success
-        ? [...new UUIDSet((versionResult.Results ?? []).map((r) => r.ArtifactVersionID).filter(Boolean))]
-        : [];
+    if (!versionResult.Success) {
+        throw new Error(
+            versionResult.ErrorMessage || 'Could not load shared collection artifacts.',
+        );
+    }
+    const versionIds = [
+        ...new UUIDSet((versionResult.Results ?? []).map((r) => r.ArtifactVersionID).filter(Boolean)),
+    ];
     if (versionIds.length === 0) return [];
 
     const artifactResult = await rv.RunView<ArtifactVersionIdRow>(
@@ -1171,9 +1226,12 @@ async function loadArtifactIdsInCollections(
         },
         currentUser,
     );
-    return artifactResult.Success
-        ? (artifactResult.Results ?? []).map((r) => r.ArtifactID).filter(Boolean)
-        : [];
+    if (!artifactResult.Success) {
+        throw new Error(
+            artifactResult.ErrorMessage || 'Could not resolve artifact versions for shared collections.',
+        );
+    }
+    return (artifactResult.Results ?? []).map((r) => r.ArtifactID).filter(Boolean);
 }
 
 function buildResourcePermissionFilter(escapedUserId: string, currentUser: UserInfo | undefined): string {
@@ -1336,11 +1394,20 @@ export async function LoadRecentArtifacts(
     const results = await rv.RunViews(queries, currentUser);
     const standaloneResult = results[0];
     const conversationResult = results[1];
-    if (!standaloneResult.Success && (!conversationResult || !conversationResult.Success)) {
+    if (!standaloneResult.Success) {
         throw new Error(
             standaloneResult.ErrorMessage ||
                 conversationResult?.ErrorMessage ||
                 'Could not load artifacts.',
+        );
+    }
+    if (
+        conversationResult &&
+        !conversationResult.Success &&
+        (standaloneResult.Results?.length ?? 0) === 0
+    ) {
+        throw new Error(
+            conversationResult.ErrorMessage || 'Could not load conversation artifacts.',
         );
     }
 

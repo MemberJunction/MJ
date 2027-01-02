@@ -16,7 +16,10 @@ import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import { MJ_APPROVALS_MODULE_KEY } from '@/host/plugins/MJApprovalsMobilePlugin';
 import { MJ_INBOX_MODULE_KEY } from '@/host/plugins/MJInboxMobilePlugin';
 import { useMJ } from '@/providers/mj-provider';
-import { LoadUserApplications, type MobileApplication } from '@/host/applications';
+import {
+    LoadMobileSupportedApplications,
+    type MobileApplication,
+} from '@/host/applications';
 import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { Greeting } from '@/navigation/greeting';
 import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
@@ -95,7 +98,7 @@ function HomeScreenContent() {
     const loadApps = useCallback(async () => {
         if (status !== 'ready') return;
         try {
-            setApps(await LoadUserApplications());
+            setApps(await LoadMobileSupportedApplications());
         } catch {
             // Apps are one section of a page, not the page. A failure here leaves the section out
             // rather than taking Home down with it.
