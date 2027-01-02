@@ -1540,7 +1540,7 @@ export function FindDeprecatedRealtimeVideoKeys(config: RealtimeCoAgentConfig | 
 /**
  * PURE authorization-policy decision for runtime overrides on a realtime session start.
  *
- * Rules (Amith-approved product contract):
+ * Rules (product contract):
  * 1. No overrides requested → allowed (the everyday flow is never gated here — `CanRun` on the
  *    target agent remains the only gate for plain session starts and for target selection).
  * 2. `configOverridesJson` present → caller MUST hold the

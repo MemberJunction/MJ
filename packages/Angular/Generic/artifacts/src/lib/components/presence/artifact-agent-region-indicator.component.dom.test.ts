@@ -22,7 +22,7 @@ describe('ArtifactAgentRegionIndicatorComponent', () => {
       UserID: 'agent:deck-1',
       Name: 'Slide Builder',
       AgentName: 'Slide Builder',
-      ActingForUserName: 'Amith',
+      ActingForUserName: 'Alex',
       Color: 'var(--mj-brand-primary)',
       CanEdit: true,
       IsAgent: true,
@@ -44,7 +44,7 @@ describe('ArtifactAgentRegionIndicatorComponent', () => {
     expect(badge.tagName).toBe('BUTTON');
     expect(badge.getAttribute('type')).toBe('button');
     expect(badge.textContent).toContain('Slide Builder');
-    expect(badge.textContent).toContain('for Amith');
+    expect(badge.textContent).toContain('for Alex');
     expect(badge.textContent).toContain('Slide 2 · reg-kpi');
     expect(badge.classList.contains('is-settled')).toBe(true);
 

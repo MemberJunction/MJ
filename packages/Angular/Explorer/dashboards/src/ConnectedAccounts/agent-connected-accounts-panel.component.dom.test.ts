@@ -63,7 +63,7 @@ describe('AgentConnectedAccountsPanelComponent (DOM — L4A over L1)', () => {
         let nextBindSeq = 1;
         let seenTypeResultType: string | undefined;
         const provider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'Owner' },
             entityByName: (name: string) => new EntityInfo({ ID: `ent-${name}`, Name: name, Fields: [] }),
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -93,7 +93,7 @@ describe('AgentConnectedAccountsPanelComponent (DOM — L4A over L1)', () => {
                             TypeID: M365_TYPE_ID,
                             Type: 'Microsoft 365',
                             Label: 'Work',
-                            ExternalEmail: 'amith@bluecypress.io',
+                            ExternalEmail: 'alex.morgan@northstar.example',
                             Status: 'Connected',
                         },
                     ];

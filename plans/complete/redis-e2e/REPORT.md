@@ -38,7 +38,7 @@ Both MJAPI instances are subscribed to the `mj:__pubsub__` channel.
   - Record updated via GraphQL mutation `UpdateMJAIModel` on MJAPI-A (port 4000)
   - After 3s wait, queried MJAPI-B (port 4002) via `RunDynamicView`
   - MJAPI-B returned the updated description including `[Redis E2E Test A-B 2026-03-07T23:03:55]`
-  - Screenshots: `screenshots/00-login-page.png` through `screenshots/03-logged-in.png`
+  - Screenshots: `screenshots/00-login-page.png` and `screenshots/03-logged-in.png` (intermediate Auth0 tenant login captures omitted)
 
 ### Test 2: B -> A (Edit on MJAPI-B, verify on MJAPI-A)
 
@@ -110,9 +110,8 @@ LocalCacheManager initialized
 | File | Description |
 |------|-------------|
 | `00-login-page.png` | MJExplorer login page |
-| `01-auth0-page.png` | Auth0 authentication page |
-| `02-auth0-credentials.png` | Auth0 with credentials filled |
 | `03-logged-in.png` | MJExplorer authenticated, showing AI Models |
+| `04-app-home.png` | MJExplorer application view |
 | `09-final-state.png` | Final state after all tests and revert |
 
 ## Test Script

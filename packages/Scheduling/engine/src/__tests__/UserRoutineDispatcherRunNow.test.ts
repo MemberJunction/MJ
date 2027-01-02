@@ -62,11 +62,11 @@ const TOMORROW = new Date('2026-10-30T15:00:00Z');
 function makeOneShot(overrides: Record<string, unknown> = {}) {
     const saves: Array<{ Status: unknown; NextRunAt: unknown }> = [];
     const routine: Record<string, unknown> = {
-        ID: 'R-1', Name: 'Chief of Staff — Wake (reminder-call-amith)', UserID: 'OWNER',
+        ID: 'R-1', Name: 'Chief of Staff — Wake (reminder-call-alex)', UserID: 'OWNER',
         RoutineType: 'AgentWake', ScheduleMode: 'OneShot', CronExpression: null,
         TargetType: 'Agent', TargetID: 'AGENT-1',
         Status: 'Active', NextRunAt: TOMORROW, LastRunAt: null, LastRunStatus: null, LastResultHash: null,
-        WakeConfiguration: '{"workstreamKey":"reminder-call-amith","wakeGate":{"skipIfUnchanged":true}}',
+        WakeConfiguration: '{"workstreamKey":"reminder-call-alex","wakeGate":{"skipIfUnchanged":true}}',
         WakeConfigurationObject: null,
         Save: async () => { saves.push({ Status: routine.Status, NextRunAt: routine.NextRunAt }); return true; },
         ...overrides,

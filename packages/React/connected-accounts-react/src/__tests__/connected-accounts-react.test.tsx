@@ -20,7 +20,7 @@ const M365_ACCOUNT: ConnectedAccountDescriptor = {
   ProviderName: 'Microsoft 365',
   ProviderCode: 'microsoft365',
   Label: 'Work',
-  IdentitySummary: 'amith@bluecypress.io',
+  IdentitySummary: 'alex.morgan@northstar.example',
   Status: 'Connected',
   AvailableScopes: [
     { Scope: 'Mail.Read', Label: 'Mail (Read Only)' },

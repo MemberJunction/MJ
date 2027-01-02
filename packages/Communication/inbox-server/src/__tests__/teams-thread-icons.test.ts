@@ -4,8 +4,8 @@ import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-act
 import { InboxService, ValidateSafeThreadIconUrl } from '../engine/inbox-service.js';
 
 const HMAC_SECRET = 'test-teams-icon-hmac-secret-0123456789abcdef';
-const USER_A = { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'Amith', Email: 'amith@bluecypress.io' } as UserInfo;
-const USER_B = { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Name: 'Claire', Email: 'claire@bluecypress.io' } as UserInfo;
+const USER_A = { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'Alex', Email: 'alex.morgan@northstar.example' } as UserInfo;
+const USER_B = { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Name: 'Claire', Email: 'claire@northstar.example' } as UserInfo;
 const ACCT_CHANNELS_ID = '11111111-1111-4111-8111-111111111111';
 const ACCT_CHAT_ID = '22222222-2222-4222-8222-222222222222';
 const CT_CHANNELS_ID = '33333333-3333-4333-8333-333333333333';
@@ -59,12 +59,13 @@ describe('Teams Thread/Channel Custom Icon Resolution (server-side fail-soft & c
         DefaultUserDelegatedOAuthTokenResolver.prototype,
         'ResolveTokenForCommunicationProvider',
       ).mockResolvedValue({
+        Provider: 'Microsoft Graph',
+        TypeID: '66666666-6666-4666-8666-666666666666',
         ConnectedAccountID: CONNECTED_ACCT_ID,
+        ExternalEmail: 'alex.morgan@northstar.example',
         AccessToken: 'delegated-graph-token',
         ExpiresAt: new Date(Date.now() + 3_600_000),
-        Provider: 'Microsoft Graph',
-        Email: 'amith@bluecypress.io',
-      } as never);
+      });
       return svc;
     }
 
@@ -268,7 +269,7 @@ describe('Teams Thread/Channel Custom Icon Resolution (server-side fail-soft & c
     it('hydrates ChannelIconUrl and ThreadAvatarUrl on Teams Channel & Group Chat summaries while skipping 1:1 DMs', async () => {
       const svc = new InboxService({ HmacSecret: HMAC_SECRET });
       const getIconSpy = vi.spyOn(svc, 'GetTeamsThreadIcon').mockImplementation(async (_p, _u, input) => {
-        if (input.TeamID === 'team-blue-cypress') {
+        if (input.TeamID === 'team-northstar') {
           return { Success: true, DataUrl: `data:image/png;base64,${Buffer.from(SAMPLE_PNG_BYTES).toString('base64')}`, Cached: false };
         }
         if (input.ChatID === '19:group-chat@thread.v2') {
@@ -279,15 +280,15 @@ describe('Teams Thread/Channel Custom Icon Resolution (server-side fail-soft & c
 
       const { UUIDMap } = await import('@memberjunction/global');
       const threads = [
-        { ID: 't-ch-1', AccountID: ACCT_CHANNELS_ID, ProviderThreadID: 'teams-channel-team-blue-cypress::19:ch1::root1' },
-        { ID: 't-ch-2', AccountID: ACCT_CHANNELS_ID, ProviderThreadID: 'teams-channel-team-blue-cypress::19:ch2::root2' },
+        { ID: 't-ch-1', AccountID: ACCT_CHANNELS_ID, ProviderThreadID: 'teams-channel-team-northstar::19:ch1::root1' },
+        { ID: 't-ch-2', AccountID: ACCT_CHANNELS_ID, ProviderThreadID: 'teams-channel-team-northstar::19:ch2::root2' },
         { ID: 't-grp-1', AccountID: ACCT_CHAT_ID, ProviderThreadID: 'teams-19:group-chat@thread.v2' },
         { ID: 't-dm-1', AccountID: ACCT_CHAT_ID, ProviderThreadID: 'teams-19:dm-chat@unq.gbl.spaces' },
       ];
       const summaries = threads.map((t) => ({ ThreadID: t.ID }));
       const messagesByThread = new UUIDMap<Array<{ MetadataJSON?: string | null }>>();
-      messagesByThread.Set('t-ch-1', [{ MetadataJSON: JSON.stringify({ teamsTeamId: 'team-blue-cypress' }) }]);
-      messagesByThread.Set('t-ch-2', [{ MetadataJSON: JSON.stringify({ teamsTeamId: 'team-blue-cypress' }) }]);
+      messagesByThread.Set('t-ch-1', [{ MetadataJSON: JSON.stringify({ teamsTeamId: 'team-northstar' }) }]);
+      messagesByThread.Set('t-ch-2', [{ MetadataJSON: JSON.stringify({ teamsTeamId: 'team-northstar' }) }]);
       messagesByThread.Set('t-grp-1', [{ MetadataJSON: JSON.stringify({ teamsChatId: '19:group-chat@thread.v2', chatType: 'group' }) }]);
       messagesByThread.Set('t-dm-1', [{ MetadataJSON: JSON.stringify({ teamsChatId: '19:dm-chat@unq.gbl.spaces', chatType: 'oneOnOne' }) }]);
 

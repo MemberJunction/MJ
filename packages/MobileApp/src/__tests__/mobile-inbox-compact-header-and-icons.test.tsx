@@ -99,20 +99,20 @@ function build27Participants(): InboxThreadParticipant[] {
         'Matt Johnson',
         'Caitlin Brooks',
         'Claire Dubois',
-        'Benjamin Lee',
-        'Trent Bailey',
+        'Devon Park',
+        'Riley Brooks',
         'Elena Vance',
         'Marco Bellini',
         'Astrid Lindqvist',
     ];
     const participants: InboxThreadParticipant[] = [
-        { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsSelf: true },
+        { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsSelf: true },
     ];
     for (let i = 0; i < 27; i++) {
         const name = names[i] ?? `Engineer ${i + 1}`;
         participants.push({
             Name: name,
-            Address: `user${i + 1}@bluecypress.io`,
+            Address: `user${i + 1}@northstar.example`,
             ExternalUserID: `aad-user-${i + 1}`,
             IsSelf: false,
             IsExternal: i === 26,
@@ -156,7 +156,7 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
 
         const submittedIds: string[] = [];
         const provider = {
-            CurrentUser: { ID: 'user-amith', Name: 'Amith', Email: 'amith@bluecypress.io' },
+            CurrentUser: { ID: 'user-alex', Name: 'Alex Morgan', Email: 'alex.morgan@northstar.example' },
             RouteOperation: vi.fn(async (_key: string, input: { LinkID: string }) => {
                 submittedIds.push(input.LinkID);
                 return { Success: true, Output: { Success: true } };
@@ -177,7 +177,7 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
         const deduped = DeduplicateInboxParticipants([
             { Name: 'Matt Johnson', ExternalUserID: 'aad-matt-1', Address: null },
             { Name: 'Matt Johnson', Address: null },
-            { Name: 'Caitlin Brooks', Address: 'caitlin@bluecypress.io' },
+            { Name: 'Caitlin Brooks', Address: 'caitlin@northstar.example' },
             { Name: 'Caitlin Brooks', Address: null },
         ]);
         expect(deduped).toHaveLength(2);
@@ -211,7 +211,7 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
         ];
 
         const provider = {
-            CurrentUser: { ID: 'user-amith', Name: 'Amith', Email: 'amith@bluecypress.io' },
+            CurrentUser: { ID: 'user-alex', Name: 'Alex Morgan', Email: 'alex.morgan@northstar.example' },
             Entities: [{ ID: 'ent-users', Name: 'MJ: Users' }],
             RouteOperation: vi.fn(async () => ({
                 Success: true,
@@ -220,8 +220,8 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
                     LinksJSON: JSON.stringify(rawLinks),
                     ReanchoredLinksJSON: JSON.stringify(rawReanchored),
                     AudienceRecipientsJSON: JSON.stringify([
-                        { Name: 'Matt Johnson', Address: 'matt@bluecypress.io' },
-                        { Name: 'Caitlin Brooks', Address: 'caitlin@bluecypress.io' },
+                        { Name: 'Matt Johnson', Address: 'matt@northstar.example' },
+                        { Name: 'Caitlin Brooks', Address: 'caitlin@northstar.example' },
                     ]),
                     MessagesJSON: '[]',
                     ChannelIconUrl: TEAM_LOGO_DATA_URL,
@@ -327,7 +327,7 @@ describe('Mobile Unified Inbox: linked-record deduplication, compact header over
                         Thread: makeThread({
                             Participants: participants,
                             ChannelIconUrl: TEAM_LOGO_DATA_URL,
-                            ContainerName: 'Blue Cypress',
+                            ContainerName: 'Northstar Industrial',
                             SubContainerName: 'Core',
                         }),
                         InitialMessages: [],

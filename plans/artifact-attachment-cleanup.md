@@ -108,7 +108,7 @@ Read the PR #2569 description again — it says nothing about agent state. The d
 
 We need to figure out:
 1. Where is `AgentState` currently being written? (See investigation step below.)
-2. What's the intended replacement? The hypothesis is `MJ: AI Agent Run Steps` already carries per-step state in `OutputData` / `InputData` / per-step rows, making `AgentState` redundant. Confirm with whoever owns the agent framework (likely Amith / agent-team).
+2. What's the intended replacement? The hypothesis is `MJ: AI Agent Run Steps` already carries per-step state in `OutputData` / `InputData` / per-step rows, making `AgentState` redundant. Confirm with whoever owns the agent framework (likely Alex / agent-team).
 3. If no replacement is needed, the writer is dead code and should just be deleted.
 
 This decision is independent of D1/D2 and could be its own small PR.

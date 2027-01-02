@@ -1,6 +1,6 @@
 # Declarative virtual columns
 
-**Status:** the design is approved by RK and waits for AN-BC. The implementation is in the same PR, [#8243](https://github.com/MemberJunction/MJ/pull/8243).
+**Status:** the design is approved by RK and waits for maintainer. The implementation is in the same PR, [#8243](https://github.com/MemberJunction/MJ/pull/8243).
 **Replaces:** the design in [#8224](https://github.com/MemberJunction/MJ/pull/8224), following the review there.
 
 **In short:** an entity can declare extra view columns, each defined by an SQL expression, in its own metadata. CodeGen adds them to the base view and creates their `EntityField` rows. Naming a record that has no name column becomes one such declaration with `IsNameField: true`, so `Entity` gets no new column and the framework gets nothing specific to record names.
@@ -12,12 +12,12 @@ All of it ships as one PR. [§10](#10-choices-the-reviews-left-open) lists the c
 | Store the setting in `Configuration`, not a new column | §2, §3 |
 | Never set metadata values in a migration; use `/metadata` | §6 |
 | Declare virtual columns by any valid SQL expression | §3, §4 |
-| State the SQL language of each expression, with an array of alternatives for other databases (AN-BC) | §3, §4 |
-| Put the expression inline in the view, with no second layer (AN-BC) | §4 |
-| Prefer IS-A for extending an entity you do not own (AN-BC) | §7 |
+| State the SQL language of each expression, with an array of alternatives for other databases (maintainer) | §3, §4 |
+| Put the expression inline in the view, with no second layer (maintainer) | §4 |
+| Prefer IS-A for extending an entity you do not own (maintainer) | §7 |
 | Put `additionalSchemaInfo` in `Configuration`, with the external file as fallback | §3, §7 |
 | `newColumns` can set any `EntityField` property | §3 |
-| Computed columns in SQL Server and PostgreSQL (AN-BC and RK) | §4 |
+| Computed columns in SQL Server and PostgreSQL (maintainer and RK) | §4 |
 | Each column lists what it reads from other records, so MJ can withhold it (RK) | §3, §5 |
 | Pull forward what is worth keeping from #8224 | §8 |
 
@@ -423,9 +423,9 @@ It must have these tests:
 
 | Choice | Decision | Why |
 |---|---|---|
-| Wrap the view or inline the expression (§4) | Inline | AN-BC's preference: one layer is simpler and avoids problems with view selection |
-| Row filters on related records (§5) | A filtered source hides the column | RK asked that MJ withhold the name from anyone who cannot read its sources. AN-BC blocked [#7319](https://github.com/MemberJunction/MJ/pull/7319#issuecomment-7493704375) for a similar gap, where a linked record's own row filters were skipped |
+| Wrap the view or inline the expression (§4) | Inline | maintainer preference: one layer is simpler and avoids problems with view selection |
+| Row filters on related records (§5) | A filtered source hides the column | RK asked that MJ withhold the name from anyone who cannot read its sources. maintainer blocked [#7319](https://github.com/MemberJunction/MJ/pull/7319#issuecomment-7493704375) for a similar gap, where a linked record's own row filters were skipped |
 | Ordinary foreign-key names (§5) | Unchanged | Admins can already restrict them field by field |
 | Keeping columns on unreleased `next` (§6) | CodeGen's own record, with no version number | It covers every released database, and a push repairs the one remaining case |
-| Columns on an entity you do not own (§7) | IS-A first; the external file when the column must be on that entity itself | AN-BC's preference: the app's changes stay in its own entity and metadata |
-| Several settings in one `Configuration` (§2) | One JSON file per entity | AN-BC confirmed it. It is the existing rule, and a test enforces it for `metadata/entities` |
+| Columns on an entity you do not own (§7) | IS-A first; the external file when the column must be on that entity itself | maintainer preference: the app's changes stay in its own entity and metadata |
+| Several settings in one `Configuration` (§2) | One JSON file per entity | maintainer confirmed it. It is the existing rule, and a test enforces it for `metadata/entities` |

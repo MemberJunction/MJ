@@ -255,7 +255,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
             TypeID: M365_TYPE_ID,
             Type: 'Microsoft 365',
             Label: 'Work M365',
-            ExternalEmail: 'amith@bluecypress.io',
+            ExternalEmail: 'alex.morgan@northstar.example',
             GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
             Status: 'Connected',
         } as MJUserConnectedAccountEntity;

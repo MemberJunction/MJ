@@ -27,7 +27,7 @@ const snapshot: AppContextSnapshot = {
   App: { Name: 'Data Explorer', Description: '' },
   ActiveNavItem: { Name: 'Queries' },
   OtherNavItems: [],
-  User: { Name: 'Amith', Roles: [] },
+  User: { Name: 'Alex', Roles: [] },
 };
 
 describe('RealtimeSessionService — app-context stream', () => {

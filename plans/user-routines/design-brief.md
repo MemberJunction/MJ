@@ -1,7 +1,7 @@
 # User Routines in Conversations — Design Brief
 
 **Feature:** Creating and living with User Routines inside the MJ Explorer conversations surface.
-**Date:** 2026-07-02 · **Status:** Brief derived from Amith's spec; mockup review is the combined Phase 1–3 gate.
+**Date:** 2026-07-02 · **Status:** Brief derived from Alex's spec; mockup review is the combined Phase 1–3 gate.
 
 ## Persona
 
@@ -38,7 +38,7 @@ Nothing proactive exists for end users — every insight requires showing up and
 
 ---
 
-## Locked design decisions (Amith, 2026-07-02 — mockup review)
+## Locked design decisions (Alex, 2026-07-02 — mockup review)
 
 **Chosen direction: Option B — Command Center** (most consistent with existing MJ patterns), with these amendments:
 

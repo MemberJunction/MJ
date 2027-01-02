@@ -422,7 +422,7 @@ describe('Epic 3 Acceptance Suite (Rhythms Model Tiers, Policy Gating, Burst Coa
         AgentUserPolicyEngine.Instance.ClearCache();
         EventWakeCoalescer.Instance.Reset();
         WakeStartupGuard.Instance.Reset();
-        delete process.env.AIDP_DEPLOYMENT_IN_PROGRESS;
+        delete process.env.MJ_DEPLOYMENT_IN_PROGRESS;
         delete process.env.MJ_SKIP_STARTUP_WAKES;
 
         const users = [aliceUser, bobUser, carolUser, daveUser, systemUser];

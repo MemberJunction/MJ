@@ -1988,7 +1988,7 @@ export interface InboxThreadModel extends InboxRecordSources {
   ChannelIconUrl?: string | null;
   /** Canonical alias for custom thread/channel/group-chat avatar icon URL when assigned in the source provider. */
   ThreadAvatarUrl?: string | null;
-  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Blue Cypress"`). */
+  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Northstar Industrial"`). */
   ContainerName?: string | null;
   /** Structured sub-container / channel / room name without leading `#` (e.g. `"General"`). */
   SubContainerName?: string | null;

@@ -21,7 +21,7 @@ const TEAM_ICON_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAA
 
 function makeMockProvider(): IMetadataProvider {
   return {
-    CurrentUser: { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@bluecypress.io' },
+    CurrentUser: { ID: 'user-alex', Name: 'Alex Morgan', Email: 'alex.morgan@northstar.example' },
     EntityByName: () => undefined,
     RunView: async () => ({ Success: true, Results: [] }),
   } as unknown as IMetadataProvider;
@@ -61,7 +61,7 @@ describe('InboxRemoteDataAdapter custom Teams Channel & Group Chat icon propagat
             ID: ACCT_TEAMS_CH_ID,
             ChannelTypeID: CT_TEAMS_CH_ID,
             DisplayLabel: 'Teams Channels',
-            AddressOrHandle: 'amith@bluecypress.io',
+            AddressOrHandle: 'alex.morgan@northstar.example',
             AccountScope: 'Personal',
             HealthStatus: 'Healthy',
             IsActive: true,
@@ -89,14 +89,14 @@ describe('InboxRemoteDataAdapter custom Teams Channel & Group Chat icon propagat
           {
             ThreadID: THR_CH_ID,
             SenderName: 'Matt Johnson',
-            SenderAddress: 'matt@bluecypress.io',
+            SenderAddress: 'matt@northstar.example',
             Participants: [],
             HasSentMessage: false,
             MessagesPerHour: 1,
             MentionsCurrentUser: false,
             Tags: [],
             SourceChannelKind: 'Teams',
-            ContainerName: 'Blue Cypress',
+            ContainerName: 'Northstar Industrial',
             SubContainerName: 'General',
             ChannelIconUrl: TEAM_ICON_DATA_URL,
             ThreadAvatarUrl: TEAM_ICON_DATA_URL,

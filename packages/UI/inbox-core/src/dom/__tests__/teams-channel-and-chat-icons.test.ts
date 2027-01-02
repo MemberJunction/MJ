@@ -15,7 +15,7 @@ import {
 import type { InboxThreadModel } from '../../types/inbox-models.js';
 
 const TEAM_LOGO_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-const GROUP_CHAT_LOGO_URL = 'https://cdn.bluecypress.example/mj-dev-core-logo.png';
+const GROUP_CHAT_LOGO_URL = 'https://cdn.northstar.example/mj-dev-core-logo.png';
 
 function makeTeamsChannelThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel {
   return {
@@ -38,15 +38,15 @@ function makeTeamsChannelThread(overrides: Partial<InboxThreadModel> = {}): Inbo
       CachePolicy: 'EncryptedBodyCache',
       ExternalAudienceAware: true,
     },
-    ContainerName: 'Blue Cypress',
+    ContainerName: 'Northstar Industrial',
     SubContainerName: 'Engineering',
     Subject: 'Release 6.3 Launch Checklist',
     Snippet: 'All integration checks passed.',
     SenderName: 'Matt Johnson',
-    SenderAddress: 'matt@bluecypress.io',
+    SenderAddress: 'matt@northstar.example',
     Participants: [
-      { Name: 'Matt Johnson', Address: 'matt@bluecypress.io', IsExternal: false },
-      { Name: 'Caitlin Brooks', Address: 'caitlin@bluecypress.io', IsExternal: false },
+      { Name: 'Matt Johnson', Address: 'matt@northstar.example', IsExternal: false },
+      { Name: 'Caitlin Brooks', Address: 'caitlin@northstar.example', IsExternal: false },
     ],
     LastActivityAt: '2027-01-01T18:00:00.000Z',
     Status: 'Open',
@@ -70,7 +70,7 @@ function makeTeamsChannelThread(overrides: Partial<InboxThreadModel> = {}): Inbo
         Direction: 'Inbound',
         SourceChannelKind: 'Teams',
         SenderName: 'Matt Johnson',
-        SenderAddress: 'matt@bluecypress.io',
+        SenderAddress: 'matt@northstar.example',
         Recipients: [],
         Subject: 'Release 6.3 Launch Checklist',
         BodyPlainText: 'All integration checks passed.',
@@ -108,10 +108,10 @@ function makeTeamsGroupChatThread(overrides: Partial<InboxThreadModel> = {}): In
       ExternalAudienceAware: true,
     },
     Participants: [
-      { Name: 'Amith', Address: 'amith@bluecypress.io', IsSelf: true, IsExternal: false },
-      { Name: 'Matt Johnson', Address: 'matt@bluecypress.io', IsExternal: false },
-      { Name: 'Caitlin Brooks', Address: 'caitlin@bluecypress.io', IsExternal: false },
-      { Name: 'Claire Dubois', Address: 'claire@bluecypress.io', IsExternal: false },
+      { Name: 'Alex', Address: 'alex.morgan@northstar.example', IsSelf: true, IsExternal: false },
+      { Name: 'Matt Johnson', Address: 'matt@northstar.example', IsExternal: false },
+      { Name: 'Caitlin Brooks', Address: 'caitlin@northstar.example', IsExternal: false },
+      { Name: 'Claire Dubois', Address: 'claire@northstar.example', IsExternal: false },
     ],
     ...overrides,
   };
@@ -200,7 +200,7 @@ describe('Teams custom icon/logo treatment in L0/L1 inbox-core (list rows + deta
       SelectedThreadID: groupWithIcon.ID,
       UnreadOnly: false,
       Density: 'comfortable',
-      CurrentUserAddresses: ['amith@bluecypress.io'],
+      CurrentUserAddresses: ['alex.morgan@northstar.example'],
     });
     listCtrl.Mount(listHost);
 
@@ -213,7 +213,7 @@ describe('Teams custom icon/logo treatment in L0/L1 inbox-core (list rows + deta
     document.body.appendChild(detailHost);
     const detailCtrl = new MJInboxThreadDetailController({
       Thread: groupWithIcon,
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
     });
     detailCtrl.Mount(detailHost);
 
@@ -226,7 +226,7 @@ describe('Teams custom icon/logo treatment in L0/L1 inbox-core (list rows + deta
     const directHost = document.createElement('div');
     document.body.appendChild(directHost);
     const avatarEl = BuildThreadAvatarElement(document, groupWithIcon, undefined, {
-      CurrentUserAddresses: ['amith@bluecypress.io'],
+      CurrentUserAddresses: ['alex.morgan@northstar.example'],
       Size: 'list',
     });
     directHost.appendChild(avatarEl);
