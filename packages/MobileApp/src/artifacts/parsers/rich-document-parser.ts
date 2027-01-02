@@ -6,6 +6,8 @@
  * shared between the artifact classifier, preview extractor, and native renderers.
  */
 
+import { ExtractHtmlText } from './html-text';
+
 /** Inline text run inside a rich document block (ProseMirror / TipTap / EditorJS). */
 export interface RichDocInlineSpan {
     readonly Text: string;
@@ -515,16 +517,7 @@ function parseEditorJsBlock(raw: unknown): RichDocBlock | null {
 }
 
 function stripBasicHtml(input: string): string {
-    return input
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/?[^>]+>/g, '')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/&amp;/gi, '&')
-        .replace(/&lt;/gi, '<')
-        .replace(/&gt;/gi, '>')
-        .replace(/&quot;/gi, '"')
-        .replace(/&#39;/gi, "'")
-        .trim();
+    return ExtractHtmlText(input, 'document');
 }
 
 function buildMjBlockFromRecord(spec: Record<string, unknown>): RichDocBlock {

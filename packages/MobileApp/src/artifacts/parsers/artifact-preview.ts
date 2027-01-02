@@ -9,6 +9,7 @@
 
 import { ParseChartSpec } from '@/components/charts/chart-spec';
 import { ParseDiagramArtifact, ParseMermaidText } from './diagram-parser';
+import { ExtractHtmlText } from './html-text';
 import { ParseMarkdownDocumentContent, ParseRichDocumentArtifact } from './rich-document-parser';
 import { ParseSlideDeckArtifact } from './slide-deck-parser';
 import { FormatWorksheetAsTsv, ParseWorkbookArtifact } from './spreadsheet-parser';
@@ -70,15 +71,7 @@ function stripMarkdownFormatting(raw: string): string {
 }
 
 function stripHtmlTags(raw: string): string {
-    return raw
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<\/(?:h[1-6]|p|div|li|tr|blockquote|section|article|header)>|<br\s*\/?>/gi, ' · ')
-        .replace(/<\/?[^>]+>/g, ' ')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/&amp;/gi, '&')
-        .replace(/&lt;/gi, '<')
-        .replace(/&gt;/gi, '>')
+    return ExtractHtmlText(raw, 'preview')
         .replace(/\s*·\s*(?:·\s*)+/g, ' · ')
         .replace(/^\s*·\s*|\s*·\s*$/g, '')
         .replace(/\s+/g, ' ')

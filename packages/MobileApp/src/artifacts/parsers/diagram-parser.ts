@@ -11,6 +11,8 @@
  * diagram renders cleanly in the native SVG viewer.
  */
 
+import { StripHtmlComments } from './html-text';
+
 /** Visual geometry shape rendered on the native SVG diagram canvas. */
 export type ParsedDiagramNodeShape =
     | 'rect'
@@ -750,7 +752,10 @@ function parseGenericGraph(obj: Record<string, unknown>): ParsedDiagramModel | n
 
 /** True when a raw string starts with a recognizable Mermaid diagram header. */
 export function LooksLikeMermaidDiagram(raw: string): boolean {
-    const trimmed = (raw ?? '').trim();
+    return hasMermaidHeader(StripHtmlComments(raw ?? '').trim());
+}
+
+function hasMermaidHeader(trimmed: string): boolean {
     return /^(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b|^sequenceDiagram\b|^stateDiagram(?:-v2)?\b|^erDiagram\b|^classDiagram\b/i.test(
         trimmed,
     );
@@ -777,10 +782,12 @@ function cleanMermaidNodeToken(
     return { ID: bareId, Label: trimmed.replace(/^["']|["']$/g, ''), Shape: 'rounded', HasExplicitLabel: false };
 }
 
+const MERMAID_ARROWS = ['-->', '-.->', '==>', '---'];
+
 /** Parses common Mermaid syntax (flowchart, graph, sequence, state) into a visual diagram model. */
 export function ParseMermaidText(source: string, title?: string): ParsedDiagramModel | null {
-    const trimmed = (source ?? '').trim();
-    if (!LooksLikeMermaidDiagram(trimmed)) return null;
+    const trimmed = StripHtmlComments(source ?? '').trim();
+    if (!hasMermaidHeader(trimmed)) return null;
 
     const lines = trimmed
         .split(/\r?\n/)
@@ -836,17 +843,21 @@ export function ParseMermaidText(source: string, title?: string): ParsedDiagramM
         }
 
         // Flowchart / State arrow(s), including chained links: `A --> B --> C` or `A -->|Yes| B -.-> C` or `A -- Yes --> B`
-        const chainOpRe = /\s*(?:--\s+([^-\n]+?)\s+(-->|-\.->|==>|---)|(-->|-\.->|==>|---)\s*(?:\|([^|]+)\|)?)\s*/g;
         const segments: string[] = [];
         const ops: Array<{ Arrow: string; Label?: string }> = [];
         let lastIdx = 0;
-        let opMatch: RegExpExecArray | null;
-        while ((opMatch = chainOpRe.exec(line)) !== null) {
-            segments.push(line.slice(lastIdx, opMatch.index).trim());
-            const arrow = opMatch[2] || opMatch[3] || '-->';
-            const label = (opMatch[1] || opMatch[4] || '').trim() || undefined;
+        for (let cursor = 0; cursor < line.length; cursor++) {
+            const arrow = MERMAID_ARROWS.find((token) => line.startsWith(token, cursor));
+            if (!arrow) continue;
+            const segment = line.slice(lastIdx, cursor);
+            const before = /--\s([^-\n]+)\s$/.exec(segment);
+            segments.push(segment.slice(0, before?.index).trim());
+            lastIdx = cursor + arrow.length;
+            const after = before ? null : /^\s*\|([^|]+)\|/.exec(line.slice(lastIdx));
+            const label = (before?.[1] ?? after?.[1])?.trim() || undefined;
             ops.push({ Arrow: arrow, Label: label });
-            lastIdx = chainOpRe.lastIndex;
+            lastIdx += after?.[0].length ?? 0;
+            cursor = lastIdx - 1;
         }
         if (ops.length > 0) {
             segments.push(line.slice(lastIdx).trim());
