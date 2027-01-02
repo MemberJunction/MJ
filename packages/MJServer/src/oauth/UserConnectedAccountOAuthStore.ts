@@ -22,6 +22,7 @@ import {
     type ConnectedAccountAuthorizationMetadata,
     FORBIDDEN_PROTOTYPE_KEYS,
     MJCommunicationProviderEntity,
+    MJInboxChannelTypeEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
@@ -131,6 +132,11 @@ export interface IUserConnectedAccountOAuthStore {
         revokeAtProvider?: ConnectedAccountProviderRevoker | null
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
     SetTypeEnabledForOrg?(typeId: string, enabled: boolean): Promise<boolean>;
+    SetInboxChannelTypeEnabledForOrg?(
+        accountTypeId: string,
+        channelTypeId: string,
+        enabled: boolean
+    ): Promise<{ ChannelTypeId: string; Name: string; DisplayName: string; DriverClass: string; IsActive: boolean }>;
     GetAuthorizationMetadata?(): ConnectedAccountAuthorizationMetadata | null;
 }
 
@@ -732,6 +738,67 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             );
         }
         return Boolean(typeEntity.IsEnabledForOrg);
+    }
+
+    public async SetInboxChannelTypeEnabledForOrg(
+        accountTypeId: string,
+        channelTypeId: string,
+        enabled: boolean
+    ): Promise<{ ChannelTypeId: string; Name: string; DisplayName: string; DriverClass: string; IsActive: boolean }> {
+        if (!IsValidUUID(accountTypeId) || !IsValidUUID(channelTypeId)) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_request',
+                'AccountTypeId and ChannelTypeId must be valid UUIDs.'
+            );
+        }
+        const systemUser = await this.resolveSystemUser();
+        const md = this.resolveMetadataProvider(systemUser);
+        if (!md.EntityByName('MJ: Inbox Channel Types')) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'unsupported_channel_type',
+                'Unified Inbox channel types are not installed in this environment.'
+            );
+        }
+        const channelEntity = await md.GetEntityObject<MJInboxChannelTypeEntity>(
+            'MJ: Inbox Channel Types',
+            systemUser
+        );
+        const loaded = await channelEntity.Load(channelTypeId);
+        if (!loaded) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'unsupported_channel_type',
+                'Inbox channel type not found.'
+            );
+        }
+        if (
+            !channelEntity.UserConnectedAccountTypeID ||
+            !UUIDsEqual(channelEntity.UserConnectedAccountTypeID, accountTypeId)
+        ) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'channel_type_mismatch',
+                `Inbox channel '${channelEntity.DisplayName || channelEntity.Name}' is not linked to this connected account type.`
+            );
+        }
+        channelEntity.IsActive = enabled;
+        const saved = await channelEntity.Save();
+        if (!saved) {
+            throw new Error(
+                `Failed to update IsActive on inbox channel type ${channelTypeId}: ${
+                    channelEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`
+            );
+        }
+        return {
+            ChannelTypeId: channelEntity.ID,
+            Name: channelEntity.Name,
+            DisplayName: channelEntity.DisplayName || channelEntity.Name,
+            DriverClass: channelEntity.DriverClass,
+            IsActive: Boolean(channelEntity.IsActive),
+        };
     }
 
     private async saveConnectedAccountTokenWithRaceRecovery(

@@ -27,6 +27,7 @@ import {
     ResolveConnectedAccountsApiConnection,
     SaveWorkSurfacePreferenceToggle,
     SetConnectedAccountOrgEnabled,
+    SetInboxChannelTypeOrgEnabled,
     StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
     ToggleAccountTargetBindingRecord,
@@ -616,6 +617,51 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         }
     }
 
+    public async OnInboxChannelOrgSwitchChange(
+        type: ConnectedAccountTypeCatalogItem,
+        channel: InboxChannelTypeLite,
+        nextEnabled: boolean
+    ): Promise<void> {
+        if (!this.CanManageOrgConnectors || nextEnabled === channel.IsActive) {
+            return;
+        }
+        const key = `org-inbox-channel:${channel.ID}`;
+        if (this.BusyKeys.has(key)) {
+            return;
+        }
+        const previousActive = channel.IsActive;
+        channel.IsActive = nextEnabled;
+        this.BusyKeys = new Set(this.BusyKeys).add(key);
+        this.recomputeViewModels();
+        this.cdr.markForCheck();
+
+        try {
+            const conn = ResolveConnectedAccountsApiConnection(this.ProviderToUse);
+            if (!conn) {
+                throw new Error('API connection is unavailable.');
+            }
+            const confirmed = await SetInboxChannelTypeOrgEnabled(
+                conn,
+                type.Code,
+                channel.ID,
+                channel.DisplayName || channel.Name,
+                nextEnabled
+            );
+            channel.IsActive = confirmed;
+            this.notifySuccess(
+                `${channel.DisplayName || channel.Name} ${confirmed ? 'enabled' : 'disabled'} for Unified Inbox across your organization.`
+            );
+            await this.LoadData();
+        } catch (error) {
+            channel.IsActive = previousActive;
+            this.recomputeViewModels();
+            this.notifyError(error instanceof Error ? error.message : String(error));
+        } finally {
+            this.clearBusyKey(key);
+            this.cdr.markForCheck();
+        }
+    }
+
     public OpenBindingsDrawer(
         type: ConnectedAccountTypeCatalogItem | null,
         account: MJUserConnectedAccountEntity
@@ -1039,6 +1085,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                   SearchText: this.SearchText,
                   CategoryFilter: this.AdminCategoryFilter,
                   StatusFilter: this.AdminStatusFilter,
+                  InboxChannelTypes: this.InboxChannelTypes,
               })
             : [];
     }

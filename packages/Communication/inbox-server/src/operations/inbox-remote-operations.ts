@@ -1339,7 +1339,21 @@ function normalizeComposeTargetInput(
       Target: { Source: 'TeamsChannel', TeamID: tc.TeamID.trim(), ChannelID: tc.ChannelID.trim() },
     };
   }
-  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, or TeamsChannel.' };
+  if ((target as { Source?: string }).Source === 'GoogleChat') {
+    const gc = target as unknown as { SpaceID?: unknown; ThreadID?: unknown };
+    if (typeof gc.SpaceID !== 'string' || !gc.SpaceID.trim()) {
+      return { Ok: false, Error: 'GoogleChat ComposeTarget requires a non-empty SpaceID.' };
+    }
+    return {
+      Ok: true,
+      Target: {
+        Source: 'GoogleChat',
+        SpaceID: gc.SpaceID.trim(),
+        ThreadID: typeof gc.ThreadID === 'string' && gc.ThreadID.trim() ? gc.ThreadID.trim() : null,
+      },
+    };
+  }
+  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, TeamsChannel, or GoogleChat.' };
 }
 
 function normalizeCalendarResponseInput(

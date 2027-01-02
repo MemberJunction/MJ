@@ -106,6 +106,7 @@ export const DEFAULT_CHANNEL_SUBSCRIPTION_CONFIG: Readonly<ChannelSubscriptionCo
 const CHANNEL_SUBSCRIPTION_SUPPORTED_DRIVERS: ReadonlySet<string> = new Set([
   'teamsdelegatedchannels',
   'slack',
+  'googlechat',
 ]);
 
 /** Returns `true` when `driverClass` supports channel-level discovery and subscription filtering. */

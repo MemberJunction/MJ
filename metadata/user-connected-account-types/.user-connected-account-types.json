@@ -230,17 +230,32 @@
           {
             "scope": "https://www.googleapis.com/auth/chat.spaces.readonly",
             "label": "Google Chat Spaces (Read Only)",
-            "description": "View your Google Chat spaces and direct messages"
+            "description": "View your Google Chat spaces, group chats, and direct messages (Google Workspace)"
           },
           {
             "scope": "https://www.googleapis.com/auth/chat.messages.readonly",
             "label": "Google Chat Messages (Read Only)",
-            "description": "Read messages and replies in your Google Chat spaces"
+            "description": "Read messages and replies in your Google Chat spaces and direct messages (Google Workspace)"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages",
+            "label": "Google Chat Messages (Read & Send)",
+            "description": "Read, send, and reply to messages in your Google Chat spaces and direct messages (Google Workspace)"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages.create",
+            "label": "Google Chat Messages (Send Only)",
+            "description": "Post new messages and replies in your Google Chat spaces and direct messages (Google Workspace)"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.messages.reactions",
+            "label": "Google Chat Reactions",
+            "description": "Add and remove emoji reactions on Google Chat messages (Google Workspace)"
           },
           {
             "scope": "https://www.googleapis.com/auth/chat.memberships.readonly",
             "label": "Google Chat Memberships (Read Only)",
-            "description": "View members in your Google Chat spaces"
+            "description": "View members in your Google Chat spaces (Google Workspace)"
           }
         ]
       },

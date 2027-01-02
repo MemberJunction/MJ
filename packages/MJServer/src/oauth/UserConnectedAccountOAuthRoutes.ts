@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { FORBIDDEN_PROTOTYPE_KEYS } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
 import { GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { CreateRouteRateLimiter } from '../rest/routeRateLimit.js';
@@ -587,6 +588,63 @@ export function CreateUserConnectedAccountOAuthRouters(
             );
         }
     });
+
+    // POST /oauth/connected-accounts/:typeCode/inbox-channels/:channelTypeId/org-enabled
+    authenticatedRouter.post(
+        '/:typeCode/inbox-channels/:channelTypeId/org-enabled',
+        ...authenticatedLimiter,
+        async (req: Request, res: Response) => {
+            setApiSecurityHeaders(res);
+            const user = requireFullUserSession(req, res);
+            if (!user) {
+                return;
+            }
+            const typeCode = validateRouteTypeCode(req.params['typeCode']);
+            const channelTypeId = typeof req.params['channelTypeId'] === 'string' ? req.params['channelTypeId'].trim() : '';
+            if (!typeCode || !IsValidUUID(channelTypeId)) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_request',
+                    errorMessage: 'A valid connected account type code and Inbox channel type ID are required.',
+                });
+                return;
+            }
+            try {
+                if (!isPlainObject(req.body) || typeof req.body['enabled'] !== 'boolean') {
+                    res.status(400).json({
+                        success: false,
+                        errorCode: 'invalid_request',
+                        errorMessage: 'A boolean enabled flag is required.',
+                    });
+                    return;
+                }
+                const result = await service.SetInboxChannelTypeEnabledForOrg(
+                    typeCode,
+                    channelTypeId,
+                    user,
+                    req.body['enabled']
+                );
+                res.status(200).json({
+                    success: true,
+                    typeId: result.TypeId,
+                    typeCode: result.TypeCode,
+                    channelTypeId: result.ChannelTypeId,
+                    name: result.Name,
+                    displayName: result.DisplayName,
+                    driverClass: result.DriverClass,
+                    isActive: result.IsActive,
+                });
+            } catch (error) {
+                handleRouteError(
+                    res,
+                    error,
+                    'inbox_channel_org_toggle_failed',
+                    'Failed to update organization enablement for Inbox channel type.',
+                    `Org Inbox channel toggle failed for ${typeCode}/${channelTypeId}`
+                );
+            }
+        }
+    );
 
     // POST /oauth/connected-accounts/:typeCode/start (authenticated; OAuth2 / OAuth2 PKCE)
     authenticatedRouter.post('/:typeCode/start', ...authenticatedLimiter, async (req: Request, res: Response) => {

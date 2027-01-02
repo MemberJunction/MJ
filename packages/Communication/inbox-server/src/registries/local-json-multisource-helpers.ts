@@ -799,6 +799,13 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     const channelId = target.ChannelID.trim();
     return teamId && channelId ? `teams-channel-${teamId}::${channelId}` : null;
   }
+  if (target.Source === 'GoogleChat') {
+    const rawSpace = target.SpaceID.trim();
+    const bareSpace = rawSpace.startsWith('spaces/') ? rawSpace.slice('spaces/'.length) : rawSpace;
+    if (!bareSpace) return null;
+    const threadId = target.ThreadID?.trim();
+    return threadId ? `gchat-${bareSpace}::${threadId}` : `gchat-${bareSpace}`;
+  }
   const chatId = target.ChatID.trim();
   return chatId ? `teams-${chatId}` : null;
 }

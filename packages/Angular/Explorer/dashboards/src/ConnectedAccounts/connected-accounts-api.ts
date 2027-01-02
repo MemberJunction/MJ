@@ -7,6 +7,7 @@ import {
     type InboxChannelTypeLite,
 } from '@memberjunction/connected-accounts-core';
 import {
+    CanUserManageOrganizationConnectors,
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
     MJAIAgentActionEntity,
     MJAIAgentSkillEntity,
@@ -84,6 +85,7 @@ interface ConnectedAccountApiBody {
     success?: boolean;
     connectedAccountId?: string | null;
     enabledForOrg?: boolean;
+    isActive?: boolean;
     errorMessage?: string;
     error?: string;
     message?: string;
@@ -308,6 +310,44 @@ export async function SetConnectedAccountOrgEnabled(
 }
 
 /**
+ * Toggles org-wide enablement (`MJ: Inbox Channel Types.IsActive`) for a linked Unified Inbox
+ * channel (e.g., Google Chat under Google Workspace) via
+ * `POST /oauth/connected-accounts/:typeCode/inbox-channels/:channelTypeId/org-enabled`.
+ */
+export async function SetInboxChannelTypeOrgEnabled(
+    conn: ConnectedAccountApiConnection,
+    typeCode: string,
+    channelTypeId: string,
+    channelDisplayName: string,
+    enabled: boolean
+): Promise<boolean> {
+    const resp = await ExecuteConnectedAccountFetch(
+        `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/inbox-channels/${encodeURIComponent(channelTypeId)}/org-enabled`,
+        {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${conn.Token}`,
+            },
+            body: JSON.stringify({ enabled }),
+        },
+        {
+            BaseUrl: conn.BaseUrl,
+            Token: conn.Token,
+            ActionDescription: `update '${channelDisplayName}'`,
+        }
+    );
+    const data = await readConnectedAccountApiBody(resp);
+    if (!resp.ok || data?.success !== true) {
+        throw new Error(
+            connectedAccountFailureMessage(resp, data, `Failed to update '${channelDisplayName}'.`, conn.Token)
+        );
+    }
+    return Boolean(data.isActive);
+}
+
+/**
  * Reads a JSON object from `response` without throwing on an empty or HTML body.
  * Returns null when the payload is missing, non-JSON, an array, or not an object.
  */
@@ -334,6 +374,7 @@ function normalizeConnectedAccountApiBody(raw: ConnectedAccountApiBody): Connect
         success: typeof raw.success === 'boolean' ? raw.success : undefined,
         connectedAccountId: normalizeConnectedAccountId(raw.connectedAccountId),
         enabledForOrg: typeof raw.enabledForOrg === 'boolean' ? raw.enabledForOrg : undefined,
+        isActive: typeof raw.isActive === 'boolean' ? raw.isActive : undefined,
         errorMessage: optionalApiString(raw.errorMessage),
         error: optionalApiString(raw.error),
         message: optionalApiString(raw.message),
@@ -504,10 +545,11 @@ export async function LoadConnectedAccountsDashboardData(
     ];
 
     const inboxChannelTypesIndex = hasInboxChannelTypes ? viewQueries.length : -1;
+    const canManageOrgConnectors = CanUserManageOrganizationConnectors(md.CurrentUser, md);
     if (hasInboxChannelTypes) {
         viewQueries.push({
             EntityName: 'MJ: Inbox Channel Types',
-            ExtraFilter: 'IsActive = 1',
+            ...(canManageOrgConnectors ? {} : { ExtraFilter: 'IsActive = 1' }),
             OrderBy: 'DisplayName ASC',
             Fields: ['ID', 'Name', 'DisplayName', 'DriverClass', 'Description', 'Icon', 'UserConnectedAccountTypeID', 'IsActive'],
             ResultType: 'simple',

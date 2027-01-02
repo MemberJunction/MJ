@@ -1396,7 +1396,8 @@ export type InboxComposeTarget =
   | { Source: 'Email' }
   | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
   | { Source: 'Teams'; ChatID: string }
-  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string };
+  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string }
+  | { Source: 'GoogleChat'; SpaceID: string; ThreadID?: string | null };
 
 /** Explicit Calendar RSVP decision for Calendar event threads. */
 export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
@@ -1715,7 +1716,9 @@ export function ResolveSourceChannelKind(options: {
   ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
 }): MJInboxMessageEntity['SourceChannelKind'] {
   if (options.ComposeTarget) {
-    return options.ComposeTarget.Source === 'TeamsChannel' ? 'Teams' : options.ComposeTarget.Source;
+    if (options.ComposeTarget.Source === 'TeamsChannel') return 'Teams';
+    if (options.ComposeTarget.Source === 'GoogleChat') return 'Other';
+    return options.ComposeTarget.Source;
   }
   if (options.ThreadMessages && options.ThreadMessages.length > 0) {
     const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);

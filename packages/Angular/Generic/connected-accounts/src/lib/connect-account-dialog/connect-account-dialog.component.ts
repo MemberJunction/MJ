@@ -871,7 +871,7 @@ export class MJConnectAccountDialogComponent extends BaseAngularComponent {
             const wantedCodes =
                 driver.includes('outlook') || driver.includes('teams')
                     ? ['microsoft365', 'microsoft-teams', 'teams']
-                    : driver.includes('gmail')
+                    : driver.includes('gmail') || driver.includes('google')
                       ? ['google', 'google-workspace', 'gmail']
                       : driver.includes('slack')
                         ? ['slack']

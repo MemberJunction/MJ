@@ -14,7 +14,9 @@ import { TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
     ExecuteConnectSecretAccountFlow,
     ExecuteDisconnectConnectedAccountFlow,
+    ExecuteSetInboxChannelTypeEnabledForOrgFlow,
     ExecuteSetTypeEnabledForOrgFlow,
+    type SetInboxChannelTypeEnabledForOrgResult,
 } from './connectedAccountOperations.js';
 import {
     AssertOAuthStateSecretConfigured,
@@ -1027,6 +1029,30 @@ export class UserConnectedAccountOAuthService {
         return ExecuteSetTypeEnabledForOrgFlow({
             Store: this.store,
             RawTypeCode: rawTypeCode,
+            User: user,
+            Enabled: enabled,
+            AuthorizationMetadata: options?.AuthorizationMetadata,
+        });
+    }
+
+    /**
+     * Enables or disables a linked Unified Inbox channel type (e.g., Google Chat) organization-wide.
+     */
+    public async SetInboxChannelTypeEnabledForOrg(
+        rawTypeCode: string,
+        channelTypeId: string,
+        user: UserInfo,
+        enabled: boolean,
+        options?: {
+            AuthorizationMetadata?: Parameters<
+                typeof ExecuteSetInboxChannelTypeEnabledForOrgFlow
+            >[0]['AuthorizationMetadata'];
+        }
+    ): Promise<SetInboxChannelTypeEnabledForOrgResult> {
+        return ExecuteSetInboxChannelTypeEnabledForOrgFlow({
+            Store: this.store,
+            RawTypeCode: rawTypeCode,
+            ChannelTypeId: channelTypeId,
             User: user,
             Enabled: enabled,
             AuthorizationMetadata: options?.AuthorizationMetadata,

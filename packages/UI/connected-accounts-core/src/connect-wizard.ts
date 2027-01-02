@@ -106,6 +106,8 @@ export function FormatInboxChannelFriendlyName(driverClass: string, displayName:
       return 'Microsoft Teams Channels';
     case 'GmailOAuth':
       return 'Gmail';
+    case 'GoogleChat':
+      return 'Google Chat';
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -129,6 +131,8 @@ export function FormatInboxChannelDescription(
       return 'Follow and reply to Microsoft Teams team channels (requires Teams channel permissions)';
     case 'GmailOAuth':
       return 'Read, triage, and reply to Gmail threads with label sync';
+    case 'GoogleChat':
+      return 'Follow and reply to Google Chat spaces, group chats, and direct messages (Google Workspace)';
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -153,6 +157,7 @@ export function ResolveInboxChannelIconClass(
     case 'TeamsDelegatedChannels':
       return 'fa-solid fa-hashtag';
     case 'TeamsDelegatedChat':
+    case 'GoogleChat':
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -202,7 +207,7 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
       addIfUnique(ct);
       continue;
     }
-    if (GOOGLE_TYPE_CODES.has(cleanCode) && ct.DriverClass === 'GmailOAuth') {
+    if (GOOGLE_TYPE_CODES.has(cleanCode) && (ct.DriverClass === 'GmailOAuth' || ct.DriverClass === 'GoogleChat')) {
       addIfUnique(ct);
       continue;
     }
@@ -216,6 +221,7 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
     if (driver === 'OutlookGraph' || driver === 'GmailOAuth') return 0;
     if (driver === 'TeamsDelegatedChat') return 1;
     if (driver === 'TeamsDelegatedChannels') return 2;
+    if (driver === 'GoogleChat') return 2;
     if (driver.toLowerCase().includes('slack')) return 3;
     return 10;
   };
@@ -242,6 +248,63 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
       InitiallyEnabled: existing ? Boolean(existing.IsActive) : params.DefaultEnableWhenNew,
     };
   });
+}
+
+/**
+ * Resolve all linked `MJ: Inbox Channel Types` (both active and org-disabled opt-in channels)
+ * associated with a Connected Account Type for the Owner-only **Organization Connectors** admin UI.
+ */
+export function ResolveLinkedInboxChannelsForAccountType(params: {
+  AccountTypeId: string;
+  AccountTypeCode: string;
+  ChannelTypes: readonly InboxChannelTypeLite[];
+}): InboxChannelTypeLite[] {
+  const cleanCode = params.AccountTypeCode.trim().toLowerCase();
+  const matched: InboxChannelTypeLite[] = [];
+  const seenIds: string[] = [];
+
+  const addIfUnique = (ct: InboxChannelTypeLite): void => {
+    if (seenIds.some((id) => IdsEqual(id, ct.ID))) return;
+    seenIds.push(ct.ID);
+    matched.push(ct);
+  };
+
+  for (const ct of params.ChannelTypes) {
+    if (ct.UserConnectedAccountTypeID && IdsEqual(ct.UserConnectedAccountTypeID, params.AccountTypeId)) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (
+      M365_TYPE_CODES.has(cleanCode) &&
+      (ct.DriverClass === 'OutlookGraph' ||
+        ct.DriverClass === 'TeamsDelegatedChat' ||
+        ct.DriverClass === 'TeamsDelegatedChannels')
+    ) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (GOOGLE_TYPE_CODES.has(cleanCode) && (ct.DriverClass === 'GmailOAuth' || ct.DriverClass === 'GoogleChat')) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (SLACK_TYPE_CODES.has(cleanCode) && ct.DriverClass.toLowerCase().includes('slack')) {
+      addIfUnique(ct);
+    }
+  }
+
+  const driverOrder = (driver: string): number => {
+    if (driver === 'OutlookGraph' || driver === 'GmailOAuth') return 0;
+    if (driver === 'TeamsDelegatedChat') return 1;
+    if (driver === 'TeamsDelegatedChannels' || driver === 'GoogleChat') return 2;
+    if (driver.toLowerCase().includes('slack')) return 3;
+    return 10;
+  };
+  matched.sort((a, b) => {
+    const rankDiff = driverOrder(a.DriverClass) - driverOrder(b.DriverClass);
+    if (rankDiff !== 0) return rankDiff;
+    return a.DisplayName.localeCompare(b.DisplayName);
+  });
+  return matched;
 }
 
 function isInboxApplicationName(name: string): boolean {

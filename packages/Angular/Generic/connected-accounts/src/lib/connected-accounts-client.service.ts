@@ -1237,13 +1237,19 @@ export class ConnectedAccountsClientService {
                     ? `${baseLabel} — Teams`
                     : ch.DriverClass === 'TeamsDelegatedChannels'
                       ? `${baseLabel} — Teams Channels`
-                      : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
+                      : ch.DriverClass === 'GoogleChat'
+                        ? `${baseLabel} — Google Chat`
+                        : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
             newAcct.AddressOrHandle = account.ExternalEmail?.trim() || currentUser.Email;
             if (ch.DriverClass === 'OutlookGraph') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
             } else if (ch.DriverClass === 'GmailOAuth') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
-            } else if (ch.DriverClass === 'TeamsDelegatedChannels' || ch.DriverClass === 'Slack') {
+            } else if (
+                ch.DriverClass === 'TeamsDelegatedChannels' ||
+                ch.DriverClass === 'Slack' ||
+                ch.DriverClass === 'GoogleChat'
+            ) {
                 newAcct.SyncPolicyJSON = JSON.stringify({
                     channelSubscription: {
                         Mode: 'all_except_suppressed',
