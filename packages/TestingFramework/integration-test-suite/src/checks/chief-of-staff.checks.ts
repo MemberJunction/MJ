@@ -382,7 +382,7 @@ async function registerChannelWakeRoutines(
     }>(
         {
             EntityName: 'MJ: User Routines',
-            ExtraFilter: `TargetType = 'AgentWake' AND WakeConfiguration LIKE '%${EscapeSQLString(workstreamKey)}%'`,
+            ExtraFilter: `RoutineType = 'AgentWake' AND TargetType = 'Agent' AND WakeConfiguration LIKE '%${EscapeSQLString(workstreamKey)}%'`,
             Fields: ['ID', 'WakeConfiguration'],
             ResultType: 'simple',
             BypassCache: true,
@@ -1140,6 +1140,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
         for (const channelId of f.CreatedChannelIds) {
             try {
                 await registerChannelWakeRoutines(ctx, channelId);
+            } catch { /* best-effort wake discovery; never block channel cleanup */ }
+            try {
                 const details = await new RunView().RunView<{ ID: string }>({
                     EntityName: 'MJ: Conversation Details',
                     ExtraFilter: `ConversationID='${channelId}'`,
@@ -1197,7 +1199,11 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
                 try {
                     const e = await provider.GetEntityObject<BaseEntity>('MJ: AI Agents', user);
                     const loaded = await e.InnerLoad(CompositeKey.FromID(id)); // first-pk-ok: MJ: AI Agents single PK ID
-                    if (loaded) {
+                    if (!loaded) {
+                        tempAgentCleanupErrors.push(
+                            `failed reloading temporary personal agent '${id}' for deletion`,
+                        );
+                    } else {
                         const deleted = await e.Delete();
                         if (!deleted) {
                             tempAgentCleanupErrors.push(
