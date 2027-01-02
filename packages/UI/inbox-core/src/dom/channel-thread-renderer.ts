@@ -330,6 +330,7 @@ function buildChannelMessageCard(
     ShowQuickPicker: false,
     OnToggleReaction: ctx.OnToggleReaction,
     OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+    OnOpenEmojiPicker: ctx.OnOpenEmojiPicker,
     OnDismissError: ctx.OnDismissReactionError,
     OnBindReactionPillHover: ctx.OnBindReactionPillHover,
   });
@@ -468,6 +469,7 @@ function buildChannelActionBar(
       ButtonClassName: 'mj-inbox-chat-hover-btn mj-inbox-chat-hover-emoji mj-inbox-quick-react-btn',
       OnToggleReaction: ctx.OnToggleReaction,
       OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+      OnOpenEmojiPicker: ctx.OnOpenEmojiPicker,
     });
     pill.appendChild(quickGroup);
     pill.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-hover-sep'));
