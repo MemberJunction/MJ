@@ -516,8 +516,7 @@ SET "TrackRecordChanges" = FALSE,
 WHERE "Name" = 'MJ: Inbox Categories';
 
 UPDATE "__mj"."EntityField" AS ef
-SET "AllowCreateAPI" = FALSE,
-    "AllowUpdateAPI" = FALSE
+SET "AllowUpdateAPI" = FALSE
 FROM "__mj"."Entity" AS e
 WHERE e."ID" = ef."EntityID"
   AND e."Name" = 'MJ: Conversations'

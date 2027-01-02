@@ -77,7 +77,7 @@
   },
   {
     "_comments": [
-      "F-02: Conversation.RecordingFileID is server-managed; prevent client GraphQL create/update mutations from binding arbitrary FileIDs."
+      "F-02: Conversation.RecordingFileID is server-managed; disable AllowUpdateAPI on EntityField to block client GraphQL update mutations from binding arbitrary FileIDs (create/update also enforced server-side in MJConversationEntityServer and DB triggers)."
     ],
     "fields": {
       "Name": "MJ: Conversations"
@@ -86,7 +86,6 @@
       "MJ: Entity Fields": [
         {
           "fields": {
-            "AllowCreateAPI": false,
             "AllowUpdateAPI": false
           },
           "primaryKey": {

@@ -561,8 +561,7 @@ SET [TrackRecordChanges] = 0,
 WHERE [Name] = N'MJ: Inbox Categories';
 
 UPDATE ef
-SET ef.[AllowCreateAPI] = 0,
-    ef.[AllowUpdateAPI] = 0
+SET ef.[AllowUpdateAPI] = 0
 FROM [${flyway:defaultSchema}].[EntityField] ef
 INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ef.[EntityID]
 WHERE e.[Name] = N'MJ: Conversations'

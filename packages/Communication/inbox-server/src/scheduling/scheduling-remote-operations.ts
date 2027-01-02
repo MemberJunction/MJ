@@ -222,7 +222,7 @@ type ConnectedAccountVerificationRow = Pick<
 
 async function resolveVerifiedConnectedAccountForCalendarSave(params: {
   Provider: IMetadataProvider;
-  CallerUser: UserInfo;
+  OwnerUserID: string;
   QueryUser: UserInfo;
   Input: SaveCalendarAvailabilityAccountRequest;
   ExistingConnectedAccountID: string | null;
@@ -230,24 +230,36 @@ async function resolveVerifiedConnectedAccountForCalendarSave(params: {
   | { Verified: true; ConnectedAccountID: string; VerifiedEmail: string }
   | { Verified: false; ErrorMessage: string }
 > {
-  const { Provider, CallerUser, QueryUser, Input, ExistingConnectedAccountID } = params;
+  const { Provider, OwnerUserID, QueryUser, Input, ExistingConnectedAccountID } = params;
+  if (Input.UserConnectedAccountID !== undefined && !Input.UserConnectedAccountID?.trim()) {
+    return {
+      Verified: false,
+      ErrorMessage: 'External calendar availability accounts require a verified UserConnectedAccountID.',
+    };
+  }
+  if (Input.ProviderKey !== 'MSGraph' && Input.ProviderKey !== 'Google') {
+    return {
+      Verified: false,
+      ErrorMessage: `External calendar provider '${Input.ProviderKey}' requires a verified delegated OAuth calendar provider ('MSGraph' or 'Google').`,
+    };
+  }
   if (typeof (Provider as { RunView?: unknown }).RunView !== 'function') {
     return {
       Verified: false,
-      ErrorMessage: 'A verified connected calendar account owned by the caller is required.',
+      ErrorMessage: 'A verified connected calendar account owned by the calendar owner is required.',
     };
   }
   const rv = RunView.FromMetadataProvider(Provider);
   const requestedUcaId = Input.UserConnectedAccountID?.trim() || ExistingConnectedAccountID?.trim() || '';
-  const callerIdEscaped = EscapeSQLString(CallerUser.ID);
+  const ownerIdEscaped = EscapeSQLString(OwnerUserID);
 
   const ucaRes = await rv.RunView<ConnectedAccountVerificationRow>(
     {
       EntityName: 'MJ: User Connected Accounts',
       Fields: ['ID', 'UserID', 'Status', 'ExternalEmail', 'TypeID', 'Type', 'Label', 'DisplayName'],
       ExtraFilter: requestedUcaId
-        ? `ID='${EscapeSQLString(requestedUcaId)}' AND UserID='${callerIdEscaped}' AND Status='Connected'`
-        : `UserID='${callerIdEscaped}' AND Status='Connected'`,
+        ? `ID='${EscapeSQLString(requestedUcaId)}' AND UserID='${ownerIdEscaped}' AND Status='Connected'`
+        : `UserID='${ownerIdEscaped}' AND Status='Connected'`,
       BypassCache: true,
       ResultType: 'simple',
     },
@@ -263,7 +275,7 @@ async function resolveVerifiedConnectedAccountForCalendarSave(params: {
   const ownedConnected = (ucaRes.Results ?? []).filter(
     (row) =>
       Boolean(row.ID) &&
-      Boolean(row.UserID && UUIDsEqual(row.UserID, CallerUser.ID)) &&
+      Boolean(row.UserID && UUIDsEqual(row.UserID, OwnerUserID)) &&
       row.Status === 'Connected' &&
       Boolean(row.ExternalEmail?.trim()),
   );
@@ -280,7 +292,7 @@ async function resolveVerifiedConnectedAccountForCalendarSave(params: {
   if (!matched || !matched.ExternalEmail?.trim()) {
     return {
       Verified: false,
-      ErrorMessage: 'Calendar availability accounts must link to an active connected account owned by you.',
+      ErrorMessage: 'External calendar availability accounts must link to an active verified UserConnectedAccount owned by the calendar owner.',
     };
   }
 
@@ -311,12 +323,6 @@ async function resolveVerifiedConnectedAccountForCalendarSave(params: {
     }
   }
   const detectedKey = DetectSchedulingCalendarProviderKey(typeHintParts.filter(Boolean).join(' '), false);
-  if (Input.ProviderKey !== 'MSGraph' && Input.ProviderKey !== 'Google') {
-    return {
-      Verified: false,
-      ErrorMessage: `Provider '${Input.ProviderKey}' requires administrator privileges.`,
-    };
-  }
   // P2-10: Fail closed whenever the connected account's provider cannot be positively identified
   // as a supported calendar provider matching Input.ProviderKey.
   if (!detectedKey || detectedKey !== Input.ProviderKey) {
@@ -373,13 +379,30 @@ export class InboxSaveCalendarAvailabilityAccountServerOperation extends InboxSa
       acct.OwnerUserID = contextUser.ID;
     }
 
-    if (!isAdmin) {
-      // Security (F-04): Every non-admin Calendar Availability Account MUST link to a verified
-      // UserConnectedAccount owned by contextUser.ID, and AccountIdentifier is derived exclusively
-      // from uca.ExternalEmail (never trusting arbitrary client-supplied AccountIdentifier).
+    if (extInput.ProviderKey === 'LocalJson') {
+      if (!isAdmin) {
+        return { Success: false, ErrorMessage: "Provider 'LocalJson' requires administrator privileges." };
+      }
+      const localIdentifier = extInput.AccountIdentifier?.trim() ?? '';
+      if (!localIdentifier) {
+        return { Success: false, ErrorMessage: 'LocalJson calendar account is missing AccountIdentifier.' };
+      }
+      if (extInput.UserConnectedAccountID !== undefined) {
+        acct.UserConnectedAccountID = extInput.UserConnectedAccountID ?? null;
+      }
+      acct.AccountIdentifier = localIdentifier;
+    } else {
+      // Security (F-04): Every external Calendar Availability Account (including Owner/System/Admin)
+      // MUST link to a verified active UserConnectedAccount owned by acct.OwnerUserID, and
+      // AccountIdentifier is derived exclusively from uca.ExternalEmail so every saved external
+      // calendar is dispatchable by live-scheduling-adapters.ts without ambient org credentials.
+      const ownerUserId = acct.OwnerUserID?.trim() ?? '';
+      if (!ownerUserId) {
+        return { Success: false, ErrorMessage: 'Calendar availability account is missing OwnerUserID.' };
+      }
       const verified = await resolveVerifiedConnectedAccountForCalendarSave({
         Provider: provider,
-        CallerUser: contextUser,
+        OwnerUserID: ownerUserId,
         QueryUser: writeUser,
         Input: extInput,
         ExistingConnectedAccountID: extInput.ID ? (acct.UserConnectedAccountID ?? null) : null,
@@ -389,11 +412,6 @@ export class InboxSaveCalendarAvailabilityAccountServerOperation extends InboxSa
       }
       acct.UserConnectedAccountID = verified.ConnectedAccountID;
       acct.AccountIdentifier = verified.VerifiedEmail;
-    } else {
-      if (extInput.UserConnectedAccountID !== undefined) {
-        acct.UserConnectedAccountID = extInput.UserConnectedAccountID ?? null;
-      }
-      acct.AccountIdentifier = extInput.AccountIdentifier;
     }
 
     acct.ProviderKey = extInput.ProviderKey;

@@ -12,10 +12,12 @@ import { InboxSaveCalendarAvailabilityAccountServerOperation } from '../scheduli
 
 const OWNER_ID = 'a1000000-0000-4000-8000-000000000001';
 const OTHER_ID = 'a1000000-0000-4000-8000-000000000002';
+const ADMIN_ID = 'a1000000-0000-4000-8000-000000000003';
 const ACCOUNT_ID = 'b1000000-0000-4000-8000-000000000001';
 const NEW_ACCOUNT_ID = 'b1000000-0000-4000-8000-000000000002';
 const OWNER_UCA_ID = 'c1000000-0000-4000-8000-000000000001';
 const OTHER_UCA_ID = 'c1000000-0000-4000-8000-000000000002';
+const ADMIN_UCA_ID = 'c1000000-0000-4000-8000-000000000003';
 
 interface FakeAccountRow {
   ID: string;
@@ -105,6 +107,10 @@ function uiUser(id: string, email: string): UserInfo {
   return new UserInfo(null, { ID: id, Name: email, Email: email, Type: 'User', IsActive: true });
 }
 
+function ownerAdminUser(id: string, email: string): UserInfo {
+  return new UserInfo(null, { ID: id, Name: email, Email: email, Type: 'Owner', IsActive: true });
+}
+
 function makeInput(id?: string): InboxSaveCalendarAvailabilityAccountInput {
   return {
     ID: id,
@@ -137,6 +143,13 @@ describe('Inbox.SaveCalendarAvailabilityAccount access', () => {
         UserID: OTHER_ID,
         Status: 'Connected',
         ExternalEmail: 'ceo@example.com',
+        Type: 'MSGraph',
+      },
+      {
+        ID: ADMIN_UCA_ID,
+        UserID: ADMIN_ID,
+        Status: 'Connected',
+        ExternalEmail: 'admin-cal@example.com',
         Type: 'MSGraph',
       },
     ]);
@@ -240,5 +253,94 @@ describe('Inbox.SaveCalendarAvailabilityAccount access', () => {
     expect(result.Success).toBe(false);
     expect(result.ResultCode).toBe('FORBIDDEN');
     expect(saves).toHaveLength(0);
+  });
+
+  it('requires a verified UserConnectedAccountID for Owner/Admin external calendars and resolves AccountIdentifier from it', async () => {
+    const admin = ownerAdminUser(ADMIN_ID, 'admin@example.com');
+    const op = new InboxSaveCalendarAvailabilityAccountServerOperation();
+
+    // 1. Owner/Admin creating external MSGraph calendar without a matching UserConnectedAccount is rejected
+    const unlinkedRes = await op.ExecuteServer(
+      {
+        ProviderKey: 'MSGraph',
+        AccountIdentifier: 'unlinked@example.com',
+        DisplayName: 'Unlinked External Calendar',
+        IncludeInFreeBusy: true,
+        AvailabilityScope: 'Both',
+      },
+      { provider, user: admin, emitProgress: () => undefined },
+    );
+    expect(unlinkedRes.Output?.Success).toBe(false);
+    expect(unlinkedRes.Output?.ErrorMessage).toMatch(/UserConnectedAccount/i);
+    expect(saves).toHaveLength(0);
+
+    // 2. Owner/Admin explicitly passing UserConnectedAccountID: null is rejected even when a UCA exists
+    const explicitNullRes = await op.ExecuteServer(
+      {
+        ProviderKey: 'MSGraph',
+        AccountIdentifier: 'admin-cal@example.com',
+        DisplayName: 'Explicit Null UCA',
+        IncludeInFreeBusy: true,
+        AvailabilityScope: 'Both',
+        UserConnectedAccountID: null,
+      } as InboxSaveCalendarAvailabilityAccountInput,
+      { provider, user: admin, emitProgress: () => undefined },
+    );
+    expect(explicitNullRes.Output?.Success).toBe(false);
+    expect(explicitNullRes.Output?.ErrorMessage).toMatch(/UserConnectedAccountID/i);
+    expect(saves).toHaveLength(0);
+
+    // 3. Owner/Admin linking to another user's UserConnectedAccountID is rejected
+    const crossUserRes = await op.ExecuteServer(
+      {
+        ProviderKey: 'MSGraph',
+        AccountIdentifier: 'ceo@example.com',
+        DisplayName: 'Other User UCA',
+        IncludeInFreeBusy: true,
+        AvailabilityScope: 'Both',
+        UserConnectedAccountID: OTHER_UCA_ID,
+      } as InboxSaveCalendarAvailabilityAccountInput,
+      { provider, user: admin, emitProgress: () => undefined },
+    );
+    expect(crossUserRes.Output?.Success).toBe(false);
+    expect(saves).toHaveLength(0);
+
+    // 4. Owner/Admin saving with a verified UserConnectedAccountID succeeds and derives AccountIdentifier from it
+    const verifiedRes = await op.ExecuteServer(
+      {
+        ProviderKey: 'MSGraph',
+        AccountIdentifier: '',
+        DisplayName: 'Admin M365 Calendar',
+        IncludeInFreeBusy: true,
+        AvailabilityScope: 'Both',
+        UserConnectedAccountID: ADMIN_UCA_ID,
+      } as InboxSaveCalendarAvailabilityAccountInput,
+      { provider, user: admin, emitProgress: () => undefined },
+    );
+    expect(verifiedRes.Success).toBe(true);
+    expect(verifiedRes.Output?.Success).toBe(true);
+    expect(verifiedRes.Output?.AccountID).toBe(NEW_ACCOUNT_ID);
+    expect(saves).toHaveLength(1);
+    expect(saves[0].OwnerUserID).toBe(ADMIN_ID);
+    expect(saves[0].UserConnectedAccountID).toBe(ADMIN_UCA_ID);
+    expect(saves[0].AccountIdentifier).toBe('admin-cal@example.com');
+
+    // 5. Owner/Admin LocalJson calendar still works without UserConnectedAccountID
+    const localRes = await op.ExecuteServer(
+      {
+        ProviderKey: 'LocalJson',
+        AccountIdentifier: 'local-fixture@example.com',
+        DisplayName: 'Local Test Fixture',
+        IncludeInFreeBusy: true,
+        AvailabilityScope: 'Both',
+      },
+      { provider, user: admin, emitProgress: () => undefined },
+    );
+    expect(localRes.Success).toBe(true);
+    expect(localRes.Output?.Success).toBe(true);
+    expect(saves).toHaveLength(2);
+    expect(saves[1].ProviderKey).toBe('LocalJson');
+    expect(saves[1].UserConnectedAccountID).toBeNull();
+    expect(saves[1].AccountIdentifier).toBe('local-fixture@example.com');
   });
 });
