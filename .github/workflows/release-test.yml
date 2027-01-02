@@ -508,7 +508,9 @@ jobs:
     # — never on workflow_call from publish.yml.
     if: (github.event_name == 'schedule' && inputs.force_unit_tests != true) || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
-    runs-on: ubuntu-latest
+    # Playwright 1.58 can't install Chromium on Ubuntu 26.04, which ubuntu-latest now points to.
+    # Go back to ubuntu-latest once the repo's Playwright version supports it.
+    runs-on: ubuntu-24.04
     env:
       TURBO_CACHE_DIR: .turbo/cache
     steps:
