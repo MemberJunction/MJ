@@ -1,0 +1,30 @@
+{
+  "name": "@memberjunction/actions-fsome",
+  "type": "module",
+  "version": "6.3.0-edge.8",
+  "description": "Action classes for the FSOME Data API: search and enrich business contacts and companies, and find funding rounds",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "test": "vitest run"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@memberjunction/actions": "6.3.0-edge.8",
+    "@memberjunction/actions-base": "6.3.0-edge.8",
+    "@memberjunction/core": "6.3.0-edge.8",
+    "@memberjunction/global": "6.3.0-edge.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}
