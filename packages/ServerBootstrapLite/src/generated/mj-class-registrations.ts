@@ -3425,11 +3425,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HealthLiveCrudVerificationOperation,
     HealthObservatoryMinuteSeriesOperation,
     HealthOtelStatusOperation,
-    HealthPreviewSharePackageOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HealthPreviewSharePackageOperation,
     HealthRecentRingBufferEventsOperation,
     HealthRunCheckOperation,
     HealthTelemetryAggregatesOperation,
@@ -3629,11 +3629,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WhiteboardToolLibrary,
     WorkflowToolLibrary,
     AntigravityCliAdapter,
-    AntigravityCloudAdapter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AntigravityCloudAdapter,
     ClaudeCodeCliAdapter,
     ClaudeCodeCloudAdapter,
     CodexAdapter,
@@ -3833,11 +3833,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityRecordLinkEntityServer,
     MJFileEntityServer,
-    MJFileStorageAccountEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJFileStorageAccountEntityServer,
     MJFileStorageAccountPermissionEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -4037,11 +4037,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GammaGeneratePresentationAction,
     GenerateImageAction,
     GenerateIntegrationActionAction,
-    GenerateVideoAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GenerateVideoAction,
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
@@ -4241,11 +4241,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CalendarListEventsServerOperation,
     CalendarListSourcesServerOperation,
     CalendarRespondToEventServerOperation,
-    CalendarSuggestTimesServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CalendarSuggestTimesServerOperation,
     CalendarUpdateEventServerOperation,
     CategorizeAndTagInboxThreadAction,
     CoreInboxSnapshotSink,
@@ -4445,11 +4445,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
-    WorkQueueListDeadLettersServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    WorkQueueListDeadLettersServerOperation,
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,

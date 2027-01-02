@@ -3884,11 +3884,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TwitterScheduleTweetAction,
     TwitterSearchTweetsAction,
     YouTubeCreatePlaylistAction,
-    YouTubeGetChannelAnalyticsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    YouTubeGetChannelAnalyticsAction,
     YouTubeGetChannelVideosAction,
     YouTubeGetCommentsAction,
     YouTubeGetVideoAnalyticsAction,
@@ -4088,11 +4088,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GraphSearchProvider,
     NoopReRanker,
     OpenAIReRanker,
-    OpenSearchSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    OpenSearchSearchProvider,
     ScopeDimensionResolver,
     SearchScopePermissionResolver,
     StorageSearchProvider,
@@ -4292,11 +4292,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     EmailUtilityMailboxExtension,
     HtmlArtifactFileExporter,
     HtmlArtifactPreviewer,
-    ImageArtifactPreviewer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ImageArtifactPreviewer,
     JsonArtifactFileExporter,
     JsonArtifactPreviewer,
     MLExperimentResultsArtifactPreviewer,
@@ -4496,11 +4496,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
-    MJRubricScaleLevelEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
@@ -4700,11 +4700,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
-    Create_Conversation_Record_Action,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    Create_Conversation_Record_Action,
     DataGovernanceAutoMergeHighConfidenceAction,
     DataGovernanceEvaluateDuplicateMatchesAction,
     DataGovernanceFinalizeDuplicateReviewAction,
@@ -4904,11 +4904,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
-    UndoFieldSuggestionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    UndoFieldSuggestionAction,
     UnitConverterAction,
     UnlinkRecordFromProjectAction,
     UnshareListAction,
@@ -5108,11 +5108,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
-    CreateGuestShareLinkServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
     EntityBulkExecuteFieldRulesServerOperation,
