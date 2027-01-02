@@ -1,6 +1,8 @@
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
 import { ConvertIdentifiers, RemoveCollate, ConvertCommonFunctions, TransformCodeOnly, RemoveNPrefix, ConvertBooleanLiteralComparisons, CollectBooleanColumnNames, QuoteConstraintNames, MakeDropDefaultConstraintIdempotent, AddNullsNotDistinct } from './ExpressionHelpers.js';
 import { ResolveType } from './TypeResolver.js';
+import { BuildDependentRebuildBlock, ParseSchemaQualifiedName } from './DependentObjectRebuild.js';
+import { QuoteSchemaQualifiedPascalCaseNames } from './PostProcessor.js';
 
 export class AlterTableRule implements IConversionRule {
   Name = 'AlterTableRule';
@@ -124,9 +126,10 @@ export class AlterTableRule implements IConversionRule {
     // A SQL Server UNIQUE constraint treats NULLs as equal; keep that on PostgreSQL (#5194).
     result = AddNullsNotDistinct(result);
 
-    // Prepend dependent-view drop DO $$ blocks for ALTER COLUMN ... TYPE and DROP COLUMN
-    // so PostgreSQL does not reject the column change due to dependent views (#5539, #3345).
-    result = this.prependDependentViewDropBlocks(result, context.Schema);
+    // Wrap ALTER COLUMN ... TYPE and DROP COLUMN statements in a DO $do$ block that captures
+    // dependent views (transitively), dependent functions, and their grants before CASCADE drop
+    // and restores them after the ALTER succeeds (#5539, #3345).
+    result = this.wrapDependentViewRebuildBlocks(result, context.Schema);
 
     result = result.trimEnd();
     if (!result.endsWith(';')) result += ';';
@@ -677,90 +680,76 @@ export class AlterTableRule implements IConversionRule {
   }
 
   /**
-   * For `ALTER TABLE s."T" DROP COLUMN "C"` and `ALTER TABLE s."T" ALTER COLUMN "C" TYPE ...`,
-   * prepend a `DO $$` block that discovers views depending on `(T, C)` via `pg_depend`/`pg_rewrite`/
-   * `pg_class`/`pg_attribute`, emits a `RAISE WARNING` for any functions depending on those views,
-   * and drops the dependent views with `DROP VIEW IF EXISTS %I.%I CASCADE` so PostgreSQL permits
-   * the column type change or column drop (#5539 AC 5, #3345 Tier 2 item 2).
+   * For `ALTER TABLE s."T" ALTER COLUMN "C" TYPE ...` and `ALTER TABLE s."T" DROP COLUMN "C"`,
+   * wrap the statement in a `DO $do$` rebuild block ({@link BuildDependentRebuildBlock}) that
+   * tries the ALTER first and, on `feature_not_supported` (0A000) or
+   * `dependent_objects_still_exist` (2BP01), captures dependent views (transitively), dependent
+   * functions/procedures, and their grants, drops the first-level views with `CASCADE`, executes
+   * the ALTER, and restores views (shallowest first), functions, and grants (#5539, #3345).
    */
-  private prependDependentViewDropBlocks(sql: string, defaultSchema: string): string {
+  private wrapDependentViewRebuildBlocks(sql: string, defaultSchema: string): string {
     const statements = this.splitTopLevelStatements(sql);
     const rebuilt = statements.map((stmt) => {
-      const tableMatch = stmt.match(
-        /\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?:"([^"]+)"|([\w${}:]+))\.)?(?:"([^"]+)"|([A-Za-z_]\w*))/i
-      );
-      if (!tableMatch) return stmt;
+      // Skip leading whitespace and SQL comments so they stay outside the DO block and we
+      // only match top-level ALTER TABLE statements (never ALTER TABLE inside a prior DO $$).
+      let codeStart = 0;
+      while (codeStart < stmt.length) {
+        const ch = stmt[codeStart];
+        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+          codeStart++;
+        } else if (stmt.startsWith('--', codeStart)) {
+          const nl = stmt.indexOf('\n', codeStart);
+          codeStart = nl === -1 ? stmt.length : nl + 1;
+        } else if (stmt.startsWith('/*', codeStart)) {
+          const close = stmt.indexOf('*/', codeStart + 2);
+          codeStart = close === -1 ? stmt.length : close + 2;
+        } else {
+          break;
+        }
+      }
 
-      const schema = tableMatch[1] ?? tableMatch[2] ?? defaultSchema;
-      const table = tableMatch[3] ?? tableMatch[4];
-      if (!table) return stmt;
+      const leadingPrefix = stmt.slice(0, codeStart);
+      const body = stmt.slice(codeStart);
+      const trailingWs = body.match(/(\s*)$/)?.[1] ?? '';
+      const trimmedBody = body.slice(0, body.length - trailingWs.length);
+
+      const headerMatch = /^(ALTER\s+TABLE\s+(?:ONLY\s+)?)((?:(?:"[^"]+"|[\w${}:-]+)\.)?(?:"[^"]+"|[A-Za-z_]\w*))(\s+[\s\S]+)$/i.exec(trimmedBody);
+      if (!headerMatch) return stmt;
+
+      const alterPrefix = headerMatch[1];
+      const rawTableRef = headerMatch[2];
+      const restOfStmt = headerMatch[3];
 
       const cols = new Set<string>();
       const alterTypeRe = /\bALTER\s+COLUMN\s+(?:"([^"]+)"|([A-Za-z_]\w*))\s+TYPE\b/gi;
       let m: RegExpExecArray | null;
-      while ((m = alterTypeRe.exec(stmt)) !== null) {
-        const col = m[1] ?? m[2];
+      while ((m = alterTypeRe.exec(restOfStmt)) !== null) {
+        const col = m[1] ?? m[2]?.toLowerCase();
         if (col) cols.add(col);
       }
       const dropColRe = /\bDROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_]\w*))/gi;
-      while ((m = dropColRe.exec(stmt)) !== null) {
-        const col = m[1] ?? m[2];
+      while ((m = dropColRe.exec(restOfStmt)) !== null) {
+        const col = m[1] ?? m[2]?.toLowerCase();
         if (col) cols.add(col);
       }
 
       if (cols.size === 0) return stmt;
 
-      const block = this.buildDependentViewDropDoBlock(schema, table, [...cols]);
-      const trimmedStmt = stmt.trimStart();
-      return `${block}\n${trimmedStmt}`;
+      // The final PostProcessor pass quotes a PascalCase name after a schema (`__mj.Foo` →
+      // `__mj."Foo"`), and PostgreSQL compares v_target_name to pg_class as a string, so apply
+      // the same quoting here before wrapping in `$vsql$`: the catalog lookup and the ALTER
+      // statement then always agree on case.
+      const tableRef = QuoteSchemaQualifiedPascalCaseNames(rawTableRef);
+      const { Schema, Name } = ParseSchemaQualifiedName(tableRef, defaultSchema);
+      const changeSQL = `${alterPrefix}${tableRef}${restOfStmt.replace(/;\s*$/, '').trimEnd()}`;
+      const block = BuildDependentRebuildBlock(
+        { Schema, Name, Kind: 'table', Columns: [...cols] },
+        changeSQL,
+      );
+      return `${leadingPrefix}${block}${trailingWs}`;
     });
 
     return rebuilt.join('\n');
-  }
-
-  /** Build the `DO $$` block that drops views depending on the target table column(s). */
-  private buildDependentViewDropDoBlock(schema: string, table: string, columns: string[]): string {
-    const esc = (s: string): string => `'${s.replace(/'/g, "''")}'`;
-    const colPredicate = columns.length === 1
-      ? `a.attname = ${esc(columns[0])}`
-      : `a.attname IN (${columns.map(esc).join(', ')})`;
-
-    return [
-      'DO $$',
-      'DECLARE',
-      '  v_rec RECORD;',
-      '  v_fn RECORD;',
-      'BEGIN',
-      '  FOR v_rec IN',
-      '    SELECT DISTINCT vn.nspname AS view_schema, vc.relname AS view_name, vc.reltype AS view_reltype',
-      '    FROM pg_catalog.pg_depend d',
-      '    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid',
-      "    JOIN pg_catalog.pg_class vc ON vc.oid = r.ev_class AND vc.relkind = 'v'",
-      '    JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace',
-      '    JOIN pg_catalog.pg_class tc ON tc.oid = d.refobjid',
-      '    JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace',
-      '    JOIN pg_catalog.pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid',
-      `    WHERE tn.nspname = ${esc(schema)}`,
-      `      AND tc.relname = ${esc(table)}`,
-      `      AND ${colPredicate}`,
-      "      AND d.deptype = 'n'",
-      '  LOOP',
-      '    FOR v_fn IN',
-      '      SELECT DISTINCT fn.nspname AS func_schema, p.proname AS func_name',
-      '      FROM pg_catalog.pg_depend fd',
-      '      JOIN pg_catalog.pg_proc p ON p.oid = fd.objid',
-      '      JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace',
-      "      WHERE fd.classid = 'pg_catalog.pg_proc'::regclass",
-      '        AND fd.refobjid = v_rec.view_reltype',
-      "        AND fd.deptype = 'n'",
-      '    LOOP',
-      "      RAISE WARNING 'Dropping dependent view %.% cascades to function %.%',",
-      '        v_rec.view_schema, v_rec.view_name, v_fn.func_schema, v_fn.func_name;',
-      '    END LOOP;',
-      "    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', v_rec.view_schema, v_rec.view_name);",
-      '  END LOOP;',
-      'END $$;',
-    ].join('\n');
   }
 
   /**
@@ -869,6 +858,7 @@ export class AlterTableRule implements IConversionRule {
     let inString = false;
     let inLineComment = false;
     let inBlockComment = false;
+    let dollarTag: string | null = null;
     for (let i = 0; i < sql.length; i++) {
       const ch = sql[i];
       if (inLineComment) {
@@ -881,6 +871,16 @@ export class AlterTableRule implements IConversionRule {
         if (ch === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
           current += sql[++i];
           inBlockComment = false;
+        }
+        continue;
+      }
+      if (dollarTag !== null) {
+        if (sql.startsWith(dollarTag, i)) {
+          current += dollarTag;
+          i += dollarTag.length - 1;
+          dollarTag = null;
+        } else {
+          current += ch;
         }
         continue;
       }
@@ -902,6 +902,15 @@ export class AlterTableRule implements IConversionRule {
         inBlockComment = true;
         current += ch;
         continue;
+      }
+      if (ch === '$') {
+        const tagMatch = sql.slice(i).match(/^\$([A-Za-z_]\w*)?\$/);
+        if (tagMatch) {
+          dollarTag = tagMatch[0];
+          current += dollarTag;
+          i += dollarTag.length - 1;
+          continue;
+        }
       }
       if (ch === "'") { inString = true; current += ch; continue; }
       if (ch === '(') { depth++; current += ch; continue; }
