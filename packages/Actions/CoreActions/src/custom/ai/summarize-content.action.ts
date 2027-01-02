@@ -1,4 +1,4 @@
-import { ActionResultSimple, RunActionParams, ActionParam, ActionEngineBase } from "@memberjunction/actions-base";
+import { ActionPromptRun, ActionResultSimple, RunActionParams, ActionParam, ActionEngineBase } from "@memberjunction/actions-base";
 import { BaseAction, ActionEngineServer } from "@memberjunction/actions";
 import { RegisterClass } from "@memberjunction/global";
 import { LogError, RunView } from "@memberjunction/core";
@@ -132,10 +132,10 @@ export class SummarizeContentAction extends BaseAction {
             }, params);
 
             if (!summaryResult.success) {
-                return this.createErrorResult(
-                    `Failed to generate summary: ${summaryResult.error}`,
-                    "SUMMARIZATION_FAILED"
-                );
+                return {
+                    ...this.createErrorResult(`Failed to generate summary: ${summaryResult.error}`, "SUMMARIZATION_FAILED"),
+                    PromptRuns: summaryResult.promptRuns,
+                };
             }
 
             // Add output parameters
@@ -155,6 +155,7 @@ export class SummarizeContentAction extends BaseAction {
             return {
                 Success: true,
                 ResultCode: "SUCCESS",
+                PromptRuns: summaryResult.promptRuns,
                 Message: JSON.stringify(outputData, null, 2)
             };
 
@@ -247,7 +248,7 @@ export class SummarizeContentAction extends BaseAction {
             format: string;
         },
         params: RunActionParams
-    ): Promise<{ success: boolean; data?: SummaryOutput; error?: string }> {
+    ): Promise<{ success: boolean; data?: SummaryOutput; error?: string; promptRuns?: ActionPromptRun[] }> {
         try {
             // Ensure AIEngine is initialized
             await AIEngine.Instance.Config(false, params.ContextUser);
@@ -274,6 +275,7 @@ export class SummarizeContentAction extends BaseAction {
                 format: options.format
             };
             promptParams.contextUser = params.ContextUser;
+            promptParams.provider = params.Provider;
             // The calling run's credential scope. This action is never handed the run's keys, so under
             // 'RuntimeOnly' the prompt finds no usable model and fails instead of spending the platform's.
             promptParams.CredentialScope = params.CredentialScope;
@@ -283,16 +285,19 @@ export class SummarizeContentAction extends BaseAction {
             // Execute the prompt
             const runner = new AIPromptRunner();
             const result = await runner.ExecutePrompt<SummaryOutput>(promptParams);
+            const promptRuns = result.promptRun ? [new ActionPromptRun(result.promptRun)] : undefined;
 
             if (!result.success) {
                 return {
                     success: false,
+                    promptRuns,
                     error: result.errorMessage || "Prompt execution failed"
                 };
             }
 
             return {
                 success: true,
+                promptRuns,
                 data: result.result
             };
 

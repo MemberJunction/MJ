@@ -363,11 +363,14 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         }
 
         if (params.completed) {
+            if (params.completed.startedAt) {
+                stepEntity.StartedAt = params.completed.startedAt;
+            }
             finalizeAgentRunStep(stepEntity, {
                 success: params.completed.success,
                 errorMessage: params.completed.errorMessage,
                 outputData: params.completed.outputData ? CopyScalarsAndArrays(params.completed.outputData, true) : undefined,
-                completedAt: new Date(),
+                completedAt: params.completed.completedAt ?? new Date(),
             });
         }
 

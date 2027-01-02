@@ -7,12 +7,20 @@ import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from '../BaseScheduledJob';
 import { ValidationResult, UserInfo, Metadata, ValidationErrorInfo, ValidationErrorType, IMetadataProvider } from '@memberjunction/core';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { AgentRunner } from '@memberjunction/ai-agents';
+import { AgentRunner, EXTRACTED_PENDING_NOTE_TTL_DAYS, GetMemoryManagerSchedule } from '@memberjunction/ai-agents';
+import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
+import { ActivityScheduledJob } from '../ActivityScheduledJob';
 import {
     ScheduledJobResult,
     NotificationContent,
     AgentJobConfiguration
 } from '@memberjunction/scheduling-base-types';
+
+// The shipped job and agent primary keys in metadata/scheduled-jobs and metadata/agents.
+// Match both so a renamed job stays gated, but a repurposed job or a custom schedule keeps its cron.
+const MEMORY_JOB_ID = 'DDFB765D-9266-4C25-B6B1-49BD42185FB2';
+const MEMORY_AGENT_ID = 'A1575099-1576-45E9-A6FD-88102FB7E510';
+const DAY_MS = 24 * 60 * 60_000; // Convert the Memory Manager pending-note TTL from days.
 
 /**
  * Driver for executing scheduled AI Agent jobs
@@ -42,7 +50,41 @@ import {
  * }
  */
 @RegisterClass(BaseScheduledJob, 'AgentScheduledJobDriver')
-export class AgentScheduledJobDriver extends BaseScheduledJob {
+export class AgentScheduledJobDriver extends ActivityScheduledJob {
+    protected override IsMaintenanceJob(job: MJScheduledJobEntity): boolean {
+        return UUIDsEqual(job.ID, MEMORY_JOB_ID) &&
+            UUIDsEqual(this.parseConfiguration<AgentJobConfiguration>(job).AgentID, MEMORY_AGENT_ID);
+    }
+
+    protected override get ActivityEntities(): readonly string[] {
+        return ['MJ: AI Agents', 'MJ: Conversation Details', 'MJ: Conversation Detail Ratings', 'MJ: Artifact Uses',
+            'MJ: AI Agent Runs', 'MJ: AI Agent Notes', 'MJ: AI Agent Examples'];
+    }
+
+    /** Mirror extraction's successful start-time checkpoint, never the scheduler's completion time. */
+    protected override async LoadWorkDueAt(user: UserInfo, provider: IMetadataProvider): Promise<Date | null> {
+        const { Eligible, MaintenanceAt } = await GetMemoryManagerSchedule(MEMORY_AGENT_ID, user, provider);
+        if (!Eligible) return null;
+        const pendingFilter = "Status='Pending' AND OriginProposalID IS NULL";
+        const [checkpoint, expires, pending, ...activity] = await this.ReadTimestamps(user, provider, [
+            { EntityName: 'MJ: AI Agent Runs', Field: 'StartedAt', ExtraFilter: `AgentID='${MEMORY_AGENT_ID}' AND Status='Completed'` },
+            { EntityName: 'MJ: AI Agent Notes', Field: 'ExpiresAt', Earliest: true, ExtraFilter: `${pendingFilter} AND ExpiresAt IS NOT NULL` },
+            { EntityName: 'MJ: AI Agent Notes', Field: '__mj_CreatedAt', Earliest: true, ExtraFilter: `${pendingFilter} AND ExpiresAt IS NULL` },
+            { EntityName: 'MJ: Conversation Details', Field: '__mj_CreatedAt' },
+            { EntityName: 'MJ: Conversation Detail Ratings' },
+            { EntityName: 'MJ: Artifact Uses', Field: '__mj_CreatedAt' },
+            { EntityName: 'MJ: AI Agent Runs', Field: '__mj_CreatedAt',
+                ExtraFilter: `AgentID<>'${MEMORY_AGENT_ID}' AND ((Status IN ('Failed','Cancelled') AND ErrorMessage IS NOT NULL) OR (Success=@failed AND Status NOT IN ('Running','Paused')))`, Parameters: { failed: false } },
+        ]);
+        if (activity.some(time => time > 0 && time >= checkpoint)) return new Date();
+
+        const deadlines: number[] = [];
+        if (MaintenanceAt) deadlines.push(MaintenanceAt.getTime());
+        if (expires) deadlines.push(expires);
+        if (pending) deadlines.push(pending + EXTRACTED_PENDING_NOTE_TTL_DAYS * DAY_MS);
+        return deadlines.length ? new Date(Math.min(...deadlines)) : null;
+    }
+
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         // Parse agent-specific configuration
         const config = this.parseConfiguration<AgentJobConfiguration>(context.Schedule);

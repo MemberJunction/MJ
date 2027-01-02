@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/global', () => ({
+    EscapeSQLString: (value: string) => value,
     RegisterClass: () => (target: unknown) => target,
     MJGlobal: { Instance: {} },
     SQLExpressionValidator: { Instance: {} },

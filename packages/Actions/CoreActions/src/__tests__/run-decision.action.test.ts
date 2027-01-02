@@ -144,6 +144,7 @@ describe('RunDecisionAction', () => {
 
             expect(result.Success).toBe(true);
             expect(result.ResultCode).toBe(RunDecisionResultCodes.SUCCESS);
+            expect(result.PromptRuns?.[0].Run).toBe(mockSuccessRunResult.promptRun);
 
             // Runner received correct arguments
             expect(executeDecisionSpy).toHaveBeenCalledTimes(1);

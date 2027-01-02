@@ -93,17 +93,22 @@ export async function HydratePromptRunSummaries(
     for (const step of stepsToHydrate) {
         const summary = step.TargetLogID ? byId.Get(step.TargetLogID) : undefined;
         if (summary) {
-            step.PromptRunSummary = {
-                ID: summary.ID,
-                TokensUsed: summary.TokensUsed ?? null,
-                TotalCost: summary.TotalCost ?? null,
-                TokensUsedRollup: summary.TokensUsedRollup ?? null,
-                TokensPromptRollup: summary.TokensPromptRollup ?? null,
-                TokensCompletionRollup: summary.TokensCompletionRollup ?? null,
-                TokensCacheReadRollup: summary.TokensCacheReadRollup ?? null,
-                TokensCacheWriteRollup: summary.TokensCacheWriteRollup ?? null,
-                TokensThinkingRollup: summary.TokensThinkingRollup ?? null,
-            };
+            step.PromptRunSummary = ToPromptRunSummary(summary);
         }
     }
+}
+
+/** Keep only the metrics a step needs. An action's system-written prompt log can contain sensitive messages. */
+export function ToPromptRunSummary(summary: PromptRunSummary): PromptRunSummary {
+    return {
+        ID: summary.ID,
+        TokensUsed: summary.TokensUsed ?? null,
+        TotalCost: summary.TotalCost ?? null,
+        TokensUsedRollup: summary.TokensUsedRollup ?? null,
+        TokensPromptRollup: summary.TokensPromptRollup ?? null,
+        TokensCompletionRollup: summary.TokensCompletionRollup ?? null,
+        TokensCacheReadRollup: summary.TokensCacheReadRollup ?? null,
+        TokensCacheWriteRollup: summary.TokensCacheWriteRollup ?? null,
+        TokensThinkingRollup: summary.TokensThinkingRollup ?? null,
+    };
 }

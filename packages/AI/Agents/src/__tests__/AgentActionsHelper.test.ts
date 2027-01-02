@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     AUDIENCE_UNSUPPORTED_RESULT_CODE,
+    ActionPromptRun,
+    RunActionParams,
     type ActionResult,
     type MJActionEntityExtended,
 } from '@memberjunction/actions-base';
@@ -17,7 +19,8 @@ import {
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import type { UserInfo } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { RegisterClass, UUIDMap } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../ActionLifecycleResolver';
 import { AgentActionPolicyHelper } from '../helpers/actions/AgentActionPolicyHelper';
 import { AgentActionsHelper } from '../helpers/actions/AgentActionsHelper';
@@ -34,6 +37,7 @@ import {
 } from '../helpers/base-agent-types';
 import { BuildAssistantToolCallTurn, BuildToolResultTurn } from '../native-tools/tool-result-turns';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
+import type { AgentRunContext } from '../helpers/AgentRunContext';
 
 @RegisterClass(BaseAgentActionsHelper, 'TestCustomActionsHelper')
 class TestCustomActionsHelper extends AgentActionsHelper {
@@ -77,6 +81,79 @@ function makeSummary(overrides: Partial<ActionResultSummary> = {}): ActionResult
         ...overrides,
     };
 }
+
+describe('Action prompt lineage', () => {
+    const user = { ID: 'aaaa0000-0000-4000-8000-000000000001' } as UserInfo;
+    const first = 'bbee0000-0000-4000-8000-000000000001';
+    const second = 'bbee0000-0000-4000-8000-000000000002';
+    const startedAt = new Date('2026-05-12T01:00:00Z');
+    const completedAt = new Date('2026-05-12T01:00:03Z');
+
+    function prompt(id: string, success = true, owner = user.ID): ActionPromptRun {
+        return new ActionPromptRun({
+            ID: id, UserID: owner, Success: success, PromptID: 'feed0000-0000-4000-8000-000000000001',
+            RunAt: startedAt, CompletedAt: completedAt, Messages: 'private prompt', TokensUsedRollup: 42,
+        } as MJAIPromptRunEntity);
+    }
+
+    async function execute(...results: Partial<ActionResult>[]) {
+        const actions = results.map((_, i) => makeActionEntity({
+            Name: `Action ${i}`, ID: `20000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        }));
+        let sequence = 0;
+        const ctx: AgentRunContext = CreateMockAgentRunContext({
+            Hooks: {
+                GetEffectiveActionsForValidation: () => actions,
+                IndexEffectiveAgentActions: () => new UUIDMap(),
+                CreateStepEntity: options => ctx.MessagingHelper.CreateStepEntity(ctx, options),
+                ExecuteSingleAction: async (_params, _action, entity) => ({
+                    Success: true, RunParams: new RunActionParams(), Params: [],
+                    ...results[actions.indexOf(entity)],
+                }),
+            },
+        });
+        ctx.AgentRun!.UserID = user.ID;
+        vi.mocked(ctx.ActiveProvider.GetEntityObject).mockImplementation(async () =>
+            ({ ID: `step-${++sequence}`, NewRecord: () => true } as MJAIAgentRunStepEntityExtended));
+        vi.spyOn(ctx.StepSaveQueue, 'Insert').mockImplementation(() => undefined);
+        const outcome = await ctx.ActionsHelper.ExecuteActionsStep(ctx, makeParams({ contextUser: user }), {
+            step: 'Actions', terminate: false, actions: actions.map(a => ({ name: a.Name, params: {} })),
+        }, 'parent', false);
+        expect(outcome.errorMessage).toBeUndefined();
+        return ctx;
+    }
+
+    it('links distinct runs under their own parallel actions, retaining action logs and actual prompt outcomes', async () => {
+        const ctx = await execute(
+            { LogEntry: { ID: 'action-log' } as ActionResult['LogEntry'], PromptRuns: [prompt(first), prompt(first.toUpperCase()), prompt(second, false)] },
+            { Success: false, PromptRuns: [prompt('bbee0000-0000-4000-8000-000000000003')] },
+        );
+        const steps = ctx.AgentRun!.Steps;
+        expect(steps.map(s => s.StepNumber)).toEqual([1, 2, 3, 4, 5]);
+        expect(steps[0]).toMatchObject({ StepType: 'Actions', TargetLogID: 'action-log' });
+        expect(steps[2]).toMatchObject({
+            StepType: 'Prompt', AgentRunID: ctx.AgentRun!.ID, ParentID: steps[0].ID, TargetLogID: first,
+            Status: 'Completed', StartedAt: startedAt, CompletedAt: completedAt, PromptRunSummary: { TokensUsedRollup: 42 },
+        });
+        expect(steps[2].PromptRunSummary).not.toHaveProperty('Messages');
+        expect(steps[3]).toMatchObject({ ParentID: steps[0].ID, TargetLogID: second, Status: 'Failed' });
+        expect(steps[4]).toMatchObject({ ParentID: steps[1].ID, Status: 'Completed' });
+        expect(ctx.StepSaveQueue.Insert).toHaveBeenCalledWith(steps[2], steps[0]);
+        expect(ctx.Hooks.RecordPromptUsageInTreeBudget).toHaveBeenCalledTimes(3);
+    });
+
+    it('cannot grant access via input or output parameters, plain JSON, malformed IDs or a different owner', async () => {
+        const ctx = await execute({
+            Params: [
+                { Name: 'PromptRunID', Type: 'Input', Value: first },
+                { Name: 'PromptRunIDs', Type: 'Output', Value: [second] },
+            ],
+            PromptRuns: [JSON.parse(JSON.stringify(prompt(first))), prompt('invalid'), prompt(second, true, 'another-user')],
+        });
+        expect(ctx.AgentRun!.Steps).toHaveLength(1);
+        expect(ctx.Hooks.RecordPromptUsageInTreeBudget).not.toHaveBeenCalled();
+    });
+});
 
 describe('AgentActionPolicyHelper & AgentActionsHelper (Slice s8)', () => {
     afterEach(() => {

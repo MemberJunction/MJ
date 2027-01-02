@@ -12,6 +12,7 @@
     "start": "ts-node-dev src/index.ts",
     "build": "tsc && tsc-alias -f",
     "test": "vitest run",
+    "test:types": "tsc --noEmit",
     "test:watch": "vitest"
   },
   "author": "MemberJunction.com",

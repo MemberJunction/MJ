@@ -1,4 +1,4 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { ActionPromptRun, ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { GetInternalQueryFailureMessage } from "@memberjunction/generic-database-provider";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
@@ -138,6 +138,7 @@ export class RunAdhocQueryAction extends BaseAction {
                 // Perform analysis if requested
                 let analysis: string | undefined;
                 let analysisError: string | undefined;
+                let promptRuns: ActionPromptRun[] | undefined;
                 if (analysisRequest && (returnType === 'analysis only' || returnType === 'data and analysis')) {
                     if (results.length === 0) {
                         // Don't call LLM for empty results - generate immediate response
@@ -151,6 +152,7 @@ export class RunAdhocQueryAction extends BaseAction {
                             columnMaxLength
                         );
 
+                        promptRuns = analysisResult.promptRuns;
                         if (analysisResult.success) {
                             analysis = analysisResult.analysis;
                         } else {
@@ -169,6 +171,7 @@ export class RunAdhocQueryAction extends BaseAction {
                     return {
                         Success: false,
                         ResultCode: "ANALYSIS_FAILED",
+                        PromptRuns: promptRuns,
                         Message: `The query ran and returned ${results.length} row(s), but the analysis could not be produced: ${analysisError}`
                     };
                 }
@@ -216,6 +219,7 @@ export class RunAdhocQueryAction extends BaseAction {
                 } = {
                     Success: true,
                     ResultCode: "SUCCESS",
+                    PromptRuns: promptRuns,
                     Message: message,
                     Columns: columns,
                     RowCount: results.length,
@@ -429,7 +433,7 @@ export class RunAdhocQueryAction extends BaseAction {
         analysisRequest: string,
         params: RunActionParams,
         columnMaxLength: number = 0
-    ): Promise<{ success: boolean; analysis?: string; error?: string }> {
+    ): Promise<{ success: boolean; analysis?: string; error?: string; promptRuns?: ActionPromptRun[] }> {
         try {
             // Ensure AIEngine is initialized
             await AIEngine.Instance.Config(false, params.ContextUser);
@@ -457,6 +461,7 @@ export class RunAdhocQueryAction extends BaseAction {
                 analysisRequest: analysisRequest
             };
             promptParams.contextUser = params.ContextUser;
+            promptParams.provider = params.Provider;
             // The calling run's credential scope. This action is never handed the run's keys, so under
             // 'RuntimeOnly' the prompt finds no usable model and fails instead of spending the platform's.
             promptParams.CredentialScope = params.CredentialScope;
@@ -464,16 +469,19 @@ export class RunAdhocQueryAction extends BaseAction {
             // Execute the prompt
             const runner = new AIPromptRunner();
             const result = await runner.ExecutePrompt<{ analysis: string }>(promptParams);
+            const promptRuns = result.promptRun ? [new ActionPromptRun(result.promptRun)] : undefined;
 
             if (!result.success) {
                 return {
                     success: false,
+                    promptRuns,
                     error: result.errorMessage || "Prompt execution failed"
                 };
             }
 
             return {
                 success: true,
+                promptRuns,
                 analysis: result.result?.analysis || String(result.result)
             };
 

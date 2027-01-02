@@ -177,6 +177,9 @@ export interface CreateStepEntityParams {
      */
     completed?: {
         success: boolean;
+        /** Original execution interval when the completed step is reported after the fact. */
+        startedAt?: Date;
+        completedAt?: Date;
         errorMessage?: string;
         outputData?: Record<string, unknown>;
     };

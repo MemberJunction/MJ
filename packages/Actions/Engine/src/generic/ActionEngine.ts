@@ -930,6 +930,10 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             AIDirectives: simpleResult.AIDirectives,
             ErrorRecovery: simpleResult.ErrorRecovery,
             ...(simpleResult.ChatReceipt ? { ChatReceipt: simpleResult.ChatReceipt } : {}),
+            // Only compiled action drivers can attest to runs they started. Neither a runtime
+            // action's JSON nor a deferral receipt is authorization to link a prompt run.
+            ...(deferred === null && params.Action.Type !== 'Runtime' && rawSimpleResult.PromptRuns?.length
+               ? { PromptRuns: rawSimpleResult.PromptRuns } : {}),
             LogEntry: logEntry,
             Params: simpleResult.Params || params.Params,
             Result: resultCodeEntity

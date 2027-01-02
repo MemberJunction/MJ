@@ -1,5 +1,5 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass } from "@memberjunction/global";
+import { ActionPromptRun, ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { EscapeSQLString, RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { RunView } from "@memberjunction/core";
 import { MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
@@ -102,7 +102,7 @@ export class ExecuteAIPromptAction extends BaseAction {
             }
 
             // Load the prompt
-            const prompt = await this.loadPrompt(promptName, params.ContextUser);
+            const prompt = await this.loadPrompt(promptName, params);
             if (!prompt) {
                 return {
                     Success: false,
@@ -125,6 +125,7 @@ export class ExecuteAIPromptAction extends BaseAction {
             promptParams.prompt = prompt;
             promptParams.data = variables;
             promptParams.contextUser = params.ContextUser;
+            promptParams.provider = params.Provider;
             // The calling run's credential scope. This action is never handed the run's keys, so under
             // 'RuntimeOnly' the prompt finds no usable model and fails instead of spending the platform's.
             promptParams.CredentialScope = params.CredentialScope;
@@ -155,10 +156,12 @@ export class ExecuteAIPromptAction extends BaseAction {
             try {
                 const runner = new AIPromptRunner();
                 const result = await runner.ExecutePrompt(promptParams);
+                const promptRuns = result.promptRun ? [new ActionPromptRun(result.promptRun)] : undefined;
 
                 if (!result.success) {
                     return {
                         Success: false,
+                        PromptRuns: promptRuns,
                         Message: `Prompt execution failed: ${result.errorMessage || 'Unknown error'}`,
                         ResultCode: "PROMPT_EXECUTION_FAILED"
                     };
@@ -219,6 +222,7 @@ export class ExecuteAIPromptAction extends BaseAction {
 
                 return {
                     Success: true,
+                    PromptRuns: promptRuns,
                     ResultCode: "PROMPT_EXECUTED",
                     Message: JSON.stringify(responseData, null, 2)
                 };
@@ -243,15 +247,15 @@ export class ExecuteAIPromptAction extends BaseAction {
     /**
      * Load AI prompt by name
      */
-    private async loadPrompt(promptName: string, contextUser?: any): Promise<MJAIPromptEntityExtended | null> {
-        const rv = new RunView();
+    private async loadPrompt(promptName: string, params: RunActionParams): Promise<MJAIPromptEntityExtended | null> {
+        const rv = params.Provider ? RunView.FromMetadataProvider(params.Provider) : new RunView();
         const result = await rv.RunView<MJAIPromptEntityExtended>({
             EntityName: 'MJ: AI Prompts',
-            ExtraFilter: `Name = '${promptName.replace(/'/g, "''")}'`,
+            ExtraFilter: `Name = '${EscapeSQLString(promptName)}'`,
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'entity_object'
-        }, contextUser);
+        }, params.ContextUser);
 
         if (result.Success && result.Results && result.Results.length > 0) {
             return result.Results[0];

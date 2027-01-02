@@ -12,6 +12,7 @@
     "build": "tsc && tsc-alias -f",
     "watch": "tsc --watch",
     "test": "vitest run",
+    "test:types": "tsc --noEmit",
     "test:watch": "vitest"
   },
   "author": "MemberJunction.com",
