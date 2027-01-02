@@ -48,6 +48,57 @@ const STYLE_ATTR_RE = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 /** Matches HTML open/close tags without crossing quoted attribute values. */
 const HTML_TAG_TOKEN_RE = /<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
 
+/** HTML5 block-level opening tags that implicitly close an open `<p>` element. */
+const P_CLOSING_BLOCK_TAGS = new Set([
+    'address',
+    'article',
+    'aside',
+    'blockquote',
+    'dd',
+    'details',
+    'dialog',
+    'div',
+    'dl',
+    'dt',
+    'fieldset',
+    'figcaption',
+    'figure',
+    'footer',
+    'form',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'header',
+    'hgroup',
+    'hr',
+    'li',
+    'main',
+    'nav',
+    'ol',
+    'p',
+    'pre',
+    'section',
+    'table',
+    'ul',
+]);
+
+/** HTML5 button-scope barriers that prevent an implicit `<p>` search from crossing outer containers. */
+const P_SCOPE_BARRIER_TAGS = new Set([
+    'applet',
+    'button',
+    'caption',
+    'html',
+    'marquee',
+    'object',
+    'table',
+    'td',
+    'template',
+    'th',
+]);
+
 /** HTML void elements that never push onto the open-element stack. */
 const VOID_HTML_TAGS = new Set([
     'area',
@@ -222,6 +273,42 @@ function popMatchingTag(
     return { NextDepth: nextDepth, MatchedEmitted: matchedEmitted };
 }
 
+function closeOpenParagraphIfNeeded(
+    stack: HtmlStackFrame[],
+    output: string[],
+    tagName: string,
+    hiddenDepth: number,
+): number {
+    if (!P_CLOSING_BLOCK_TAGS.has(tagName)) {
+        return hiddenDepth;
+    }
+    let pIndex = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].Tag === 'p') {
+            pIndex = i;
+            break;
+        }
+        if (P_SCOPE_BARRIER_TAGS.has(stack[i].Tag)) {
+            break;
+        }
+    }
+    if (pIndex < 0) {
+        return hiddenDepth;
+    }
+    let nextDepth = hiddenDepth;
+    while (stack.length > pIndex) {
+        const frame = stack.pop();
+        if (!frame) break;
+        if (frame.Hidden) {
+            nextDepth -= 1;
+        }
+        if (stack.length === pIndex && frame.Emitted) {
+            output.push('</p>');
+        }
+    }
+    return nextDepth;
+}
+
 function handleOpenHtmlTag(
     stack: HtmlStackFrame[],
     output: string[],
@@ -230,12 +317,7 @@ function handleOpenHtmlTag(
     attrs: string,
     hiddenDepth: number,
 ): number {
-    let nextDepth = hiddenDepth;
-    if (tagName === 'p' && stack.length > 0 && stack[stack.length - 1].Tag === 'p') {
-        if (stack.pop()?.Hidden) {
-            nextDepth -= 1;
-        }
-    }
+    let nextDepth = closeOpenParagraphIfNeeded(stack, output, tagName, hiddenDepth);
     const styleMatch = STYLE_ATTR_RE.exec(attrs);
     const styleAttr = styleMatch ? (styleMatch[1] ?? styleMatch[2] ?? '') : '';
     const isHidden = styleAttr.length > 0 && isInlineStyleHidden(styleAttr);
@@ -390,22 +472,60 @@ function extractActionableHtmlLinks(html: string): ActionableHtmlLink[] {
     return Array.from(byUrl.entries(), ([url, label]) => ({ Label: label, Url: url }));
 }
 
+function normalizeComparableUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim().replace(/[.,;:!?'"\u2019\u201d]+$/g, '');
+    try {
+        return new URL(trimmed).href.replace(/\/$/, '');
+    } catch {
+        return trimmed.replace(/\/$/, '');
+    }
+}
+
+function extractPlainTextComparableUrls(text: string): Set<string> {
+    const urls = new Set<string>();
+    const urlRe = new RegExp(BARE_URL_RE.source, 'gi');
+    let match = urlRe.exec(text);
+    while (match) {
+        urls.add(normalizeComparableUrl(match[0]));
+        match = urlRe.exec(text);
+    }
+    return urls;
+}
+
+function isUrlPresentInText(text: string, comparableUrls: ReadonlySet<string>, url: string): boolean {
+    if (comparableUrls.has(normalizeComparableUrl(url))) {
+        return true;
+    }
+    let idx = text.indexOf(url);
+    while (idx >= 0) {
+        const after = text[idx + url.length];
+        if (!after || /[\s<>)\],.;:!?'"]/.test(after)) {
+            return true;
+        }
+        idx = text.indexOf(url, idx + 1);
+    }
+    return false;
+}
+
 function appendMissingHtmlLinks(cleanFromPlain: string, htmlCandidate: string): string {
-    if (!htmlCandidate || /https?:\/\//i.test(cleanFromPlain)) {
+    if (!htmlCandidate) {
         return cleanFromPlain;
     }
-    const links = extractActionableHtmlLinks(htmlCandidate);
-    if (links.length === 0) {
+    const existingUrls = extractPlainTextComparableUrls(cleanFromPlain);
+    const missingLinks = extractActionableHtmlLinks(htmlCandidate).filter(
+        (link) => !isUrlPresentInText(cleanFromPlain, existingUrls, link.Url),
+    );
+    if (missingLinks.length === 0) {
         return cleanFromPlain;
     }
     if (
-        links.length === 1 &&
-        links[0].Label &&
-        links[0].Label.toLowerCase() === cleanFromPlain.toLowerCase()
+        missingLinks.length === 1 &&
+        missingLinks[0].Label &&
+        missingLinks[0].Label.toLowerCase() === cleanFromPlain.toLowerCase()
     ) {
-        return `${cleanFromPlain} (${links[0].Url})`;
+        return `${cleanFromPlain} (${missingLinks[0].Url})`;
     }
-    const formatted = links.map((link) =>
+    const formatted = missingLinks.map((link) =>
         link.Label && !link.Label.includes(link.Url) ? `${link.Label} (${link.Url})` : link.Url,
     );
     return `${cleanFromPlain}\n${formatted.join('\n')}`;
@@ -575,8 +695,7 @@ export function SanitizeInboxMessageBody(
 
     // Always sanitize plain text first (stripping only [cid:...] / tracking beacons) so
     // actionable plain-text URLs and content are never discarded in favor of HTML.
-    // When sanitized plain text has no URLs while HTML has actionable non-tracking links,
-    // preserve those HTML links rather than dropping verification/action URLs.
+    // Append any actionable non-tracking HTML links whose URLs are missing from sanitized plain text.
     if (plainCandidate) {
         const cleanFromPlain = formatCleanBody(plainCandidate);
         if (cleanFromPlain.length > 0) {

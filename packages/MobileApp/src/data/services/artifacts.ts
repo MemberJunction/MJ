@@ -317,6 +317,32 @@ export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: n
 export type ArtifactSource = 'artifact' | 'conversation-artifact';
 
 /**
+ * Thrown when an explicitly requested artifact version record does not exist or is no longer
+ * accessible, distinguishing missing/deleted versions from transient backend errors such as
+ * `"Service unavailable"`.
+ */
+export class ArtifactVersionUnavailableError extends Error {
+    public readonly VersionID: string;
+    public readonly ArtifactLabel?: string;
+
+    constructor(versionId: string, artifactLabel?: string) {
+        const message = artifactLabel
+            ? `Requested artifact version "${versionId}" is unavailable for artifact "${artifactLabel}".`
+            : `Artifact version "${versionId}" is unavailable.`;
+        super(message);
+        this.name = 'ArtifactVersionUnavailableError';
+        this.VersionID = versionId;
+        this.ArtifactLabel = artifactLabel;
+        Object.setPrototypeOf(this, new.target.prototype);
+    }
+}
+
+/** Type guard identifying {@link ArtifactVersionUnavailableError} instances. */
+export function IsArtifactVersionUnavailableError(err: unknown): err is ArtifactVersionUnavailableError {
+    return err instanceof ArtifactVersionUnavailableError;
+}
+
+/**
  * Load an artifact and its latest version content, classified for rendering.
  *
  * When `sourceHint === 'artifact'`, loads directly from `MJ: Artifacts` + `MJ: Artifact Versions`
@@ -366,9 +392,7 @@ export async function LoadArtifact(
         if (requestedVersionId) {
             active = versionItems.find((v) => UUIDsEqual(v.ID, requestedVersionId));
             if (!active) {
-                throw new Error(
-                    `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${artifact.Name || artifactId}".`,
-                );
+                throw new ArtifactVersionUnavailableError(requestedVersionId, artifact.Name || artifactId);
             }
         } else {
             active = versionItems[0];
@@ -461,7 +485,7 @@ export async function LoadArtifactVersionContent(
     }
     const row = res.Results?.[0];
     if (!row) {
-        throw new Error(`Artifact version "${trimmed}" is unavailable.`);
+        throw new ArtifactVersionUnavailableError(trimmed);
     }
     return row.Content ?? '';
 }
@@ -536,9 +560,7 @@ async function loadStandaloneArtifact(
     if (requestedVersionId) {
         const activeIdx = versionItems.findIndex((v) => UUIDsEqual(v.ID, requestedVersionId));
         if (activeIdx < 0) {
-            throw new Error(
-                `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${standalone.Name || artifactId}".`,
-            );
+            throw new ArtifactVersionUnavailableError(requestedVersionId, standalone.Name || artifactId);
         }
         resolvedIdx = activeIdx;
     }
@@ -549,10 +571,8 @@ async function loadStandaloneArtifact(
         try {
             loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
         } catch (err) {
-            if (requestedVersionId && err instanceof Error && /unavailable/i.test(err.message)) {
-                throw new Error(
-                    `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${standalone.Name || artifactId}".`,
-                );
+            if (requestedVersionId && IsArtifactVersionUnavailableError(err)) {
+                throw new ArtifactVersionUnavailableError(requestedVersionId, standalone.Name || artifactId);
             }
             throw err;
         }

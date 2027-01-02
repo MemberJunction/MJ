@@ -42,6 +42,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 import {
+    ArtifactVersionUnavailableError,
+    IsArtifactVersionUnavailableError,
     LoadArtifact,
     LoadArtifactVersionContent,
     LoadConversationArtifacts,
@@ -845,11 +847,69 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
 
         await expect(
             LoadArtifact('A10F0001-1CF0-4D0C-A001-000000000009', undefined, 'artifact', 'ver-race-1'),
-        ).rejects.toThrow(/Requested artifact version "ver-race-1" is unavailable/i);
-
-        await expect(LoadArtifactVersionContent('ver-race-1', 'artifact')).rejects.toThrow(
-            /Artifact version "ver-race-1" is unavailable/i,
+        ).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof ArtifactVersionUnavailableError &&
+                IsArtifactVersionUnavailableError(err) &&
+                /Requested artifact version "ver-race-1" is unavailable/i.test(err.message),
         );
+
+        await expect(LoadArtifactVersionContent('ver-race-1', 'artifact')).rejects.toSatisfy(
+            (err: unknown) =>
+                err instanceof ArtifactVersionUnavailableError &&
+                IsArtifactVersionUnavailableError(err) &&
+                /Artifact version "ver-race-1" is unavailable/i.test(err.message),
+        );
+    });
+
+    it('does not misreport a transient backend "Service unavailable" error as a missing pinned artifact version', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'A10F0001-1CF0-4D0C-A001-000000000010',
+                    Name: 'Quarterly Forecast',
+                    Description: 'Revenue projections',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions' && params.Fields?.includes('Content')) {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Service unavailable',
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-pinned-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        let caught: unknown;
+        try {
+            await LoadArtifact('A10F0001-1CF0-4D0C-A001-000000000010', undefined, 'artifact', 'ver-pinned-1');
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught).not.toBeInstanceOf(ArtifactVersionUnavailableError);
+        expect(IsArtifactVersionUnavailableError(caught)).toBe(false);
+        expect((caught as Error).message).toBe('Service unavailable');
     });
 
     it('propagates failed shared-collection artifact lookups as an error instead of returning an empty list', async () => {

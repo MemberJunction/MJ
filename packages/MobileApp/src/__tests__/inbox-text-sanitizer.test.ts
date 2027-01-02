@@ -262,5 +262,46 @@ describe('inbox-text-sanitizer', () => {
                 ),
             ).toBe('Visible');
         });
+
+        it('appends missing actionable HTML links even when plain text already contains another URL (e.g. footer help link)', () => {
+            const verifyUrl = 'https://example.org/verify?token=abc';
+            const helpUrl = 'https://example.org/help';
+            const trackingUrl = 'https://eotrx.substackcdn.com/o/123/p.gif?token=xyz';
+
+            const clean = SanitizeInboxMessageBody(
+                `Verify your email to continue.\nNeed help? ${helpUrl}`,
+                `<p><a href="${verifyUrl}">Verify email</a></p>` +
+                    `<p><a href="${helpUrl}">Help center</a></p>` +
+                    `<a href="${trackingUrl}"><img alt="Tracker" src="cid:px"></a>`,
+            );
+
+            expect(clean).toContain(`Need help? ${helpUrl}`);
+            expect(clean).toContain(`Verify email (${verifyUrl})`);
+            expect(clean).not.toContain(`Help center (${helpUrl})`);
+            expect(clean).not.toContain(trackingUrl);
+            expect(clean.match(/https:\/\/example\.org\/help/g)).toHaveLength(1);
+        });
+
+        it('implicitly closes an open <p> before HTML5 block-level opening tags so hidden unclosed <p> does not hide following blocks', () => {
+            expect(
+                SanitizeInboxMessageBody('', '<p style="display:none">Preview<div>Verify</div>'),
+            ).toBe('Verify');
+
+            expect(
+                StripHtmlToCleanPlainText('<p style="display:none">Preview<div>Verify</div>'),
+            ).toBe('Verify');
+
+            expect(
+                StripHtmlToCleanPlainText('<p style="display:none"><span>Preview</span><section><h2>Heading</h2><p>Body</p></section>'),
+            ).toBe('Heading\nBody');
+
+            expect(
+                StripHtmlToCleanPlainText('<p style="display:none">Preview<hr>After rule'),
+            ).toBe('After rule');
+
+            expect(
+                StripHtmlToCleanPlainText('<div style="display:none"><p>Hidden<div>Still hidden</div></div>Visible'),
+            ).toBe('Visible');
+        });
     });
 });
