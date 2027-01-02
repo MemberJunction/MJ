@@ -9,6 +9,12 @@ import {
     LoadMobileSupportedApplications,
     type MobileApplication,
 } from '@/host/applications';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { useMJ } from '@/providers/mj-provider';
 
 /**
@@ -26,12 +32,15 @@ import { useMJ } from '@/providers/mj-provider';
 export default function AppsScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const router = useRouter();
     const { status } = useMJ();
     const [apps, setApps] = useState<MobileApplication[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 18);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     const load = useCallback(async () => {
         try {
@@ -59,14 +68,21 @@ export default function AppsScreen() {
 
     return (
         <SafeAreaView style={styles.screen} edges={['top']}>
-            <View style={styles.header}>
-                <Text style={styles.title}>Apps</Text>
+            <View
+                testID="apps-header"
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && styles.headerLandscape,
+                    headerHorizPad,
+                ]}
+            >
+                <Text style={[styles.title, viewport.IsLandscape && styles.titleLandscape]}>Apps</Text>
                 <Text style={styles.subtitle}>{apps.length} available</Text>
             </View>
 
             <ScrollView
                 style={styles.body}
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[styles.list, listHorizPad]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl
@@ -79,6 +95,7 @@ export default function AppsScreen() {
                     />
                 }
             >
+                <View style={viewport.IsLandscape ? styles.landscapeGrid : styles.portraitList}>
                 {loading ? (
                     <Text style={styles.muted}>Loading applications…</Text>
                 ) : error ? (
@@ -95,7 +112,11 @@ export default function AppsScreen() {
                         <Pressable
                             key={app.ID}
                             testID={`app-card-${app.Name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
-                            style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+                            style={({ pressed }) => [
+                                styles.card,
+                                viewport.IsLandscape && styles.cardLandscape,
+                                pressed && styles.cardPressed,
+                            ]}
                             accessibilityRole="button"
                             accessibilityLabel={`Open ${app.Name}`}
                             onPress={() => router.push({ pathname: '/apps/[appId]', params: { appId: app.ID } })}
@@ -120,6 +141,7 @@ export default function AppsScreen() {
                         </Pressable>
                     ))
                 )}
+                </View>
             </ScrollView>
         </SafeAreaView>
     );
@@ -154,16 +176,33 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: Colors.surface },
     body: { flex: 1, backgroundColor: Colors.bg },
     header: {
-        paddingHorizontal: 18,
         paddingTop: 10,
         paddingBottom: 12,
         backgroundColor: Colors.surface,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: Colors.line2,
     },
+    headerLandscape: {
+        height: COMPACT_HEADER_HEIGHT_PX,
+        paddingTop: 0,
+        paddingBottom: 0,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
     title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    titleLandscape: { fontSize: 17 },
     subtitle: { fontSize: 12.5, color: Colors.ink3, marginTop: 2 },
-    list: { padding: 16, gap: 10, paddingBottom: 28 },
+    list: { paddingTop: 16, paddingBottom: 28 },
+    portraitList: { gap: 10 },
+    landscapeGrid: {
+        width: '100%',
+        maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+        alignSelf: 'center',
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 10,
+    },
     card: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -174,6 +213,9 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
         ...Shadow.card,
+    },
+    cardLandscape: {
+        width: '48.8%',
     },
     cardPressed: { opacity: 0.85 },
     tile: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },

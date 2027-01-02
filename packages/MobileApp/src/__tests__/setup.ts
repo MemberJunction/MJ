@@ -65,3 +65,14 @@ vi.mock('expo-clipboard', () => ({
     setStringAsync: vi.fn(async () => true),
     getStringAsync: vi.fn(async () => ''),
 }));
+
+vi.mock('react-native-safe-area-context', () => ({
+    SafeAreaProvider: ({ children }: { children?: unknown }) => children ?? null,
+    SafeAreaView: 'SafeAreaView',
+    useSafeAreaInsets: vi.fn(() => ({ top: 0, right: 0, bottom: 0, left: 0 })),
+    useSafeAreaFrame: vi.fn(() => ({ x: 0, y: 0, width: 390, height: 844 })),
+    initialWindowMetrics: {
+        frame: { x: 0, y: 0, width: 390, height: 844 },
+        insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    },
+}));

@@ -2,7 +2,9 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
+    Keyboard,
     KeyboardAvoidingView,
+    Platform,
     Pressable,
     RefreshControl,
     ScrollView,
@@ -11,6 +13,7 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMMKVBoolean } from 'react-native-mmkv';
 import * as Clipboard from 'expo-clipboard';
 import { AgentAvatarStack } from '@/components/AgentAvatarStack';
 import { Icons } from '@/components/Icon';
@@ -28,8 +31,20 @@ import {
 } from '@/data/services/attachment-upload-service';
 import { UseMJ } from '@/providers/mj-provider';
 import { ConsumePendingChatHandoff } from '@/data/pending-chat-handoff';
-import { GetDefaultAgentId } from '@/data/preferences';
+import {
+    GetDefaultAgentId,
+    GetShowChatThreadSwitcher,
+    PrefKeys,
+    PrefsStorage,
+    ShouldShowChatQuickThreadSwitcher,
+} from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
 import { ArtifactMessageCard } from '@/chat/artifacts/ArtifactMessageCard';
 import { ActionableCommandsBar } from '@/chat/commands/ActionableCommandsBar';
@@ -74,9 +89,24 @@ function formatMessageTime(date: Date | undefined): string {
 export default function ChatThreadScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { id, autosend } = useLocalSearchParams<{ id: string; autosend?: string }>();
     const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
+    const [showThreadSwitcherRaw] = useMMKVBoolean(PrefKeys.showChatThreadSwitcher, PrefsStorage);
+    const showThreadSwitcherPref = showThreadSwitcherRaw ?? GetShowChatThreadSwitcher();
+    const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+    useEffect(() => {
+        const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+        const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+        const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+        const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, []);
 
     const { attachmentUploadService } = UseMJ();
     const [sending, setSending] = useState(false);
@@ -253,12 +283,19 @@ export default function ChatThreadScreen() {
     }, [allConversations, id, Colors]);
 
     const primaryAgent = view?.participants[0] ?? null;
+    const showRecentsStrip = ShouldShowChatQuickThreadSwitcher({
+        PreferenceEnabled: showThreadSwitcherPref,
+        IsLandscape: viewport.IsLandscape,
+        ChipCount: recentChips.length,
+    });
+    const threadHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
 
     if (!view) {
         const stillLoading = loading;
         return (
             <SafeAreaView style={styles.safe} edges={['top']}>
-                <View style={styles.notFound}>
+                <View style={[styles.notFound, threadHorizPad]}>
                     {stillLoading ? (
                         <>
                             <ActivityIndicator color={Colors.brand} />
@@ -282,9 +319,9 @@ export default function ChatThreadScreen() {
         <SafeAreaView style={styles.safe} edges={['top']}>
             {/*
               * `padding` on BOTH platforms, deliberately — under Android edge-to-edge the window
-              * is not resized when the keyboard appears. Bottom safe-area is owned by
-              * `MobileShellTabBar` beneath this tab screen so there is no dead inset gap above
-              * the tab bar.
+              * is not resized when the keyboard appears. Bottom tab bar is hidden on Chat Thread,
+              * so `MJComposer` applies `IncludeBottomSafeArea={!keyboardVisible}` to clear the
+              * home indicator when idle without leaving a dead gap above the open keyboard.
               */}
             <KeyboardAvoidingView
                 style={styles.bodyShell}
@@ -297,19 +334,28 @@ export default function ChatThreadScreen() {
                         participants={view.participants}
                         messageCount={view.messageCount}
                         live={view.live || sending}
+                        isLandscape={viewport.IsLandscape}
+                        horizontalPadding={headerHorizPad}
                     />
-                    {recentChips.length > 0 ? <RecentsStrip activeId={view.id} chips={recentChips} /> : null}
+                    {showRecentsStrip ? (
+                        <RecentsStrip
+                            activeId={view.id}
+                            chips={recentChips}
+                            horizontalPadding={ComputeHorizontalSafePadding(viewport.Insets, 14)}
+                        />
+                    ) : null}
                 </View>
 
                 <ScrollView
                     ref={scrollRef}
                     style={styles.thread}
-                    contentContainerStyle={styles.threadContent}
+                    contentContainerStyle={[styles.threadContent, threadHorizPad]}
                     showsVerticalScrollIndicator
                     keyboardShouldPersistTaps="handled"
                     onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
                     refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void refresh()} tintColor={Colors.brand} />}
                 >
+                    <View style={viewport.IsLandscape ? styles.landscapeThreadColumn : undefined}>
                     {view.messages.length === 0 && !pendingUserText ? (
                         <View style={styles.empty}>
                             <View style={styles.emptyIcon}>
@@ -405,15 +451,23 @@ export default function ChatThreadScreen() {
                     ) : null}
 
                     <View style={{ height: 10 }} />
+                    </View>
                 </ScrollView>
 
-                <ArtifactDockHandle conversationId={view.id} count={view.artifactCount} />
+                <ArtifactDockHandle
+                    conversationId={view.id}
+                    count={view.artifactCount}
+                    horizontalPadding={threadHorizPad}
+                />
                 <MobileArtifactViewerModal
                     Request={activeArtifactSheet}
                     OnClose={() => setActiveArtifactSheet(null)}
                 />
                 {uploadProgress ? (
-                    <View style={styles.uploadBanner} accessibilityRole="progressbar">
+                    <View
+                        style={[styles.uploadBanner, ComputeHorizontalSafePadding(viewport.Insets, 14)]}
+                        accessibilityRole="progressbar"
+                    >
                         <View style={styles.uploadBannerTop}>
                             <Text style={styles.uploadBannerText} numberOfLines={1}>
                                 {FormatUploadProgressLabel(uploadProgress)}
@@ -438,7 +492,13 @@ export default function ChatThreadScreen() {
                         </View>
                     </View>
                 ) : null}
-                <MJComposer OnSend={handleSend} Disabled={sending} ConversationID={view.id} />
+                <MJComposer
+                    OnSend={handleSend}
+                    Disabled={sending}
+                    ConversationID={view.id}
+                    AgentName={primaryAgent?.name}
+                    IncludeBottomSafeArea={!keyboardVisible}
+                />
             </KeyboardAvoidingView>
         </SafeAreaView>
     );
@@ -446,18 +506,27 @@ export default function ChatThreadScreen() {
 
 /**
  * Thread header bar: back chevron, centered title with agent avatar stack + counts + live dot,
- * and `+` to start a new conversation.
+ * and `+` to start a new conversation. Compacts to a sleek 44px single-row bar in landscape.
  */
-function ChatHeader({ title, participants, messageCount, live }: {
+function ChatHeader({ title, participants, messageCount, live, isLandscape, horizontalPadding }: {
     title: string;
     participants: AdaptedAgentRef[];
     messageCount: number;
     live: boolean;
+    isLandscape: boolean;
+    horizontalPadding: ReturnType<typeof ComputeHorizontalSafePadding>;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     return (
-        <View style={styles.header}>
+        <View
+            testID="chat-thread-header"
+            style={[
+                styles.header,
+                isLandscape && styles.headerLandscape,
+                horizontalPadding,
+            ]}
+        >
             <Pressable
                 hitSlop={8}
                 style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
@@ -467,9 +536,14 @@ function ChatHeader({ title, participants, messageCount, live }: {
             >
                 <Icons.ChevronLeft size={23} color={Colors.ink} strokeWidth={2.2} />
             </Pressable>
-            <View style={styles.headerCenter}>
-                <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
-                <View style={styles.headerSubrow}>
+            <View style={[styles.headerCenter, isLandscape && styles.headerCenterLandscape]}>
+                <Text
+                    style={[styles.headerTitle, isLandscape && styles.headerTitleLandscape]}
+                    numberOfLines={1}
+                >
+                    {title}
+                </Text>
+                <View style={[styles.headerSubrow, isLandscape && styles.headerSubrowLandscape]}>
                     {participants.length > 0 ? (
                         <AgentAvatarStack agents={participants} size={16} borderColor={Colors.surface} />
                     ) : null}
@@ -501,18 +575,26 @@ type RecentChip = ReturnType<typeof AdaptConversationToSummary>;
 
 /**
  * Opaque horizontal strip of recent-conversation chips pinned cleanly beneath the header
- * with a full-width hairline divider so scrolled thread content never clips underneath.
+ * (opt-in via UserInfoEngine preference, portrait only).
  */
-function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip[] }) {
+function RecentsStrip({
+    activeId,
+    chips,
+    horizontalPadding,
+}: {
+    activeId: string;
+    chips: RecentChip[];
+    horizontalPadding: ReturnType<typeof ComputeHorizontalSafePadding>;
+}) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     return (
-        <View style={styles.recentsBar}>
+        <View style={styles.recentsBar} testID="chat-recents-strip">
             <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={styles.recentsScroll}
-                contentContainerStyle={styles.recentsContent}
+                contentContainerStyle={[styles.recentsContent, horizontalPadding]}
             >
                 {chips.map((chip) => {
                     const active = chip.Id === activeId;
@@ -702,13 +784,21 @@ function parseUserMessage(text: string, mentionStyle: { fontWeight: '700'; color
 /**
  * Sticky "N artifacts in this conversation" handle above the composer.
  */
-function ArtifactDockHandle({ conversationId, count }: { conversationId: string; count: number }) {
+function ArtifactDockHandle({
+    conversationId,
+    count,
+    horizontalPadding,
+}: {
+    conversationId: string;
+    count: number;
+    horizontalPadding: ReturnType<typeof ComputeHorizontalSafePadding>;
+}) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     if (count === 0) return null;
     return (
         <Pressable
-            style={styles.dockHandle}
+            style={[styles.dockHandle, horizontalPadding]}
             onPress={() => router.push({ pathname: '/artifacts/[id]', params: { id: conversationId } })}
         >
             <View style={styles.dockIcon}>
@@ -741,15 +831,25 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingHorizontal: 12,
         backgroundColor: Colors.surface,
+    },
+    headerLandscape: {
+        height: COMPACT_HEADER_HEIGHT_PX,
     },
     iconBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18 },
     newChatBtn: { backgroundColor: Colors.surface2 },
     iconBtnPressed: { backgroundColor: Colors.surface2, opacity: 0.8 },
     headerCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
+    headerCenterLandscape: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 10,
+    },
     headerTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.2, maxWidth: 230 },
+    headerTitleLandscape: { fontSize: 15, maxWidth: 340, flexShrink: 1 },
     headerSubrow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
+    headerSubrowLandscape: { marginTop: 0 },
     headerSub: { fontSize: 11.5, color: Colors.ink3 },
     liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.positive, marginLeft: 3 },
 
@@ -760,7 +860,7 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
         paddingVertical: 8,
     },
     recentsScroll: { flexGrow: 0 },
-    recentsContent: { paddingHorizontal: 14, gap: 8, flexDirection: 'row', alignItems: 'center' },
+    recentsContent: { gap: 8, flexDirection: 'row', alignItems: 'center' },
     chip: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -780,7 +880,12 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
     chipTextActive: { color: Colors.inverse },
 
     thread: { flex: 1, backgroundColor: Colors.bg, overflow: 'hidden' },
-    threadContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
+    threadContent: { paddingTop: 14, paddingBottom: 12 },
+    landscapeThreadColumn: {
+        width: '100%',
+        maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+        alignSelf: 'center',
+    },
     dayDividerWrap: { alignItems: 'center', marginBottom: 16 },
     dayDivider: {
         fontSize: 11,

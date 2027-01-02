@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { SvgXml } from 'react-native-svg';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
@@ -13,6 +13,7 @@ import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ResolveMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
 import { HtmlWebViewRenderer, ShouldUseHtmlWebView } from '@/artifacts/HtmlWebViewRenderer';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
+import { ComputeChartCanvasWidth, UseMobileViewport } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -51,8 +52,13 @@ export function ArtifactContentView({
     ShowOpenInExplorer = true,
 }: ArtifactContentViewProps) {
     const styles = UseThemedStyles(createStyles);
-    const { width } = useWindowDimensions();
-    const contentWidth = Math.max(220, width - BODY_PADDING * 2);
+    const viewport = UseMobileViewport();
+    const contentWidth = ComputeChartCanvasWidth({
+        ViewportWidth: viewport.Width,
+        LeftInset: viewport.Insets.left,
+        RightInset: viewport.Insets.right,
+        HorizontalPadding: BODY_PADDING * 2,
+    });
 
     if (artifact.kind === 'desktop-fallback') {
         return (

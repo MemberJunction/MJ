@@ -9,6 +9,11 @@ import { AdaptAgentRef } from '@/data/adapt';
 import type { ArtifactSummary, ArtifactTypeCategory } from '@/data/services/artifacts';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { ColorForAgent, Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 
 /**
  * Conversation artifacts dock screen — the expanded "dock" sheet listing all
@@ -38,9 +43,12 @@ type ActiveFilter =
 export default function ArtifactsDockScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { id } = useLocalSearchParams<{ id: string }>();
     const { artifacts, loading } = useConversationArtifacts(id);
     const [filter, setFilter] = useState<ActiveFilter>({ type: 'all' });
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 20);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     const list = artifacts ?? [];
     const agents = useMemo(() => distinctAgents(list, Colors), [list, Colors]);
@@ -49,7 +57,13 @@ export default function ArtifactsDockScreen() {
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <View style={styles.handle} />
-            <View style={styles.header}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { minHeight: COMPACT_HEADER_HEIGHT_PX, paddingTop: 4, paddingBottom: 6 },
+                    headerHorizPad,
+                ]}
+            >
                 <View>
                     <Text style={styles.title}>Artifacts in this conversation</Text>
                     <Text style={styles.subtitle}>{artifacts ? `${list.length} items` : 'Loading…'}</Text>
@@ -63,7 +77,7 @@ export default function ArtifactsDockScreen() {
                 <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.filterRow}
+                    contentContainerStyle={[styles.filterRow, listHorizPad]}
                     style={styles.filterRowScroll}
                 >
                     <FilterChip
@@ -95,7 +109,13 @@ export default function ArtifactsDockScreen() {
                 </ScrollView>
             ) : null}
 
-            <ScrollView contentContainerStyle={styles.list}>
+            <ScrollView
+                contentContainerStyle={[
+                    styles.list,
+                    listHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 20, 40) },
+                ]}
+            >
                 {loading && !artifacts ? (
                     <View style={styles.loadingBlock}><ActivityIndicator color={Colors.brand} /></View>
                 ) : null}

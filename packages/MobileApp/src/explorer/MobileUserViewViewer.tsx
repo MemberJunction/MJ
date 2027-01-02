@@ -15,7 +15,6 @@ import {
     StyleSheet,
     Text,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { router } from 'expo-router';
 import { Metadata } from '@memberjunction/core';
@@ -29,6 +28,13 @@ import {
     type SavedViewExecutionResult,
     type SavedViewExecutionTarget,
 } from '@/data/services/views';
+import {
+    ComputeChartCanvasWidth,
+    ComputeHorizontalSafePadding,
+    ComputeLandscapeChartHeight,
+    LANDSCAPE_CHART_TOOLBAR_HEIGHT_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -39,6 +45,10 @@ export interface MobileUserViewViewerProps {
     readonly Target: SavedViewExecutionTarget;
     /** When true, shows a 1-tap "Open in Data Explorer" button (used inside Chat artifact viewer). */
     readonly ShowOpenInExplorer?: boolean;
+    /** Optional back handler; in landscape collapses Back + Title + Mode Switcher + Refresh into one 44px top toolbar. */
+    readonly OnBack?: () => void;
+    /** Fallback header title while loading when using unified landscape toolbar. */
+    readonly HeaderTitle?: string;
     /** Optional callback invoked before navigating out (e.g. to close an enclosing modal). */
     readonly OnBeforeNavigate?: () => void;
     /** Optional callback notified whenever the loaded view title/subtitle updates. */
@@ -61,6 +71,8 @@ export function MobileUserViewViewerBody({
     LoadingMore,
     ActiveMode,
     ShowOpenInExplorer,
+    HeaderTitle,
+    OnBack,
     DrilldownLabel,
     OnClearDrilldown,
     OnDrillDownCategory,
@@ -75,6 +87,8 @@ export function MobileUserViewViewerBody({
     readonly LoadingMore: boolean;
     readonly ActiveMode: MobileViewDisplayMode;
     readonly ShowOpenInExplorer?: boolean;
+    readonly HeaderTitle?: string;
+    readonly OnBack?: () => void;
     readonly DrilldownLabel?: string | null;
     readonly OnClearDrilldown?: () => void;
     readonly OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
@@ -86,106 +100,180 @@ export function MobileUserViewViewerBody({
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { width } = useWindowDimensions();
-    const chartWidth = Math.max(240, width - 60);
+    const viewport = UseMobileViewport();
+    const isLandscape = viewport.IsLandscape;
+    const isStandaloneLandscape = isLandscape && Boolean(OnBack);
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, isStandaloneLandscape ? 12 : 0);
+    const chartWidth = ComputeChartCanvasWidth({
+        ViewportWidth: viewport.Width,
+        LeftInset: viewport.Insets.left,
+        RightInset: viewport.Insets.right,
+        HorizontalPadding: isLandscape ? 48 : 60,
+    });
+
+    const resolvedTitle =
+        Result?.Status === 'ok' ? Result.ViewName : (HeaderTitle?.trim() || 'View');
+
+    const renderModeSegmented = () => (
+        <View style={styles.segmented} accessibilityRole="tablist">
+            {MODE_OPTIONS.map((opt) => {
+                const selected = ActiveMode === opt.Key;
+                return (
+                    <Pressable
+                        key={opt.Key}
+                        testID={`view-mode-${opt.Key}`}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected }}
+                        style={[
+                            styles.segBtn,
+                            isLandscape && styles.segBtnCompact,
+                            selected && styles.segBtnActive,
+                        ]}
+                        onPress={() => OnSwitchMode(opt.Key)}
+                    >
+                        <Text style={[styles.segText, selected && styles.segTextActive]}>
+                            {opt.Label}
+                        </Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+
+    const renderRefreshButton = () => (
+        <Pressable
+            testID="view-refresh-btn"
+            style={({ pressed }) => [
+                styles.refreshBtn,
+                isLandscape && styles.refreshBtnCompact,
+                pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh view"
+            onPress={OnRefresh}
+        >
+            {Loading ? (
+                <ActivityIndicator size="small" color={Colors.brand} />
+            ) : (
+                <Text style={styles.refreshText}>Refresh</Text>
+            )}
+        </Pressable>
+    );
+
+    const renderStandaloneLandscapeBar = (subtitleCount?: string | null) => (
+        <View
+            testID="view-landscape-toolbar"
+            style={[styles.landscapeTopBar, ComputeHorizontalSafePadding(viewport.Insets, 10)]}
+        >
+            {OnBack ? (
+                <Pressable
+                    hitSlop={8}
+                    style={styles.landscapeBackBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Back"
+                    onPress={OnBack}
+                >
+                    <Icons.ChevronLeft size={21} color={Colors.ink} strokeWidth={2.2} />
+                </Pressable>
+            ) : null}
+            <View style={styles.landscapeTitleWrap}>
+                <Text style={styles.landscapeTitle} numberOfLines={1}>
+                    {resolvedTitle}
+                </Text>
+                {subtitleCount ? (
+                    <Text style={styles.landscapeCount} numberOfLines={1}>
+                        {subtitleCount}
+                    </Text>
+                ) : null}
+            </View>
+            {renderModeSegmented()}
+            {renderRefreshButton()}
+        </View>
+    );
 
     if (Loading && !Result) {
         return (
-            <View style={styles.centerBox} testID="view-viewer-loading">
-                <ActivityIndicator color={Colors.brand} />
-                <Text style={styles.statusMuted}>Loading view…</Text>
+            <View style={isStandaloneLandscape ? styles.landscapeRoot : undefined}>
+                {isStandaloneLandscape ? renderStandaloneLandscapeBar(null) : null}
+                <View style={styles.centerBox} testID="view-viewer-loading">
+                    <ActivityIndicator color={Colors.brand} />
+                    <Text style={styles.statusMuted}>Loading view…</Text>
+                </View>
             </View>
         );
     }
 
     if (!Result) {
         return (
-            <View style={styles.centerBox}>
-                <Text style={styles.statusMuted}>No view selected.</Text>
+            <View style={isStandaloneLandscape ? styles.landscapeRoot : undefined}>
+                {isStandaloneLandscape ? renderStandaloneLandscapeBar(null) : null}
+                <View style={styles.centerBox}>
+                    <Text style={styles.statusMuted}>No view selected.</Text>
+                </View>
             </View>
         );
     }
 
     if (Result.Status === 'permission-denied') {
         return (
-            <View style={styles.alertBox} accessibilityRole="alert">
-                <Text style={styles.alertWarn}>{Result.Message}</Text>
+            <View style={isStandaloneLandscape ? styles.landscapeRoot : undefined}>
+                {isStandaloneLandscape ? renderStandaloneLandscapeBar(null) : null}
+                <View style={[styles.alertBox, isStandaloneLandscape && styles.landscapeInsetBox]} accessibilityRole="alert">
+                    <Text style={styles.alertWarn}>{Result.Message}</Text>
+                </View>
             </View>
         );
     }
 
     if (Result.Status === 'not-found' || Result.Status === 'error') {
         return (
-            <View style={styles.errorBox} accessibilityRole="alert">
-                <Text style={styles.alertError}>{Result.Message}</Text>
-                <Pressable style={styles.retryBtn} onPress={OnRefresh} accessibilityRole="button">
-                    <Text style={styles.retryText}>Retry</Text>
-                </Pressable>
+            <View style={isStandaloneLandscape ? styles.landscapeRoot : undefined}>
+                {isStandaloneLandscape ? renderStandaloneLandscapeBar(null) : null}
+                <View style={[styles.errorBox, isStandaloneLandscape && styles.landscapeInsetBox]} accessibilityRole="alert">
+                    <Text style={styles.alertError}>{Result.Message}</Text>
+                    <Pressable style={styles.retryBtn} onPress={OnRefresh} accessibilityRole="button">
+                        <Text style={styles.retryText}>Retry</Text>
+                    </Pressable>
+                </View>
             </View>
         );
     }
 
-    return (
-        <View style={styles.root} testID="mobile-user-view-viewer">
-            {/* Toolbar: Mode Switcher (Chart | Cards | Table) + Refresh */}
-            <View style={styles.toolbar}>
-                <View style={styles.segmented} accessibilityRole="tablist">
-                    {MODE_OPTIONS.map((opt) => {
-                        const selected = ActiveMode === opt.Key;
-                        return (
-                            <Pressable
-                                key={opt.Key}
-                                testID={`view-mode-${opt.Key}`}
-                                accessibilityRole="tab"
-                                accessibilityState={{ selected }}
-                                style={[styles.segBtn, selected && styles.segBtnActive]}
-                                onPress={() => OnSwitchMode(opt.Key)}
-                            >
-                                <Text style={[styles.segText, selected && styles.segTextActive]}>
-                                    {opt.Label}
-                                </Text>
-                            </Pressable>
-                        );
-                    })}
-                </View>
+    const hasNoticeBanner =
+        ActiveMode === 'chart' &&
+        (Result.Truncated ||
+            Boolean(
+                Result.ChartProjection &&
+                    Result.ChartProjection.TruncatedCategoryCount > 0 &&
+                    Result.ChartProjection.OverflowCategoryIndex < 0,
+            ));
+    const hasSecondaryAxis = Boolean(
+        Result.ChartProjection?.Series.some((s) => s.AxisIndex === 1),
+    );
+    const hasAxisHeader = Boolean(
+        Result.PrimaryValueLabel || (hasSecondaryAxis && Result.SecondaryValueLabel),
+    );
+    const chartHeightLandscape = isLandscape
+        ? ComputeLandscapeChartHeight({
+              ViewportHeight: viewport.Height,
+              TopInset: viewport.Insets.top,
+              BottomInset: viewport.Insets.bottom,
+              ToolbarHeight: LANDSCAPE_CHART_TOOLBAR_HEIGHT_PX,
+              HasAxisHeader: hasAxisHeader,
+              HasLegend: Result.ShowLegend !== false && (Result.ChartProjection?.Series.length ?? 0) > 0,
+              HasNoticeBanner: hasNoticeBanner,
+              HasDrilldownBanner: Boolean(DrilldownLabel && OnClearDrilldown),
+              HasExplorerCta: Boolean(ShowOpenInExplorer && OnOpenInExplorer),
+          })
+        : undefined;
 
-                <Pressable
-                    testID="view-refresh-btn"
-                    style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Refresh view"
-                    onPress={OnRefresh}
-                >
-                    {Loading ? (
-                        <ActivityIndicator size="small" color={Colors.brand} />
-                    ) : (
-                        <Text style={styles.refreshText}>Refresh</Text>
-                    )}
-                </Pressable>
-            </View>
+    const landscapeCountLabel =
+        Result.TotalRowCount !== null
+            ? `${Result.TotalRowCount.toLocaleString()} rec${Result.TotalRowCount === 1 ? '' : 's'}`
+            : Result.EntityDisplayName;
 
-            {/* Metadata strip */}
-            <View style={styles.metaStrip}>
-                <View style={styles.entityPill}>
-                    <Icons.Database size={12} color={Colors.brand} strokeWidth={2.2} />
-                    <Text style={styles.entityPillText} numberOfLines={1}>
-                        {Result.EntityDisplayName}
-                    </Text>
-                </View>
-                {Result.TotalRowCount !== null ? (
-                    <Text style={styles.metaCount}>
-                        {Result.TotalRowCount.toLocaleString()} record{Result.TotalRowCount === 1 ? '' : 's'}
-                    </Text>
-                ) : null}
-                {Result.ActiveMode === 'chart' && Result.ChartConfig ? (
-                    <View style={styles.typePill}>
-                        <Text style={styles.typePillText}>
-                            {Result.ChartConfig.ChartType.toUpperCase()}
-                        </Text>
-                    </View>
-                ) : null}
-            </View>
-
+    const bannersAndActions = (
+        <>
             {/* Active chart drill-down filter chip */}
             {DrilldownLabel && OnClearDrilldown ? (
                 <View style={styles.drilldownBanner} testID="view-drilldown-filter-banner">
@@ -252,127 +340,214 @@ export function MobileUserViewViewerBody({
                     </Text>
                 </View>
             ) : null}
+        </>
+    );
 
-            {/* Active view body */}
-            {Loading && Result.ActiveMode !== ActiveMode ? (
-                <View style={styles.centerBox} testID="view-mode-switching">
-                    <ActivityIndicator color={Colors.brand} />
-                    <Text style={styles.statusMuted}>Loading {ActiveMode} view…</Text>
-                </View>
-            ) : ActiveMode === 'chart' ? (
-                <View style={styles.chartCard}>
-                    {Result.ChartProjection && Result.ChartConfig ? (
-                        <ViewChart
-                            Projection={Result.ChartProjection}
-                            Config={Result.ChartConfig}
-                            Width={chartWidth}
-                            Title={Result.ChartTitle}
-                            ShowDataLabels={Result.ShowDataLabels}
-                            ShowLegend={Result.ShowLegend}
-                            PrimaryAxisLabel={Result.PrimaryValueLabel}
-                            SecondaryAxisLabel={Result.SecondaryValueLabel}
-                            OnDrillDownCategory={OnDrillDownCategory}
-                        />
-                    ) : (
-                        <Text style={styles.statusMuted}>Loading chart…</Text>
-                    )}
-                </View>
-            ) : Result.Rows.length === 0 ? (
-                <View style={styles.centerBox}>
-                    <Text style={styles.statusMuted}>No records match this view.</Text>
-                </View>
-            ) : ActiveMode === 'cards' ? (
-                <View style={styles.cardsList} testID="view-cards-list">
-                    {Result.Rows.map((row, idx) => (
+    const activeViewBody =
+        Loading && Result.ActiveMode !== ActiveMode ? (
+            <View style={styles.centerBox} testID="view-mode-switching">
+                <ActivityIndicator color={Colors.brand} />
+                <Text style={styles.statusMuted}>Loading {ActiveMode} view…</Text>
+            </View>
+        ) : ActiveMode === 'chart' ? (
+            <View style={[styles.chartCard, isLandscape && styles.chartCardLandscape]}>
+                {Result.ChartProjection && Result.ChartConfig ? (
+                    <ViewChart
+                        Projection={Result.ChartProjection}
+                        Config={Result.ChartConfig}
+                        Width={chartWidth}
+                        Height={chartHeightLandscape}
+                        CompactLandscape={isLandscape}
+                        Title={Result.ChartTitle}
+                        ShowDataLabels={Result.ShowDataLabels}
+                        ShowLegend={Result.ShowLegend}
+                        PrimaryAxisLabel={Result.PrimaryValueLabel}
+                        SecondaryAxisLabel={Result.SecondaryValueLabel}
+                        OnDrillDownCategory={OnDrillDownCategory}
+                    />
+                ) : (
+                    <Text style={styles.statusMuted}>Loading chart…</Text>
+                )}
+            </View>
+        ) : Result.Rows.length === 0 ? (
+            <View style={styles.centerBox}>
+                <Text style={styles.statusMuted}>No records match this view.</Text>
+            </View>
+        ) : ActiveMode === 'cards' ? (
+            <View style={styles.cardsList} testID="view-cards-list">
+                {Result.Rows.map((row, idx) => (
+                    <Pressable
+                        key={row.RecordId || `card-${idx}`}
+                        testID={`view-card-row-${idx}`}
+                        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${row.Title}`}
+                        disabled={!row.RecordId}
+                        onPress={() => row.RecordId && OnOpenRecord(Result.EntityName, row.RecordId)}
+                    >
+                        <View style={styles.cardHeader}>
+                            <Text style={styles.cardTitle} numberOfLines={1}>
+                                {row.Title}
+                            </Text>
+                            <Icons.ChevronRight size={15} color={Colors.ink3} strokeWidth={2} />
+                        </View>
+                        {row.Fields.slice(0, 4).map((f) => (
+                            <View key={f.Key} style={styles.cardFieldRow}>
+                                <Text style={styles.cardFieldLabel} numberOfLines={1}>
+                                    {f.Label}
+                                </Text>
+                                <Text style={styles.cardFieldValue} numberOfLines={2}>
+                                    {f.Value}
+                                </Text>
+                            </View>
+                        ))}
+                    </Pressable>
+                ))}
+            </View>
+        ) : (
+            <ScrollView
+                horizontal
+                directionalLockEnabled
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator
+                style={styles.tableScroll}
+                testID="view-table-list"
+            >
+                <View style={styles.table}>
+                    <View style={[styles.tableRow, styles.tableHeaderRow]}>
+                        {Result.Columns.map((col) => (
+                            <View key={col.Key} style={styles.tableCell}>
+                                <Text style={styles.tableHeaderText} numberOfLines={1}>
+                                    {col.Label}
+                                </Text>
+                            </View>
+                        ))}
+                    </View>
+                    {Result.Rows.map((row, rIdx) => (
                         <Pressable
-                            key={row.RecordId || `card-${idx}`}
-                            testID={`view-card-row-${idx}`}
-                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Open ${row.Title}`}
+                            key={row.RecordId || `tr-${rIdx}`}
+                            testID={`view-table-row-${rIdx}`}
+                            style={({ pressed }) => [
+                                styles.tableRow,
+                                rIdx % 2 === 1 && styles.tableAltRow,
+                                pressed && styles.tableRowPressed,
+                            ]}
                             disabled={!row.RecordId}
+                            accessibilityRole="button"
                             onPress={() => row.RecordId && OnOpenRecord(Result.EntityName, row.RecordId)}
                         >
-                            <View style={styles.cardHeader}>
-                                <Text style={styles.cardTitle} numberOfLines={1}>
-                                    {row.Title}
-                                </Text>
-                                <Icons.ChevronRight size={15} color={Colors.ink3} strokeWidth={2} />
-                            </View>
-                            {row.Fields.slice(0, 4).map((f) => (
-                                <View key={f.Key} style={styles.cardFieldRow}>
-                                    <Text style={styles.cardFieldLabel} numberOfLines={1}>
-                                        {f.Label}
-                                    </Text>
-                                    <Text style={styles.cardFieldValue} numberOfLines={2}>
-                                        {f.Value}
+                            {Result.Columns.map((col) => (
+                                <View key={col.Key} style={styles.tableCell}>
+                                    <Text style={styles.tableCellText} numberOfLines={2}>
+                                        {row.Cells[col.Key] ?? '—'}
                                     </Text>
                                 </View>
                             ))}
                         </Pressable>
                     ))}
                 </View>
-            ) : (
-                <ScrollView
-                    horizontal
-                    directionalLockEnabled
-                    nestedScrollEnabled
-                    showsHorizontalScrollIndicator
-                    style={styles.tableScroll}
-                    testID="view-table-list"
-                >
-                    <View style={styles.table}>
-                        <View style={[styles.tableRow, styles.tableHeaderRow]}>
-                            {Result.Columns.map((col) => (
-                                <View key={col.Key} style={styles.tableCell}>
-                                    <Text style={styles.tableHeaderText} numberOfLines={1}>
-                                        {col.Label}
-                                    </Text>
-                                </View>
-                            ))}
-                        </View>
-                        {Result.Rows.map((row, rIdx) => (
-                            <Pressable
-                                key={row.RecordId || `tr-${rIdx}`}
-                                testID={`view-table-row-${rIdx}`}
-                                style={({ pressed }) => [
-                                    styles.tableRow,
-                                    rIdx % 2 === 1 && styles.tableAltRow,
-                                    pressed && styles.tableRowPressed,
-                                ]}
-                                disabled={!row.RecordId}
-                                accessibilityRole="button"
-                                onPress={() => row.RecordId && OnOpenRecord(Result.EntityName, row.RecordId)}
-                            >
-                                {Result.Columns.map((col) => (
-                                    <View key={col.Key} style={styles.tableCell}>
-                                        <Text style={styles.tableCellText} numberOfLines={2}>
-                                            {row.Cells[col.Key] ?? '—'}
-                                        </Text>
-                                    </View>
-                                ))}
-                            </Pressable>
-                        ))}
+            </ScrollView>
+        );
+
+    const paginationFooter =
+        ActiveMode !== 'chart' && Result.HasMore && OnLoadMore ? (
+            <Pressable
+                testID="view-load-more-btn"
+                style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
+                disabled={LoadingMore}
+                accessibilityRole="button"
+                onPress={OnLoadMore}
+            >
+                {LoadingMore ? (
+                    <ActivityIndicator size="small" color={Colors.brand} />
+                ) : (
+                    <Text style={styles.loadMoreText}>Load more records</Text>
+                )}
+            </Pressable>
+        ) : null;
+
+    // Full-screen landscape mode on ExplorerViewDetailScreen: single 44px top toolbar +
+    // full-bleed non-scrolling Chart canvas (100% remaining height) or scrollable Cards/Table.
+    if (isStandaloneLandscape) {
+        const bottomClearance = Math.max(viewport.Insets.bottom, 6);
+        return (
+            <View style={styles.landscapeRoot} testID="mobile-user-view-viewer">
+                {renderStandaloneLandscapeBar(landscapeCountLabel)}
+                {ActiveMode === 'chart' ? (
+                    <View
+                        testID="view-landscape-chart-canvas"
+                        style={[
+                            styles.landscapeChartStage,
+                            horizPad,
+                            { paddingBottom: bottomClearance },
+                        ]}
+                    >
+                        {bannersAndActions}
+                        {activeViewBody}
                     </View>
-                </ScrollView>
+                ) : (
+                    <ScrollView
+                        style={styles.landscapeScroll}
+                        contentContainerStyle={[
+                            styles.landscapeScrollContent,
+                            horizPad,
+                            { paddingBottom: Math.max(viewport.Insets.bottom, 20) },
+                        ]}
+                    >
+                        {bannersAndActions}
+                        {activeViewBody}
+                        {paginationFooter}
+                    </ScrollView>
+                )}
+            </View>
+        );
+    }
+
+    return (
+        <View style={styles.root} testID="mobile-user-view-viewer">
+            {isLandscape ? (
+                <View testID="view-landscape-toolbar" style={styles.landscapeInlineToolbar}>
+                    <Text style={styles.landscapeTitle} numberOfLines={1}>
+                        {resolvedTitle}
+                    </Text>
+                    {renderModeSegmented()}
+                    {renderRefreshButton()}
+                </View>
+            ) : (
+                <>
+                    {/* Portrait Toolbar: Mode Switcher (Chart | Cards | Table) + Refresh */}
+                    <View style={styles.toolbar}>
+                        {renderModeSegmented()}
+                        {renderRefreshButton()}
+                    </View>
+
+                    {/* Portrait Metadata strip */}
+                    <View style={styles.metaStrip}>
+                        <View style={styles.entityPill}>
+                            <Icons.Database size={12} color={Colors.brand} strokeWidth={2.2} />
+                            <Text style={styles.entityPillText} numberOfLines={1}>
+                                {Result.EntityDisplayName}
+                            </Text>
+                        </View>
+                        {Result.TotalRowCount !== null ? (
+                            <Text style={styles.metaCount}>
+                                {Result.TotalRowCount.toLocaleString()} record{Result.TotalRowCount === 1 ? '' : 's'}
+                            </Text>
+                        ) : null}
+                        {Result.ActiveMode === 'chart' && Result.ChartConfig ? (
+                            <View style={styles.typePill}>
+                                <Text style={styles.typePillText}>
+                                    {Result.ChartConfig.ChartType.toUpperCase()}
+                                </Text>
+                            </View>
+                        ) : null}
+                    </View>
+                </>
             )}
 
-            {/* Pagination footer for Cards / Table */}
-            {ActiveMode !== 'chart' && Result.HasMore && OnLoadMore ? (
-                <Pressable
-                    testID="view-load-more-btn"
-                    style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
-                    disabled={LoadingMore}
-                    accessibilityRole="button"
-                    onPress={OnLoadMore}
-                >
-                    {LoadingMore ? (
-                        <ActivityIndicator size="small" color={Colors.brand} />
-                    ) : (
-                        <Text style={styles.loadMoreText}>Load more records</Text>
-                    )}
-                </Pressable>
-            ) : null}
+            {bannersAndActions}
+            {activeViewBody}
+            {paginationFooter}
         </View>
     );
 }
@@ -384,6 +559,8 @@ export function MobileUserViewViewerBody({
 export function MobileUserViewViewer({
     Target,
     ShowOpenInExplorer = false,
+    OnBack,
+    HeaderTitle,
     OnBeforeNavigate,
     OnHeaderMetaChange,
 }: MobileUserViewViewerProps) {
@@ -582,6 +759,8 @@ export function MobileUserViewViewer({
             LoadingMore={loadingMore}
             ActiveMode={activeMode}
             ShowOpenInExplorer={ShowOpenInExplorer}
+            HeaderTitle={HeaderTitle}
+            OnBack={OnBack}
             DrilldownLabel={drilldown?.Label ?? null}
             OnClearDrilldown={handleClearDrilldown}
             OnDrillDownCategory={handleDrillDownCategory}
@@ -597,6 +776,64 @@ export function MobileUserViewViewer({
 const createStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         root: { gap: 12 },
+        landscapeRoot: { flex: 1, backgroundColor: Colors.bg },
+        landscapeTopBar: {
+            height: LANDSCAPE_CHART_TOOLBAR_HEIGHT_PX,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            backgroundColor: Colors.surface,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.line2,
+        },
+        landscapeInlineToolbar: {
+            minHeight: LANDSCAPE_CHART_TOOLBAR_HEIGHT_PX,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+        },
+        landscapeBackBtn: {
+            width: 34,
+            height: 34,
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: Radius.md,
+            flexShrink: 0,
+        },
+        landscapeTitleWrap: {
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'baseline',
+            gap: 6,
+            minWidth: 0,
+        },
+        landscapeTitle: {
+            fontSize: 14.5,
+            fontWeight: Type.semibold,
+            color: Colors.ink,
+            flexShrink: 1,
+        },
+        landscapeCount: {
+            fontSize: 11.5,
+            fontWeight: Type.medium,
+            color: Colors.ink3,
+            flexShrink: 0,
+        },
+        landscapeChartStage: {
+            flex: 1,
+            paddingTop: 6,
+            gap: 6,
+        },
+        landscapeInsetBox: {
+            margin: 12,
+        },
+        landscapeScroll: {
+            flex: 1,
+        },
+        landscapeScrollContent: {
+            paddingTop: 10,
+            gap: 10,
+        },
         centerBox: { paddingVertical: 36, alignItems: 'center', gap: 10 },
         statusMuted: { fontSize: 13.5, color: Colors.ink3, textAlign: 'center' },
         alertBox: {
@@ -642,6 +879,10 @@ const createStyles = (Colors: MobileColorPalette) =>
             paddingVertical: 6,
             borderRadius: Radius.pill,
         },
+        segBtnCompact: {
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+        },
         segBtnActive: {
             backgroundColor: Colors.brand,
         },
@@ -662,6 +903,11 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.line2,
             minWidth: 68,
             alignItems: 'center',
+        },
+        refreshBtnCompact: {
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            minWidth: 58,
         },
         refreshText: {
             fontSize: 12.5,
@@ -766,6 +1012,12 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.line2,
             padding: 14,
             ...Shadow.card,
+        },
+        chartCardLandscape: {
+            flex: 1,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            justifyContent: 'center',
         },
 
         cardsList: { gap: 8 },

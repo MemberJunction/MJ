@@ -34,6 +34,12 @@ import {
     type LoadedArtifact,
 } from '@/data/services/artifacts';
 import { UseArtifact } from '@/hooks/useConversations';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 import { ArtifactContentView } from './ArtifactContentView';
@@ -73,6 +79,9 @@ export function MobileArtifactViewerBody({
 }: MobileArtifactViewerBodyProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const [copied, setCopied] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -121,7 +130,14 @@ export function MobileArtifactViewerBody({
     return (
         <SafeAreaView style={styles.safe} edges={['top']} testID="mobile-artifact-viewer">
             {/* Header */}
-            <View style={styles.header}>
+            <View
+                testID="artifact-viewer-header"
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && styles.headerLandscape,
+                    headerHorizPad,
+                ]}
+            >
                 <Pressable
                     testID="artifact-viewer-close-btn"
                     hitSlop={8}
@@ -137,8 +153,11 @@ export function MobileArtifactViewerBody({
                     )}
                 </Pressable>
 
-                <View style={styles.headerCenter}>
-                    <Text numberOfLines={1} style={styles.headerTitle}>
+                <View style={[styles.headerCenter, viewport.IsLandscape && styles.headerCenterLandscape]}>
+                    <Text
+                        numberOfLines={1}
+                        style={[styles.headerTitle, viewport.IsLandscape && styles.headerTitleLandscape]}
+                    >
                         {activeArtifact?.name ?? 'Artifact'}
                     </Text>
                     <Text style={styles.headerSub} numberOfLines={1}>
@@ -178,7 +197,7 @@ export function MobileArtifactViewerBody({
                     <ScrollView
                         horizontal
                         showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.versionRow}
+                        contentContainerStyle={[styles.versionRow, bodyHorizPad]}
                     >
                         <Text style={styles.versionLabel}>Versions:</Text>
                         {versions.map((ver, idx) => {
@@ -229,19 +248,41 @@ export function MobileArtifactViewerBody({
                     <Text style={styles.errorText}>Artifact not found.</Text>
                 </View>
             ) : (
-                <ScrollView contentContainerStyle={[styles.body, ShowBottomBar && styles.bodyWithBottomBar]}>
-                    {activeArtifact.description ? (
-                        <Text style={styles.description}>{activeArtifact.description}</Text>
-                    ) : null}
-                    <ArtifactContentView
-                        artifact={activeArtifact}
-                        OnBeforeNavigate={OnBeforeNavigate ?? (CloseStyle === 'close' ? OnClose : undefined)}
-                    />
+                <ScrollView
+                    contentContainerStyle={[
+                        styles.body,
+                        bodyHorizPad,
+                        ShowBottomBar
+                            ? { paddingBottom: Math.max(viewport.Insets.bottom + 80, 100) }
+                            : { paddingBottom: Math.max(viewport.Insets.bottom + 24, 48) },
+                    ]}
+                >
+                    <View
+                        style={
+                            viewport.IsLandscape && activeArtifact.kind !== 'user-view'
+                                ? styles.landscapeContent
+                                : undefined
+                        }
+                    >
+                        {activeArtifact.description ? (
+                            <Text style={styles.description}>{activeArtifact.description}</Text>
+                        ) : null}
+                        <ArtifactContentView
+                            artifact={activeArtifact}
+                            OnBeforeNavigate={OnBeforeNavigate ?? (CloseStyle === 'close' ? OnClose : undefined)}
+                        />
+                    </View>
                 </ScrollView>
             )}
 
             {ShowBottomBar && activeArtifact ? (
-                <View style={styles.bottomBar}>
+                <View
+                    style={[
+                        styles.bottomBar,
+                        bodyHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom, 14) },
+                    ]}
+                >
                     <Pressable style={styles.backBtn} onPress={OnClose} accessibilityRole="button">
                         <Icons.ChevronLeft size={16} color={Colors.inverse} strokeWidth={2.2} />
                         <Text style={styles.backBtnText}>{BottomBarBackLabel}</Text>
@@ -404,10 +445,12 @@ const createStyles = (Colors: MobileColorPalette) =>
             flexDirection: 'row',
             alignItems: 'center',
             gap: 6,
-            paddingHorizontal: 14,
             backgroundColor: Colors.surface,
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: Colors.line2,
+        },
+        headerLandscape: {
+            height: COMPACT_HEADER_HEIGHT_PX,
         },
         iconBtn: {
             width: 38,
@@ -417,11 +460,26 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderRadius: Radius.md,
         },
         headerCenter: { flex: 1, alignItems: 'center' },
+        headerCenterLandscape: {
+            flexDirection: 'row',
+            alignItems: 'baseline',
+            justifyContent: 'center',
+            gap: 8,
+        },
         headerTitle: {
             fontSize: 15.5,
             fontWeight: Type.semibold,
             color: Colors.ink,
             maxWidth: 250,
+        },
+        headerTitleLandscape: {
+            maxWidth: 360,
+            flexShrink: 1,
+        },
+        landscapeContent: {
+            width: '100%',
+            maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+            alignSelf: 'center',
         },
         headerSub: { fontSize: 11.5, color: Colors.ink3, marginTop: 1 },
 

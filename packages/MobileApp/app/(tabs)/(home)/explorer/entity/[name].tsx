@@ -5,6 +5,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useEntityRecords } from '@/hooks/useExplorer';
 import type { EntityRecordRow } from '@/data/services/explorer';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -18,10 +23,14 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function EntityRecordsScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { name } = useLocalSearchParams<{ name: string }>();
     const entityName = name ?? '';
     const [search, setSearch] = useState('');
     const { data, loading, loadingMore, hasMore, error, refresh, loadMore } = useEntityRecords(entityName, search);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const searchHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
 
     // Server-side `UserSearchString` via `ViewerQueryPlanner` searches across all searchable
     // columns — render the returned page directly without re-filtering to title/subtitle.
@@ -36,7 +45,13 @@ export default function EntityRecordsScreen() {
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
                 <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
@@ -47,7 +62,12 @@ export default function EntityRecordsScreen() {
                 <View style={styles.iconBtn} />
             </View>
 
-            <View style={styles.searchRow}>
+            <View
+                style={[
+                    styles.searchRow,
+                    { marginLeft: searchHorizPad.paddingLeft, marginRight: searchHorizPad.paddingRight },
+                ]}
+            >
                 <Icons.Search size={16} color={Colors.ink3} />
                 <TextInput
                     value={search}
@@ -60,7 +80,11 @@ export default function EntityRecordsScreen() {
             </View>
 
             <ScrollView
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[
+                    styles.list,
+                    listHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 84, 100) },
+                ]}
                 refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void refresh()} tintColor={Colors.brand} />}
             >
                 {error ? (
@@ -89,7 +113,16 @@ export default function EntityRecordsScreen() {
             </ScrollView>
 
             {data ? (
-                <Pressable style={styles.fab} onPress={() => router.push('/new-conversation')}>
+                <Pressable
+                    style={[
+                        styles.fab,
+                        {
+                            right: Math.max(viewport.Insets.right + 12, 20),
+                            bottom: Math.max(viewport.Insets.bottom + 12, 28),
+                        },
+                    ]}
+                    onPress={() => router.push('/new-conversation')}
+                >
                     <View style={styles.fabAv}><Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} /></View>
                     <Text style={styles.fabText}>Ask Agent about these</Text>
                 </Pressable>

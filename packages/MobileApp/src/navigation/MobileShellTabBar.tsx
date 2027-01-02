@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, usePathname, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
+import {
+    ComputeTabBarLayout,
+    ShouldShowShellTabBar,
+    UseDetailOverlayCount,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import {
     ResolveActiveTabSlug,
     type ResolvedShellTabItem,
@@ -45,6 +50,8 @@ export interface MobileShellTabBarProps {
     readonly Navigation: MobileShellTabBarNavigation;
 }
 
+const MAX_BADGE_DISPLAY_COUNT = 99; // Caps badge pills at "99+" to prevent horizontal overflow
+
 /**
  * Isolated subcomponent so every plugin tab with a `UseBadgeCount` hook invokes its
  * hook unconditionally (respecting React's Rules of Hooks) and renders a badge when > 0.
@@ -52,18 +59,20 @@ export interface MobileShellTabBarProps {
 function PluginTabBadge({
     UseBadgeCount,
     TestID,
+    CompactLandscape = false,
 }: {
     readonly UseBadgeCount: () => number;
     readonly TestID: string;
+    readonly CompactLandscape?: boolean;
 }) {
     const styles = UseThemedStyles(createStyles);
     const count = UseBadgeCount();
     if (!Number.isFinite(count) || count <= 0) {
         return null;
     }
-    const label = count > 99 ? '99+' : String(Math.floor(count));
+    const label = count > MAX_BADGE_DISPLAY_COUNT ? `${MAX_BADGE_DISPLAY_COUNT}+` : String(Math.floor(count));
     return (
-        <View style={styles.badge} testID={TestID}>
+        <View style={CompactLandscape ? styles.badgeInline : styles.badge} testID={TestID}>
             <Text style={styles.badgeText}>{label}</Text>
         </View>
     );
@@ -71,17 +80,16 @@ function PluginTabBadge({
 
 /**
  * Custom Expo Router bottom tab bar that renders EVERY tab in {@link ResolvedShellTabPlan.OrderedTabs}
- * in exact manifest/plugin order — including built-in companion tabs (`home`, `chats`, `apps`, `you`),
- * `inbox`, and ANY third-party or OpenApp plugin tabs (`events-agenda`, `events-badge`, `events-checkin`, etc.).
- *
- * Built-in tabs omitted from the manifest are hidden; contributed plugin tabs render with their
- * `Label`, `Icon`, `UseBadgeCount`, and `tab-<slug>` `testID` and route cleanly to `/plugin/[slug]`
- * (or `(inbox)` for `inbox`) with zero edits to shell chrome.
+ * in exact manifest/plugin order on top-level root tabs, automatically hides on ALL detail/child
+ * screens (Chat Thread, Inbox Thread Detail, Saved View / Chart Viewer, Record Detail, Artifact
+ * Viewer, Hosted Apps / Library Project & Collection Detail), and adapts to a sleek compact 44px
+ * horizontal bar (icon + label side-by-side with horizontal safe-area insets) in Landscape.
  */
 export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }: MobileShellTabBarProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const insets = useSafeAreaInsets();
+    const viewport = UseMobileViewport();
+    const detailOverlayCount = UseDetailOverlayCount();
     const pathname = usePathname();
     const [androidKeyboardVisible, setAndroidKeyboardVisible] = useState(false);
 
@@ -98,6 +106,11 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
     }, []);
 
     const focusedRoute = state.routes[state.index];
+    const nestedRoutes = focusedRoute?.state?.routes;
+    const nestedIndex = focusedRoute?.state?.index ?? (nestedRoutes ? nestedRoutes.length - 1 : -1);
+    const topNestedRouteName =
+        nestedRoutes && nestedIndex >= 0 ? nestedRoutes[nestedIndex]?.name : undefined;
+
     const activeSlug = ResolveActiveTabSlug({
         FocusedRouteName: focusedRoute?.name ?? null,
         Pathname: pathname,
@@ -114,14 +127,17 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                     canPreventDefault: true,
                 });
                 if (!event.defaultPrevented) {
-                    const nestedRoutes = targetRoute?.state?.routes;
-                    const nestedIndex = targetRoute?.state?.index ?? (nestedRoutes ? nestedRoutes.length - 1 : -1);
-                    const topNestedRouteName =
-                        nestedRoutes && nestedIndex >= 0 ? nestedRoutes[nestedIndex]?.name : undefined;
+                    const targetNestedRoutes = targetRoute?.state?.routes;
+                    const targetNestedIndex =
+                        targetRoute?.state?.index ?? (targetNestedRoutes ? targetNestedRoutes.length - 1 : -1);
+                    const targetTopNestedName =
+                        targetNestedRoutes && targetNestedIndex >= 0
+                            ? targetNestedRoutes[targetNestedIndex]?.name
+                            : undefined;
                     const homeHasPluginOnTop =
                         item.Slug === 'home' &&
                         (pathname.startsWith('/plugin/') ||
-                            (typeof topNestedRouteName === 'string' && topNestedRouteName.startsWith('plugin/')));
+                            (typeof targetTopNestedName === 'string' && targetTopNestedName.startsWith('plugin/')));
 
                     if (homeHasPluginOnTop) {
                         router.replace('/' as Href);
@@ -174,17 +190,45 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
         [navigation, pathname, state.routes],
     );
 
-    if (androidKeyboardVisible) {
+    const visible = ShouldShowShellTabBar({
+        Pathname: pathname,
+        FocusedGroupName: focusedRoute?.name ?? null,
+        NestedStackDepth: nestedRoutes?.length ?? 0,
+        TopNestedRouteName: topNestedRouteName ?? null,
+        OrderedTabs: Plan.OrderedTabs,
+        DetailOverlayCount: detailOverlayCount,
+    });
+
+    if (androidKeyboardVisible || !visible) {
         return null;
     }
 
-    const bottomPadding = Math.max(insets?.bottom ?? 0, Platform.OS === 'ios' ? 20 : 8);
+    const layout = ComputeTabBarLayout({
+        Width: viewport.Width,
+        Height: viewport.Height,
+        Insets: {
+            Top: viewport.Insets.top,
+            Right: viewport.Insets.right,
+            Bottom: viewport.Insets.bottom,
+            Left: viewport.Insets.left,
+        },
+        PlatformOS: Platform.OS,
+    });
+
+    const barDynamicStyle = {
+        minHeight: layout.CompactLandscape ? layout.BarHeight + layout.PaddingBottom : layout.BarHeight,
+        paddingTop: layout.PaddingTop,
+        paddingBottom: layout.PaddingBottom,
+        paddingLeft: layout.PaddingLeft,
+        paddingRight: layout.PaddingRight,
+    };
 
     return (
         <View
             testID="mobile-shell-tab-bar"
             accessibilityRole="tablist"
-            style={[styles.bar, { paddingBottom: bottomPadding }]}
+            accessibilityHint={layout.CompactLandscape ? 'landscape-compact' : 'portrait'}
+            style={[styles.bar, layout.CompactLandscape && styles.barLandscape, barDynamicStyle]}
         >
             {Plan.OrderedTabs.map((item) => {
                 const focused = activeSlug !== null && activeSlug === item.Slug;
@@ -200,23 +244,56 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                         accessibilityState={{ selected: focused }}
                         accessibilityLabel={item.Label}
                         onPress={() => handlePressTab(item)}
-                        style={styles.item}
+                        style={[styles.item, layout.CompactLandscape && styles.itemLandscape]}
                     >
-                        <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
-                            <IconComponent size={21} color={tint} strokeWidth={focused ? 2.3 : 1.9} />
-                            {badgeHook ? (
-                                <PluginTabBadge
-                                    UseBadgeCount={badgeHook}
-                                    TestID={`${item.TestID}-badge`}
+                        {layout.CompactLandscape ? (
+                            <View style={[styles.landscapePill, focused && styles.landscapePillActive]}>
+                                <IconComponent
+                                    size={layout.IconSize}
+                                    color={tint}
+                                    strokeWidth={focused ? 2.3 : 1.9}
                                 />
-                            ) : null}
-                        </View>
-                        <Text
-                            numberOfLines={1}
-                            style={[styles.label, focused && styles.labelActive, { color: tint }]}
-                        >
-                            {item.Label}
-                        </Text>
+                                <Text
+                                    numberOfLines={1}
+                                    style={[
+                                        styles.labelLandscape,
+                                        focused && styles.labelActive,
+                                        { color: tint },
+                                    ]}
+                                >
+                                    {item.Label}
+                                </Text>
+                                {badgeHook ? (
+                                    <PluginTabBadge
+                                        UseBadgeCount={badgeHook}
+                                        TestID={`${item.TestID}-badge`}
+                                        CompactLandscape
+                                    />
+                                ) : null}
+                            </View>
+                        ) : (
+                            <>
+                                <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
+                                    <IconComponent
+                                        size={layout.IconSize}
+                                        color={tint}
+                                        strokeWidth={focused ? 2.3 : 1.9}
+                                    />
+                                    {badgeHook ? (
+                                        <PluginTabBadge
+                                            UseBadgeCount={badgeHook}
+                                            TestID={`${item.TestID}-badge`}
+                                        />
+                                    ) : null}
+                                </View>
+                                <Text
+                                    numberOfLines={1}
+                                    style={[styles.label, focused && styles.labelActive, { color: tint }]}
+                                >
+                                    {item.Label}
+                                </Text>
+                            </>
+                        )}
                     </Pressable>
                 );
             })}
@@ -233,8 +310,10 @@ const createStyles = (Colors: MobileColorPalette) =>
             backgroundColor: Colors.surface,
             borderTopWidth: StyleSheet.hairlineWidth,
             borderTopColor: Colors.line2,
-            paddingTop: 6,
-            minHeight: Platform.OS === 'ios' ? 76 : 60,
+        },
+        barLandscape: {
+            justifyContent: 'center',
+            gap: 8,
         },
         item: {
             flex: 1,
@@ -242,6 +321,24 @@ const createStyles = (Colors: MobileColorPalette) =>
             justifyContent: 'center',
             paddingVertical: 2,
             gap: 2,
+        },
+        itemLandscape: {
+            flex: 0,
+            minHeight: 44,
+            paddingVertical: 0,
+            paddingHorizontal: 2,
+        },
+        landscapePill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            height: 32,
+            paddingHorizontal: 14,
+            borderRadius: Radius.pill,
+        },
+        landscapePillActive: {
+            backgroundColor: Colors.brandSoft,
         },
         iconWrap: {
             position: 'relative',
@@ -266,6 +363,15 @@ const createStyles = (Colors: MobileColorPalette) =>
             alignItems: 'center',
             justifyContent: 'center',
         },
+        badgeInline: {
+            minWidth: 16,
+            height: 16,
+            paddingHorizontal: 4,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brand,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
         badgeText: {
             color: Colors.inverse,
             fontSize: 10,
@@ -276,6 +382,10 @@ const createStyles = (Colors: MobileColorPalette) =>
             fontSize: 11,
             fontWeight: Type.medium,
             marginTop: 2,
+        },
+        labelLandscape: {
+            fontSize: 12.5,
+            fontWeight: Type.medium,
         },
         labelActive: {
             fontWeight: Type.semibold,

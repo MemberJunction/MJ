@@ -4,6 +4,10 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
+import {
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -13,10 +17,15 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
  * Renders a saved `MJ: User Views` record in its configured display mode (`Chart`, `Cards`,
  * or `Table`) using L0 narrow-field `Fields` projection (`MJ#8653`) and `ChartSeriesEngine`,
  * with a `Chart | Cards | Table` mode switcher, Refresh, and tap-to-open record detail.
+ *
+ * In Landscape, collapses Back + Title + `Chart | Cards | Table` + Refresh into ONE single
+ * 44px top toolbar, hides the bottom tab bar, applies horizontal safe-area insets, and renders
+ * the Chart canvas full-bleed across 100% of remaining viewport height (zero vertical scroll).
  */
 export default function ExplorerViewDetailScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { id, entity, viewType } = useLocalSearchParams<{
         id: string;
         entity?: string;
@@ -31,9 +40,29 @@ export default function ExplorerViewDetailScreen() {
         setHeaderMeta(meta);
     }, []);
 
+    if (viewport.IsLandscape) {
+        return (
+            <SafeAreaView style={styles.safeLandscape} edges={['top']}>
+                <MobileUserViewViewer
+                    Target={{
+                        ViewID: id,
+                        EntityName: entity,
+                        ViewTypeOverride: viewType,
+                    }}
+                    HeaderTitle={headerMeta.Title}
+                    OnBack={() => router.back()}
+                    OnHeaderMetaChange={handleHeaderMeta}
+                />
+            </SafeAreaView>
+        );
+    }
+
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
+            <View style={[styles.header, headerHorizPad]}>
                 <Pressable
                     hitSlop={8}
                     style={styles.iconBtn}
@@ -54,7 +83,13 @@ export default function ExplorerViewDetailScreen() {
                 <View style={styles.iconBtn} />
             </View>
 
-            <ScrollView contentContainerStyle={styles.body}>
+            <ScrollView
+                contentContainerStyle={[
+                    styles.body,
+                    bodyHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 24, 48) },
+                ]}
+            >
                 <MobileUserViewViewer
                     Target={{
                         ViewID: id,
@@ -71,12 +106,12 @@ export default function ExplorerViewDetailScreen() {
 const createStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         safe: { flex: 1, backgroundColor: Colors.bg },
+        safeLandscape: { flex: 1, backgroundColor: Colors.surface },
         header: {
             height: 56,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 6,
-            paddingHorizontal: 14,
             backgroundColor: Colors.surface,
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: Colors.line2,
@@ -96,5 +131,5 @@ const createStyles = (Colors: MobileColorPalette) =>
             maxWidth: 250,
         },
         headerSub: { fontSize: 11.5, color: Colors.ink3, marginTop: 1 },
-        body: { padding: 16, paddingBottom: 48 },
+        body: { paddingTop: 16 },
     });
