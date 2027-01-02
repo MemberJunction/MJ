@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import {
   BaseModelRunner,
+  DriverCapabilities,
   ModelVendorCandidate,
   FailoverConfiguration,
 } from '../BaseModelRunner';
@@ -383,10 +384,26 @@ export class AIEmbeddingRunner extends BaseModelRunner {
   }
 
   /**
+   * Resolves capability flags for a `BaseEmbeddings` driver class without instantiating it,
+   * so probing never triggers `BaseModel` constructor side effects or active L0 privacy guards.
+   * Supports both static `RequiresAPIKey = false` declarations and instance getter overrides
+   * on `BaseEmbeddings` subclasses (e.g. `LocalEmbedding`, `OllamaEmbedding`).
+   */
+  protected override GetDriverCapabilities(driverClass: string): DriverCapabilities {
+    const baseCaps = super.GetDriverCapabilities(driverClass);
+    if (!baseCaps.RequiresAPIKey) {
+      return baseCaps;
+    }
+    return {
+      RequiresAPIKey: this.driverRequiresAPIKey(driverClass),
+      RequiresExplicitVendorOptIn: baseCaps.RequiresExplicitVendorOptIn,
+    };
+  }
+
+  /**
    * A candidate whose driver needs no API key ({@link BaseEmbeddings.RequiresAPIKey} is `false`,
-   * e.g. `LocalEmbedding`) counts as credentialed with no key, binding or credential configured.
-   * Every other candidate goes through the base check. This is decided by the driver, not by the
-   * vendor's `CredentialTypeID`: several vendors that do need keys leave that column empty.
+   * e.g. `LocalEmbedding`) counts as credentialed with no key, binding or credential configured
+   * when Environment credential scope is allowed. Handled via {@link GetDriverCapabilities}.
    */
   protected override HasCredentialsAvailable(
     driverClass: string,
@@ -395,8 +412,7 @@ export class AIEmbeddingRunner extends BaseModelRunner {
     vendorId: string | undefined,
     params?: AIPromptParams
   ): boolean {
-    return super.HasCredentialsAvailable(driverClass, promptId, modelId, vendorId, params)
-      || !this.driverRequiresAPIKey(driverClass);
+    return super.HasCredentialsAvailable(driverClass, promptId, modelId, vendorId, params);
   }
 
   private driverRequiresAPIKey(driverClass: string): boolean {
@@ -409,11 +425,40 @@ export class AIEmbeddingRunner extends BaseModelRunner {
   }
 
   /**
-   * Builds the driver with no key, the way a keyless call would, and asks it. A driver that can't
-   * be resolved, or whose constructor throws without a key, is treated as needing one.
+   * Inspects the registered `BaseEmbeddings` subclass for `RequiresAPIKey` without invoking its
+   * constructor (checking static `RequiresAPIKey` first, then prototype getter/value descriptors).
+   * An unregistered driver or one whose getter cannot be evaluated without construction is treated
+   * as requiring an API key.
    */
   private probeDriverRequiresAPIKey(driverClass: string): boolean {
-    return this.GetDriverCapabilities(driverClass).RequiresAPIKey;
+    const registration = MJGlobal.Instance.ClassFactory?.GetRegistration?.(BaseEmbeddings, driverClass);
+    const subClass = registration?.SubClass as
+      | ((abstract new (...args: never[]) => BaseEmbeddings) & { RequiresAPIKey?: boolean })
+      | undefined;
+    if (!subClass) {
+      return true;
+    }
+    if (subClass.RequiresAPIKey === false) {
+      return false;
+    }
+    let proto: object | null = subClass.prototype as object | null;
+    while (proto && proto !== Object.prototype) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'RequiresAPIKey');
+      if (descriptor) {
+        if (typeof descriptor.get === 'function') {
+          try {
+            return Boolean(descriptor.get.call(Object.create(subClass.prototype as object)));
+          } catch {
+            return true;
+          }
+        }
+        if ('value' in descriptor) {
+          return descriptor.value !== false;
+        }
+      }
+      proto = Object.getPrototypeOf(proto) as object | null;
+    }
+    return true;
   }
 
   /** Creates the driver through the ClassFactory. Returns null when no subclass is registered for the key. */

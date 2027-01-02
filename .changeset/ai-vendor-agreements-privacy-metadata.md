@@ -10,6 +10,7 @@
 "@memberjunction/ai-vector-sync": minor
 "@memberjunction/aiengine": minor
 "@memberjunction/core-entities": minor
+"@memberjunction/mobile-app": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-bootstrap-lite": minor
 "@memberjunction/ng-core-entity-forms": minor
