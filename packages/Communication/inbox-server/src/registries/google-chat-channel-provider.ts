@@ -309,6 +309,11 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: false,
+    SupportsArchive: false,
+    SupportsDelete: false,
+    SupportsTrash: false,
+    SupportsRestoreFromTrash: false,
+    SupportsEmptyTrash: false,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {

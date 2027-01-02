@@ -4543,39 +4543,59 @@ export class MJInboxConnectedWorkspaceComponent
   ): void {
     let prevThread: InboxThreadModel | null = null;
     let nextThread: InboxThreadModel | null = null;
-    const updatedThreads = this.WorkspaceData.Threads.map((t) => {
-      if (!UUIDsEqual(t.ID, threadID)) return t;
+    let removeThread = false;
+    const updatedThreads = this.WorkspaceData.Threads.reduce<InboxThreadModel[]>((acc, t) => {
+      if (!UUIDsEqual(t.ID, threadID)) {
+        acc.push(t);
+        return acc;
+      }
       prevThread = t;
       switch (action) {
         case 'MarkRead':
           nextThread = { ...t, IsRead: true, UnreadCount: 0 };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'MarkUnread':
           nextThread = { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Archive':
           nextThread = { ...t, Status: 'Archived' };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Reopen':
+        case 'Restore':
           nextThread = { ...t, Status: 'Open', SnoozedUntil: null };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
+        case 'Delete':
+          nextThread = { ...t, Status: 'Trash', SnoozedUntil: null };
+          acc.push(nextThread);
+          return acc;
+        case 'PermanentDelete':
+          removeThread = true;
+          return acc;
         case 'Snooze':
           nextThread = {
             ...t,
             Status: 'Snoozed',
             SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
           };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Star':
           nextThread = { ...t, IsStarred: true };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         case 'Unstar':
           nextThread = { ...t, IsStarred: false };
-          return nextThread;
+          acc.push(nextThread);
+          return acc;
         default:
-          return t;
+          acc.push(t);
+          return acc;
       }
-    });
+    }, []);
 
     const provider = this.resolveProvider();
     const isAgentThread =
@@ -4583,12 +4603,12 @@ export class MJInboxConnectedWorkspaceComponent
       this.WorkspaceData.Accounts.some(
         (a) => UUIDsEqual(a.ID, (prevThread as InboxThreadModel).AccountID) && Boolean(a.AgentID?.trim()),
       );
-    if (provider && prevThread && nextThread && !isAgentThread) {
-      InboxEngine.ApplyThreadMutationToCachedCounts(provider, prevThread, nextThread);
+    if (provider && prevThread && (nextThread || removeThread) && !isAgentThread) {
+      InboxEngine.ApplyThreadMutationToCachedCounts(provider, prevThread, removeThread ? null : nextThread);
     }
     const nextViewCounts =
-      !isAgentThread && this.WorkspaceData.ViewCounts && prevThread && nextThread
-        ? ApplyThreadMutationToViewCounts(this.WorkspaceData.ViewCounts, prevThread, nextThread)
+      !isAgentThread && this.WorkspaceData.ViewCounts && prevThread && (nextThread || removeThread)
+        ? ApplyThreadMutationToViewCounts(this.WorkspaceData.ViewCounts, prevThread, removeThread ? null : nextThread)
         : this.WorkspaceData.ViewCounts;
 
     this.WorkspaceData = {
@@ -4895,6 +4915,41 @@ export class MJInboxConnectedWorkspaceComponent
           this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
         }
         return ok;
+      },
+      OnEmptyTrash: async (request) => {
+        const res = await getAdapter().EmptyTrash(request);
+        const succeededAccountIds = res.EmptiedAccounts.filter((a) => a.Success).map((a) => a.AccountID);
+        if (succeededAccountIds.length > 0 || res.Success) {
+          const isEmptiedThread = (t: InboxThreadModel): boolean => {
+            if (t.Status !== 'Trash') return false;
+            if (succeededAccountIds.length > 0) {
+              return succeededAccountIds.some((id) => UUIDsEqual(id, t.AccountID));
+            }
+            if (request.AccountID && !UUIDsEqual(t.AccountID, request.AccountID)) return false;
+            if (request.ChannelTypeID && !UUIDsEqual(t.ChannelTypeID, request.ChannelTypeID)) return false;
+            return true;
+          };
+          const removedCount = this.WorkspaceData.Threads.filter(isEmptiedThread).length;
+          const remaining = this.WorkspaceData.Threads.filter((t) => !isEmptiedThread(t));
+          const nextCounts =
+            this.WorkspaceData.ViewCounts && typeof this.WorkspaceData.ViewCounts.Trash === 'number'
+              ? {
+                  ...this.WorkspaceData.ViewCounts,
+                  Trash: Math.max(0, this.WorkspaceData.ViewCounts.Trash - removedCount),
+                }
+              : this.WorkspaceData.ViewCounts;
+          const provider = this.resolveProvider();
+          if (provider) {
+            InboxEngine.Invalidate(provider);
+          }
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: remaining,
+            ...(nextCounts ? { ViewCounts: nextCounts } : {}),
+          };
+          this.cdr.markForCheck();
+        }
+        return res;
       },
       OnPreviewAudience: (request) => getAdapter().PreviewAudience(request),
       OnSendMessage: async (payload) => {

@@ -12,6 +12,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import {
+    CanArchiveInboxThread,
+    CanDeleteInboxThread,
     DeduplicateInboxLinkedEntities,
     INBOX_CHANNEL_LABELS,
     ResolveSafeMobileThreadIconUrl,
@@ -38,6 +40,7 @@ export interface MobileInboxSwipeRowProps {
     readonly OnSnooze: (threadKey: string) => void;
     readonly OnToggleStar: (threadKey: string) => void;
     readonly OnArchive: (threadKey: string) => void;
+    readonly OnDelete?: (threadKey: string) => void;
     readonly OnOpenConnectedSheet: (thread: InboxThreadItem, link?: InboxLinkedEntity) => void;
     readonly OnOpenEntityRecord: (entityName: string, recordID: string) => void;
 }
@@ -61,6 +64,7 @@ export function MobileInboxSwipeRow({
     OnSnooze,
     OnToggleStar,
     OnArchive,
+    OnDelete,
     OnOpenConnectedSheet,
     OnOpenEntityRecord,
 }: MobileInboxSwipeRowProps) {
@@ -328,16 +332,31 @@ export function MobileInboxSwipeRow({
                             </Text>
                         </Pressable>
 
-                        <Pressable
-                            testID={`inbox-archive-${Thread.ThreadKey}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Archive ${Thread.Subject}`}
-                            onPress={() => OnArchive(Thread.ThreadKey)}
-                            style={styles.triageBtn}
-                        >
-                            <Icons.Archive size={13} color={Colors.ink2} />
-                            <Text style={styles.triageBtnText}>Archive</Text>
-                        </Pressable>
+                        {CanArchiveInboxThread(Thread) ? (
+                            <Pressable
+                                testID={`inbox-archive-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Archive ${Thread.Subject}`}
+                                onPress={() => OnArchive(Thread.ThreadKey)}
+                                style={styles.triageBtn}
+                            >
+                                <Icons.Archive size={13} color={Colors.ink2} />
+                                <Text style={styles.triageBtnText}>Archive</Text>
+                            </Pressable>
+                        ) : null}
+
+                        {CanDeleteInboxThread(Thread) && OnDelete ? (
+                            <Pressable
+                                testID={`inbox-delete-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Delete ${Thread.Subject}`}
+                                onPress={() => OnDelete(Thread.ThreadKey)}
+                                style={styles.triageBtn}
+                            >
+                                <Icons.Trash size={13} color={Colors.danger} />
+                                <Text style={[styles.triageBtnText, { color: Colors.danger }]}>Delete</Text>
+                            </Pressable>
+                        ) : null}
 
                         <Pressable
                             testID={`inbox-swipe-toggle-${Thread.ThreadKey}`}
@@ -378,17 +397,19 @@ export function MobileInboxSwipeRow({
                         >
                             <Text style={styles.swipeTileText}>Star</Text>
                         </Pressable>
-                        <Pressable
-                            testID={`inbox-swipe-archive-${Thread.ThreadKey}`}
-                            accessibilityRole="button"
-                            onPress={() => {
-                                setSwipeMode('closed');
-                                OnArchive(Thread.ThreadKey);
-                            }}
-                            style={[styles.swipeTile, { backgroundColor: Colors.positive }]}
-                        >
-                            <Text style={styles.swipeTileText}>Archive</Text>
-                        </Pressable>
+                        {CanArchiveInboxThread(Thread) ? (
+                            <Pressable
+                                testID={`inbox-swipe-archive-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                onPress={() => {
+                                    setSwipeMode('closed');
+                                    OnArchive(Thread.ThreadKey);
+                                }}
+                                style={[styles.swipeTile, { backgroundColor: Colors.positive }]}
+                            >
+                                <Text style={styles.swipeTileText}>Archive</Text>
+                            </Pressable>
+                        ) : null}
                     </View>
                 ) : null}
             </View>

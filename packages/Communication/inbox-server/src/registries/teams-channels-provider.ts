@@ -657,6 +657,11 @@ export class TeamsDelegatedChannelsInboxProvider extends AudienceAwareChannelPro
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: false,
+    SupportsArchive: false,
+    SupportsDelete: false,
+    SupportsTrash: false,
+    SupportsRestoreFromTrash: false,
+    SupportsEmptyTrash: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
