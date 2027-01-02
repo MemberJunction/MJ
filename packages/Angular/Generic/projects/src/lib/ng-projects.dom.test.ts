@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseProjectItemCard, ResolveCustomProjectItemCard } from '../lib/base-project-item-card';
-import { ToProjectSummaryModel } from '../lib/project-pill.component';
+import { BaseProjectItemCard, ResolveCustomProjectItemCard } from './base-project-item-card';
+import { ToProjectSummaryModel } from './project-pill.component';
 
 @RegisterClass(BaseProjectItemCard, 'MJ: Tasks')
 class MockTaskProjectItemCard extends BaseProjectItemCard {}

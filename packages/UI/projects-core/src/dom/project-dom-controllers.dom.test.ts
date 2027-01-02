@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { MJProjectPillController } from '../dom/project-pill.controller.js';
-import { MJProjectCardController } from '../dom/project-card.controller.js';
+import { MJProjectPillController } from './project-pill.controller.js';
+import { MJProjectCardController } from './project-card.controller.js';
 import { ProjectItemModel, ProjectSummaryModel } from '../project-ux-core.js';
 
 const sampleProject: ProjectSummaryModel = {
