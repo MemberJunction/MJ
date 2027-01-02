@@ -19,9 +19,10 @@ export default function InboxRouteScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const { stampedBrand } = useMJ();
-    const params = useLocalSearchParams<{ threadKey?: string; notificationId?: string }>();
+    const params = useLocalSearchParams<{ threadKey?: string; notificationId?: string; openDetail?: string }>();
     const threadKey = typeof params.threadKey === 'string' ? params.threadKey : null;
     const notificationId = typeof params.notificationId === 'string' ? params.notificationId : null;
+    const openDetail = params.openDetail === '1' || params.openDetail === 'true';
 
     const isInboxEnabled = useMemo(() => {
         const enabledPlugins = MobileModulePluginRegistry.Instance.ResolveEnabledPlugins(
@@ -51,6 +52,7 @@ export default function InboxRouteScreen() {
             <MobileInboxScreen
                 InitialThreadKey={threadKey}
                 InitialNotificationId={notificationId}
+                InitialOpenThreadDetail={openDetail}
                 ShowHeader={true}
             />
         </SafeAreaView>

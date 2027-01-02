@@ -19,6 +19,15 @@ export type ChartSpec = {
     Kind: ChartKind;
     title?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     Data: ChartDatum[];
+    /** Optional multi-series payload (e.g. from Apache ECharts or Chart.js `Chart` artifacts). */
+    MultiSeries?: {
+        readonly Categories: readonly string[];
+        readonly Series: ReadonlyArray<{
+            readonly Name: string;
+            readonly Data: readonly (number | null)[];
+            readonly Kind?: ChartKind;
+        }>;
+    };
 };
 
 /** Build a categorical chart palette from a resolved {@link MobileColorPalette}. */
@@ -87,6 +96,19 @@ function readKind(obj: Record<string, unknown>): ChartKind | null {
     );
 }
 
+/** Read a primitive string/number point label, ignoring ECharts style objects like `label: { show: true }`. */
+function readPrimitivePointLabel(
+    item: Record<string, unknown>,
+    categoryFallback: string | undefined,
+    idx: number,
+): string {
+    for (const candidate of [item.label, item.name, item.x, item.category]) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+        if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate);
+    }
+    return categoryFallback ?? `#${idx + 1}`;
+}
+
 /** Parse an array of `{label,value}`-ish objects into data points. */
 function parseObjectRows(rows: unknown[]): ChartDatum[] {
     const out: ChartDatum[] = [];
@@ -94,20 +116,27 @@ function parseObjectRows(rows: unknown[]): ChartDatum[] {
         if (!isRecord(row)) return;
         const value = toNumber(row.value ?? row.y ?? row.count ?? row.amount);
         if (value === null) return;
-        const rawLabel = row.label ?? row.name ?? row.x ?? row.category;
-        const label = rawLabel != null ? String(rawLabel) : `#${idx + 1}`;
-        out.push({ label, value });
+        out.push({ label: readPrimitivePointLabel(row, undefined, idx), value });
     });
     return out;
 }
 
-/** Zip a parallel numbers array with a labels array into data points. */
-function zipValues(values: unknown[], labels: string[]): ChartDatum[] {
+/**
+ * Parse a series array containing primitives, `{ value, name }` objects, or a mix of both
+ * (e.g. ECharts `[10, { value: 20, label: { show: true } }, 30]`) while preserving category labels.
+ */
+function parseMixedSeriesPoints(items: unknown[], categories: string[]): ChartDatum[] {
     const out: ChartDatum[] = [];
-    values.forEach((v, idx) => {
-        const value = toNumber(v);
+    items.forEach((item, idx) => {
+        if (isRecord(item)) {
+            const value = toNumber(item.value ?? item.y ?? item.count ?? item.amount);
+            if (value === null) return;
+            out.push({ label: readPrimitivePointLabel(item, categories[idx], idx), value });
+            return;
+        }
+        const value = toNumber(item);
         if (value === null) return;
-        out.push({ label: labels[idx] ?? `#${idx + 1}`, value });
+        out.push({ label: categories[idx] ?? `#${idx + 1}`, value });
     });
     return out;
 }
@@ -131,8 +160,7 @@ function firstSeriesValues(series: unknown[]): unknown[] | null {
 function extractData(obj: Record<string, unknown>, labels: string[]): ChartDatum[] {
     const data = obj.data ?? obj.values ?? obj.points;
     if (Array.isArray(data)) {
-        if (data.some(isRecord)) return parseObjectRows(data);
-        return zipValues(data, labels);
+        return parseMixedSeriesPoints(data, labels);
     }
     const seriesLike = obj.series ?? obj.datasets;
     if (Array.isArray(seriesLike)) {
@@ -142,21 +170,176 @@ function extractData(obj: Record<string, unknown>, labels: string[]): ChartDatum
             if (rows.length > 0) return rows;
         }
         const values = firstSeriesValues(seriesLike);
-        if (values) return values.some(isRecord) ? parseObjectRows(values) : zipValues(values, labels);
+        if (values) return parseMixedSeriesPoints(values, labels);
     }
     return [];
 }
 
+/** Unwrap an Apache ECharts option object from MJ `Chart` envelopes (`{ engine: 'echarts', option }`, etc.). */
+function unwrapEChartsOption(obj: Record<string, unknown>, depth: number = 0): Record<string, unknown> | null {
+    if (depth > 3) return null;
+    if (obj.engine === 'echarts' && isRecord(obj.option) && 'series' in obj.option) {
+        return obj.option;
+    }
+    if (isRecord(obj.chartSpec)) {
+        const inner = unwrapEChartsOption(obj.chartSpec, depth + 1);
+        if (inner) return inner;
+    }
+    if (isRecord(obj.chart) && isRecord(obj.chart.option) && 'series' in obj.chart.option) {
+        return obj.chart.option;
+    }
+    for (const key of ['echartsOption', 'chartOption', 'option'] as const) {
+        const candidate = obj[key];
+        if (isRecord(candidate) && 'series' in candidate) return candidate;
+    }
+    if ('series' in obj && (isRecord(obj.xAxis) || Array.isArray(obj.xAxis) || isRecord(obj.yAxis) || isRecord(obj.title))) {
+        return obj;
+    }
+    return null;
+}
+
+/** Extract category labels from an ECharts `xAxis` or `yAxis` object/array. */
+function readEChartsCategories(opt: Record<string, unknown>): string[] {
+    const pickAxis = (axis: unknown): string[] => {
+        const entry = Array.isArray(axis) ? axis[0] : axis;
+        if (!isRecord(entry) || !Array.isArray(entry.data)) return [];
+        return entry.data.map((item) =>
+            isRecord(item) ? String(item.value ?? item.name ?? '') : String(item ?? ''),
+        );
+    };
+    const fromX = pickAxis(opt.xAxis);
+    if (fromX.length > 0) return fromX;
+    return pickAxis(opt.yAxis);
+}
+
+/** Parse an Apache ECharts option object into our native {@link ChartSpec}. */
+function parseEChartsOption(opt: Record<string, unknown>): ChartSpec | null {
+    const rawSeries = Array.isArray(opt.series)
+        ? opt.series.filter(isRecord)
+        : isRecord(opt.series)
+          ? [opt.series]
+          : [];
+    if (rawSeries.length === 0) return null;
+
+    const firstSeries = rawSeries[0];
+    const kind = normalizeKind(firstSeries.type) ?? 'bar';
+    const categories = readEChartsCategories(opt);
+    const titleObj = isRecord(opt.title) ? opt.title : null;
+    const title =
+        (titleObj && typeof titleObj.text === 'string' && titleObj.text.trim() ? titleObj.text.trim() : undefined) ??
+        (typeof opt.title === 'string' && opt.title.trim() ? opt.title.trim() : undefined);
+
+    const firstData = Array.isArray(firstSeries.data) ? firstSeries.data : [];
+    const primaryPoints: ChartDatum[] = parseMixedSeriesPoints(firstData, categories);
+    if (primaryPoints.length === 0) return null;
+
+    let multiSeries: ChartSpec['MultiSeries'];
+    if (rawSeries.length > 1 && categories.length > 0 && kind !== 'pie') {
+        const parsedSeries = rawSeries
+            .map((s, idx) => {
+                const rawArr = Array.isArray(s.data) ? s.data : [];
+                const nums = rawArr.map((v): number | null => {
+                    if (v === null || v === undefined) return null;
+                    if (isRecord(v)) return toNumber(v.value ?? v.y);
+                    return toNumber(v);
+                });
+                if (nums.length === 0 || !nums.some((n) => n !== null)) return null;
+                return {
+                    Name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : `Series ${idx + 1}`,
+                    Data: nums,
+                    Kind: normalizeKind(s.type) ?? kind,
+                };
+            })
+            .filter((s): s is NonNullable<typeof s> => s !== null);
+        if (parsedSeries.length > 1) {
+            multiSeries = { Categories: categories, Series: parsedSeries };
+        }
+    }
+
+    return {
+        Kind: kind,
+        title,
+        Data: primaryPoints,
+        ...(multiSeries ? { MultiSeries: multiSeries } : {}),
+    };
+}
+
+/** Parse a Chart.js configuration payload: `{ type, data: { labels, datasets }, options? }`. */
+function parseChartJsSpec(obj: Record<string, unknown>): ChartSpec | null {
+    if (!isRecord(obj.data) || !Array.isArray(obj.data.datasets)) return null;
+    const rawDatasets = obj.data.datasets.filter(isRecord);
+    if (rawDatasets.length === 0) return null;
+
+    const kind = readKind(obj) ?? normalizeKind(rawDatasets[0].type) ?? 'bar';
+    const categories = readLabels(obj.data);
+    const options = isRecord(obj.options) ? obj.options : null;
+    const plugins = options && isRecord(options.plugins) ? options.plugins : null;
+    const pluginTitle = plugins && isRecord(plugins.title) ? plugins.title : null;
+    const title =
+        (typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined) ??
+        (pluginTitle && typeof pluginTitle.text === 'string' && pluginTitle.text.trim()
+            ? pluginTitle.text.trim()
+            : undefined);
+
+    const firstData = Array.isArray(rawDatasets[0].data) ? rawDatasets[0].data : [];
+    const primaryPoints: ChartDatum[] = parseMixedSeriesPoints(firstData, categories);
+    if (primaryPoints.length === 0) return null;
+
+    let multiSeries: ChartSpec['MultiSeries'];
+    if (rawDatasets.length > 1 && categories.length > 0 && kind !== 'pie') {
+        const parsedSeries = rawDatasets
+            .map((ds, idx) => {
+                const rawArr = Array.isArray(ds.data) ? ds.data : [];
+                const nums = rawArr.map((v): number | null => {
+                    if (v === null || v === undefined) return null;
+                    if (isRecord(v)) return toNumber(v.value ?? v.y);
+                    return toNumber(v);
+                });
+                if (nums.length === 0 || !nums.some((n) => n !== null)) return null;
+                return {
+                    Name: typeof ds.label === 'string' && ds.label.trim() ? ds.label.trim() : `Series ${idx + 1}`,
+                    Data: nums,
+                    Kind: normalizeKind(ds.type) ?? kind,
+                };
+            })
+            .filter((s): s is NonNullable<typeof s> => s !== null);
+        if (parsedSeries.length > 1) {
+            multiSeries = { Categories: categories, Series: parsedSeries };
+        }
+    }
+
+    return {
+        Kind: kind,
+        title,
+        Data: primaryPoints,
+        ...(multiSeries ? { MultiSeries: multiSeries } : {}),
+    };
+}
+
 /**
  * Parse an arbitrary parsed-JSON value into a `ChartSpec`, or return `null` when
- * the shape isn't recognizably a chart. Requires an explicit chart-type hint (or
- * a `series` field) so ordinary JSON objects aren't mistaken for charts.
+ * the shape isn't recognizably a chart. Handles Chart.js-style specs, wrapped
+ * `{ chartSpec }`, AND Apache ECharts `Chart` artifacts (`application/vnd.mj.echarts+json`).
  *
  * @param input Parsed JSON (object expected).
  * @returns A normalized `ChartSpec`, or `null` if not a chart payload.
  */
 export function ParseChartSpec(input: unknown): ChartSpec | null {
     if (!isRecord(input)) return null;
+
+    if (isRecord(input.chartSpec)) {
+        const nested = ParseChartSpec(input.chartSpec);
+        if (nested) return nested;
+    }
+
+    const echartsOpt = unwrapEChartsOption(input);
+    if (echartsOpt) {
+        const fromECharts = parseEChartsOption(echartsOpt);
+        if (fromECharts) return fromECharts;
+    }
+
+    const fromChartJs = parseChartJsSpec(input);
+    if (fromChartJs) return fromChartJs;
 
     const kind = readKind(input);
     const hasSeries = Array.isArray(input.series) || Array.isArray(input.datasets);

@@ -18,6 +18,13 @@ import {
 } from '../engines/channel-capabilities.engine.js';
 import { ResolveThreadChannelContext } from '../engines/channel-context.engine.js';
 import {
+  BuildInboxClientOpenContextFromThread,
+  ResolveInboxClientOpenTarget,
+  ResolvePrimaryInboxClientOpenUrl,
+  ValidateSafeInboxClientOpenUrl,
+  type InboxClientOpenTarget,
+} from '../engines/client-open.engine.js';
+import {
   BuildSafeImageDataUrl,
   ClassifyAttachmentForPreview,
   DEFAULT_AUTO_HYDRATE_VIDEO_BYTES,
@@ -237,6 +244,12 @@ export interface InboxThreadDetailControllerOptions {
   OnLinkThreadToProject?: (thread: InboxThreadModel) => void;
   /** Opens the clicked Cross-App Project record or hub. */
   OnOpenProject?: (projectID: string) => void;
+  /** Optional override invoked when the user clicks "Open in <Provider>" (native app or browser). */
+  OnOpenInClient?: (
+    target: InboxClientOpenTarget,
+    url: string,
+    mode: 'native' | 'web',
+  ) => Promise<void> | void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
   /** Optional $0 instant triage provenance explanation callback (`Inbox.ExplainThreadTriage`). */
@@ -382,6 +395,7 @@ export class MJInboxThreadDetailController {
   private openMessageActionsMenuId: string | null = null;
   private openOverflowMenuMsgId: string | null = null;
   private headerAttachmentsPopoverOpen = false;
+  private openInClientMenuOpen = false;
   private tagPickerOpen = false;
   private tagPickerSearch = '';
   private readonly messageOffersByMsgId = new Map<string, InboxMessageActionOfferModel[]>();
@@ -737,6 +751,7 @@ export class MJInboxThreadDetailController {
       this.tagPickerOpen = false;
       this.tagPickerSearch = '';
       this.headerAttachmentsPopoverOpen = false;
+      this.openInClientMenuOpen = false;
       this.openMessageActionsMenuId = null;
       this.openOverflowMenuMsgId = null;
       this.chatRawViewMessageIds.clear();
@@ -798,8 +813,20 @@ export class MJInboxThreadDetailController {
       .sort();
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
     const localDayKey = new Date().toDateString();
+    const projectedThread = this.projectedThread();
+    const resolvedOpenInClientTarget = projectedThread
+      ? this.resolveOpenInClientTarget(projectedThread)
+      : null;
     return JSON.stringify([
-      ComputeInboxThreadDetailFingerprint(this.projectedThread()),
+      ComputeInboxThreadDetailFingerprint(projectedThread),
+      resolvedOpenInClientTarget
+        ? [
+            resolvedOpenInClientTarget.NativeUrl ?? '',
+            resolvedOpenInClientTarget.WebUrl ?? '',
+            resolvedOpenInClientTarget.Label,
+            resolvedOpenInClientTarget.PreferNative,
+          ]
+        : null,
       Boolean(this.options.LoadingThread),
       localDayKey,
       this.options.CurrentUserAddress ?? '',
@@ -857,7 +884,9 @@ export class MJInboxThreadDetailController {
       this.openMessageActionsMenuId ?? '',
       this.openOverflowMenuMsgId ?? '',
       this.headerAttachmentsPopoverOpen,
+      this.openInClientMenuOpen,
       this.tagPickerOpen,
+      Boolean(this.options.OnOpenInClient),
       (this.options.AvailableTags ?? []).join('|'),
       this.openMoreReactionsMsgId ?? '',
       [...this.reactionErrorByMsgId.entries()],
@@ -2072,6 +2101,11 @@ export class MJInboxThreadDetailController {
       actions.appendChild(this.buildHeaderTagButtonControl(doc, thread));
     }
 
+    const openInClientTarget = this.resolveOpenInClientTarget(thread);
+    if (openInClientTarget) {
+      actions.appendChild(this.buildOpenInClientSplitButton(doc, openInClientTarget));
+    }
+
     const quick = CreateEl(doc, 'div', 'mj-inbox-quick-actions');
     if (thread.Status === 'Trash') {
       if (caps.SupportsRestoreFromTrash) {
@@ -2261,23 +2295,6 @@ export class MJInboxThreadDetailController {
       breadcrumb.appendChild(fallbackEl);
     }
 
-    if (channelCtx.DeepLinkUrl) {
-      const openLink = doc.createElement('a');
-      openLink.className = 'mj-inbox-channel-deeplink';
-      openLink.href = channelCtx.DeepLinkUrl;
-      openLink.target = '_blank';
-      openLink.rel = 'noopener noreferrer';
-      openLink.dataset['testid'] = 'inbox-channel-deeplink';
-      const label = `Open in ${channelCtx.ProviderShortLabel}`;
-      openLink.setAttribute('aria-label', `${label} (opens in new tab)`);
-      openLink.title = label;
-      const linkText = CreateEl(doc, 'span', undefined, label);
-      const extIcon = CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square');
-      extIcon.setAttribute('aria-hidden', 'true');
-      openLink.append(linkText, extIcon);
-      breadcrumb.appendChild(openLink);
-    }
-
     topBar.append(breadcrumb, actions);
     header.appendChild(topBar);
 
@@ -2377,6 +2394,7 @@ export class MJInboxThreadDetailController {
     this.listeners.Add(btn, 'click', (evt) => {
       evt.stopPropagation();
       this.tagPickerOpen = false;
+      this.openInClientMenuOpen = false;
       this.headerAttachmentsPopoverOpen = !this.headerAttachmentsPopoverOpen;
       this.Render();
     });
@@ -2449,6 +2467,317 @@ export class MJInboxThreadDetailController {
     }
 
     return wrap;
+  }
+
+  private resolveOpenInClientTarget(thread: InboxThreadModel): InboxClientOpenTarget | null {
+    const context = BuildInboxClientOpenContextFromThread(
+      thread,
+      this.options.ChannelTypes,
+      this.options.AccountAddress ?? this.options.CurrentUserAddress ?? null,
+    );
+    return ResolveInboxClientOpenTarget(context);
+  }
+
+  private buildOpenInClientSplitButton(
+    doc: Document,
+    target: InboxClientOpenTarget,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-header-popover-wrap mj-inbox-open-client-split');
+    wrap.dataset['testid'] = 'inbox-open-in-client';
+    // Opt the entire split-button control and dropdown menu out of capture-phase auto-mark-read
+    // so secondary actions like "Copy Link" never silently mark an unread conversation as read.
+    wrap.dataset['skipAutoMarkRead'] = 'true';
+
+    const primaryUrl = ResolvePrimaryInboxClientOpenUrl(target);
+    const primaryMode: 'native' | 'web' =
+      target.PreferNative && target.NativeUrl ? 'native' : 'web';
+    const labelText = `Open in ${target.Label}`;
+    const firstMenuItemTestId = target.NativeUrl
+      ? 'inbox-open-in-client-native'
+      : target.WebUrl
+        ? 'inbox-open-in-client-web'
+        : 'inbox-open-in-client-copy';
+
+    const primaryBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle mj-inbox-open-client-primary',
+      '',
+      'inbox-open-in-client-btn',
+    );
+    primaryBtn.dataset['skipAutoMarkRead'] = 'true';
+    primaryBtn.dataset['openMode'] = primaryMode;
+    if (primaryUrl) {
+      primaryBtn.dataset['openUrl'] = primaryUrl;
+    }
+    primaryBtn.title =
+      primaryMode === 'native'
+        ? `${labelText} App`
+        : `${labelText} in Browser`;
+    primaryBtn.setAttribute('aria-label', labelText);
+    const extIcon = CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square');
+    extIcon.setAttribute('aria-hidden', 'true');
+    primaryBtn.append(extIcon, CreateEl(doc, 'span', undefined, labelText));
+    this.listeners.Add(primaryBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.openInClientMenuOpen = false;
+      if (primaryUrl) {
+        void this.dispatchOpenInClient(doc, target, primaryUrl, primaryMode);
+      }
+      this.Render();
+    });
+
+    const caretBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle mj-inbox-open-client-caret',
+      '',
+      'inbox-open-in-client-menu-btn',
+    );
+    caretBtn.dataset['skipAutoMarkRead'] = 'true';
+    caretBtn.setAttribute('aria-haspopup', 'menu');
+    caretBtn.setAttribute('aria-expanded', String(this.openInClientMenuOpen));
+    caretBtn.setAttribute('aria-label', `More open options for ${target.Label}`);
+    caretBtn.title = `More ${target.Label} open options`;
+    const chevIcon = CreateEl(doc, 'i', 'fa-solid fa-chevron-down');
+    chevIcon.setAttribute('aria-hidden', 'true');
+    caretBtn.appendChild(chevIcon);
+    this.listeners.Add(caretBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.tagPickerOpen = false;
+      this.headerAttachmentsPopoverOpen = false;
+      const nextOpen = !this.openInClientMenuOpen;
+      this.openInClientMenuOpen = nextOpen;
+      this.pendingFocusRestoreTestId = nextOpen
+        ? firstMenuItemTestId
+        : 'inbox-open-in-client-menu-btn';
+      this.pendingFocusRestoreFallbackTestId = 'inbox-open-in-client-menu-btn';
+      this.Render();
+    });
+    this.listeners.Add(caretBtn, 'keydown', (evt) => {
+      const key = (evt as KeyboardEvent).key;
+      if ((key === 'ArrowDown' || key === 'ArrowUp') && !this.openInClientMenuOpen) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.tagPickerOpen = false;
+        this.headerAttachmentsPopoverOpen = false;
+        this.openInClientMenuOpen = true;
+        this.pendingFocusRestoreTestId = firstMenuItemTestId;
+        this.pendingFocusRestoreFallbackTestId = 'inbox-open-in-client-menu-btn';
+        this.Render();
+      }
+    });
+
+    const btnGroup = CreateEl(doc, 'div', 'mj-inbox-open-client-group');
+    btnGroup.append(primaryBtn, caretBtn);
+    wrap.appendChild(btnGroup);
+
+    if (this.openInClientMenuOpen) {
+      const menu = CreateEl(doc, 'div', 'mj-inbox-open-client-menu');
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', `Open in ${target.Label} options`);
+      menu.dataset['testid'] = 'inbox-open-in-client-menu';
+      menu.dataset['skipAutoMarkRead'] = 'true';
+
+      if (target.NativeUrl) {
+        const nativeUrl = target.NativeUrl;
+        const nativeItem = CreateBtn(
+          doc,
+          'mj-inbox-open-client-menu-item',
+          '',
+          'inbox-open-in-client-native',
+        );
+        nativeItem.setAttribute('role', 'menuitem');
+        nativeItem.dataset['skipAutoMarkRead'] = 'true';
+        nativeItem.dataset['openUrl'] = nativeUrl;
+        const appIcon = CreateEl(doc, 'i', 'fa-solid fa-desktop');
+        appIcon.setAttribute('aria-hidden', 'true');
+        nativeItem.append(appIcon, CreateEl(doc, 'span', undefined, `Open in ${target.Label} App`));
+        this.listeners.Add(nativeItem, 'click', (evt) => {
+          evt.stopPropagation();
+          this.openInClientMenuOpen = false;
+          this.pendingFocusRestoreTestId = 'inbox-open-in-client-menu-btn';
+          void this.dispatchOpenInClient(doc, target, nativeUrl, 'native');
+          this.Render();
+        });
+        menu.appendChild(nativeItem);
+      }
+
+      if (target.WebUrl) {
+        const webUrl = target.WebUrl;
+        const webItem = CreateBtn(
+          doc,
+          'mj-inbox-open-client-menu-item',
+          '',
+          'inbox-open-in-client-web',
+        );
+        webItem.setAttribute('role', 'menuitem');
+        webItem.dataset['skipAutoMarkRead'] = 'true';
+        webItem.dataset['openUrl'] = webUrl;
+        const globeIcon = CreateEl(doc, 'i', 'fa-solid fa-globe');
+        globeIcon.setAttribute('aria-hidden', 'true');
+        webItem.append(globeIcon, CreateEl(doc, 'span', undefined, 'Open in Browser'));
+        this.listeners.Add(webItem, 'click', (evt) => {
+          evt.stopPropagation();
+          this.openInClientMenuOpen = false;
+          this.pendingFocusRestoreTestId = 'inbox-open-in-client-menu-btn';
+          void this.dispatchOpenInClient(doc, target, webUrl, 'web');
+          this.Render();
+        });
+        menu.appendChild(webItem);
+      }
+
+      const sep = CreateEl(doc, 'div', 'mj-inbox-open-client-menu-sep');
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+
+      const copyUrl = target.WebUrl ?? target.NativeUrl ?? '';
+      const copyItem = CreateBtn(
+        doc,
+        'mj-inbox-open-client-menu-item',
+        '',
+        'inbox-open-in-client-copy',
+      );
+      copyItem.setAttribute('role', 'menuitem');
+      copyItem.dataset['skipAutoMarkRead'] = 'true';
+      const copyIcon = CreateEl(doc, 'i', 'fa-regular fa-copy');
+      copyIcon.setAttribute('aria-hidden', 'true');
+      copyItem.append(copyIcon, CreateEl(doc, 'span', undefined, 'Copy Link'));
+      this.listeners.Add(copyItem, 'click', (evt) => {
+        evt.stopPropagation();
+        this.openInClientMenuOpen = false;
+        this.pendingFocusRestoreTestId = 'inbox-open-in-client-menu-btn';
+        void this.copyInboxClientLink(doc, target, copyUrl);
+        this.Render();
+      });
+      menu.appendChild(copyItem);
+
+      this.listeners.Add(menu, 'keydown', (evt) => {
+        const keyEvt = evt as KeyboardEvent;
+        const items = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')];
+        if (items.length === 0) return;
+        const currentIdx = items.indexOf(doc.activeElement as HTMLButtonElement);
+        if (keyEvt.key === 'ArrowDown') {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          items[(currentIdx + 1 + items.length) % items.length]?.focus();
+        } else if (keyEvt.key === 'ArrowUp') {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          items[(currentIdx - 1 + items.length) % items.length]?.focus();
+        } else if (keyEvt.key === 'Home') {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          items[0]?.focus();
+        } else if (keyEvt.key === 'End') {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          items[items.length - 1]?.focus();
+        }
+      });
+
+      wrap.appendChild(menu);
+      this.alignHeaderPopover(menu);
+
+      this.listeners.Add(doc, 'click', (evt) => {
+        const eventTarget = evt.target as Node | null;
+        if (eventTarget && !wrap.contains(eventTarget)) {
+          this.openInClientMenuOpen = false;
+          this.Render();
+        }
+      });
+      this.listeners.Add(doc, 'keydown', (evt) => {
+        const keyEvt = evt as KeyboardEvent;
+        if (keyEvt.key === 'Escape') {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          this.openInClientMenuOpen = false;
+          this.pendingFocusRestoreTestId = 'inbox-open-in-client-menu-btn';
+          this.Render();
+        }
+      });
+    }
+
+    return wrap;
+  }
+
+  private async dispatchOpenInClient(
+    doc: Document,
+    target: InboxClientOpenTarget,
+    rawUrl: string,
+    mode: 'native' | 'web',
+  ): Promise<void> {
+    const safeUrl = ValidateSafeInboxClientOpenUrl(rawUrl);
+    if (!safeUrl) {
+      return;
+    }
+    if (this.options.OnOpenInClient) {
+      await this.options.OnOpenInClient(target, safeUrl, mode);
+      return;
+    }
+    await this.launchInboxClientUrl(doc, safeUrl, mode);
+  }
+
+  private async launchInboxClientUrl(
+    doc: Document,
+    safeUrl: string,
+    mode: 'native' | 'web',
+  ): Promise<void> {
+    interface DesktopBridgeWindow {
+      mjDesktopBridge?: {
+        DeepLinks?: {
+          OpenExternal?: (url: string) => Promise<boolean>;
+        };
+      };
+    }
+    const win = doc.defaultView as (Window & DesktopBridgeWindow) | null;
+    const electronOpenExternal = win?.mjDesktopBridge?.DeepLinks?.OpenExternal;
+    if (typeof electronOpenExternal === 'function') {
+      try {
+        const opened = await electronOpenExternal(safeUrl);
+        if (opened) {
+          return;
+        }
+      } catch {
+        // Fall through cleanly to browser launch below if bridge declines.
+      }
+    }
+    if (!win) {
+      return;
+    }
+    if (mode === 'web' || safeUrl.toLowerCase().startsWith('https:')) {
+      win.open(safeUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    // Native URI scheme in a browser tab: trigger protocol handler via a transient anchor click
+    // without unloading the SPA or opening a blank popup tab.
+    const anchor = doc.createElement('a');
+    anchor.href = safeUrl;
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    doc.body?.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+
+  private async copyInboxClientLink(
+    doc: Document,
+    target: InboxClientOpenTarget,
+    rawUrl: string,
+  ): Promise<void> {
+    const safeUrl = ValidateSafeInboxClientOpenUrl(rawUrl);
+    if (!safeUrl) {
+      return;
+    }
+    const clipboard = doc.defaultView?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(safeUrl);
+        this.options.OnNotifyInfo?.(`Copied ${target.Label} link`);
+        return;
+      } catch {
+        // Fall back to prompt-free failure below.
+      }
+    }
+    this.options.OnNotifyInfo?.(`${target.Label} link ready`);
   }
 
   private buildHeaderTagButtonControl(doc: Document, thread: InboxThreadModel): HTMLElement {

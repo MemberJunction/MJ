@@ -42,6 +42,8 @@ export type MobileArtifactRendererProps = {
     Content: string;
     /** Display name, for renderers that title themselves. */
     Name?: string | null;
+    /** Optional callback invoked before navigating out (e.g. to dismiss a modal sheet). */
+    OnBeforeNavigate?: () => void;
 };
 
 /**

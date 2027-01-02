@@ -1901,12 +1901,23 @@ function isLoopbackHost(hostname: string): boolean {
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
 }
 
+const ALLOWED_RENDERER_NATIVE_CLIENT_SCHEMES: ReadonlySet<string> = new Set<string>([
+  'msteams:',
+  'slack:',
+  'ms-outlook:',
+  'googlegmail:',
+  'gchat:',
+]);
+
+const MAX_RENDERER_EXTERNAL_URL_LENGTH = 4096; // caps renderer external-open URI length before bridge dispatch
+const RENDERER_URL_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+
 function isSafeExternalBrowserUrl(rawUrl: string): boolean {
   if (typeof rawUrl !== 'string') {
     return false;
   }
   const trimmed = rawUrl.trim();
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > MAX_RENDERER_EXTERNAL_URL_LENGTH || RENDERER_URL_CONTROL_CHARS_RE.test(trimmed)) {
     return false;
   }
   let parsed: URL;
@@ -1915,10 +1926,21 @@ function isSafeExternalBrowserUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-  if (parsed.protocol === 'https:') {
-    return true;
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    return false;
   }
-  return parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname);
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === 'https:') {
+    return parsed.hostname.length > 0;
+  }
+  if (protocol === 'http:') {
+    return isLoopbackHost(parsed.hostname);
+  }
+  if (ALLOWED_RENDERER_NATIVE_CLIENT_SCHEMES.has(protocol)) {
+    const afterScheme = trimmed.slice(protocol.length).replace(/^\/+/, '');
+    return afterScheme.length > 0;
+  }
+  return false;
 }
 
 function buildMainRouteSyncDescriptor(state: DesktopShellViewState): {

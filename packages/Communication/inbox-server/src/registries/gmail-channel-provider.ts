@@ -1624,7 +1624,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     }
 
     const notificationDedup = ExtractVerifiedNotificationDedupFromHeaders(headers);
-    const extraMeta: Record<string, unknown> = {};
+    const gmailThreadId = msg.threadId?.trim() || msg.id;
+    const trimmedMailbox = mailbox.trim();
+    const gmailWebUrl = trimmedMailbox
+      ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(trimmedMailbox)}#all/${encodeURIComponent(gmailThreadId)}`
+      : `https://mail.google.com/mail/#all/${encodeURIComponent(gmailThreadId)}`;
+    const extraMeta: Record<string, unknown> = {
+      gmailThreadId,
+      gmailMessageId: msg.id,
+      webUrl: gmailWebUrl,
+    };
     if (meetingInvite) {
       extraMeta['meetingInvite'] = meetingInvite;
     }

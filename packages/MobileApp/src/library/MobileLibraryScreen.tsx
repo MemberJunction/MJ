@@ -27,6 +27,10 @@ import {
     MobileArtifactViewerModal,
     type ActiveArtifactSheetRequest,
 } from '@/artifacts/MobileArtifactViewer';
+import {
+    ExtractHumanReadablePreview,
+    ResolveArtifactVisualMeta,
+} from '@/artifacts/parsers/artifact-preview';
 import { Icons } from '@/components/Icon';
 import type { RecentArtifactRow } from '@/data/services/artifacts';
 import {
@@ -133,16 +137,45 @@ function linkIconForKind(
 ) {
     switch (kind) {
         case 'artifact':
-            return <Icons.FileText size={16} color={Colors.brand} strokeWidth={2.1} />;
+        case 'artifact-version':
+            return <Icons.BookOpen size={16} color={Colors.brand} strokeWidth={2.1} />;
         case 'user-view':
             return <Icons.Grid size={16} color={Colors.agentResearch} strokeWidth={2.1} />;
+        case 'query':
+            return <Icons.Sliders size={16} color={Colors.agentForecaster} strokeWidth={2.1} />;
+        case 'dashboard':
+            return <Icons.Sparkle size={16} color={Colors.agentAnalyst} strokeWidth={2.1} />;
         case 'conversation':
             return <Icons.MessageSquare size={16} color={Colors.agentAnalyst} strokeWidth={2.1} />;
+        case 'inbox-thread':
+            return <Icons.Inbox size={16} color={Colors.agentEmailDrafter} strokeWidth={2.1} />;
+        case 'collection':
+            return <Icons.Layers size={16} color={Colors.brand} strokeWidth={2.1} />;
         case 'record':
         default:
             return <Icons.Database size={16} color={Colors.ink2} strokeWidth={2.1} />;
     }
 }
+
+function renderArtifactTypeIcon(typeName: string | null | undefined, Colors: MobileColorPalette) {
+    const meta = ResolveArtifactVisualMeta(typeName);
+    const Glyph = Icons[meta.Icon];
+    const tint = Colors[meta.TintKey];
+    return (
+        <View style={[artifactBadgeStyle, { backgroundColor: tint }]}>
+            <Glyph size={16} color={Colors.inverse} strokeWidth={2.1} />
+        </View>
+    );
+}
+
+const artifactBadgeStyle = {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    flexShrink: 0,
+};
 
 /**
  * Pure presentational body for the Mobile Library surface.
@@ -402,6 +435,7 @@ export function MobileLibraryBody({
             }
             if (item.Kind === 'subproject') {
                 const sub = item.Project;
+                const cleanSubDesc = ExtractHumanReadablePreview(sub.Description);
                 return (
                     <Pressable
                         testID={`library-subproject-${sub.ID}`}
@@ -424,9 +458,9 @@ export function MobileLibraryBody({
                             <Text style={styles.cardTitle} numberOfLines={1}>
                                 {sub.Name}
                             </Text>
-                            {sub.Description ? (
+                            {cleanSubDesc ? (
                                 <Text style={styles.cardSub} numberOfLines={1}>
-                                    {sub.Description}
+                                    {cleanSubDesc}
                                 </Text>
                             ) : null}
                         </View>
@@ -501,7 +535,7 @@ export function MobileLibraryBody({
                         </View>
                         {link.Notes ? (
                             <Text style={styles.cardSub} numberOfLines={2}>
-                                {link.Notes}
+                                {ExtractHumanReadablePreview(link.Notes, undefined, link.EntityDisplayName)}
                             </Text>
                         ) : null}
                     </View>
@@ -513,43 +547,44 @@ export function MobileLibraryBody({
     );
 
     const renderCollectionArtifactItem = useCallback(
-        ({ item: art }: ListRenderItemInfo<MobileLibraryCollectionArtifactItem>) => (
-            <Pressable
-                testID={`library-collection-artifact-${art.ArtifactVersionID}`}
-                accessibilityRole="button"
-                onPress={() => OnOpenArtifact(art)}
-                style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-            >
-                <View style={styles.rowIconSoft}>
-                    <Icons.FileText size={16} color={Colors.brand} />
-                </View>
-                <View style={styles.cardBody}>
-                    <Text style={styles.cardTitle} numberOfLines={1}>
-                        {art.Name}
-                    </Text>
-                    {art.Description ? (
-                        <Text style={styles.cardSub} numberOfLines={2}>
-                            {art.Description}
+        ({ item: art }: ListRenderItemInfo<MobileLibraryCollectionArtifactItem>) => {
+            const cleanSub = ExtractHumanReadablePreview(art.Description, undefined, art.ArtifactType ?? '');
+            return (
+                <Pressable
+                    testID={`library-collection-artifact-${art.ArtifactVersionID}`}
+                    accessibilityRole="button"
+                    onPress={() => OnOpenArtifact(art)}
+                    style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                >
+                    {renderArtifactTypeIcon(art.ArtifactType, Colors)}
+                    <View style={styles.cardBody}>
+                        <Text style={styles.cardTitle} numberOfLines={1}>
+                            {art.Name}
                         </Text>
-                    ) : null}
-                    {art.ArtifactType || art.VersionNumber !== null ? (
-                        <View style={styles.pillRow}>
-                            {art.VersionNumber !== null ? (
-                                <View style={styles.pillBrand}>
-                                    <Text style={styles.pillBrandText}>v{art.VersionNumber}</Text>
-                                </View>
-                            ) : null}
-                            {art.ArtifactType ? (
-                                <View style={styles.pill}>
-                                    <Text style={styles.pillText}>{art.ArtifactType}</Text>
-                                </View>
-                            ) : null}
-                        </View>
-                    ) : null}
-                </View>
-                <Icons.ChevronRight size={16} color={Colors.ink3} />
-            </Pressable>
-        ),
+                        {cleanSub ? (
+                            <Text style={styles.cardSub} numberOfLines={2}>
+                                {cleanSub}
+                            </Text>
+                        ) : null}
+                        {art.ArtifactType || art.VersionNumber !== null ? (
+                            <View style={styles.pillRow}>
+                                {art.VersionNumber !== null ? (
+                                    <View style={styles.pillBrand}>
+                                        <Text style={styles.pillBrandText}>v{art.VersionNumber}</Text>
+                                    </View>
+                                ) : null}
+                                {art.ArtifactType ? (
+                                    <View style={styles.pill}>
+                                        <Text style={styles.pillText}>{art.ArtifactType}</Text>
+                                    </View>
+                                ) : null}
+                            </View>
+                        ) : null}
+                    </View>
+                    <Icons.ChevronRight size={16} color={Colors.ink3} />
+                </Pressable>
+            );
+        },
         [styles, Colors, OnOpenArtifact],
     );
 
@@ -621,6 +656,7 @@ export function MobileLibraryBody({
                     );
                 case 'project': {
                     const proj = item.Project;
+                    const cleanProjDesc = ExtractHumanReadablePreview(proj.Description);
                     return (
                         <Pressable
                             testID={`library-project-${proj.ID}`}
@@ -644,9 +680,9 @@ export function MobileLibraryBody({
                                 <Text style={styles.cardTitle} numberOfLines={1}>
                                     {proj.Name}
                                 </Text>
-                                {proj.Description ? (
+                                {cleanProjDesc ? (
                                     <Text style={styles.cardSub} numberOfLines={2}>
-                                        {proj.Description}
+                                        {cleanProjDesc}
                                     </Text>
                                 ) : null}
                                 <View style={styles.pillRow}>
@@ -679,6 +715,11 @@ export function MobileLibraryBody({
                 }
                 case 'artifact': {
                     const art = item.Artifact;
+                    const cleanDesc = ExtractHumanReadablePreview(
+                        art.Description,
+                        undefined,
+                        art.ArtifactType ?? '',
+                    );
                     return (
                         <Pressable
                             testID={`library-artifact-${art.ID}`}
@@ -687,16 +728,14 @@ export function MobileLibraryBody({
                             onPress={() => OnOpenArtifact(art)}
                             style={({ pressed }) => [styles.card, pressed && styles.pressed]}
                         >
-                            <View style={styles.rowIconSoft}>
-                                <Icons.FileText size={17} color={Colors.brand} />
-                            </View>
+                            {renderArtifactTypeIcon(art.ArtifactType, Colors)}
                             <View style={styles.cardBody}>
                                 <Text style={styles.cardTitle} numberOfLines={1}>
                                     {art.Name || 'Untitled Artifact'}
                                 </Text>
-                                {art.Description ? (
+                                {cleanDesc ? (
                                     <Text style={styles.cardSub} numberOfLines={2}>
-                                        {art.Description}
+                                        {cleanDesc}
                                     </Text>
                                 ) : null}
                                 {art.ArtifactType ? (
@@ -715,6 +754,7 @@ export function MobileLibraryBody({
                 }
                 case 'collection': {
                     const col = item.Collection;
+                    const cleanColDesc = ExtractHumanReadablePreview(col.Description);
                     return (
                         <Pressable
                             testID={`library-collection-${col.ID}`}
@@ -738,9 +778,9 @@ export function MobileLibraryBody({
                                 <Text style={styles.cardTitle} numberOfLines={1}>
                                     {col.Name}
                                 </Text>
-                                {col.Description ? (
+                                {cleanColDesc ? (
                                     <Text style={styles.cardSub} numberOfLines={1}>
-                                        {col.Description}
+                                        {cleanColDesc}
                                     </Text>
                                 ) : null}
                                 <View style={styles.pillRow}>
@@ -824,9 +864,12 @@ export function MobileLibraryBody({
                         </Text>
                     </View>
                 </View>
-                {SelectedProject.Description ? (
-                    <Text style={styles.detailDescription}>{SelectedProject.Description}</Text>
-                ) : null}
+                {(() => {
+                    const cleanSelectedProjDesc = ExtractHumanReadablePreview(SelectedProject.Description);
+                    return cleanSelectedProjDesc ? (
+                        <Text style={styles.detailDescription}>{cleanSelectedProjDesc}</Text>
+                    ) : null;
+                })()}
             </View>
         );
 
@@ -887,9 +930,12 @@ export function MobileLibraryBody({
                         </Text>
                     </View>
                 </View>
-                {SelectedCollection.Description ? (
-                    <Text style={styles.detailDescription}>{SelectedCollection.Description}</Text>
-                ) : null}
+                {(() => {
+                    const cleanSelectedColDesc = ExtractHumanReadablePreview(SelectedCollection.Description);
+                    return cleanSelectedColDesc ? (
+                        <Text style={styles.detailDescription}>{cleanSelectedColDesc}</Text>
+                    ) : null;
+                })()}
             </View>
         );
 
@@ -1268,27 +1314,66 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
         [],
     );
 
-    const handleOpenProjectLink = useCallback((link: MobileLibraryProjectLink) => {
-        if (link.NavigationKind === 'artifact') {
-            setActiveArtifact({
-                ArtifactID: link.RecordID,
-                Source: link.EntityName.toLowerCase().includes('conversation') ? 'conversation-artifact' : 'artifact',
+    const handleOpenProjectLink = useCallback(
+        (link: MobileLibraryProjectLink) => {
+            if (link.NavigationKind === 'artifact') {
+                setActiveArtifact({
+                    ArtifactID: link.RecordID,
+                    Source: link.EntityName.toLowerCase().includes('conversation')
+                        ? 'conversation-artifact'
+                        : 'artifact',
+                });
+                return;
+            }
+            if (link.NavigationKind === 'artifact-version') {
+                setActiveArtifact({
+                    ArtifactID: link.ResolvedArtifactID || link.RecordID,
+                    ArtifactVersionID: link.RecordID,
+                    Source: link.EntityName.toLowerCase().includes('conversation')
+                        ? 'conversation-artifact'
+                        : 'artifact',
+                });
+                return;
+            }
+            if (link.NavigationKind === 'user-view') {
+                router.push({ pathname: '/explorer/view/[id]', params: { id: link.RecordID } });
+                return;
+            }
+            if (link.NavigationKind === 'query') {
+                router.push({ pathname: '/explorer/query/[id]', params: { id: link.RecordID } });
+                return;
+            }
+            if (link.NavigationKind === 'dashboard') {
+                router.push({ pathname: '/explorer/dashboard/[id]', params: { id: link.RecordID } });
+                return;
+            }
+            if (link.NavigationKind === 'conversation') {
+                router.push({ pathname: '/chat/[id]', params: { id: link.RecordID } });
+                return;
+            }
+            if (link.NavigationKind === 'inbox-thread') {
+                if (link.EntityName.trim().toLowerCase() === 'mj: user notifications') {
+                    router.push({ pathname: '/inbox', params: { notificationId: link.RecordID } });
+                } else {
+                    router.push({ pathname: '/inbox', params: { threadKey: link.RecordID, openDetail: '1' } });
+                }
+                return;
+            }
+            if (link.NavigationKind === 'collection') {
+                const matched = (snapshot?.Collections ?? []).find((c) => UUIDsEqual(c.ID, link.RecordID));
+                if (matched) {
+                    setProjectStack([]);
+                    handleOpenCollection(matched);
+                    return;
+                }
+            }
+            router.push({
+                pathname: '/explorer/record/[id]',
+                params: { id: link.RecordID, entity: link.EntityName },
             });
-            return;
-        }
-        if (link.NavigationKind === 'user-view') {
-            router.push({ pathname: '/explorer/view/[id]', params: { id: link.RecordID } });
-            return;
-        }
-        if (link.NavigationKind === 'conversation') {
-            router.push({ pathname: '/chat/[id]', params: { id: link.RecordID } });
-            return;
-        }
-        router.push({
-            pathname: '/explorer/record/[id]',
-            params: { id: link.RecordID, entity: link.EntityName },
-        });
-    }, []);
+        },
+        [snapshot?.Collections, handleOpenCollection],
+    );
 
     const handleOpenFile = useCallback((file: MobileLibraryFileItem) => {
         router.push({

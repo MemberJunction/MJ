@@ -287,18 +287,25 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     });
     ctrl.Mount(host);
 
-    // Breadcrumb bar: Team/Workspace › #ChannelName + Open in Teams ↗
+    // Breadcrumb bar: Team/Workspace › #ChannelName
     const breadcrumb = host.querySelector('[data-testid="inbox-channel-breadcrumb"]');
     expect(breadcrumb).toBeTruthy();
     expect(host.querySelector('[data-testid="inbox-channel-breadcrumb-container"]')?.textContent).toBe('Northstar Industrial');
     expect(host.querySelector('[data-testid="inbox-channel-breadcrumb-channel"]')?.textContent).toBe('#General');
 
-    const deepLink = host.querySelector<HTMLAnchorElement>('[data-testid="inbox-channel-deeplink"]');
-    expect(deepLink).toBeTruthy();
-    expect(deepLink?.href).toBe('https://teams.microsoft.com/l/message/19:gen/100');
-    expect(deepLink?.target).toBe('_blank');
-    expect(deepLink?.rel).toBe('noopener noreferrer');
-    expect(deepLink?.textContent).toContain('Open in Teams');
+    // Unified 2-tier "Open in Teams ▾" split button in thread detail header toolbar
+    const openBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-btn"]');
+    expect(openBtn).toBeTruthy();
+    expect(openBtn?.textContent).toContain('Open in Teams');
+    expect(openBtn?.dataset['openUrl']).toBe('msteams:/l/message/19:gen/100');
+
+    const menuBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-menu-btn"]');
+    expect(menuBtn).toBeTruthy();
+    menuBtn?.click();
+    const nativeItem = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-native"]');
+    const webItem = host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-in-client-web"]');
+    expect(nativeItem?.dataset['openUrl']).toBe('msteams:/l/message/19:gen/100');
+    expect(webItem?.dataset['openUrl']).toBe('https://teams.microsoft.com/l/message/19:gen/100');
 
     // Clean post title — no parenthesized suffix and no confusing DM email subheader
     const titleEl = host.querySelector('[data-testid="inbox-channel-post-title"]');

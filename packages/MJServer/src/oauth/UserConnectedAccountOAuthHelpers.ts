@@ -234,6 +234,8 @@ export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonl
         'https://www.googleapis.com/auth/chat.messages.create',
         'https://www.googleapis.com/auth/chat.messages.reactions',
         'https://www.googleapis.com/auth/chat.memberships.readonly',
+        'https://www.googleapis.com/auth/chat.users.readstate.readonly',
+        'https://www.googleapis.com/auth/chat.users.readstate',
     ]),
     slack: Object.freeze([
         'channels:read',

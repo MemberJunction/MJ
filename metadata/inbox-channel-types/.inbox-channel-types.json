@@ -33,7 +33,13 @@
       "BrandToken": "--mj-inbox-channel-outlook",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 180,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "OutlookInboxClientOpenDriver",
+        "WebOpenUrlTemplate": "{{webUrl}}",
+        "ClientOpenLabel": "Outlook",
+        "PreferNativeClient": true
+      }
     },
     "primaryKey": {
       "ID": "2DBE890C-D677-4B0A-932A-80651EA6A669"
@@ -79,7 +85,13 @@
       "BrandToken": "--mj-inbox-channel-gmail",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 180,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "GmailInboxClientOpenDriver",
+        "WebOpenUrlTemplate": "https://mail.google.com/mail/#all/{{externalThreadId}}",
+        "ClientOpenLabel": "Gmail",
+        "PreferNativeClient": true
+      }
     },
     "primaryKey": {
       "ID": "C260BFB6-136E-483A-AB12-48CEDFC22B3F"
@@ -125,7 +137,14 @@
       "BrandToken": "--mj-inbox-channel-teams",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "TeamsInboxClientOpenDriver",
+        "NativeOpenUrlTemplate": "msteams:/l/chat/{{chatId}}/conversations",
+        "WebOpenUrlTemplate": "https://teams.microsoft.com/l/chat/{{chatId}}/conversations",
+        "ClientOpenLabel": "Teams",
+        "PreferNativeClient": true
+      }
     },
     "primaryKey": {
       "ID": "3719E1D3-EAC8-4D2A-8CB9-39402A31A119"
@@ -173,7 +192,14 @@
       "BrandToken": "--mj-inbox-channel-teams",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "TeamsInboxClientOpenDriver",
+        "NativeOpenUrlTemplate": "msteams:/l/message/{{channelId}}/{{rootMessageId}}?groupId={{teamId}}",
+        "WebOpenUrlTemplate": "https://teams.microsoft.com/l/message/{{channelId}}/{{rootMessageId}}?groupId={{teamId}}",
+        "ClientOpenLabel": "Teams",
+        "PreferNativeClient": true
+      }
     },
     "primaryKey": {
       "ID": "89522004-0FD8-4189-AF52-1467BB84DC69"
@@ -416,7 +442,14 @@
       "BrandToken": "--mj-inbox-channel-slack",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "SlackInboxClientOpenDriver",
+        "NativeOpenUrlTemplate": "slack://channel?team={{teamId}}&id={{channelId}}&message={{externalMessageId}}",
+        "WebOpenUrlTemplate": "https://app.slack.com/client/{{teamId}}/{{channelId}}",
+        "ClientOpenLabel": "Slack",
+        "PreferNativeClient": true
+      }
     },
     "primaryKey": {
       "ID": "F08096DE-3867-47A1-A9B4-9BE36850D729"
@@ -481,7 +514,13 @@
       "BrandToken": "--mj-inbox-channel-google-chat",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": true
+      "IsActive": true,
+      "Configuration": {
+        "ClientOpenDriverClassKey": "GoogleChatInboxClientOpenDriver",
+        "WebOpenUrlTemplate": "https://chat.google.com/room/{{spaceId}}",
+        "ClientOpenLabel": "Google Chat",
+        "PreferNativeClient": false
+      }
     },
     "primaryKey": {
       "ID": "843A7F09-9048-4042-8C0C-C3691E73B71E"

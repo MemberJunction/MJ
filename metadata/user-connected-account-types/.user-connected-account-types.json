@@ -256,6 +256,16 @@
             "scope": "https://www.googleapis.com/auth/chat.memberships.readonly",
             "label": "Google Chat Memberships (Read Only)",
             "description": "View members in your Google Chat spaces (Google Workspace)"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.users.readstate.readonly",
+            "label": "Google Chat Read State (Read Only)",
+            "description": "View your read/unread state across Google Chat spaces and threads (Google Workspace)"
+          },
+          {
+            "scope": "https://www.googleapis.com/auth/chat.users.readstate",
+            "label": "Google Chat Read State (Read & Update)",
+            "description": "Sync and update your read/unread state across Google Chat spaces and threads (Google Workspace)"
           }
         ]
       },

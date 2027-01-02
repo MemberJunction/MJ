@@ -101237,6 +101237,23 @@ export class MJInboxCategoryEntity extends BaseEntity<MJInboxCategoryEntityType>
 
 
 /**
+ * Typed JSON configuration for `MJ: Inbox Channel Types.Configuration`.
+ * CodeGen emits a typed `ConfigurationObject` accessor on `MJInboxChannelTypeEntity`.
+ */
+export interface MJInboxChannelTypeEntity_InboxChannelTypeConfiguration {
+  /** Optional ClassFactory driver class key implementing `BaseInboxClientOpenDriver` (Tier 1 native-client resolver). */
+  ClientOpenDriverClassKey?: string;
+  /** Declarative native URI template fallback (Tier 2), e.g. `msteams:/l/message/{{channelId}}/{{rootMessageId}}?groupId={{teamId}}`. */
+  NativeOpenUrlTemplate?: string;
+  /** Declarative HTTPS web URL template fallback (Tier 2), e.g. `https://app.slack.com/client/{{teamId}}/{{channelId}}`. */
+  WebOpenUrlTemplate?: string;
+  /** Short user-facing client label displayed on the Open button, e.g. `"Teams"`, `"Outlook"`, `"Slack"`, `"Gmail"`, `"Google Chat"`. */
+  ClientOpenLabel?: string;
+  /** When true (default when a native URI resolves), primary click prefers opening the native client over the browser. */
+  PreferNativeClient?: boolean;
+}
+
+/**
  * MJ: Inbox Channel Types - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: InboxChannelType
@@ -101478,6 +101495,35 @@ export class MJInboxChannelTypeEntity extends BaseEntity<MJInboxChannelTypeEntit
     }
     set IsActive(value: boolean) {
         this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJInboxChannelTypeEntity_InboxChannelTypeConfiguration
+    * * Description: Optional structured JSON configuration for extensible channel type settings (such as 2-tier Open in Native Client driver class key, declarative native/web URL templates, client label, and native client preference), typed via MJ JSONType.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJInboxChannelTypeEntity_InboxChannelTypeConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJInboxChannelTypeEntity_InboxChannelTypeConfiguration | null {
+        return this.GetJSONFieldObject<MJInboxChannelTypeEntity_InboxChannelTypeConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJInboxChannelTypeEntity_InboxChannelTypeConfiguration | null) {
+        this.SetJSONFieldObject<MJInboxChannelTypeEntity_InboxChannelTypeConfiguration>('Configuration', value);
     }
 
     /**

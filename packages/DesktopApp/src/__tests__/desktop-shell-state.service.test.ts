@@ -724,12 +724,18 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         expect(await service.OpenExternalUrl('javascript:alert(1)')).toBe(false);
         expect(await service.OpenExternalUrl('file:///etc/passwd')).toBe(false);
         expect(await service.OpenExternalUrl('smb://internal-host/share')).toBe(false);
+        expect(await service.OpenExternalUrl('cmd://exec?c=whoami')).toBe(false);
         expect(await service.OpenExternalUrl('http://untrusted.example/phish')).toBe(false);
         expect(mocks.openExternalUrlSpy).not.toHaveBeenCalled();
 
         expect(await service.OpenExternalUrl('https://memberjunction.org/releases')).toBe(true);
         expect(await service.OpenExternalUrl('http://localhost:4000/docs')).toBe(true);
-        expect(mocks.openExternalUrlSpy).toHaveBeenCalledTimes(2);
+        expect(await service.OpenExternalUrl('msteams:/l/message/19:gen/100?groupId=t1')).toBe(true);
+        expect(await service.OpenExternalUrl('slack://channel?team=T1&id=C1')).toBe(true);
+        expect(await service.OpenExternalUrl('ms-outlook://emails/message?id=AAMk1')).toBe(true);
+        expect(await service.OpenExternalUrl('googlegmail:///mail/u/0/#all/18f0abc')).toBe(true);
+        expect(await service.OpenExternalUrl('gchat://room/AAAA1')).toBe(true);
+        expect(mocks.openExternalUrlSpy).toHaveBeenCalledTimes(7);
         service.ngOnDestroy();
     });
 

@@ -2,15 +2,18 @@
  * @fileoverview Full-screen Mobile Artifact Viewer & Sheet Modal.
  *
  * Shared between:
+ * - Library & Collection drill-down (`MobileLibraryScreen`)
  * - In-chat sheet modal (`MobileArtifactViewerModal`) opened by tapping an `ArtifactMessageCard`
  *   in `ChatThreadScreen` (preserves scroll position in chat)
  * - Standalone route `/artifact/[id]` (`app/(tabs)/(home)/artifact/[id].tsx`)
  *
  * Supports:
  * - Version switcher bar when the artifact has multiple `ArtifactVersion` rows
- * - 1-click Copy button for Markdown, JSON, Code, SQL, and Text artifacts
- * - Live User View rendering with 1-tap "Open in Data Explorer"
- * - Rich Markdown, JSON/Code/SQL, sandboxed HTML/SVG WebView, Chart, and Interactive Component rendering
+ * - Clean human-readable Copy + Share actions (never dumps raw JSON for Docs/Slides/Sheets)
+ * - Retryable error state & non-destructive version-switch error banner
+ * - Portrait + landscape SafeArea layout
+ * - Full native viewers: Docs, Sheets, Slides, Diagrams, Workflows, Whiteboards, Live User Views,
+ *   Interactive Data/Queries, Charts, Sandboxed HTML/SVG, Markdown, and Structured JSON Inspector
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,6 +21,7 @@ import {
     ActivityIndicator,
     Pressable,
     ScrollView,
+    Share,
     StyleSheet,
     Text,
     View,
@@ -27,6 +31,12 @@ import { router } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
+import {
+    ExtractCopyableArtifactText,
+    ExtractHumanReadablePreview,
+    HasCopyableStructuredData,
+    LooksLikeRawJsonText,
+} from '@/artifacts/parsers/artifact-preview';
 import {
     LoadArtifactVersionContent,
     SelectArtifactVersion,
@@ -50,8 +60,11 @@ export interface MobileArtifactViewerBodyProps {
     readonly Loading: boolean;
     readonly LoadingVersion?: boolean;
     readonly ErrorMessage: string | null;
+    readonly VersionErrorMessage?: string | null;
     readonly SelectedVersionNumber: number | null;
     readonly OnSelectVersion: (versionNumber: number) => void;
+    readonly OnRetry?: () => void;
+    readonly OnDismissVersionError?: () => void;
     readonly OnClose: () => void;
     readonly CloseStyle?: 'back' | 'close';
     readonly OnBeforeNavigate?: () => void;
@@ -62,15 +75,18 @@ export interface MobileArtifactViewerBodyProps {
 
 /**
  * Pure presentational body for the Mobile Artifact Viewer (header, version switcher,
- * copy action, and content area). Exported for unit testing.
+ * copy & share actions, retryable error states, and content area). Exported for unit testing.
  */
 export function MobileArtifactViewerBody({
     Artifact,
     Loading,
     LoadingVersion = false,
     ErrorMessage,
+    VersionErrorMessage = null,
     SelectedVersionNumber,
     OnSelectVersion,
+    OnRetry,
+    OnDismissVersionError,
     OnClose,
     CloseStyle = 'close',
     OnBeforeNavigate,
@@ -84,6 +100,7 @@ export function MobileArtifactViewerBody({
     const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const [measuredContentWidth, setMeasuredContentWidth] = useState<number | null>(null);
     const [copied, setCopied] = useState(false);
+    const [activeSheetIndex, setActiveSheetIndex] = useState<number | undefined>(undefined);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -102,6 +119,14 @@ export function MobileArtifactViewerBody({
         }
         return Artifact;
     }, [Artifact, SelectedVersionNumber]);
+
+    const contentInstanceKey = activeArtifact
+        ? `${activeArtifact.id}:${activeArtifact.VersionID ?? activeArtifact.Version}`
+        : 'none';
+
+    useEffect(() => {
+        setActiveSheetIndex(activeArtifact?.Workbook?.ActiveSheetIndex);
+    }, [contentInstanceKey, activeArtifact?.Workbook?.ActiveSheetIndex]);
 
     const versions = activeArtifact?.Versions ?? [];
     const hasMultipleVersions = versions.length > 1;
@@ -123,16 +148,67 @@ export function MobileArtifactViewerBody({
         setMeasuredContentWidth(null);
     }, [viewport.Width, viewport.Height, isWidthCapped]);
 
-    const canCopyRaw =
-        activeArtifact !== null &&
-        activeArtifact.content.trim().length > 0 &&
-        activeArtifact.kind !== 'desktop-fallback' &&
-        activeArtifact.kind !== 'user-view';
+    // Compute copy/share eligibility cheaply without eagerly serializing large workbooks during render.
+    const canCopyOrShare = useMemo(() => {
+        if (
+            !activeArtifact ||
+            activeArtifact.kind === 'desktop-fallback' ||
+            activeArtifact.kind === 'user-view'
+        ) {
+            return false;
+        }
+        if (activeArtifact.kind === 'spreadsheet') {
+            const wb = activeArtifact.Workbook;
+            if (!wb) return false;
+            const sheet = wb.Sheets[activeSheetIndex ?? wb.ActiveSheetIndex] ?? wb.Sheets[0];
+            return Boolean(sheet && sheet.PopulatedCellCount > 0);
+        }
+        if (activeArtifact.kind === 'rich-doc') {
+            return Boolean(activeArtifact.RichDoc && activeArtifact.RichDoc.PlainText.trim().length > 0);
+        }
+        if (activeArtifact.kind === 'slide-deck') {
+            return Boolean(activeArtifact.SlideDeck && activeArtifact.SlideDeck.Slides.length > 0);
+        }
+        if (activeArtifact.kind === 'diagram') {
+            return Boolean(
+                activeArtifact.Diagram &&
+                    (activeArtifact.Diagram.MermaidSource?.trim() ||
+                        activeArtifact.Diagram.Nodes.length > 0 ||
+                        activeArtifact.Diagram.Title.trim().length > 0),
+            );
+        }
+        if (activeArtifact.kind === 'data') {
+            return HasCopyableStructuredData(activeArtifact.Json);
+        }
+        return activeArtifact.content.trim().length > 0;
+    }, [activeArtifact, activeSheetIndex]);
+
+    const resolveCopyableText = useCallback((): string => {
+        if (!activeArtifact) return '';
+        return ExtractCopyableArtifactText({
+            Name: activeArtifact.name,
+            TypeName: activeArtifact.TypeName,
+            Kind: activeArtifact.kind,
+            Content: activeArtifact.content,
+            ActiveSheetIndex: activeSheetIndex,
+        });
+    }, [activeArtifact, activeSheetIndex]);
+
+    const cleanDescription = useMemo(() => {
+        if (!activeArtifact?.description) return '';
+        // When a rich document's description stores raw JSON (often mirroring the document body),
+        // avoid repeating the opening paragraph directly above the rendered document.
+        if (activeArtifact.kind === 'rich-doc' && LooksLikeRawJsonText(activeArtifact.description)) {
+            return '';
+        }
+        return ExtractHumanReadablePreview(activeArtifact.description, undefined, activeArtifact.TypeName);
+    }, [activeArtifact]);
 
     const handleCopy = useCallback(async () => {
-        if (!activeArtifact?.content) return;
+        const copyableText = resolveCopyableText();
+        if (!copyableText) return;
         try {
-            await Clipboard.setStringAsync(activeArtifact.content);
+            await Clipboard.setStringAsync(copyableText);
             setCopied(true);
             if (copyTimerRef.current !== null) {
                 clearTimeout(copyTimerRef.current);
@@ -144,10 +220,27 @@ export function MobileArtifactViewerBody({
         } catch {
             // Non-fatal clipboard failure.
         }
-    }, [activeArtifact]);
+    }, [resolveCopyableText]);
+
+    const handleShare = useCallback(async () => {
+        const copyableText = resolveCopyableText();
+        if (!activeArtifact || !copyableText) return;
+        try {
+            await Share.share({
+                title: activeArtifact.name,
+                message: `${activeArtifact.name}\n\n${copyableText}`,
+            });
+        } catch {
+            // User dismissed share sheet or platform unsupported.
+        }
+    }, [activeArtifact, resolveCopyableText]);
 
     return (
-        <SafeAreaView style={styles.safe} edges={['top']} testID="mobile-artifact-viewer">
+        <SafeAreaView
+            style={styles.safe}
+            edges={ShowBottomBar ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}
+            testID="mobile-artifact-viewer"
+        >
             {/* Header */}
             <View
                 testID="artifact-viewer-header"
@@ -190,21 +283,33 @@ export function MobileArtifactViewerBody({
                     </Text>
                 </View>
 
-                {canCopyRaw ? (
-                    <Pressable
-                        testID="artifact-viewer-copy-btn"
-                        hitSlop={8}
-                        style={styles.iconBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel={copied ? 'Copied' : 'Copy artifact content'}
-                        onPress={() => void handleCopy()}
-                    >
-                        {copied ? (
-                            <Icons.Check size={18} color={Colors.positive} strokeWidth={2.4} />
-                        ) : (
-                            <Icons.Copy size={18} color={Colors.ink2} strokeWidth={2} />
-                        )}
-                    </Pressable>
+                {canCopyOrShare ? (
+                    <View style={styles.headerActions}>
+                        <Pressable
+                            testID="artifact-viewer-copy-btn"
+                            hitSlop={8}
+                            style={styles.iconBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel={copied ? 'Copied' : 'Copy artifact content'}
+                            onPress={() => void handleCopy()}
+                        >
+                            {copied ? (
+                                <Icons.Check size={18} color={Colors.positive} strokeWidth={2.4} />
+                            ) : (
+                                <Icons.Copy size={18} color={Colors.ink2} strokeWidth={2} />
+                            )}
+                        </Pressable>
+                        <Pressable
+                            testID="artifact-viewer-share-btn"
+                            hitSlop={8}
+                            style={styles.iconBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel="Share artifact"
+                            onPress={() => void handleShare()}
+                        >
+                            <Icons.ExternalLink size={17} color={Colors.ink2} strokeWidth={2} />
+                        </Pressable>
+                    </View>
                 ) : (
                     <View style={styles.iconBtn} />
                 )}
@@ -247,15 +352,39 @@ export function MobileArtifactViewerBody({
                 </View>
             ) : null}
 
+            {/* Non-destructive version-switch error banner */}
+            {VersionErrorMessage ? (
+                <View style={styles.versionErrorBanner} testID="artifact-version-error" accessibilityRole="alert">
+                    <Text style={styles.versionErrorText} numberOfLines={2}>
+                        {VersionErrorMessage}
+                    </Text>
+                    {OnDismissVersionError ? (
+                        <Pressable onPress={OnDismissVersionError} hitSlop={8} accessibilityRole="button">
+                            <Icons.X size={15} color={Colors.danger} />
+                        </Pressable>
+                    ) : null}
+                </View>
+            ) : null}
+
             {/* Body */}
             {Loading && !activeArtifact ? (
-                <View style={styles.loadingBlock}>
+                <View style={styles.loadingBlock} testID="artifact-viewer-loading">
                     <ActivityIndicator color={Colors.brand} />
                     <Text style={styles.loadingText}>Loading artifact…</Text>
                 </View>
             ) : ErrorMessage ? (
-                <View style={styles.loadingBlock}>
+                <View style={styles.loadingBlock} testID="artifact-viewer-error" accessibilityRole="alert">
                     <Text style={styles.errorText}>{ErrorMessage}</Text>
+                    {OnRetry ? (
+                        <Pressable
+                            testID="artifact-viewer-retry-btn"
+                            accessibilityRole="button"
+                            onPress={OnRetry}
+                            style={styles.retryBtn}
+                        >
+                            <Text style={styles.retryBtnText}>Retry</Text>
+                        </Pressable>
+                    ) : null}
                 </View>
             ) : LoadingVersion ? (
                 <View style={styles.loadingBlock}>
@@ -263,7 +392,7 @@ export function MobileArtifactViewerBody({
                     <Text style={styles.loadingText}>Loading version…</Text>
                 </View>
             ) : !activeArtifact ? (
-                <View style={styles.loadingBlock}>
+                <View style={styles.loadingBlock} testID="artifact-viewer-empty">
                     <Text style={styles.errorText}>Artifact not found.</Text>
                 </View>
             ) : (
@@ -286,11 +415,13 @@ export function MobileArtifactViewerBody({
                             }
                         }}
                     >
-                        {activeArtifact.description ? (
-                            <Text style={styles.description}>{activeArtifact.description}</Text>
+                        {cleanDescription ? (
+                            <Text style={styles.description}>{cleanDescription}</Text>
                         ) : null}
                         <ArtifactContentView
+                            key={contentInstanceKey}
                             artifact={activeArtifact}
+                            OnActiveSheetChange={setActiveSheetIndex}
                             ContainerWidth={containerWidthForArtifact}
                             OnBeforeNavigate={OnBeforeNavigate ?? (CloseStyle === 'close' ? OnClose : undefined)}
                         />
@@ -348,7 +479,7 @@ export function MobileArtifactViewer({
     ShowBottomBar = false,
     BottomBarBackLabel,
 }: MobileArtifactViewerProps) {
-    const { artifact, loading, error } = UseArtifact(ArtifactID, Source, VersionID);
+    const { artifact, loading, error, refresh } = UseArtifact(ArtifactID, Source, VersionID);
     const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
     const [hydratedArtifact, setHydratedArtifact] = useState<LoadedArtifact | null>(null);
     const [loadingVersion, setLoadingVersion] = useState(false);
@@ -366,16 +497,23 @@ export function MobileArtifactViewer({
     const handleSelectVersion = useCallback(
         async (versionNumber: number) => {
             const current = hydratedArtifact ?? artifact;
-            setSelectedVersion(versionNumber);
+            // Always bump the request epoch so selecting an already-loaded version immediately
+            // invalidates any older in-flight lazy version fetch.
+            const epoch = ++versionEpochRef.current;
             setVersionError(null);
-            if (!current?.Versions) return;
-
-            const target = current.Versions.find((v) => v.VersionNumber === versionNumber);
-            if (!target || target.ContentLoaded !== false || target.ContentMode === 'File') {
+            if (!current?.Versions) {
+                setLoadingVersion(false);
+                setSelectedVersion(versionNumber);
                 return;
             }
 
-            const epoch = ++versionEpochRef.current;
+            const target = current.Versions.find((v) => v.VersionNumber === versionNumber);
+            if (!target || target.ContentLoaded !== false || target.ContentMode === 'File') {
+                setLoadingVersion(false);
+                setSelectedVersion(versionNumber);
+                return;
+            }
+
             setLoadingVersion(true);
             try {
                 const content = await LoadArtifactVersionContent(target.ID, current.Source ?? 'artifact');
@@ -392,6 +530,7 @@ export function MobileArtifactViewer({
                         ),
                     };
                 });
+                setSelectedVersion(versionNumber);
             } catch (err) {
                 if (versionEpochRef.current === epoch) {
                     setVersionError(err instanceof Error ? err.message : String(err));
@@ -410,9 +549,12 @@ export function MobileArtifactViewer({
             Artifact={hydratedArtifact ?? artifact}
             Loading={loading}
             LoadingVersion={loadingVersion}
-            ErrorMessage={versionError ?? error?.message ?? null}
+            ErrorMessage={error?.message ?? null}
+            VersionErrorMessage={versionError}
             SelectedVersionNumber={selectedVersion}
             OnSelectVersion={(n) => void handleSelectVersion(n)}
+            OnRetry={refresh}
+            OnDismissVersionError={() => setVersionError(null)}
             OnClose={OnClose}
             CloseStyle={CloseStyle}
             ShowBottomBar={ShowBottomBar}
@@ -421,7 +563,7 @@ export function MobileArtifactViewer({
     );
 }
 
-/** Selection state for opening {@link MobileArtifactViewerModal} from Chat. */
+/** Selection state for opening {@link MobileArtifactViewerModal} from Chat or Library. */
 export interface ActiveArtifactSheetRequest {
     readonly ArtifactID: string;
     readonly ArtifactVersionID?: string | null;
@@ -430,7 +572,7 @@ export interface ActiveArtifactSheetRequest {
 
 /**
  * Full-screen sheet modal wrapping {@link MobileArtifactViewer} for instant tap-to-open
- * artifact inspection inside Mobile Chat without losing scroll position.
+ * artifact inspection inside Mobile Chat and Library without losing scroll position.
  */
 export function MobileArtifactViewerModal({
     Request,
@@ -476,13 +618,18 @@ const createStyles = (Colors: MobileColorPalette) =>
             height: COMPACT_HEADER_HEIGHT_PX,
         },
         iconBtn: {
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             alignItems: 'center',
             justifyContent: 'center',
             borderRadius: Radius.md,
         },
-        headerCenter: { flex: 1, alignItems: 'center' },
+        headerActions: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
+        },
+        headerCenter: { flex: 1, minWidth: 0, alignItems: 'center', paddingHorizontal: 4 },
         headerCenterLandscape: {
             flexDirection: 'row',
             alignItems: 'baseline',
@@ -493,7 +640,8 @@ const createStyles = (Colors: MobileColorPalette) =>
             fontSize: 15.5,
             fontWeight: Type.semibold,
             color: Colors.ink,
-            maxWidth: 250,
+            width: '100%',
+            textAlign: 'center',
         },
         headerTitleLandscape: {
             maxWidth: 360,
@@ -543,6 +691,18 @@ const createStyles = (Colors: MobileColorPalette) =>
         versionPillTextActive: {
             color: Colors.inverse,
         },
+        versionErrorBanner: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            paddingHorizontal: 14,
+            paddingVertical: 9,
+            backgroundColor: Colors.dangerSoft,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.danger,
+        },
+        versionErrorText: { flex: 1, fontSize: 12.5, color: Colors.danger },
 
         loadingBlock: {
             flex: 1,
@@ -553,6 +713,16 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         loadingText: { fontSize: 13.5, color: Colors.ink3 },
         errorText: { fontSize: 13, color: Colors.danger, textAlign: 'center' },
+        retryBtn: {
+            marginTop: 4,
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        retryBtnText: { fontSize: 13, fontWeight: Type.semibold, color: Colors.brand },
         body: { padding: 16, paddingBottom: 48 },
         bodyWithBottomBar: { paddingBottom: 100 },
         description: { fontSize: 14, color: Colors.ink2, lineHeight: 21, marginBottom: 14 },

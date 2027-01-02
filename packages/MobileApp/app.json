@@ -47,6 +47,13 @@
           "audio",
           "remote-notification"
         ],
+        "LSApplicationQueriesSchemes": [
+          "msteams",
+          "slack",
+          "ms-outlook",
+          "googlegmail",
+          "gchat"
+        ],
         "NSMicrophoneUsageDescription": "MJ Mobile uses your microphone for live voice conversations with agents and meetings.",
         "NSCameraUsageDescription": "MJ Mobile uses the camera for video meetings and capturing photos to attach to conversations and records.",
         "NSFaceIDUsageDescription": "MJ Mobile uses Face ID to unlock the app.",
@@ -77,6 +84,7 @@
       "expo-router",
       "expo-secure-store",
       "expo-audio",
+      "./plugins/with-inbox-native-client-queries",
       [
         "@livekit/react-native-expo-plugin",
         {
