@@ -1,7 +1,7 @@
 # Plan: Smart Artifact Naming from Agent Responses
 
 **Status:** Proposed  
-**Author:** Claude (with Amith)  
+**Author:** Claude (with Alex)  
 **Date:** 2026-04-02  
 **Affects:** `@memberjunction/ai-agents`, `@memberjunction/ai-core-plus`, system prompt template, `TaskOrchestrator`
 

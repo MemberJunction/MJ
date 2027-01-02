@@ -8,7 +8,7 @@ import { UnsavedLeadGroupKey } from '../form-chrome-rail-pref';
  * position. It did not say where the record should go instead, so it fell through to the lead group —
  * and a lead group is usually a summary. A summary of a record with no data is a page of blanks the
  * user has to look past to find where typing starts, which is what
- * `bc-aidp-next-golive#188` reported against the Deal form.
+ * `mj-platform-golive#188` reported against the Deal form.
  *
  * This answers the other half: a contribution may declare `leadsWhenUnsaved` and be opened instead.
  *

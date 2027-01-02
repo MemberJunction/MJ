@@ -1037,7 +1037,7 @@
               <input id="connectionInstanceCode"
                      type="text"
                      class="form-input"
-                     placeholder="e.g. sidecar, bluecypress, pushingsend"
+                     placeholder="e.g. northstar, acme, regional_west"
                      [ngModel]="ConnectionInstanceCode"
                      (ngModelChange)="OnInstanceCodeChange($event)" />
               @if (ConnectionInstanceCode.trim() && !IsInstanceCodeValid(ConnectionInstanceCode.trim())) {
@@ -1249,7 +1249,7 @@
                  class="edit-form-input"
                  [(ngModel)]="EditInstanceCode"
                  [disabled]="IsEditMultiInstanceLocked"
-                 placeholder="e.g. sidecar, bluecypress" />
+                 placeholder="e.g. northstar, acme" />
           @if (!IsEditMultiInstanceLocked && EditInstanceCode.trim() && !IsInstanceCodeValid(EditInstanceCode.trim())) {
             <div class="form-error">Lowercase letters, numbers, and underscores only (max 32 chars).</div>
           } @else if (IsEditMultiInstanceLocked) {

@@ -7,7 +7,7 @@
  *   - 'live-model'    — incurs LLM token cost; ON BY DEFAULT (opt out with RUN_AGENT_TESTS=0).
  *                       The live-model ITs live in their OWN suite ("Integration Tests — Live
  *                       Model"), so invoking them is already an explicit act; a second env gate
- *                       on top of suite selection was a confusing double-opt-in (Amith,
+ *                       on top of suite selection was a confusing double-opt-in (design review,
  *                       2026-07-20). CI pins RUN_AGENT_TESTS=0 (no credentials, no flake budget).
  *
  * Both the standalone tsx scripts and the IntegrationTestDriver call IsTierEnabled(),

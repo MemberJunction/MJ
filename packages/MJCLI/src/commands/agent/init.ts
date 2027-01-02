@@ -43,7 +43,7 @@ export default class AgentInit extends Command {
     '<%= config.bin %> <%= command.id %> ./my-agent-workspace',
     '<%= config.bin %> <%= command.id %> --no-start',
     '<%= config.bin %> <%= command.id %> --start',
-    '<%= config.bin %> <%= command.id %> --app https://github.com/BlueCypress/bc-sampledata',
+    '<%= config.bin %> <%= command.id %> --app https://github.com/example-org/sample-open-app',
   ];
 
   static args = {

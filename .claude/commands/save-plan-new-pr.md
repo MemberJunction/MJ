@@ -21,11 +21,11 @@ Capture the current conversation's design/implementation plan as a detailed mark
 
 2. **Determine the user prefix** for the branch name:
    - If `$ARGUMENTS` includes a branch-prefix, use it.
-   - Otherwise, derive from `git config user.name`: lowercase, replace spaces with hyphens (e.g. `Amith Nagarajan` -> `amith-nagarajan`).
+   - Otherwise, derive from `git config user.name`: lowercase, replace spaces with hyphens (e.g. `Alex Morgan` -> `alex-morgan`).
 
 3. **Compute names**:
    - `$PLAN_NAME` = the `plan-name` argument (kebab-case).
-   - `$BRANCH` = `<user-prefix>/<plan-name>` (e.g. `amith-nagarajan/dashboard-permissions`).
+   - `$BRANCH` = `<user-prefix>/<plan-name>` (e.g. `alex-morgan/dashboard-permissions`).
    - `$PLAN_FILE` = `plans/<plan-name>.md`.
 
 4. **Check for conflicts**:

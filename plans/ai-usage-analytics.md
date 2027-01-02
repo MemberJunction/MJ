@@ -1,7 +1,7 @@
 # AI Usage Analytics — build plan for MJ#4396
 
 > **Status:** Build spec, ready for implementation. Written 2026-09-11 against MJ `next` @ `ae1bdcaf7d`.
-> **Issue:** https://github.com/MemberJunction/MJ/issues/4396 (AN-BC).
+> **Issue:** https://github.com/MemberJunction/MJ/issues/4396 (maintainer).
 > **Destination in MJ:** `plans/ai-usage-analytics.md`. Migrations cite it as `-- Design: plans/ai-usage-analytics.md`.
 > **Delivery shape (decided 2026-09-11):** ONE pull request, MemberJunction/MJ#4402, branch
 > `feat/ai-usage-analytics-pr1`, reviewed as a whole. The "PR1…PR6" labels below are now **work

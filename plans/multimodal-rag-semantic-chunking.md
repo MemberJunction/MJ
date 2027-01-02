@@ -1,7 +1,7 @@
 # Multimodal Embeddings & Semantic Chunking for MJ RAG — Design + Implementation (v3)
 
 **Status:** Segmentation framework implemented; multimodal ingestion still proposed
-**Audience:** dray / topher / amith
+**Audience:** dray / topher / alex
 **Date:** 2026-07-26
 
 > **v3** adds an adversarial review of the v2 proposal and ships the first workstream as code.

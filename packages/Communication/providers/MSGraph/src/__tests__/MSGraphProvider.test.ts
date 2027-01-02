@@ -596,9 +596,9 @@ describe('MSGraphProvider', () => {
           Identifier: 'rep@example.com',
           NumMessages: 5,
           ReceivedAfter: new Date('2026-11-01T00:00:00.000Z'),
-          ContextData: { Filter: "categories/any(c:c eq 'AIDP')", Expand: EXPAND },
+          ContextData: { Filter: "categories/any(c:c eq 'Platform')", Expand: EXPAND },
         });
-        expect(chain.filter).toHaveBeenCalledWith("(receivedDateTime ge 2026-11-01T00:00:00.000Z) and categories/any(c:c eq 'AIDP')");
+        expect(chain.filter).toHaveBeenCalledWith("(receivedDateTime ge 2026-11-01T00:00:00.000Z) and categories/any(c:c eq 'Platform')");
         expect(chain.top).toHaveBeenCalledWith(5);
         expect(chain.expand).toHaveBeenCalledWith(EXPAND);
       });

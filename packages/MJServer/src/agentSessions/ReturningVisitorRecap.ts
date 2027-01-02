@@ -11,7 +11,7 @@
  * VisitorKey chain (the next conversation's LastConversationID points back here). Either way the
  * Memory Manager's existing hardening / consolidation / decay maintains the note from here on, and the
  * existing memory injection (which already filters by the PrimaryScope pair) pulls it in — no parallel
- * store and no new injection path (per AN-BC's "reuse the memory system" guidance).
+ * store and no new injection path (per the "reuse the memory system" guidance).
  *
  * The recap TEXT is produced by the metadata-defined "Returning-Visitor Recap" AI prompt via
  * AIPromptRunner (MJ's prompt infra) — not a hand-rolled summarizer. The prompt emits NO_RECAP when a

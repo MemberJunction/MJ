@@ -12,8 +12,8 @@ import { InboxService } from '../engine/inbox-service.js';
 const HMAC_SECRET = 'test-sender-fallback-hmac-secret-0123456789abcdef';
 const USER: UserInfo = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith Nagarajan',
-  Email: 'amith@memberjunction.com',
+  Name: 'Alex Morgan',
+  Email: 'alex.morgan@northstar.example',
 } as UserInfo;
 
 function makeThreadEntity(id: string, accountId: string, subject: string): MJInboxThreadEntity {
@@ -214,7 +214,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
       ChannelDriverClass: 'OutlookGraph',
       ChannelCategory: 'First Party',
       ChannelShape: 'Mail',
-      AccountAddress: 'amith@memberjunction.com',
+      AccountAddress: 'alex.morgan@northstar.example',
       AccountScope: 'Personal',
       CachePolicy: 'EncryptedBodyCache',
       ChannelResolved: true,
@@ -374,8 +374,8 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
   it('buildThreadSummaries populates SenderExternalUserID and Participants[].ExternalUserID for Teams Channels messages lacking SenderAddress', async () => {
     const svc = new InboxService({ HmacSecret: HMAC_SECRET });
     const accId = '44444444-4444-4444-8444-444444444444';
-    const benjaminAadId = 'aaaa1111-2222-4333-8444-555555555555';
-    const trentAadId = 'bbbb1111-2222-4333-8444-666666666666';
+    const devonAadId = 'aaaa1111-2222-4333-8444-555555555555';
+    const rileyAadId = 'bbbb1111-2222-4333-8444-666666666666';
 
     const tNoRoster = makeThreadEntity(
       'cccc0001-1111-4111-8111-111111111111',
@@ -423,7 +423,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
       ChannelDriverClass: 'TeamsDelegatedChannels',
       ChannelCategory: 'First Party',
       ChannelShape: 'Conversation',
-      AccountAddress: 'amith@memberjunction.com',
+      AccountAddress: 'alex.morgan@northstar.example',
       AccountScope: 'Personal',
       CachePolicy: 'EncryptedBodyCache',
       ChannelResolved: true,
@@ -457,12 +457,12 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
               ThreadID: tNoRoster.ID,
               Direction: 'Inbound',
               SourceChannelKind: 'Teams',
-              SenderName: 'Benjamin Lee',
+              SenderName: 'Devon Park',
               SenderAddress: null,
               RecipientsJSON: '[]',
               MetadataJSON: JSON.stringify({
-                teamsSenderUserId: benjaminAadId,
-                containerName: 'Blue Cypress',
+                teamsSenderUserId: devonAadId,
+                containerName: 'Northstar Industrial',
                 subContainerName: 'General',
               }),
               AttachmentsJSON: null,
@@ -476,22 +476,22 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
               ThreadID: tWithRoster.ID,
               Direction: 'Inbound',
               SourceChannelKind: 'Teams',
-              SenderName: 'Trent Bailey',
+              SenderName: 'Riley Brooks',
               SenderAddress: null,
               RecipientsJSON: '[]',
               MetadataJSON: JSON.stringify({
-                teamsSenderUserId: trentAadId,
+                teamsSenderUserId: rileyAadId,
                 chatParticipants: [
                   {
-                    Name: 'Trent Bailey',
-                    Address: 'trent@bluecypress.io',
-                    ExternalUserID: trentAadId,
+                    Name: 'Riley Brooks',
+                    Address: 'riley.brooks@northstar.example',
+                    ExternalUserID: rileyAadId,
                     IsExternal: false,
                     IsSelf: false,
                     Role: 'To',
                   },
                 ],
-                containerName: 'Blue Cypress',
+                containerName: 'Northstar Industrial',
                 subContainerName: 'Engineering',
               }),
               AttachmentsJSON: null,
@@ -521,27 +521,27 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
 
     // Case 1: No chatParticipants roster, null SenderAddress -> SenderExternalUserID + Participants[].ExternalUserID populated!
     const benSummary = byId.get(tNoRoster.ID);
-    expect(benSummary?.SenderName).toBe('Benjamin Lee');
+    expect(benSummary?.SenderName).toBe('Devon Park');
     expect(benSummary?.SenderAddress).toBe('');
-    expect(benSummary?.SenderExternalUserID).toBe(benjaminAadId);
+    expect(benSummary?.SenderExternalUserID).toBe(devonAadId);
     expect(benSummary?.Participants).toEqual([
       expect.objectContaining({
-        Name: 'Benjamin Lee',
+        Name: 'Devon Park',
         Address: '',
-        ExternalUserID: benjaminAadId,
+        ExternalUserID: devonAadId,
       }),
     ]);
 
     // Case 2: chatParticipants roster present with email + ExternalUserID -> deduplicated cleanly without duplicates!
-    const trentSummary = byId.get(tWithRoster.ID);
-    expect(trentSummary?.SenderName).toBe('Trent Bailey');
-    expect(trentSummary?.SenderExternalUserID).toBe(trentAadId);
-    expect(trentSummary?.Participants).toHaveLength(1);
-    expect(trentSummary?.Participants[0]).toEqual(
+    const rileySummary = byId.get(tWithRoster.ID);
+    expect(rileySummary?.SenderName).toBe('Riley Brooks');
+    expect(rileySummary?.SenderExternalUserID).toBe(rileyAadId);
+    expect(rileySummary?.Participants).toHaveLength(1);
+    expect(rileySummary?.Participants[0]).toEqual(
       expect.objectContaining({
-        Name: 'Trent Bailey',
-        Address: 'trent@bluecypress.io',
-        ExternalUserID: trentAadId,
+        Name: 'Riley Brooks',
+        Address: 'riley.brooks@northstar.example',
+        ExternalUserID: rileyAadId,
       }),
     );
   });
@@ -600,7 +600,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
       ChannelDriverClass: 'TeamsDelegatedChannels',
       ChannelCategory: 'First Party',
       ChannelShape: 'Conversation',
-      AccountAddress: 'amith@memberjunction.com',
+      AccountAddress: 'alex.morgan@northstar.example',
       AccountScope: 'Personal',
       CachePolicy: 'EncryptedBodyCache',
       ChannelResolved: true,
@@ -642,7 +642,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
               MetadataJSON: JSON.stringify({
                 teamsSenderUserId: peerAadId,
                 chatParticipants: [
-                  { Name: 'Amith Nagarajan', Address: 'amith@memberjunction.com', IsExternal: false },
+                  { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsExternal: false },
                   { Name: 'Maya Lin', Address: 'maya@memberjunction.com', ExternalUserID: peerAadId, IsExternal: false },
                 ],
               }),
@@ -657,7 +657,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
               ThreadID: tOneToOneDm.ID,
               Direction: 'Outbound',
               SourceChannelKind: 'Teams',
-              SenderName: 'Amith Nagarajan',
+              SenderName: 'Alex Morgan',
               SenderAddress: selfAadId,
               RecipientsJSON: '[]',
               MetadataJSON: JSON.stringify({ teamsSenderUserId: selfAadId }),
@@ -715,7 +715,7 @@ describe('Outlook Automatic Reply sender extraction & ThreadSummary fallbacks', 
     expect(nonSelf).toHaveLength(1);
     expect(nonSelf[0]?.Name).toBe('Maya Lin');
     const selfEntry = (dmSummary?.Participants ?? []).find((p) => p.IsSelf);
-    expect(selfEntry?.Address).toBe('amith@memberjunction.com');
+    expect(selfEntry?.Address).toBe('alex.morgan@northstar.example');
     expect(selfEntry?.ExternalUserID).toBe(selfAadId);
 
     // Ambiguous "Chris Smith" must NOT guess an ExternalUserID by display name alone

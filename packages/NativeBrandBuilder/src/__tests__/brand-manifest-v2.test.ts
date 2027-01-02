@@ -260,7 +260,7 @@ function createIcfSummitEventsOpenAppFixture(): Record<string, unknown> {
     };
 }
 
-describe('BrandManifest v2 — Matt Jan 1 Brand Builder & Decisions D1-D3', () => {
+describe('BrandManifest v2 — Jan 1 Brand Builder & Decisions D1-D3', () => {
     it('validates Option C Desktop api.explorerUrl + api.allowedExplorerOrigins under .strict() and rejects unsafe URLs', () => {
         const moreCheese = ValidateNativeBrandConfig(createMoreCheeseTier3Fixture());
         expect(moreCheese.api.explorerUrl).toBe('https://portal.morecheese.example');
