@@ -4,7 +4,7 @@
 
 - **Status**: Proposal. Plan only, no code, except phase U0, which the sponsor approved as a bug-fix exception and which shipped on 2026-11-22 in [MJ 6842](https://github.com/MemberJunction/MJ/pull/6842).
 - **Created**: 2026-11-19
-- **Sponsor**: Amith Nagarajan (`AN-BC`)
+- **Sponsor**: Alex Morgan (`@mj-maintainer`)
 - **Checked against**: `next` at `8d445db1` (2026-11-18). Paths are relative to the repo root. Line numbers move, so search by name.
 - **Relation to the Canon master plan** ([MJ 6675](https://github.com/MemberJunction/MJ/pull/6675), `plans/canon-master-plan.md` on its branch): that plan closes the *coordination* problem by December 1. This plan is about the *shape* Canon takes after that. It keeps all seven of its decisions, adds none that contradict them, and asks for nothing before December 1.
 - **Superseded in part, 2026-11-28**: the sponsor ruled the decisions this plan left for the December 3 review, and one Software Factory run builds U1 to U6 and Rule 6. See [`canon-factory-run.md`](canon-factory-run.md). The text below is kept as the design.
@@ -107,7 +107,7 @@ A content source with `GraphID` trains a graph, and its chunks are embedded into
 
 ### F11. Deleting content leaves its edges behind
 
-**Fixed (2026-11-22).** MJ 6762's `GraphEvidenceRetractor` already retracts `Inferred` edges from both delete stages. [MJ 6842](https://github.com/MemberJunction/MJ/pull/6842) closed the remaining gap: `DeleteStage.Purge` no longer hard-deletes a chunk that a kept `Declared` edge still points at. Concepts the retractor can leave without edges are [MJ 6837](https://github.com/MemberJunction/MJ/issues/6837), awaiting a ruling from `rkihm-BC`. The finding as written on 2026-11-19 follows.
+**Fixed (2026-11-22).** MJ 6762's `GraphEvidenceRetractor` already retracts `Inferred` edges from both delete stages. [MJ 6842](https://github.com/MemberJunction/MJ/pull/6842) closed the remaining gap: `DeleteStage.Purge` no longer hard-deletes a chunk that a kept `Declared` edge still points at. Concepts the retractor can leave without edges are [MJ 6837](https://github.com/MemberJunction/MJ/issues/6837), awaiting a ruling from `mj-maintainer`. The finding as written on 2026-11-19 follows.
 
 `DeleteStage` and `DeleteContentItemStage` remove vectors and rows but do not touch `MJ: Graph Edges`. Because graph edges are polymorphic, there is no foreign key to cascade. Edges whose chunk is gone are hidden at read time (the label fetch returns no row), so this is not a leak, but they accumulate.
 

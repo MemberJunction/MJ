@@ -225,7 +225,7 @@ describe('Formatters & validators', () => {
   });
 
   it('derives clean member initials, validates share emails, and formats create CTA', () => {
-    expect(GetMemberInitials('Amith Nagarajan')).toBe('AN');
+    expect(GetMemberInitials('Alex Morgan')).toBe('AM');
     expect(GetMemberInitials('sarah.chen@example.com')).toBe('SC');
     expect(GetMemberInitials('Admin')).toBe('AD');
     expect(GetMemberInitials('')).toBe('?');

@@ -58,7 +58,7 @@ describe('LocalJsonCommunicationProvider', () => {
 
     it('auto-seeds realistic executive inbox (4 threads) and calendar (4 events with a 2:00 PM conflict) on first access', async () => {
         const provider = new LocalJsonCommunicationProvider();
-        const mailbox = 'amith@bluecypress.io';
+        const mailbox = 'alex.morgan@northstar.example';
 
         const access = await provider.VerifyMailboxAccess({
             Identifier: mailbox,
@@ -101,13 +101,13 @@ describe('LocalJsonCommunicationProvider', () => {
 
     it('persists drafts, sent emails, replies, forwards, search, and read/archive mutations to JSON', async () => {
         const provider = new LocalJsonCommunicationProvider();
-        const mailbox = 'da-robot-tester@bluecypress.io';
+        const mailbox = 'qa-user@northstar.example';
 
         // CreateDraft
         const draftRes = await provider.CreateDraft({
             Message: makeProcessedMessage({
                 From: mailbox,
-                To: 'sarah.chen@bluecypress.io',
+                To: 'sarah.chen@northstar.example',
                 Subject: 'Draft Board Note',
                 Body: 'Here is our updated ARR breakdown.',
             }),
@@ -124,7 +124,7 @@ describe('LocalJsonCommunicationProvider', () => {
         const dryRunSend = await provider.SendSingleMessage(
             makeProcessedMessage({
                 From: mailbox,
-                To: 'board@bluecypress.io',
+                To: 'board@northstar.example',
                 Subject: 'Dry Run Only',
                 Body: 'Should not write',
                 DryRun: true,
@@ -137,7 +137,7 @@ describe('LocalJsonCommunicationProvider', () => {
         const liveSend = await provider.SendSingleMessage(
             makeProcessedMessage({
                 From: mailbox,
-                To: 'board@bluecypress.io',
+                To: 'board@northstar.example',
                 Subject: 'Live Dispatch',
                 Body: 'Sent via Local JSON Mock',
             })
@@ -150,7 +150,7 @@ describe('LocalJsonCommunicationProvider', () => {
             MessageID: 'mock-msg-001',
             Message: makeProcessedMessage({
                 From: mailbox,
-                To: 'sarah.chen@bluecypress.io',
+                To: 'sarah.chen@northstar.example',
                 Subject: 'Re: Q4 Board Deck',
                 Body: 'Numbers confirmed.',
             }),
@@ -161,7 +161,7 @@ describe('LocalJsonCommunicationProvider', () => {
         const fwdRes = await provider.ForwardMessage({
             MessageID: 'mock-msg-002',
             Message: 'FYI — see renewal timing',
-            ToRecipients: ['finance@bluecypress.io'],
+            ToRecipients: ['finance@northstar.example'],
             ContextData: { Email: mailbox },
         });
         expect(fwdRes.Success).toBe(true);
@@ -184,7 +184,7 @@ describe('LocalJsonCommunicationProvider', () => {
 
     it('supports full calendar CRUD, DryRun preview, RSVP, FreeBusy, and FindMeetingTimes', async () => {
         const provider = new LocalJsonCommunicationProvider();
-        const mailbox = 'amith@bluecypress.io';
+        const mailbox = 'alex.morgan@northstar.example';
 
         const start = new Date('2026-12-01T15:00:00.000Z');
         const end = new Date('2026-12-01T15:30:00.000Z');
@@ -208,7 +208,7 @@ describe('LocalJsonCommunicationProvider', () => {
             Subject: 'Board Prep 1:1',
             StartTime: start,
             EndTime: end,
-            Attendees: [{ Email: 'sarah.chen@bluecypress.io', Required: true }],
+            Attendees: [{ Email: 'sarah.chen@northstar.example', Required: true }],
             IsOnlineMeeting: true,
         });
         expect(created.Success).toBe(true);
@@ -252,7 +252,7 @@ describe('LocalJsonCommunicationProvider', () => {
         // FindMeetingTimes avoids the 15:00-15:30 busy slot
         const found = await provider.FindMeetingTimes({
             Identifier: mailbox,
-            Attendees: [{ Email: 'sarah.chen@bluecypress.io', Required: true }],
+            Attendees: [{ Email: 'sarah.chen@northstar.example', Required: true }],
             StartDateTime: new Date('2026-12-01T14:00:00.000Z'),
             EndDateTime: new Date('2026-12-01T17:00:00.000Z'),
             DurationMinutes: 30,
@@ -295,7 +295,7 @@ describe('LocalJsonCommunicationProvider', () => {
 
     it('supports IncludeFolders, ExcludeFolders, FolderID/FolderName, and ListFolders', async () => {
         const provider = new LocalJsonCommunicationProvider();
-        const mailbox = 'folders@bluecypress.io';
+        const mailbox = 'folders@northstar.example';
 
         expect(provider.MessageRetrieval.FilterByFolder).toBe(true);
         expect(provider.SupportsOperation('ListFolders')).toBe(true);

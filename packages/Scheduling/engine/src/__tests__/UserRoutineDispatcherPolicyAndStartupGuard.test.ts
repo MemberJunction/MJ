@@ -493,8 +493,8 @@ describe('UserRoutineDispatcherDriver — Active Policy Gating, Coalescing Recov
             return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0, UserViewID: '', ExecutionTime: 0, ErrorMessage: '' };
         });
 
-        // During AIDP startup initialization, Execute returns early with zero DB reads or runs
-        WakeStartupGuard.Instance.BeginStartupInitialization('AIDP Rolling Deploy');
+        // During Platform startup initialization, Execute returns early with zero DB reads or runs
+        WakeStartupGuard.Instance.BeginStartupInitialization('Platform Rolling Deploy');
         const duringBoot = await driver.Execute(buildContext());
         expect(duringBoot.Success).toBe(true);
         expect(duringBoot.Details?.RoutinesRun).toBe(0);

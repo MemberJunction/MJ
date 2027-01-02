@@ -629,6 +629,6 @@ If issues occur:
 
 ## Questions?
 
-Contact: Jordan Fanapour
+Contact: MemberJunction Engineering Team
 Date Created: 2025-12-02
 Last Updated: 2025-12-02

@@ -11,7 +11,7 @@ import { gql } from 'graphql-request';
  * @example
  * ```typescript
  * const lk = new GraphQLLiveKitClient(GraphQLDataProvider.Instance);
- * const tok = await lk.MintClientToken({ RoomName: 'support-42', DisplayName: 'Amith' });
+ * const tok = await lk.MintClientToken({ RoomName: 'support-42', DisplayName: 'Alex Morgan' });
  * if (tok.Success) { component.ServerUrl = tok.ServerUrl; component.Token = tok.Token; }
  * ```
  */

@@ -19,7 +19,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=List Projects"
           },
           "primaryKey": {
-            "ID": "d35ff4b3-3db3-4408-a9c2-07cf639e4118"
+            "ID": "D35FF4B3-3DB3-4408-A9C2-07CF639E4118"
           }
         },
         {
@@ -28,7 +28,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=Get Project Contents"
           },
           "primaryKey": {
-            "ID": "3e7b1c82-139c-4024-8550-d766a2544708"
+            "ID": "3E7B1C82-139C-4024-8550-D766A2544708"
           }
         },
         {
@@ -37,7 +37,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=Create Project"
           },
           "primaryKey": {
-            "ID": "a7437db1-569e-44e8-ba8e-52b9ce0234f0"
+            "ID": "A7437DB1-569E-44E8-BA8E-52B9CE0234F0"
           }
         },
         {
@@ -46,7 +46,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=Link Record to Project"
           },
           "primaryKey": {
-            "ID": "ad28d116-7759-458a-85a8-7f5962057fd3"
+            "ID": "AD28D116-7759-458A-85A8-7F5962057FD3"
           }
         },
         {
@@ -55,7 +55,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=Unlink Record from Project"
           },
           "primaryKey": {
-            "ID": "110975ca-6713-45d2-9403-47a6a844f791"
+            "ID": "110975CA-6713-45D2-9403-47A6A844F791"
           }
         },
         {
@@ -64,7 +64,7 @@
             "ActionID": "@lookup:MJ: Actions.Name=Update Project Instructions"
           },
           "primaryKey": {
-            "ID": "e247c5be-7db1-43d0-abfe-6166d3b39520"
+            "ID": "E247C5BE-7DB1-43D0-ABFE-6166D3B39520"
           }
         }
       ],
@@ -80,13 +80,13 @@
             "Comments": "Core cross-app Projects skill available to all authenticated users and auto-discoverable by Sage and other AcceptsSkills=All agents."
           },
           "primaryKey": {
-            "ID": "aff21e20-a168-40e9-9e32-c53eb999bb0b"
+            "ID": "AFF21E20-A168-40E9-9E32-C53EB999BB0B"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "19d1be3a-d6da-4250-b1a0-02ff66aaecab"
+      "ID": "19D1BE3A-D6DA-4250-B1A0-02FF66AAECAB"
     }
   }
 ]

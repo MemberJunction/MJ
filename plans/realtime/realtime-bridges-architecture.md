@@ -509,7 +509,7 @@ media-track plane and the first meeting bridge work (it consumes both), but with
 
 ### 4d-i. Build decisions (option 3 — pluggable backends, the MJ way)
 
-Settled with Amith (2026-06-13). The Remote Browser channel is built **exactly like the bridge
+Settled with Alex (2026-06-13). The Remote Browser channel is built **exactly like the bridge
 subsystem**: one registry table + base driver + EngineBase/Engine pair + pluggable backends.
 
 - **One primitive — CDP.** Every backend (self-hosted Chrome and every BaaS) exposes a Chrome
@@ -1221,6 +1221,6 @@ Every phase is "done" only when **all** of the following hold — this is baked 
 
 ---
 
-*Next step on this branch: **the migration** (Phase 1, five entities) — Amith reviews it and runs
+*Next step on this branch: **the migration** (Phase 1, five entities) — Alex reviews it and runs
 CodeGen; from there every box above is solo work under the §12 quality bar, checked off and committed
 as it lands.*

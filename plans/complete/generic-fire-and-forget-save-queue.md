@@ -2,7 +2,7 @@
 
 **Status:** Proposed (spec only — no implementation yet)
 **Branch:** `claude/generic-entity-save-queue`
-**Author:** Claude + Amith
+**Author:** Claude + Alex
 **Related fix:** agent-run-step / prompt-run "stuck at Running" race fix (branch `claude/model-selection-perf-regression-lywodz`)
 
 ---

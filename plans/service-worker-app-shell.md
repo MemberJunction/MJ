@@ -1,7 +1,7 @@
 # MemberJunction Explorer — Service Worker App-Shell Pre-Cache
 
 **Status**: ✅ **Approved — shipping** (PR #2512)
-**Author**: Amith Nagarajan
+**Author**: Alex Morgan
 **Target**: MJExplorer (browser-side perceived-performance optimization)
 **Last updated**: 2026-05-02
 

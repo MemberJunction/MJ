@@ -851,7 +851,7 @@ describe('date-only fields are a calendar day, not an instant', () => {
     });
 });
 
-describe('an unreadable stored date is announced, not hidden (bc-aidp-next-golive#185)', () => {
+describe('an unreadable stored date is announced, not hidden (mj-platform-golive#185)', () => {
     /**
      * THE FAILURE THIS PREVENTS IS DATA LOSS, not an ugly form.
      *

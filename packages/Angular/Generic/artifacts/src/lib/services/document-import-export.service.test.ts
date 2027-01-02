@@ -63,7 +63,7 @@ describe('DocumentImportExportService — DOCX interop, Track Changes, Comments,
         Messages: [
           {
             DetailID: 'm-1',
-            UserName: 'Amith',
+            UserName: 'Alex',
             Role: 'User',
             Message: 'Confirm EMEA numbers before board send.',
             CreatedAt: '2026-11-27T12:05:00.000Z',
@@ -98,7 +98,7 @@ describe('DocumentImportExportService — DOCX interop, Track Changes, Comments,
     expect(inspected.TrackedChanges[0].InsertedText).toContain('32%');
 
     expect(inspected.Comments).toHaveLength(1);
-    expect(inspected.Comments[0].Author).toBe('Amith');
+    expect(inspected.Comments[0].Author).toBe('Alex');
     expect(inspected.Comments[0].BodyText).toContain('Confirm EMEA numbers');
   });
 

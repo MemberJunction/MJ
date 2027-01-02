@@ -218,7 +218,7 @@ The user is currently in the **Data Explorer** application — Browse and manage
 - Dashboards — View data dashboards
 - Data — Browse entity records
 
-**User:** Amith Nagarajan (Roles: Admin, Developer)
+**User:** Alex Morgan (Roles: Admin, Developer)
 ```
 
 ---

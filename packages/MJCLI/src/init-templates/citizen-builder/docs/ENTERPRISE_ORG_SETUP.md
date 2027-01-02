@@ -1,6 +1,6 @@
 # Enterprise Organization Setup: Real Schemas & Business Context
 
-This document explains how enterprise organizations—such as **Blue Cypress (BC)**—configure the MemberJunction Citizen Agent Builder so business users build agents against their **real entity schemas and business relationships** instead of generic defaults.
+This document explains how enterprise organizations—such as **Northstar Industrial**—configure the MemberJunction Citizen Agent Builder so business users build agents against their **real entity schemas and business relationships** instead of generic defaults.
 
 ---
 
@@ -25,13 +25,13 @@ When a citizen builder boots their environment and installs `<org>-sampledata`, 
 ## 2. Configuration for Citizen Builders
 
 ### Option A: Private GitHub Repository Access (Recommended)
-If your organization hosts `<org>-sampledata` in a private GitHub organization (e.g. `github.com/BlueCypress/`):
+If your organization hosts `<org>-sampledata` in a private GitHub organization (e.g. `github.com/NorthstarOrg/`):
 
 1. Provide the user with a fine-grained, read-only GitHub Personal Access Token (PAT) with `Contents: Read` permission on the sample data and platform repositories.
 2. In the user's `.env`:
    ```bash
    # Enterprise Open App Target
-   OPEN_APP_INSTALL_URL=https://github.com/BlueCypress/bc-sampledata
+   OPEN_APP_INSTALL_URL=https://github.com/NorthstarOrg/northstar-sampledata
    
    # Read-only GitHub PAT for private repo authentication
    GITHUB_TOKEN=ghp_exampleTokenWithReadOnlyAccess
