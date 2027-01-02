@@ -20703,8 +20703,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const msgLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);
       if (!msgLoad.Success) {
+        const hasGoogleChatReadToggle =
+          channelType.DriverClass === 'GoogleChat' &&
+          actions.some((a) => a.Action === 'MarkUnread' || a.Action === 'MarkRead');
         return {
           Propagated: false,
+          ...(hasGoogleChatReadToggle ? { LocalOverrideFailed: true } : {}),
           ErrorMessage: 'Failed to load thread messages for provider propagation.',
         };
       }
@@ -20850,13 +20854,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
         if (
           channelType.DriverClass === 'GoogleChat' &&
-          act.Action === 'MarkUnread' &&
+          (act.Action === 'MarkUnread' || act.Action === 'MarkRead') &&
           actionRes &&
-          !actionRes.Success
+          !actionRes.Success &&
+          (act.Action === 'MarkUnread' ||
+            (actionRes.ErrorMessage ?? '').includes('manual unread override'))
         ) {
           localOverrideFailed = true;
           propagationErrors.push(
-            actionRes.ErrorMessage || 'Failed to persist local Google Chat manual unread override.',
+            actionRes.ErrorMessage || 'Failed to update local Google Chat manual unread override.',
           );
         }
       }
