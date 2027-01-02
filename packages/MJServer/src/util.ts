@@ -270,11 +270,21 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   }
 
   /**
-   * Extends a ConnectionPool with a query method that returns results in the format expected by generated code
-   * This provides backwards compatibility with code that expects TypeORM-style query results
+   * Extends an mssql ConnectionPool with a query method that returns results in the format expected by generated code.
+   * This provides backwards compatibility with code that expects TypeORM-style query results.
+   *
+   * Only an mssql `ConnectionPool` is extended. Any other pool — the PostgreSQL compatibility pool MJAPI
+   * puts in `context.dataSource` on PostgreSQL — is returned unchanged, so its own `query` is not
+   * replaced with one that would run through the SQL Server executor (#3427).
+   *
+   * @deprecated Run SQL through the request's provider (`provider.ExecuteSQL`), which works on every
+   * platform, rather than through a driver pool.
    */
   export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): QueryEnabledConnectionPool {
     const extendedPool = pool as QueryEnabledConnectionPool;
+    if (!(pool instanceof sql.ConnectionPool)) {
+      return extendedPool;
+    }
     extendedPool.query = async (sqlQuery: string, parameters?: PoolQueryParameters): Promise<PoolQueryResultRows> => {
       const executor = GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] as PoolQueryExecutor | undefined;
       if (!executor) {
