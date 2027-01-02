@@ -77,6 +77,7 @@
     /* Channel micro-accents derived purely from semantic tokens */
     --mj-inbox-channel-outlook: var(--mj-status-info);
     --mj-inbox-channel-gmail: var(--mj-status-error);
+    --mj-inbox-channel-google-chat: var(--mj-status-success);
     --mj-inbox-channel-teams: var(--mj-agent-accent-indigo);
     --mj-inbox-channel-slack: var(--mj-agent-accent-violet);
     --mj-inbox-channel-collab: var(--mj-brand-primary);

@@ -5942,6 +5942,7 @@ function resolveFriendlyThreadChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
   if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') return 'Teams Channels';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
+  if (driverClass === 'GoogleChat' || lower === 'google chat') return 'Google Chat';
   return rawDisplayName;
 }
 

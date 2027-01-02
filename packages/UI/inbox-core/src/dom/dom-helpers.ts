@@ -954,6 +954,9 @@ export function NormalizeVendorChannelDisplayName(
   if (driverClass === 'MJCollaboration' || lower === 'mj collaboration') {
     return 'MJ Collaboration';
   }
+  if (driverClass === 'GoogleChat' || lower === 'google chat') {
+    return 'Google Chat';
+  }
   if (lower === 'slack' || sourceChannelKind === 'Slack') {
     return withoutOpenAppTag && lower !== 'local multi-source fixture' ? withoutOpenAppTag : 'Slack';
   }
@@ -1045,6 +1048,19 @@ export function GetChannelDeclaredActions(
       },
     ];
   }
+  if (dc === 'GoogleChat') {
+    return [
+      {
+        ActionKey: 'googlechat.addReaction',
+        DisplayName: 'Emoji Reactions',
+        Description: 'Add or remove Unicode emoji reactions on Google Chat messages.',
+        SemanticAlias: 'React',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
   if (dc === 'LocalJsonMultiSource') {
     return [
       {
@@ -1094,6 +1110,7 @@ export type InboxVendorIconKind =
   | 'outlook'
   | 'teams'
   | 'slack'
+  | 'google-chat'
   | 'calendar'
   | 'collab'
   | 'shared'
@@ -1113,6 +1130,7 @@ export function ResolveVendorIconKind(input: {
   const kind = input.SourceChannelKind;
   if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
   if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
+  if (dc === 'GoogleChat' || label.includes('google chat')) return 'google-chat';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
   if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';
@@ -1197,6 +1215,25 @@ export function CreateVendorChannelIcon(
     case 'slack': {
       svg.append(
         svgNode(doc, 'path', { d: 'M6 2.5L4.8 13.5M11.2 2.5L10 13.5M2.6 6H13.4M2.2 10H13', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' }),
+      );
+      break;
+    }
+    case 'google-chat': {
+      svg.append(
+        svgNode(doc, 'path', {
+          d: 'M3.2 2.6H12.8C13.6 2.6 14.2 3.2 14.2 4V10C14.2 10.8 13.6 11.4 12.8 11.4H6.1L3.3 13.8C2.9 14.1 2.4 13.8 2.4 13.3V4C2.4 3.2 2.8 2.6 3.2 2.6Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.18',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linejoin': 'round',
+        }),
+        svgNode(doc, 'path', {
+          d: 'M5.3 6.2H10.9M5.3 8.5H8.8',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linecap': 'round',
+        }),
       );
       break;
     }

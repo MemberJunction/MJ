@@ -2614,7 +2614,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (123 classes)
+// @memberjunction/inbox-server (124 classes)
 import {
     AgentInboxGetUntrustedMessageSummaryServerOperation,
     ApplyInboxTriagePlanAction,
@@ -2644,6 +2644,7 @@ import {
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
+    GoogleChatInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
@@ -4956,6 +4957,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     GetInboxThreadAction,
     GetUntrustedInboxSummaryAction,
     GmailOAuthInboxProvider,
+    GoogleChatInboxProvider,
     InboxAIClassifyThreadAction,
     InboxApplyTriageOutcomesAction,
     InboxApplyTriagePlanServerOperation,
@@ -5100,11 +5102,11 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EntityBulkExecuteFieldRulesServerOperation,
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
-    GetPageMetricsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_11: any[] = [
+    GetPageMetricsAction,
     GraphConfirmRelatedContextServerOperation,
     GraphDismissRelatedContextServerOperation,
     GraphGetRelatedContextServerOperation,
@@ -5168,7 +5170,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2241;
+export const CLASS_REGISTRATIONS_COUNT = 2242;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

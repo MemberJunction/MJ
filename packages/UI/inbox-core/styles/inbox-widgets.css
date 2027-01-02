@@ -3654,6 +3654,7 @@
   .mj-inbox-vendor-icon--outlook { color: var(--mj-inbox-channel-outlook); }
   .mj-inbox-vendor-icon--teams { color: var(--mj-inbox-channel-teams); }
   .mj-inbox-vendor-icon--slack { color: var(--mj-inbox-channel-slack); }
+  .mj-inbox-vendor-icon--google-chat { color: var(--mj-inbox-channel-google-chat); }
   .mj-inbox-vendor-icon--calendar { color: var(--mj-inbox-channel-portal); }
   .mj-inbox-vendor-icon--collab { color: var(--mj-inbox-channel-collab); }
   .mj-inbox-vendor-icon--shared { color: var(--mj-inbox-channel-shared); }
@@ -11167,6 +11168,11 @@
 .mj-inbox-ca-icon--gmail {
   background: color-mix(in srgb, var(--mj-inbox-channel-gmail) 16%, var(--mj-bg-surface));
   color: var(--mj-inbox-channel-gmail);
+}
+
+.mj-inbox-ca-icon--google-chat {
+  background: color-mix(in srgb, var(--mj-inbox-channel-google-chat) 16%, var(--mj-bg-surface));
+  color: var(--mj-inbox-channel-google-chat);
 }
 
 .mj-inbox-ca-icon--collab,

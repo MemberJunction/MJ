@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BuildPostConnectApplicationItems,
   ResolveEligibleInboxChannelsForAccount,
+  ResolveLinkedInboxChannelsForAccountType,
   type InboxAccountLite,
   type InboxChannelTypeLite,
   type PostConnectAppTargetLite,
@@ -123,5 +124,100 @@ describe('L0 Post-Connect Applications & Unified Inbox Channel Resolution', () =
       Name: 'Knowledge Hub',
       InitiallyBound: true,
     });
+  });
+
+  it('hides Google Chat from users when org-disabled (IsActive=false) and surfaces it alongside Gmail when org-enabled (IsActive=true)', () => {
+    const googleChatDisabled: InboxChannelTypeLite = {
+      ID: '843A7F09-9048-4042-8C0C-C3691E73B71E',
+      Name: 'GoogleChat',
+      DisplayName: 'Google Chat',
+      DriverClass: 'GoogleChat',
+      Icon: 'fa-solid fa-comments',
+      UserConnectedAccountTypeID: GOOGLE_TYPE_ID,
+      IsActive: false,
+    };
+
+    // Org-disabled default: users see Gmail only, NOT Google Chat
+    const disabledChannels = ResolveEligibleInboxChannelsForAccount({
+      AccountId: 'uca-google-1',
+      AccountTypeId: GOOGLE_TYPE_ID,
+      AccountTypeCode: 'google',
+      ChannelTypes: [...CHANNEL_TYPES, googleChatDisabled],
+      ExistingInboxAccounts: [],
+      DefaultEnableWhenNew: true,
+    });
+    expect(disabledChannels.map((c) => c.DriverClass)).toEqual(['GmailOAuth']);
+
+    // Admin view sees BOTH Gmail and org-disabled Google Chat so admins can toggle it on
+    const adminChannels = ResolveLinkedInboxChannelsForAccountType({
+      AccountTypeId: GOOGLE_TYPE_ID,
+      AccountTypeCode: 'google',
+      ChannelTypes: [...CHANNEL_TYPES, googleChatDisabled],
+    });
+    expect(adminChannels.map((c) => ({ DriverClass: c.DriverClass, IsActive: c.IsActive }))).toEqual([
+      { DriverClass: 'GoogleChat', IsActive: false },
+    ]);
+
+    // Once org-enabled (IsActive=true): Google Chat automatically appears alongside Gmail!
+    const enabledChannels = ResolveEligibleInboxChannelsForAccount({
+      AccountId: 'uca-google-1',
+      AccountTypeId: GOOGLE_TYPE_ID,
+      AccountTypeCode: 'google',
+      ChannelTypes: [...CHANNEL_TYPES, { ...googleChatDisabled, IsActive: true }],
+      ExistingInboxAccounts: [],
+      DefaultEnableWhenNew: true,
+    });
+    expect(enabledChannels.map((c) => ({ DriverClass: c.DriverClass, DisplayName: c.DisplayName }))).toEqual([
+      { DriverClass: 'GmailOAuth', DisplayName: 'Gmail' },
+      { DriverClass: 'GoogleChat', DisplayName: 'Google Chat' },
+    ]);
+  });
+
+  it('limits admin Organization Connectors toggles to opt-in channels and applies fail-closed org settings', async () => {
+    const {
+      ApplyOptInInboxChannelOrgSettings,
+      IsOptInOrgInboxChannelDriver,
+      ResolveLinkedInboxChannelsForAccountType,
+    } = await import('../connect-wizard.js');
+
+    expect(IsOptInOrgInboxChannelDriver('GoogleChat')).toBe(true);
+    expect(IsOptInOrgInboxChannelDriver('GmailOAuth')).toBe(false);
+    expect(IsOptInOrgInboxChannelDriver('OutlookGraph')).toBe(false);
+
+    const rawTypes = [
+      {
+        ID: 'ct-gmail',
+        Name: 'GmailOAuth',
+        DisplayName: 'Gmail',
+        DriverClass: 'GmailOAuth',
+        UserConnectedAccountTypeID: 'type-google',
+        IsActive: true,
+      },
+      {
+        ID: 'ct-gchat',
+        Name: 'GoogleChat',
+        DisplayName: 'Google Chat',
+        DriverClass: 'GoogleChat',
+        UserConnectedAccountTypeID: 'type-google',
+        IsActive: true,
+      },
+    ];
+
+    // Fail-closed when org flag is omitted or false
+    const withDefaultOff = ApplyOptInInboxChannelOrgSettings(rawTypes, {});
+    expect(withDefaultOff.find((c) => c.DriverClass === 'GmailOAuth')?.IsActive).toBe(true);
+    expect(withDefaultOff.find((c) => c.DriverClass === 'GoogleChat')?.IsActive).toBe(false);
+
+    // Enabled when org flag is explicitly true
+    const withOrgOn = ApplyOptInInboxChannelOrgSettings(rawTypes, { GoogleChat: true });
+    expect(withOrgOn.find((c) => c.DriverClass === 'GoogleChat')?.IsActive).toBe(true);
+
+    // Default OptInOnly=true exposes ONLY GoogleChat for Admin org toggle (never Gmail)
+    const adminToggles = ResolveLinkedInboxChannelsForAccountType({
+      AccountTypeId: 'type-google',
+      AccountTypeCode: 'google',
+      ChannelTypes: withDefaultOff,
+    });
+    expect(adminToggles.map((c) => c.DriverClass)).toEqual(['GoogleChat']);
   });
 });
