@@ -10,7 +10,7 @@ const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/; // OWASP spreadsheet formula-inj
 
 function formatCellWithFormulaGuard(value: unknown): string {
   if (value === null || value === undefined) return '';
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString();
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value);

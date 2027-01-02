@@ -34,12 +34,16 @@ import type {
   HierarchyNodeInput,
   IDatasetSchema,
 } from '@memberjunction/display-core';
-import type {
-  BaseDisplayController,
-  BaseDisplayControllerState,
-  BaseDisplayEventMap,
-  DisplaySlotHooks,
+import {
+  ExecuteImageExportDownload,
+  ExecuteTabularExportDownload,
+  type BaseDisplayController,
+  type BaseDisplayControllerState,
+  type BaseDisplayEventMap,
+  type DisplaySlotHooks,
+  type ExportMenuFormat,
 } from '@memberjunction/display-core/dom';
+import { DisplayExportMenu } from '../components/DisplayExportMenu.js';
 import {
   AfterExportEventArgs,
   AfterSelectionChangeEventArgs,
@@ -207,6 +211,7 @@ export function UseL1Controller<
   selectedKeysRef.current = options.SelectedKeys;
 
   const [portals, setPortals] = useState<readonly L1PortalEntry[]>([]);
+  const [exportSlotHost, setExportSlotHost] = useState<HTMLElement | null>(null);
   const portalListRef = useRef<L1PortalEntry[]>([]);
   const portalCounterRef = useRef<number>(0);
   const inRefreshRef = useRef<boolean>(false);
@@ -359,8 +364,22 @@ export function UseL1Controller<
       controllerRef.current = null;
       portalListRef.current = [];
       setPortals([]);
+      setExportSlotHost(null);
     };
   }, [options.RecreateKey, sourceName]);
+
+  useIsomorphicLayoutEffect(() => {
+    const ctrl = controllerRef.current;
+    if (!ctrl || ctrl.IsDestroyed) return;
+    if (options.CommonProps.ShowExport === false) {
+      ctrl.MountExportSlot(null);
+      setExportSlotHost(null);
+    } else {
+      ctrl.MountExportSlot((slot) => {
+        setExportSlotHost(slot);
+      });
+    }
+  }, [options.CommonProps.ShowExport, options.RecreateKey, sourceName]);
 
   useIsomorphicLayoutEffect(() => {
     const ctrl = controllerRef.current;
@@ -378,6 +397,7 @@ export function UseL1Controller<
       ...(options.DeniedFields !== undefined ? { DeniedFields: options.DeniedFields } : {}),
       ...(options.AriaLabel !== undefined ? { AriaLabel: options.AriaLabel } : {}),
       AriaLabelledBy: options.CommonProps.AriaLabelledBy,
+      ExportTitle: options.CommonProps.ExportTitle,
       Summary: options.CommonProps.Summary,
       ...(options.CommonProps.HideTableToggle !== undefined ? { HideTableToggle: options.CommonProps.HideTableToggle } : {}),
       ...(options.CommonProps.Loading !== undefined ? { Loading: options.CommonProps.Loading } : {}),
@@ -406,6 +426,7 @@ export function UseL1Controller<
     options.KeyField,
     options.DeniedFields,
     options.AriaLabel,
+    options.CommonProps.ExportTitle,
     options.KeyboardNavigation,
     options.EmptyMessage,
     options.SelectedKeys,
@@ -472,11 +493,67 @@ export function UseL1Controller<
     [sourceName],
   );
 
+  const exportTitle =
+    options.CommonProps.ExportTitle?.trim() ||
+    options.Schema?.DisplayName?.trim() ||
+    options.AriaLabel?.trim() ||
+    sourceName;
+  const supportsPng = Boolean(controllerRef.current?.SupportsImageExport);
+  const exportFormats: readonly ExportMenuFormat[] = supportsPng ? ['csv', 'xlsx', 'png'] : ['csv', 'xlsx'];
+
+  const handleWidgetExport = async (format: ExportMenuFormat): Promise<void> => {
+    const ctrl = controllerRef.current;
+    if (!ctrl || ctrl.IsDestroyed) return;
+    if (!ctrl.EmitBeforeExport(format)) return;
+
+    const doc = hostRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    const resolvedTitle =
+      commonRef.current.ExportTitle?.trim() ||
+      ctrl.ExportTitle ||
+      exportTitle;
+
+    if (format === 'png') {
+      const blob = await ctrl.ExportImageBlob();
+      const payload = await ExecuteImageExportDownload(doc, blob, resolvedTitle);
+      const byteLen = payload.Content instanceof Blob ? payload.Content.size : 0;
+      ctrl.EmitAfterExport('png', byteLen);
+      commonRef.current.OnAfterExport?.(new AfterExportEventArgs(sourceName, 'png', ''));
+      return;
+    }
+
+    const snapshot = ctrl.GetExportSnapshot();
+    const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedTitle);
+    const payloadText = typeof payload.Content === 'string' ? payload.Content : '';
+    const outputLen =
+      typeof payload.Content === 'string'
+        ? payload.Content.length
+        : payload.Content instanceof Uint8Array
+          ? payload.Content.byteLength
+          : payload.Content.size;
+    ctrl.EmitAfterExport(format, outputLen);
+    commonRef.current.OnAfterExport?.(new AfterExportEventArgs(sourceName, format, payloadText));
+  };
+
+  const exportMenuPortal =
+    options.CommonProps.ShowExport !== false && exportSlotHost && exportSlotHost.isConnected
+      ? createPortal(
+          createElement(DisplayExportMenu, {
+            Id: options.CommonProps.Id ? `${options.CommonProps.Id}-export` : undefined,
+            Label: exportTitle,
+            Formats: exportFormats,
+            OnExport: handleWidgetExport,
+          }),
+          exportSlotHost,
+          'mj-export-menu-portal',
+        )
+      : null;
+
   const renderedPortals =
-    portals.length > 0
+    portals.length > 0 || exportMenuPortal
       ? createElement(
           Fragment,
           null,
+          exportMenuPortal,
           ...portals.map((entry) =>
             entry.Container.isConnected
               ? createPortal(entry.Element, entry.Container, entry.Id)

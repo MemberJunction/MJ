@@ -8,7 +8,8 @@
     ".": "L0",
     "./events": "L0",
     "./catalog": "L0",
-    "./dom": "L1"
+    "./dom": "L1",
+    "./export": "L1"
   },
   "sideEffects": [
     "*.css"
@@ -39,6 +40,10 @@
     "./dom": {
       "types": "./dist/dom/index.d.ts",
       "default": "./dist/dom/index.js"
+    },
+    "./export": {
+      "types": "./dist/dom/dom-export.d.ts",
+      "default": "./dist/dom/dom-export.js"
     },
     "./display-tokens.css": "./styles/display-tokens.css",
     "./styles/*": "./styles/*",

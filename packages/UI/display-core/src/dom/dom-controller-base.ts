@@ -17,6 +17,16 @@ import type { MJEventArgs, MJCancellableEventArgs } from '../events/index.js';
 import type { DisplayFieldValue, DisplayRecord, IDatasetSchema, IDataFieldSchema } from '../types/dataset-schema.js';
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+import {
+  ExportTabularToXlsx,
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
+import {
+  CoerceImageResultToPngBlob,
+  RegisterDisplayExportProvider,
+  UnregisterDisplayExportProvider,
+} from './dom-export.js';
 import type { LivePoliteness } from '@memberjunction/ui-primitives-core/core';
 import {
   AnnounceViaSharedRegion,
@@ -76,6 +86,8 @@ export interface BaseDisplayControllerOptions<TConfig> {
   DeniedFields?: ReadonlySet<string> | readonly string[];
   AriaLabel?: string;
   AriaLabelledBy?: string;
+  /** Optional explicit title used for downloaded export filenames (falls back to Schema.DisplayName or AriaLabel). */
+  ExportTitle?: string;
   /** Optional custom accessible summary overriding the generated summary for visual widgets (T1). */
   Summary?: string;
   /** When true, hides the built-in "View as table" toggle button (e.g. inside DataViewer when Grid is enabled, D1). */
@@ -155,6 +167,31 @@ const MAX_ZOOM_FACTOR = 4.0; // Usability ceiling keeping coordinates and scroll
 /** Default zoom increment/decrement step. */
 const ZOOM_STEP_FACTOR = 1.25; // Standard 25% multiplicative zoom step
 
+type AnyDisplayController = BaseDisplayController<
+  object,
+  BaseDisplayControllerState<object>,
+  BaseDisplayEventMap<BaseDisplayControllerState<object>>
+>;
+
+const CONTROLLER_BY_ROOT = new WeakMap<HTMLElement, AnyDisplayController>();
+
+/** Looks up the live L1 display controller mounted on `element` or its first `[data-mj-display]` descendant. */
+export function GetDisplayControllerForElement(
+  element: HTMLElement | null | undefined,
+): AnyDisplayController | null {
+  if (!element) return null;
+  const direct = CONTROLLER_BY_ROOT.get(element);
+  if (direct && !direct.IsDestroyed) return direct;
+  if (typeof element.querySelector === 'function') {
+    const root = element.querySelector<HTMLElement>('[data-mj-display]');
+    if (root) {
+      const found = CONTROLLER_BY_ROOT.get(root);
+      if (found && !found.IsDestroyed) return found;
+    }
+  }
+  return null;
+}
+
 /** Abstract base controller for all pure L1 vanilla DOM display widgets. */
 export abstract class BaseDisplayController<
   TConfig extends object,
@@ -170,6 +207,7 @@ export abstract class BaseDisplayController<
   protected deniedFields: Set<string>;
   protected ariaLabel: string;
   protected ariaLabelledBy: string | null;
+  protected exportTitle: string | null;
   protected summary: string | null;
   protected hideTableToggle: boolean;
   protected loading: boolean;
@@ -186,6 +224,8 @@ export abstract class BaseDisplayController<
   protected rootElement: HTMLElement | null = null;
   protected contentElement: HTMLElement | null = null;
   protected errorBannerElement: HTMLElement | null = null;
+  protected exportSlotElement: HTMLElement | null = null;
+  private exportSlotRenderer: ((container: HTMLElement) => void) | null = null;
   protected destroyed: boolean = false;
   protected reducedMotion: boolean = false;
   private hasExplicitAriaName: boolean;
@@ -212,6 +252,7 @@ export abstract class BaseDisplayController<
     );
     this.ariaLabel = options.AriaLabel?.trim() || 'Data display';
     this.ariaLabelledBy = options.AriaLabelledBy?.trim() || null;
+    this.exportTitle = options.ExportTitle?.trim() || null;
     this.summary = options.Summary?.trim() || null;
     this.hideTableToggle = Boolean(options.HideTableToggle);
     this.loading = Boolean(options.Loading);
@@ -421,6 +462,9 @@ export abstract class BaseDisplayController<
     if ('Summary' in patch) {
       this.summary = patch.Summary?.trim() || null;
     }
+    if ('ExportTitle' in patch) {
+      this.exportTitle = patch.ExportTitle?.trim() || null;
+    }
     if (patch.HideTableToggle !== undefined) {
       this.hideTableToggle = Boolean(patch.HideTableToggle);
       if (this.hideTableToggle) this.isTableViewActive = false;
@@ -577,8 +621,14 @@ export abstract class BaseDisplayController<
     });
     root.style.setProperty('--mj-display-active-zoom', String(this.zoom));
     this.rootElement = root;
+    CONTROLLER_BY_ROOT.set(root, this as unknown as AnyDisplayController);
+    RegisterDisplayExportProvider(root, this);
     this.syncRootAccessibleName();
     this.warnIfMissingAccessibleName();
+
+    if (this.exportSlotRenderer) {
+      this.attachExportSlot(doc, root);
+    }
 
     if (this.slots.RenderToolbar) {
       const toolbar = CreateHtmlElement(doc, 'div', { 'data-mj-slot': 'toolbar', role: 'toolbar' });
@@ -734,6 +784,89 @@ export abstract class BaseDisplayController<
     this.Announce(predicate ? `Filtered to ${count} item(s).` : `Filter cleared. Showing ${count} item(s).`);
   }
 
+  /** Default display title used for downloaded export filenames. */
+  public get ExportTitle(): string {
+    return this.exportTitle ?? this.schema?.DisplayName?.trim() ?? this.ariaLabel;
+  }
+
+  /** Whether this modality renders a chart visual supporting PNG download. */
+  public get SupportsImageExport(): boolean {
+    return false;
+  }
+
+  /** Filters an arbitrary record list through the active client-side filter predicate (if any). */
+  protected FilterRecords(records: readonly DisplayRecord[]): DisplayRecord[] {
+    if (!this.filterPredicate) return [...records];
+    const pred = this.filterPredicate;
+    return records.filter((rec, i) => pred(rec, i));
+  }
+
+  /**
+   * Returns ordered visible columns and currently visible filtered/sorted records
+   * (with FLS-denied fields stripped) for CSV and Excel exports.
+   */
+  public GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  /**
+   * Projects an arbitrary set of records (for example full server-fetched rows in paged viewers)
+   * through this widget's active filter, visibility, sort, and aggregation rules.
+   */
+  public GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    return {
+      Columns: SchemaFieldsToExportColumns(visibleFields),
+      Rows: this.FilterRecords(records).map((r) => this.StripDeniedFields(r)),
+    };
+  }
+
+  /** Emits the cancelable `BeforeExport` lifecycle event for any format (`csv`, `xlsx`, `png`, etc.). */
+  public EmitBeforeExport(format: DisplayExportFormat): boolean {
+    if (this.destroyed) return false;
+    const before = new BeforeExportEventArgs(this, format);
+    return this.EmitBefore('BeforeExport', before as TEventMap['BeforeExport']);
+  }
+
+  /** Emits the `AfterExport` notification event after a download or serialized export completes. */
+  public EmitAfterExport(format: DisplayExportFormat, outputLength: number): void {
+    if (this.destroyed) return;
+    this.EmitAfter('AfterExport', new AfterExportEventArgs(this, format, outputLength) as TEventMap['AfterExport']);
+  }
+
+  /**
+   * Mounts or removes an external user-facing export control slot at the top of `.mj-display-root`
+   * without disturbing `.mj-react-l1-host > .mj-display-root` DOM structure.
+   */
+  public MountExportSlot(renderer: ((container: HTMLElement) => void) | null): void {
+    this.exportSlotRenderer = renderer;
+    if (!this.rootElement || this.destroyed) return;
+    if (!renderer) {
+      if (this.exportSlotElement) {
+        this.exportSlotElement.remove();
+        this.exportSlotElement = null;
+      }
+      return;
+    }
+    this.attachExportSlot(this.rootElement.ownerDocument, this.rootElement);
+  }
+
+  private attachExportSlot(doc: Document, root: HTMLElement): void {
+    if (!this.exportSlotElement || !root.contains(this.exportSlotElement)) {
+      const slot = CreateHtmlElement(doc, 'div', {
+        class: 'mj-display-export-slot',
+        'data-mj-export-slot': 'true',
+      });
+      if (root.firstChild) {
+        root.insertBefore(slot, root.firstChild);
+      } else {
+        root.appendChild(slot);
+      }
+      this.exportSlotElement = slot;
+    }
+    this.exportSlotRenderer?.(this.exportSlotElement);
+  }
+
   /** Exports visible, FLS-filtered data in the requested format; cancelable via `BeforeExport`. */
   public Export(format: DisplayExportFormat): string {
     if (this.destroyed) return '';
@@ -744,6 +877,24 @@ export abstract class BaseDisplayController<
     const output = this.SerializeExport(format, this.GetFilteredRecords());
     this.EmitAfter('AfterExport', new AfterExportEventArgs(this, format, output.length) as TEventMap['AfterExport']);
     return output;
+  }
+
+  /** Exports the widget's current snapshot as a typed `.xlsx` workbook buffer; cancelable via `BeforeExport`. */
+  public ExportXlsx(): Uint8Array {
+    if (this.destroyed) return new Uint8Array(0);
+    if (!this.EmitBeforeExport('xlsx')) {
+      return new Uint8Array(0);
+    }
+    const snapshot = this.GetExportSnapshot();
+    const bytes = ExportTabularToXlsx(snapshot.Rows, snapshot.Columns, { SheetName: this.ExportTitle });
+    this.EmitAfterExport('xlsx', bytes.byteLength);
+    return bytes;
+  }
+
+  /** Captures the widget's primary chart `<svg>` or `<canvas>` as a PNG `Blob`; returns `null` when in table view. */
+  public async ExportImageBlob(): Promise<Blob | null> {
+    if (this.destroyed || !this.rootElement || this.isTableViewActive) return null;
+    return CoerceImageResultToPngBlob(this.rootElement, this.rootElement.ownerDocument);
   }
 
   /** Returns a JSON-serializable snapshot of controller state. */
@@ -793,9 +944,13 @@ export abstract class BaseDisplayController<
     this.eventHandlers.clear();
     this.itemElements.clear();
     if (this.rootElement) {
+      CONTROLLER_BY_ROOT.delete(this.rootElement);
+      UnregisterDisplayExportProvider(this.rootElement);
       this.rootElement.remove();
       this.rootElement = null;
     }
+    this.exportSlotElement = null;
+    this.exportSlotRenderer = null;
     this.CloseActiveOverlays();
     this.errorBannerElement = null;
     this.contentElement = null;
@@ -1119,11 +1274,18 @@ export abstract class BaseDisplayController<
     AnnounceViaSharedRegion(message, politeness, this.container?.ownerDocument, this);
   }
 
-  /** Default RFC-4180 CSV / formula-safe JSON / TSV / SVG serializer respecting denied fields. */
-  protected SerializeExport(format: DisplayExportFormat, records: readonly DisplayRecord[]): string {
-    const fields = this.GetVisibleFields().map((f) => f.Name);
+  /** Default RFC-4180 CSV / formula-safe JSON / TSV / SVG serializer respecting active sort, filter, and visible fields. */
+  protected SerializeExport(format: DisplayExportFormat, _records: readonly DisplayRecord[]): string {
+    if (format === 'svg') {
+      const svg = this.rootElement?.querySelector('svg');
+      if (svg) return svg.outerHTML;
+      const safeTitle = EscapeXmlText(this.ariaLabel);
+      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}"><title>${safeTitle}</title></svg>`;
+    }
+    const snapshot = this.GetExportSnapshot();
+    const fields = snapshot.Columns.map((c) => c.Name);
     if (format === 'json') {
-      const sanitized = records.map((rec) => {
+      const sanitized = snapshot.Rows.map((rec) => {
         const obj: Record<string, unknown> = {};
         for (const f of fields) obj[f] = rec[f];
         return obj;
@@ -1131,16 +1293,10 @@ export abstract class BaseDisplayController<
       return `${JSON.stringify(sanitized, null, 2)}\n`;
     }
     if (format === 'tsv') {
-      return GridFormattingEngine.FormatRangeAsTsv(records, fields, true);
-    }
-    if (format === 'svg') {
-      const svg = this.rootElement?.querySelector('svg');
-      if (svg) return svg.outerHTML;
-      const safeTitle = EscapeXmlText(this.ariaLabel);
-      return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}"><title>${safeTitle}</title></svg>`;
+      return GridFormattingEngine.FormatRangeAsTsv(snapshot.Rows, fields, true);
     }
     const header = fields.map((f) => EscapeCsvCell(f)).join(',');
-    const lines = records.map((rec) => fields.map((f) => EscapeCsvCell(rec[f])).join(','));
+    const lines = snapshot.Rows.map((rec) => fields.map((f) => EscapeCsvCell(rec[f])).join(','));
     return [header, ...lines].join('\n');
   }
 

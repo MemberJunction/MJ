@@ -45,6 +45,7 @@ import {
   type GanttWbsTaskInput,
 } from '../engines/gantt-wbs.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
+import type { ExportColumnSpec, TabularExportSnapshot } from '../utils/export-workbook.util.js';
 import type { GanttViewConfigSpec, GanttZoomLevel } from '../types/display-config.js';
 import { AddDays, CalendarDayDelta, FormatIsoDateLocal, StartOfDay } from '../utils/date-utils.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
@@ -831,6 +832,35 @@ export class MJGanttController extends BaseDisplayController<
 
   protected override OnDestroyInstance(): void {
     this.cancelActiveDrag();
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const wbs = this.filterVisibleWbsNodes(this.computeProjectModel(this.FilterRecords(records)).WbsNodes);
+    const columns: ExportColumnSpec[] = [
+      { Name: 'ID', Header: 'ID', Type: 'string' },
+      { Name: 'Name', Header: 'Task', Type: 'string' },
+      { Name: 'StartDate', Header: 'Start', Type: 'date' },
+      { Name: 'EndDate', Header: 'End', Type: 'date' },
+      { Name: 'DurationDays', Header: 'Duration (Days)', Type: 'number' },
+      { Name: 'ProgressPct', Header: 'Progress %', Type: 'number' },
+      { Name: 'IsCritical', Header: 'Critical', Type: 'boolean' },
+      { Name: 'Assignee', Header: 'Assignee', Type: 'string' },
+    ];
+    const rows: DisplayRecord[] = wbs.map((node) => ({
+      ID: node.ID,
+      Name: node.Name,
+      StartDate: FormatIsoDateLocal(node.StartDate),
+      EndDate: FormatIsoDateLocal(node.EndDate),
+      DurationDays: node.DurationDays,
+      ProgressPct: node.ProgressPct,
+      IsCritical: node.IsCritical,
+      Assignee: node.Assignee ?? null,
+    }));
+    return { Columns: columns, Rows: rows };
   }
 
   protected override SerializeExport(format: DisplayExportFormat, records: readonly DisplayRecord[]): string {

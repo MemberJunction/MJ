@@ -18,6 +18,10 @@ import {
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { ClusterViewConfigSpec } from '../types/display-config.js';
 import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
+import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
   CreateSvgElement,
@@ -169,6 +173,27 @@ export class MJClusterScatterController extends BaseDisplayController<
 
   public get Hulls(): readonly ClusterHullSummary[] {
     return this.lastHulls;
+  }
+
+  public override get SupportsImageExport(): boolean {
+    return true;
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    const filtered = this.FilterRecords(records).filter((rec) => {
+      if (this.hiddenClusters.size === 0) return true;
+      const cid = Number(rec[this.clusterIdField]);
+      return !Number.isFinite(cid) || !this.hiddenClusters.has(cid);
+    });
+    return {
+      Columns: SchemaFieldsToExportColumns(visibleFields),
+      Rows: filtered.map((r) => this.StripDeniedFields(r)),
+    };
   }
 
   /** Selects a cluster or point and computes k-NN neighbors; cancelable via `BeforeClusterSelect`. */

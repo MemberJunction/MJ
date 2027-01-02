@@ -12,6 +12,7 @@ import {
   ChartDisplay,
   ClusterScatter,
   DataGrid,
+  Exportable,
   GanttChart,
   GraphDisplay,
   HierarchyTree,
@@ -73,6 +74,7 @@ export function BuildPureDisplayWidgetMap(): PureDisplayWidgetMap {
     HierarchyTree: HierarchyTree as unknown as DisplayComponentFn,
     TreeView: TreeView as unknown as DisplayComponentFn,
     RecordCard: RecordCard as unknown as DisplayComponentFn,
+    Exportable: Exportable as unknown as DisplayComponentFn,
   });
 }
 

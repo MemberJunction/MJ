@@ -52,6 +52,10 @@ import type {
   GridViewConfigSpec,
 } from '../types/display-config.js';
 import { ColumnLayoutEngine } from '../utils/column-layout.engine.js';
+import {
+  SchemaFieldsToExportColumns,
+  type TabularExportSnapshot,
+} from '../utils/export-workbook.util.js';
 import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
@@ -4152,6 +4156,73 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     });
   }
 
+  /**
+   * Returns visible columns in their active display order and rows reflecting the grid's active
+   * sort, quick filter, AG Grid column filters, and predicate filter across all in-memory records
+   * (never truncated to the active page and never including expanded detail or footer rows).
+   */
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const visibleFields = this.GetVisibleFields();
+    const orderedFields = this.resolveOrderedFields();
+    let exportFields = orderedFields;
+
+    // When AG Grid is mounted in a browser, mirror its displayed column visibility and order.
+    if (this.gridApi && typeof this.gridApi.getAllDisplayedColumns === 'function') {
+      const byName = new Map<string, IDataFieldSchema>();
+      for (const f of visibleFields) {
+        byName.set(f.Name.toLowerCase(), f);
+      }
+      const agFields: IDataFieldSchema[] = [];
+      for (const col of this.gridApi.getAllDisplayedColumns()) {
+        const colId = typeof col.getColId === 'function' ? col.getColId() : '';
+        if (!colId || colId.startsWith('__mj_') || colId.startsWith('ag-Grid-')) continue;
+        const matched = byName.get(colId.toLowerCase());
+        if (matched) agFields.push(matched);
+      }
+      if (agFields.length > 0) {
+        exportFields = agFields;
+      }
+    }
+
+    const fieldsByName = new Map<string, IDataFieldSchema>();
+    for (const f of visibleFields) {
+      fieldsByName.set(f.Name.toLowerCase(), f);
+    }
+
+    const activeFilterModel = this.resolveActiveAgFilterModel();
+    const predicateFiltered = this.FilterRecords(records);
+    const quickFiltered = this.applyQuickFilter(predicateFiltered, exportFields);
+    const colFiltered = activeFilterModel
+      ? quickFiltered.filter((rec) =>
+          MatchesAgColumnFilterModel(rec, activeFilterModel, fieldsByName, (name) => this.IsFieldDenied(name)),
+        )
+      : quickFiltered;
+    const sorted = this.buildSortedRecords(colFiltered);
+    const exportRows = sorted.map((r) => this.StripDeniedFields(r));
+
+    return {
+      Columns: SchemaFieldsToExportColumns(exportFields),
+      Rows: exportRows,
+    };
+  }
+
+  private resolveActiveAgFilterModel(): Record<string, unknown> | null {
+    if (this.agColumnFilterModel && Object.keys(this.agColumnFilterModel).length > 0) {
+      return this.agColumnFilterModel;
+    }
+    if (this.gridApi && typeof this.gridApi.getFilterModel === 'function') {
+      const live = this.gridApi.getFilterModel() as Record<string, unknown> | null;
+      if (live && Object.keys(live).length > 0) {
+        return live;
+      }
+    }
+    return null;
+  }
+
   private buildSortedRecords(records: readonly DisplayRecord[]): DisplayRecord[] {
     if (this.externalSort || !this.sortField || !this.sortDirection) return [...records];
     const field = this.sortField;
@@ -4163,6 +4234,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       if (av === null || av === undefined) return 1;
       if (bv === null || bv === undefined) return -1;
       if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * mult;
+      if (av instanceof Date && bv instanceof Date) return (av.getTime() - bv.getTime()) * mult;
       return String(av).localeCompare(String(bv)) * mult;
     });
   }

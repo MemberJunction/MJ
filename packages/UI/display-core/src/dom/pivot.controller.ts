@@ -21,6 +21,7 @@ import {
   type ResolvedPivotCellFormat,
 } from '../engines/pivot-conditional-format.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
+import type { ExportColumnSpec, TabularExportSnapshot } from '../utils/export-workbook.util.js';
 import type {
   PivotCellVisualization,
   PivotColorScalePreset,
@@ -224,6 +225,30 @@ export class MJPivotController extends BaseDisplayController<
     if (state.collapsedRowKeys) {
       this.collapsedRowKeys = new Set(state.collapsedRowKeys);
     }
+  }
+
+  public override GetExportSnapshot(): TabularExportSnapshot {
+    return this.GetExportSnapshotForRecords(this.records);
+  }
+
+  public override GetExportSnapshotForRecords(records: readonly DisplayRecord[]): TabularExportSnapshot {
+    const projection = this.buildProjection(this.FilterRecords(records));
+    const matrix = PivotAggregatorEngine.FlattenToExportMatrix(projection);
+    const rowFieldCount = Math.max(1, (this.config.rowFields ?? []).length);
+    const columns: ExportColumnSpec[] = matrix.Headers.map((header, idx) => ({
+      Name: header,
+      Header: header,
+      Type: idx < rowFieldCount ? 'string' : 'number',
+    }));
+    const rows: DisplayRecord[] = matrix.Rows.map((rowArr) => {
+      const rec: DisplayRecord = {};
+      for (let i = 0; i < matrix.Headers.length; i++) {
+        const raw = rowArr[i];
+        rec[matrix.Headers[i]!] = raw === undefined ? null : raw;
+      }
+      return rec;
+    });
+    return { Columns: columns, Rows: rows };
   }
 
   protected override SerializeExport(format: DisplayExportFormat, records: readonly DisplayRecord[]): string {

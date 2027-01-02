@@ -9,17 +9,27 @@
  */
 
 import {
+  ColumnLayoutEngine,
   EvaluateDisplayAvailability,
   InferDatasetSchema,
+  InferExportColumnsFromRows,
   MJCancellableEventArgs,
   MJEventArgs,
+  SchemaFieldsToExportColumns,
   type BuiltInViewTypeName,
   type DisplayFieldValue,
   type DisplayRecord,
+  type ExportColumnSpec,
   type IDatasetSchema,
   type IDisplayConfiguration,
   type SortState,
 } from '@memberjunction/display-core';
+import {
+  ExecuteImageExportDownload,
+  ExecuteTabularExportDownload,
+  GetDisplayExportProvider,
+  type ExportMenuFormat,
+} from '@memberjunction/display-core/export';
 import { AnnounceLive } from '@memberjunction/ui-primitives-core/core';
 import type {
   ComponentCallbacks,
@@ -48,6 +58,12 @@ import {
   UseAdaptivePagedDataset,
   UseCompatibleRef,
 } from './viewer-paging-controller.js';
+import {
+  CreateRuntimeExportableComponent,
+  CreateRuntimeExportMenuComponent,
+  type MJExportableProps,
+  type RuntimeExportMenuProps,
+} from './runtime-export-menu.js';
 
 /** Authoritative list of the 17 host UI primitives exposed on `props.primitives`. */
 export const UI_PRIMITIVE_COMPONENT_NAMES = [
@@ -70,7 +86,7 @@ export const UI_PRIMITIVE_COMPONENT_NAMES = [
   'Icon',
 ] as const;
 
-/** Authoritative list of the 13 pure L1R display widgets plus `RecordCard` and `TreeView`. */
+/** Authoritative list of the 13 pure L1R display widgets plus `RecordCard`, `TreeView`, and `Exportable`. */
 export const PURE_DISPLAY_COMPONENT_NAMES = [
   'DataGrid',
   'CardGallery',
@@ -87,6 +103,7 @@ export const PURE_DISPLAY_COMPONENT_NAMES = [
   'HierarchyTree',
   'TreeView',
   'RecordCard',
+  'Exportable',
 ] as const;
 
 /** Authoritative list of the MJ-aware L2R (`DataViewer`) and L3R (`UserViewViewer`, `QueryViewer`) display hosts. */
@@ -96,7 +113,7 @@ export const MJ_COMPOSITE_DISPLAY_NAMES = [
   'QueryViewer',
 ] as const;
 
-/** Complete list of all 18 display components injected on `props.displays`. */
+/** Complete list of all 19 display components injected on `props.displays`. */
 export const ALL_DISPLAY_COMPONENT_NAMES = [
   ...PURE_DISPLAY_COMPONENT_NAMES,
   ...MJ_COMPOSITE_DISPLAY_NAMES,
@@ -144,6 +161,28 @@ export class AfterViewTypeChangeEventArgs extends MJEventArgs<string> {
   }
 }
 
+/** Cancelable event fired synchronously before `<DataViewer>` exports data or an image. */
+export class BeforeViewerExportEventArgs extends MJCancellableEventArgs<string> {
+  public readonly Format: ExportMenuFormat;
+
+  constructor(source: string, format: ExportMenuFormat) {
+    super(source);
+    this.Format = format;
+  }
+}
+
+/** Notification event fired after `<DataViewer>` completes a user-facing export download. */
+export class AfterViewerExportEventArgs extends MJEventArgs<string> {
+  public readonly Format: ExportMenuFormat;
+  public readonly Payload: string;
+
+  constructor(source: string, format: ExportMenuFormat, payload: string) {
+    super(source);
+    this.Format = format;
+    this.Payload = payload;
+  }
+}
+
 /** Pure L1R display widget map passed into {@link CreateMJDisplayRegistry}. */
 export interface PureDisplayWidgetMap {
   readonly DataGrid: DisplayComponentFn;
@@ -161,6 +200,7 @@ export interface PureDisplayWidgetMap {
   readonly HierarchyTree: DisplayComponentFn;
   readonly TreeView: DisplayComponentFn;
   readonly RecordCard: DisplayComponentFn;
+  readonly Exportable?: DisplayComponentFn;
 }
 
 /** Props accepted by the L2R MJ-aware `<DataViewer>` component. */
@@ -172,6 +212,12 @@ export interface MJDataViewerProps {
   DisplayConfiguration?: IDisplayConfiguration | SimpleDisplayConfiguration | null;
   Config?: Readonly<Record<string, unknown>>;
   ShowViewTypeSwitcher?: boolean;
+  /** Set to `false` to hide the user-facing Export menu control. Defaults to `true`. */
+  ShowExport?: boolean;
+  /** Optional explicit title used for downloaded export filenames. */
+  ExportTitle?: string;
+  /** Optional async full-dataset row provider (used by paged viewers to export all matching rows). */
+  GetExportRows?: () => Promise<{ readonly Rows: readonly DisplayRecord[]; readonly Note?: string }>;
   ReadOnly?: boolean;
   SelectedKeys?: readonly string[];
   GetRecordKey?: (record: DisplayRecord, index: number) => string;
@@ -213,6 +259,8 @@ export interface MJDataViewerProps {
   OnAfterCardActivate?: (args: MJEventArgs<string> & { CardKey?: string; Record?: DisplayRecord }) => void;
   OnBeforeCardMove?: (args: MJCancellableEventArgs<string>) => void;
   OnAfterCardMove?: (args: MJEventArgs<string>) => void;
+  OnBeforeExport?: (args: MJCancellableEventArgs<string> & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: MJEventArgs<string> & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
   OnStateChange?: (args: MJEventArgs<string> & { State?: Record<string, unknown> }) => void;
 }
 
@@ -228,6 +276,10 @@ export interface MJUserViewViewerProps {
   ShowViewTypeSwitcher?: boolean;
   ShowFilterPills?: boolean;
   ShowOpenInExplorer?: boolean;
+  /** Set to `false` to hide the user-facing Export menu control. Defaults to `true`. */
+  ShowExport?: boolean;
+  /** Optional explicit title used for downloaded export filenames. */
+  ExportTitle?: string;
   ExtraFilter?: string;
   PageSize?: number;
   MaxRows?: number;
@@ -252,6 +304,8 @@ export interface MJUserViewViewerProps {
   OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
   OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
   OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
+  OnBeforeExport?: MJDataViewerProps['OnBeforeExport'];
+  OnAfterExport?: MJDataViewerProps['OnAfterExport'];
 }
 
 /** Props accepted by the L3R `<QueryViewer>` composite component. */
@@ -266,6 +320,10 @@ export interface MJQueryViewerProps {
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
   ShowParameterInputs?: boolean;
+  /** Set to `false` to hide the user-facing Export menu control. Defaults to `true`. */
+  ShowExport?: boolean;
+  /** Optional explicit title used for downloaded export filenames. */
+  ExportTitle?: string;
   PageSize?: number;
   MaxRows?: number;
   /** Row threshold at or below which all query rows are cached in memory (default 1,000). */
@@ -288,10 +346,13 @@ export interface MJQueryViewerProps {
   OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
   OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
   OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
+  OnBeforeExport?: MJDataViewerProps['OnBeforeExport'];
+  OnAfterExport?: MJDataViewerProps['OnAfterExport'];
 }
 
 /** Complete `props.displays` registry injected into React/Skip components. */
-export interface MJDisplayRegistry extends PureDisplayWidgetMap {
+export interface MJDisplayRegistry extends Omit<PureDisplayWidgetMap, 'Exportable'> {
+  readonly Exportable: DisplayComponentFn<MJExportableProps>;
   readonly DataViewer: DisplayComponentFn<MJDataViewerProps>;
   readonly UserViewViewer: DisplayComponentFn<MJUserViewViewerProps>;
   readonly QueryViewer: DisplayComponentFn<MJQueryViewerProps>;
@@ -545,6 +606,7 @@ function extractConfigForViewType(
 function createDataViewerComponent(
   reactLib: DisplayReactRuntime,
   pureWidgets: PureDisplayWidgetMap,
+  exportMenuComponent: DisplayComponentFn<RuntimeExportMenuProps>,
 ): DisplayComponentFn<MJDataViewerProps> {
   const h = reactLib.createElement;
 
@@ -557,6 +619,9 @@ function createDataViewerComponent(
       DisplayConfiguration,
       Config,
       ShowViewTypeSwitcher = true,
+      ShowExport = true,
+      ExportTitle,
+      GetExportRows,
       ReadOnly = false,
       SelectedKeys,
       GetRecordKey,
@@ -588,6 +653,8 @@ function createDataViewerComponent(
       OnAfterCardActivate,
       OnBeforeCardMove,
       OnAfterCardMove,
+      OnBeforeExport,
+      OnAfterExport,
       OnStateChange,
     } = props;
 
@@ -670,9 +737,104 @@ function createDataViewerComponent(
     );
 
     const targetKey = VIEW_TYPE_COMPONENT_KEY[activeViewType] ?? 'DataGrid';
-    const TargetWidget = pureWidgets[targetKey];
+    const TargetWidget = pureWidgets[targetKey]!;
+    const viewerHostRef = UseCompatibleRef<HTMLElement | null>(reactLib, null);
 
-    const switcherBar = ShowViewTypeSwitcher && availableTypes.length > 1
+    const resolvedExportTitle =
+      ExportTitle?.trim() ||
+      AriaLabel?.trim() ||
+      resolvedSchema.DisplayName?.trim() ||
+      resolvedSchema.Name ||
+      'Export';
+
+    const isChartModality = activeViewType === 'Chart' || activeViewType === 'Cluster';
+    const exportFormats: readonly ExportMenuFormat[] = isChartModality ? ['csv', 'xlsx', 'png'] : ['csv', 'xlsx'];
+
+    const resolveFallbackColumns = (rows: readonly DisplayRecord[]): ExportColumnSpec[] => {
+      const schemaFields = (resolvedSchema.Fields ?? []).filter(
+        (f) => !deniedFields.has(f.Name.toLowerCase()),
+      );
+      if (schemaFields.length > 0) {
+        const visible = ColumnLayoutEngine.ResolveDefaultVisibleFields(schemaFields);
+        const ordered = ColumnLayoutEngine.SortFieldsByImportance(visible.length > 0 ? visible : schemaFields);
+        return SchemaFieldsToExportColumns(ordered);
+      }
+      return InferExportColumnsFromRows(rows);
+    };
+
+    const handleViewerExport = async (format: ExportMenuFormat): Promise<{ Note?: string } | void> => {
+      if (OnBeforeExport) {
+        const beforeArgs = new BeforeViewerExportEventArgs('DataViewer', format);
+        OnBeforeExport(beforeArgs);
+        if (beforeArgs.Cancel) {
+          AnnounceLive(beforeArgs.CancelReason?.trim() || `Export ${format.toUpperCase()} canceled.`, 'polite');
+          return;
+        }
+      }
+
+      const hostEl = viewerHostRef.current;
+      const doc = hostEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+      const liveProvider = GetDisplayExportProvider(hostEl);
+
+      if (format === 'png') {
+        const source = liveProvider ? await liveProvider.ExportImageBlob() : hostEl;
+        await ExecuteImageExportDownload(doc, source, resolvedExportTitle);
+        OnAfterExport?.(new AfterViewerExportEventArgs('DataViewer', 'png', ''));
+        return;
+      }
+
+      const scrubSnapshot = (snap: { readonly Columns: readonly ExportColumnSpec[]; readonly Rows: readonly DisplayRecord[] }) => {
+        if (deniedFields.size === 0) return snap;
+        return {
+          Columns: snap.Columns.filter((c) => !deniedFields.has(c.Name.trim().toLowerCase())),
+          Rows: scrubRowsByDeniedSet(snap.Rows, deniedFields),
+        };
+      };
+
+      if (GetExportRows) {
+        const fetched = await GetExportRows();
+        const scrubbedRows = scrubRowsByDeniedSet(fetched.Rows, deniedFields);
+        const projected = liveProvider?.GetExportSnapshotForRecords
+          ? liveProvider.GetExportSnapshotForRecords(scrubbedRows)
+          : null;
+        const snapshot = scrubSnapshot(
+          projected && projected.Columns.length > 0
+            ? projected
+            : {
+                Columns:
+                  liveProvider && liveProvider.GetExportSnapshot().Columns.length > 0
+                    ? liveProvider.GetExportSnapshot().Columns
+                    : resolveFallbackColumns(scrubbedRows),
+                Rows: scrubbedRows,
+              },
+        );
+        const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedExportTitle);
+        OnAfterExport?.(
+          new AfterViewerExportEventArgs(
+            'DataViewer',
+            format,
+            typeof payload.Content === 'string' ? payload.Content : '',
+          ),
+        );
+        return fetched.Note ? { Note: fetched.Note } : undefined;
+      }
+
+      const snapshot = scrubSnapshot(
+        liveProvider
+          ? liveProvider.GetExportSnapshot()
+          : { Columns: resolveFallbackColumns(safeData), Rows: safeData },
+      );
+      const payload = ExecuteTabularExportDownload(doc, format, snapshot, resolvedExportTitle);
+      OnAfterExport?.(
+        new AfterViewerExportEventArgs(
+          'DataViewer',
+          format,
+          typeof payload.Content === 'string' ? payload.Content : '',
+        ),
+      );
+    };
+
+    const switcherNode = ShowViewTypeSwitcher && availableTypes.length > 1
       ? h(
           'div',
           {
@@ -682,7 +844,6 @@ function createDataViewerComponent(
               display: 'flex',
               flexWrap: 'wrap',
               gap: '6px',
-              marginBottom: '10px',
             },
           },
           ...availableTypes.map((vt) => {
@@ -729,6 +890,34 @@ function createDataViewerComponent(
         )
       : null;
 
+    const exportMenuNode =
+      ShowExport !== false
+        ? h(exportMenuComponent, {
+            Label: resolvedExportTitle,
+            Formats: exportFormats,
+            OnExport: handleViewerExport,
+          })
+        : null;
+
+    const switcherBar =
+      switcherNode || exportMenuNode
+        ? h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: switcherNode ? 'space-between' : 'flex-end',
+                gap: '8px',
+                marginBottom: '10px',
+              },
+            },
+            switcherNode,
+            exportMenuNode,
+          )
+        : null;
+
     const gridControlProps =
       targetKey === 'DataGrid'
         ? {
@@ -747,6 +936,7 @@ function createDataViewerComponent(
     const widgetElement = h(TargetWidget, {
       Data: safeData,
       Schema: resolvedSchema,
+      ...(deniedFields.size > 0 ? { DeniedFields: deniedFields } : {}),
       Config: activeConfig,
       ReadOnly,
       SelectedKeys,
@@ -755,6 +945,7 @@ function createDataViewerComponent(
       AriaLabelledBy,
       Summary,
       HideTableToggle: HideTableToggle ?? availableTypes.includes('Grid'),
+      ShowExport: false,
       EmptyLabel,
       ...gridControlProps,
       OnBeforeRowSelect,
@@ -771,6 +962,9 @@ function createDataViewerComponent(
     return h(
       'div',
       {
+        ref: (el: HTMLElement | null) => {
+          viewerHostRef.current = el;
+        },
         className: ClassName,
         style: {
           display: 'flex',
@@ -809,6 +1003,8 @@ function createUserViewViewerComponent(
       ShowViewTypeSwitcher = true,
       ShowFilterPills = true,
       ShowOpenInExplorer = true,
+      ShowExport = true,
+      ExportTitle,
       ExtraFilter,
       PageSize,
       MaxRows,
@@ -832,6 +1028,8 @@ function createUserViewViewerComponent(
       OnAfterRowActivate,
       OnBeforeCardActivate,
       OnAfterCardActivate,
+      OnBeforeExport,
+      OnAfterExport,
     } = props;
 
     const savedSettingViewType =
@@ -1269,6 +1467,9 @@ function createUserViewViewerComponent(
         DisplayConfiguration: effectiveViewDisplayConfig,
         Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
+        ShowExport,
+        ExportTitle: ExportTitle ?? activeView?.Name ?? ViewName ?? EntityName ?? 'View',
+        GetExportRows: () => adaptive.FetchAllRowsForExport('view'),
         ReadOnly,
         ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
         Page: adaptive.CurrentPage,
@@ -1296,6 +1497,8 @@ function createUserViewViewerComponent(
         OnAfterRowActivate,
         OnBeforeCardActivate,
         OnAfterCardActivate,
+        OnBeforeExport,
+        OnAfterExport,
       }),
     );
   };
@@ -1318,6 +1521,8 @@ function createQueryViewerComponent(
       Config,
       ShowQuerySwitcher = false,
       ShowViewTypeSwitcher = true,
+      ShowExport = true,
+      ExportTitle,
       PageSize,
       MaxRows,
       MaxCachedRows,
@@ -1339,6 +1544,8 @@ function createQueryViewerComponent(
       OnAfterRowActivate,
       OnBeforeCardActivate,
       OnAfterCardActivate,
+      OnBeforeExport,
+      OnAfterExport,
     } = props;
 
     const savedSettingViewType =
@@ -1656,6 +1863,9 @@ function createQueryViewerComponent(
         DisplayConfiguration: effectiveQueryDisplayConfig,
         Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
+        ShowExport,
+        ExportTitle: ExportTitle ?? activeQuery?.Name ?? QueryName ?? 'Saved Query',
+        GetExportRows: () => adaptive.FetchAllRowsForExport('query'),
         ReadOnly: true,
         ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
         Page: adaptive.CurrentPage,
@@ -1683,6 +1893,8 @@ function createQueryViewerComponent(
         OnAfterRowActivate,
         OnBeforeCardActivate,
         OnAfterCardActivate,
+        OnBeforeExport,
+        OnAfterExport,
       }),
     );
   };
@@ -1697,12 +1909,16 @@ export function CreateMJDisplayRegistry(
   reactLib: DisplayReactRuntime,
   pureWidgets: PureDisplayWidgetMap,
 ): MJDisplayRegistry {
-  const DataViewer = createDataViewerComponent(reactLib, pureWidgets);
+  const exportMenu = CreateRuntimeExportMenuComponent(reactLib);
+  const Exportable = (pureWidgets.Exportable ??
+    CreateRuntimeExportableComponent(reactLib, exportMenu)) as DisplayComponentFn<MJExportableProps>;
+  const DataViewer = createDataViewerComponent(reactLib, pureWidgets, exportMenu);
   const UserViewViewer = createUserViewViewerComponent(reactLib, DataViewer);
   const QueryViewer = createQueryViewerComponent(reactLib, DataViewer);
 
   return Object.freeze({
     ...pureWidgets,
+    Exportable,
     DataViewer,
     UserViewViewer,
     QueryViewer,

@@ -378,6 +378,8 @@ interface MJDisplayWidgetProps {
   AriaLabelledBy?: string;
   Summary?: string;
   HideTableToggle?: boolean;
+  ShowExport?: boolean;
+  ExportTitle?: string;
   Loading?: boolean;
   ErrorMessage?: string | null;
   ClassName?: string;
@@ -390,8 +392,8 @@ interface MJDisplayWidgetProps {
   RenderTooltip?: (context: MJDisplayTooltipContext) => MJReactNode;
   OnBeforeSelectionChange?: (args: MJCancellableDisplayEvent & { NextKeys?: readonly string[]; PreviousKeys?: readonly string[] }) => void;
   OnAfterSelectionChange?: (args: { SelectedKeys: readonly string[] }) => void;
-  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' }) => void;
-  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg'; Payload: string }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
   OnStateChange?: (args: { State?: Record<string, MJJsonValue> }) => void;
   OnAnnouncement?: (message: string) => void;
 }
@@ -446,6 +448,8 @@ interface MJDisplayRecordCardProps {
   Template?: MJCardTemplate | null;
   Selected?: boolean;
   ShowQuickActions?: boolean;
+  ShowExport?: boolean;
+  ExportTitle?: string;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   AriaLabel?: string;
@@ -587,6 +591,7 @@ interface MJDisplayDataViewerProps extends MJDisplayWidgetProps {
   ViewType?: MJBuiltInDisplayType | string;
   DisplayConfiguration?: MJDisplayConfiguration | null;
   ShowViewTypeSwitcher?: boolean;
+  GetExportRows?: () => Promise<{ readonly Rows: readonly MJDisplayRecord[]; readonly Note?: string }>;
   Page?: number;
   PageSize?: number;
   TotalRowCount?: number;
@@ -621,6 +626,8 @@ interface MJDisplayUserViewViewerProps {
   ShowViewTypeSwitcher?: boolean;
   ShowFilterPills?: boolean;
   ShowOpenInExplorer?: boolean;
+  ShowExport?: boolean;
+  ExportTitle?: string;
   ExtraFilter?: string;
   PageSize?: number;
   MaxRows?: number;
@@ -641,6 +648,8 @@ interface MJDisplayUserViewViewerProps {
   OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
 }
 
 interface MJDisplayQueryViewerProps {
@@ -654,6 +663,8 @@ interface MJDisplayQueryViewerProps {
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
   ShowParameterInputs?: boolean;
+  ShowExport?: boolean;
+  ExportTitle?: string;
   PageSize?: number;
   MaxRows?: number;
   MaxCachedRows?: number;
@@ -672,6 +683,49 @@ interface MJDisplayQueryViewerProps {
   OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeExport?: (args: MJCancellableDisplayEvent & { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png' }) => void;
+  OnAfterExport?: (args: { Format: 'csv' | 'json' | 'tsv' | 'svg' | 'xlsx' | 'png'; Payload: string }) => void;
+}
+
+type MJExportColumnType = 'string' | 'number' | 'boolean' | 'date' | 'currency' | 'percent';
+
+interface MJExportableColumn {
+  readonly Name: string;
+  readonly Header?: string;
+  readonly Type?: MJExportColumnType;
+}
+
+interface MJExportableRowsResult {
+  readonly Rows: readonly MJDisplayRecord[];
+  readonly Note?: string;
+}
+
+type MJExportableGetRowsResult = readonly MJDisplayRecord[] | MJExportableRowsResult;
+
+type MJExportableImageResult =
+  | Blob
+  | Uint8Array
+  | string
+  | HTMLCanvasElement
+  | SVGSVGElement
+  | HTMLElement
+  | null
+  | undefined;
+
+interface MJDisplayExportableProps {
+  Id: string;
+  Label: string;
+  Kind: 'table' | 'chart';
+  Rows?: readonly MJDisplayRecord[];
+  GetRows?: () => MJExportableGetRowsResult | Promise<MJExportableGetRowsResult>;
+  Columns?: readonly MJExportableColumn[];
+  GetImage?: () => MJExportableImageResult | Promise<MJExportableImageResult>;
+  Placement?: 'overlay' | 'toolbar';
+  ShowExport?: boolean;
+  ClassName?: string;
+  Style?: Record<string, string | number | undefined>;
+  TestId?: string;
+  children?: MJReactNode;
 }
 
 interface MJDisplayRegistry {
@@ -690,6 +744,7 @@ interface MJDisplayRegistry {
   readonly HierarchyTree: MJComponentType<MJDisplayHierarchyTreeProps>;
   readonly TreeView: MJComponentType<MJDisplayTreeViewProps>;
   readonly RecordCard: MJComponentType<MJDisplayRecordCardProps>;
+  readonly Exportable: MJComponentType<MJDisplayExportableProps>;
   readonly DataViewer: MJComponentType<MJDisplayDataViewerProps>;
   readonly UserViewViewer: MJComponentType<MJDisplayUserViewViewerProps>;
   readonly QueryViewer: MJComponentType<MJDisplayQueryViewerProps>;

@@ -75,6 +75,10 @@ export interface CommonDisplayWidgetProps extends DisplayWidgetHostProps {
   AriaLabelledBy?: string;
   Summary?: string;
   HideTableToggle?: boolean;
+  /** Set to `false` to hide the built-in user-facing Export menu control. Defaults to `true`. */
+  ShowExport?: boolean;
+  /** Optional explicit title used for downloaded export filenames (defaults to Schema.DisplayName or AriaLabel). */
+  ExportTitle?: string;
   Loading?: boolean;
   ErrorMessage?: string | null;
   ClassName?: string;
