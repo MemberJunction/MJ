@@ -41,6 +41,8 @@ export interface ParsedSheetRow {
     readonly RowNumber: number;
     readonly IsHeaderRow: boolean;
     readonly Cells: readonly ParsedSheetCell[];
+    /** Optional sparse column-index lookup populated for large/sparse sheets to avoid dense empty allocations. */
+    readonly CellsByColumn?: ReadonlyMap<number, ParsedSheetCell>;
 }
 
 /** Summary of a live table bound to a worksheet. */
@@ -78,7 +80,33 @@ export interface ParsedWorkbook {
 
 const EXCEL_MAX_COLUMNS = 16_384; // Excel specification ceiling (XFD); preserves wide workbooks like IW1 (col 257)
 const SPARSE_COLUMN_THRESHOLD = 512; // Above 512 columns, materialize populated columns sparsely to avoid allocating empty grids
+const SPARSE_GRID_CELL_THRESHOLD = 20_000; // Above 20k grid slots, store only populated cells in row maps to avoid multi-megabyte empty allocations
 const MAX_SAFE_MATRIX_ROWS = 50_000; // Memory guard for massive CSV/JSON arrays; sets IsTruncated=true when exceeded so UI discloses it
+
+/** Returns the cell at 1-based `colIndex` in `row`, synthesizing a lightweight blank cell on demand for sparse rows. */
+export function GetSheetRowCell(row: ParsedSheetRow, colIndex: number, colLetter: string): ParsedSheetCell {
+    if (row.CellsByColumn) {
+        const hit = row.CellsByColumn.get(colIndex);
+        if (hit) return hit;
+    } else {
+        const direct = row.Cells[colIndex - 1];
+        if (direct && direct.ColumnIndex === colIndex) return direct;
+        const found = row.Cells.find((c) => c.ColumnIndex === colIndex);
+        if (found) return found;
+    }
+    return {
+        Address: `${colLetter}${row.RowNumber}`,
+        ColumnIndex: colIndex,
+        RowNumber: row.RowNumber,
+        DisplayValue: '',
+        IsNumeric: false,
+        IsHeader: row.IsHeaderRow,
+        Bold: false,
+        Italic: false,
+        Align: 'left',
+        HasError: false,
+    };
+}
 
 function isRecord(val: unknown): val is Record<string, unknown> {
     return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -304,15 +332,18 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
     }
     const sortedRowNums = [...populatedRowNums].sort((a, b) => a - b);
 
+    const useSparseRows = sortedRowNums.length * colIndices.length > SPARSE_GRID_CELL_THRESHOLD;
     const rows: ParsedSheetRow[] = [];
     for (const r of sortedRowNums) {
         const cells: ParsedSheetCell[] = [];
+        const byCol = new Map<number, ParsedSheetCell>();
         for (const c of colIndices) {
             const existing = cellMap.get(`${r}:${c}`);
             if (existing) {
                 cells.push(existing);
-            } else {
-                cells.push({
+                byCol.set(c, existing);
+            } else if (!useSparseRows) {
+                const blank: ParsedSheetCell = {
                     Address: `${ColumnIndexToLetter(c)}${r}`,
                     ColumnIndex: c,
                     RowNumber: r,
@@ -323,7 +354,9 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
                     Italic: false,
                     Align: 'left',
                     HasError: false,
-                });
+                };
+                cells.push(blank);
+                byCol.set(c, blank);
             }
         }
         const allTextRow1 =
@@ -334,6 +367,7 @@ function parseMjWorksheet(rawSheet: Record<string, unknown>, sheetIdx: number): 
             RowNumber: r,
             IsHeaderRow: r <= frozenRows || allTextRow1,
             Cells: cells,
+            CellsByColumn: byCol,
         });
     }
 
@@ -392,17 +426,26 @@ function parseMatrixSheet(
         Header: explicitHeaders?.[i] || ColumnIndexToLetter(i + 1),
     }));
 
+    const useSparseRows = cappedRows.length * maxCol > SPARSE_GRID_CELL_THRESHOLD;
     let populatedCount = 0;
     const rows: ParsedSheetRow[] = cappedRows.map((rawRow, rIdx) => {
         const rowNum = rIdx + 1;
-        const cells: ParsedSheetCell[] = Array.from({ length: maxCol }, (_, cIdx) => {
+        const isHeader = rowNum === 1 && !explicitHeaders;
+        const cells: ParsedSheetCell[] = [];
+        const byCol = new Map<number, ParsedSheetCell>();
+        const colLimit = useSparseRows ? Math.min(rawRow.length, maxCol) : maxCol;
+        for (let cIdx = 0; cIdx < colLimit; cIdx++) {
             const val = rawRow[cIdx];
             const formatted = formatScalarCellValue(val);
-            if (formatted.Text.length > 0) populatedCount += 1;
-            const isHeader = rowNum === 1 && !explicitHeaders;
-            return {
-                Address: `${ColumnIndexToLetter(cIdx + 1)}${rowNum}`,
-                ColumnIndex: cIdx + 1,
+            if (formatted.Text.length > 0) {
+                populatedCount += 1;
+            } else if (useSparseRows) {
+                continue;
+            }
+            const colNum = cIdx + 1;
+            const cell: ParsedSheetCell = {
+                Address: `${ColumnIndexToLetter(colNum)}${rowNum}`,
+                ColumnIndex: colNum,
                 RowNumber: rowNum,
                 DisplayValue: formatted.Text,
                 IsNumeric: formatted.IsNumeric,
@@ -412,11 +455,14 @@ function parseMatrixSheet(
                 Align: formatted.IsNumeric && !isHeader ? 'right' : 'left',
                 HasError: isErrorText(formatted.Text),
             };
-        });
+            cells.push(cell);
+            byCol.set(colNum, cell);
+        }
         return {
             RowNumber: rowNum,
-            IsHeaderRow: rowNum === 1 && !explicitHeaders,
+            IsHeaderRow: isHeader,
             Cells: cells,
+            CellsByColumn: byCol,
         };
     });
 
@@ -435,9 +481,37 @@ function parseMatrixSheet(
     };
 }
 
-/** Formats a worksheet into clean tab-separated text for clipboard copy / share. */
+/**
+ * Formats a worksheet into clean tab-separated text for clipboard copy / share.
+ * - For normal sheets (`<= 512` columns), preserves exact column positions across rows.
+ * - For ultra-wide sparse sheets (`> 512` columns, e.g. `A1` + `XFD1`), outputs explicit
+ *   `Cell\tValue` pairs so far-right cells never silently shift into column `B`.
+ */
 export function FormatWorksheetAsTsv(sheet: ParsedWorksheet): string {
-    return sheet.Rows.map((r) => r.Cells.map((c) => c.DisplayValue).join('\t')).join('\n');
+    if (sheet.Rows.length === 0) return '';
+    const maxCol = sheet.TotalColumnCount || sheet.Columns.length;
+    if (maxCol > SPARSE_COLUMN_THRESHOLD) {
+        const lines: string[] = ['Cell\tValue'];
+        for (const row of sheet.Rows) {
+            for (const cell of row.Cells) {
+                if (cell.DisplayValue.length > 0 || cell.Formula) {
+                    lines.push(`${cell.Address}\t${cell.DisplayValue}`);
+                }
+            }
+        }
+        return lines.length > 1 ? lines.join('\n') : '';
+    }
+
+    return sheet.Rows.map((row) => {
+        const rowMaxCol = row.Cells.reduce((m, c) => (c.ColumnIndex > m ? c.ColumnIndex : m), 0);
+        const width = Math.max(rowMaxCol, sheet.Columns.length);
+        const values: string[] = [];
+        for (let c = 1; c <= width; c++) {
+            const cell = row.CellsByColumn ? row.CellsByColumn.get(c) : row.Cells[c - 1];
+            values.push(cell?.DisplayValue ?? '');
+        }
+        return values.join('\t');
+    }).join('\n');
 }
 
 function parseGenericSheetObject(raw: Record<string, unknown>, idx: number): ParsedWorksheet | null {
@@ -526,8 +600,11 @@ export function ParseWorkbookArtifact(parsed: unknown): ParsedWorkbook | null {
         const sheets: ParsedWorksheet[] = [];
         let idx = 0;
         for (const [sheetName, sheetVal] of Object.entries(parsed.sheets)) {
-            if (Array.isArray(sheetVal) && sheetVal.every(Array.isArray)) {
-                sheets.push(parseMatrixSheet(sheetName, `sheet-${idx + 1}`, sheetVal as unknown[][]));
+            if (Array.isArray(sheetVal) && sheetVal.some(Array.isArray)) {
+                sheets.push(parseMatrixSheet(sheetName, `sheet-${idx + 1}`, sheetVal.filter(Array.isArray) as unknown[][]));
+            } else if (Array.isArray(sheetVal) && sheetVal.some(isRecord)) {
+                const parsedSheet = parseGenericSheetObject({ name: sheetName, rows: sheetVal }, idx);
+                if (parsedSheet) sheets.push(parsedSheet);
             } else if (isRecord(sheetVal)) {
                 const parsedSheet = parseGenericSheetObject({ ...sheetVal, name: sheetName }, idx);
                 if (parsedSheet) sheets.push(parsedSheet);

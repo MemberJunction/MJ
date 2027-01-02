@@ -947,9 +947,9 @@ export function ParseMarkdownDocumentContent(raw: string): ParsedMarkdownDocumen
         body = body.slice(fmMatch[0].length);
     }
 
-    // Parse `:::mj-block ... :::` directives cleanly so raw directive JSON never leaks to the user
+    // Parse `:::mj-block ... :::` directives (including indented directives) so raw JSON never leaks.
     const segments: MarkdownDocSegment[] = [];
-    const blockRe = /^:::mj-block[^\n]*\r?\n([\s\S]*?)\r?\n:::\s*$/gm;
+    const blockRe = /^[ \t]*:::mj-block[^\n]*\r?\n([\s\S]*?)\r?\n[ \t]*:::[ \t]*$/gm;
     let lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = blockRe.exec(body)) !== null) {

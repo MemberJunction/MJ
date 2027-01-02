@@ -96,6 +96,19 @@ function readKind(obj: Record<string, unknown>): ChartKind | null {
     );
 }
 
+/** Read a primitive string/number point label, ignoring ECharts style objects like `label: { show: true }`. */
+function readPrimitivePointLabel(
+    item: Record<string, unknown>,
+    categoryFallback: string | undefined,
+    idx: number,
+): string {
+    for (const candidate of [item.label, item.name, item.x, item.category]) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
+        if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate);
+    }
+    return categoryFallback ?? `#${idx + 1}`;
+}
+
 /** Parse an array of `{label,value}`-ish objects into data points. */
 function parseObjectRows(rows: unknown[]): ChartDatum[] {
     const out: ChartDatum[] = [];
@@ -103,16 +116,14 @@ function parseObjectRows(rows: unknown[]): ChartDatum[] {
         if (!isRecord(row)) return;
         const value = toNumber(row.value ?? row.y ?? row.count ?? row.amount);
         if (value === null) return;
-        const rawLabel = row.label ?? row.name ?? row.x ?? row.category;
-        const label = rawLabel != null ? String(rawLabel) : `#${idx + 1}`;
-        out.push({ label, value });
+        out.push({ label: readPrimitivePointLabel(row, undefined, idx), value });
     });
     return out;
 }
 
 /**
  * Parse a series array containing primitives, `{ value, name }` objects, or a mix of both
- * (e.g. ECharts `[10, { value: 20, itemStyle: ... }, 30]`) while preserving category labels.
+ * (e.g. ECharts `[10, { value: 20, label: { show: true } }, 30]`) while preserving category labels.
  */
 function parseMixedSeriesPoints(items: unknown[], categories: string[]): ChartDatum[] {
     const out: ChartDatum[] = [];
@@ -120,9 +131,7 @@ function parseMixedSeriesPoints(items: unknown[], categories: string[]): ChartDa
         if (isRecord(item)) {
             const value = toNumber(item.value ?? item.y ?? item.count ?? item.amount);
             if (value === null) return;
-            const rawLabel = item.label ?? item.name ?? item.x ?? item.category ?? categories[idx];
-            const label = rawLabel != null ? String(rawLabel) : `#${idx + 1}`;
-            out.push({ label, value });
+            out.push({ label: readPrimitivePointLabel(item, categories[idx], idx), value });
             return;
         }
         const value = toNumber(item);

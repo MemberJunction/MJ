@@ -13,7 +13,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
-import type { ParsedSheetCell, ParsedWorkbook } from '@/artifacts/parsers/spreadsheet-parser';
+import {
+    GetSheetRowCell,
+    type ParsedSheetCell,
+    type ParsedWorkbook,
+} from '@/artifacts/parsers/spreadsheet-parser';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -267,7 +271,8 @@ export function SpreadsheetArtifactView({ Workbook, OnActiveSheetChange }: Sprea
                                     <View style={styles.rowNumCell}>
                                         <Text style={styles.rowNumText}>{row.RowNumber}</Text>
                                     </View>
-                                    {row.Cells.slice(colStartIdx, colStartIdx + COLS_PER_PAGE).map((cell) => {
+                                    {visibleColumns.map((col) => {
+                                        const cell = GetSheetRowCell(row, col.Index, col.Letter);
                                         const isSelected = selectedCell?.Address === cell.Address;
                                         return (
                                             <Pressable

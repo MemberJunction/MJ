@@ -2126,4 +2126,92 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         });
         expect(layeredDiagram?.Nodes.map((n) => n.Label)).toEqual(['Review Q4 SLA']);
     });
+
+    it('Round 2 Final Edge Cases: sparse matrix memory, XFD1 copy coordinates, map-sheet null rows, indented mj-block, and ECharts label config objects', async () => {
+        // 1. Sparse 1,000 x 512 matrix with 1,523 populated cells MUST NOT allocate 512,000 dense cell objects
+        const sparseMatrix: unknown[][] = [
+            Array.from({ length: 512 }, (_, c) => `Col${c + 1}`),
+            ...Array.from({ length: 999 }, (_, r) => [`Row${r + 2}`]),
+        ];
+        const parsedSparse = ParseWorkbookArtifact({ sheets: [{ name: 'Sparse', rows: sparseMatrix }] });
+        expect(parsedSparse).not.toBeNull();
+        const allocatedCells = parsedSparse!.Sheets[0].Rows.reduce((sum, row) => sum + row.Cells.length, 0);
+        expect(allocatedCells).toBeLessThan(2000);
+        expect(parsedSparse!.Sheets[0].PopulatedCellCount).toBe(512 + 999);
+
+        // 2. Ultra-wide sparse workbook (A1 + XFD1) preserves exact coordinates in Copy instead of shifting XFD1 into B1
+        const xfdWorkbookJson = JSON.stringify({
+            WorkbookID: 'WB-XFD',
+            Title: 'Far Cell',
+            Worksheets: [{ SheetID: 's1', Name: 'S1', Cells: { A1: { DisplayValue: 'Left' }, XFD1: { DisplayValue: 'Right' } } }],
+        });
+        const xfdCopy = ExtractCopyableArtifactText({
+            Name: 'Far Cell',
+            TypeName: 'Excel Spreadsheet',
+            Kind: 'spreadsheet',
+            Content: xfdWorkbookJson,
+        });
+        expect(xfdCopy).toContain('A1\tLeft');
+        expect(xfdCopy).toContain('XFD1\tRight');
+        expect(xfdCopy).not.toBe('Left\tRight');
+
+        // 3. Object-map sheets with null matrix rows `{ sheets: { A: [["Name"], null, ["John"]] } }` parse cleanly
+        const mapSheetWb = ParseWorkbookArtifact({ sheets: { A: [['Name'], null, ['John']] } });
+        expect(mapSheetWb).not.toBeNull();
+        expect(mapSheetWb?.Sheets[0]?.Name).toBe('A');
+        expect(mapSheetWb?.Sheets[0]?.PopulatedCellCount).toBe(2);
+
+        // 4. Indented :::mj-block directives inside slides render cleanly AND sanitize in Copy/Share
+        const indentedSlideJson = JSON.stringify({
+            SchemaVersion: '1.0',
+            DeckID: 'D-INDENT',
+            Title: 'Indented Block Deck',
+            Slides: [
+                {
+                    SlideID: 's1',
+                    SlideNumber: 1,
+                    Title: 'Slide 1',
+                    Regions: [
+                        {
+                            RegionID: 'r1',
+                            Kind: 'markdown',
+                            Label: 'Body',
+                            MarkdownContent:
+                                'Intro\n\n  :::mj-block\n  {"Kind":"EntityView","BlockID":"b1","EntityName":"Deals","Title":"Open Deals","ExtraFilter":"Active=1"}\n  :::',
+                        },
+                    ],
+                },
+            ],
+        });
+        const indentedCopy = ExtractCopyableArtifactText({
+            Name: 'Indented Block Deck',
+            TypeName: 'Presentation',
+            Kind: 'slide-deck',
+            Content: indentedSlideJson,
+        });
+        expect(indentedCopy).toContain('[EntityView: Open Deals]');
+        expect(indentedCopy).not.toContain('ExtraFilter');
+
+        const indentedArt = makeLoadedArtifact('Presentation', indentedSlideJson);
+        let rIndent!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            rIndent = TestRenderer.create(createElement(ArtifactContentView, { artifact: indentedArt }));
+        });
+        const indentUiText = collectText(rIndent.toJSON());
+        expect(indentUiText).toContain('Open Deals');
+        expect(indentUiText).not.toContain('ExtraFilter');
+        await TestRenderer.act(async () => {
+            rIndent.unmount();
+        });
+
+        // 5. ECharts point with label style config `{ value: 20, label: { show: true } }` keeps category `'Q2'`, NOT `[object Object]`
+        const styledPointChart = ParseChartSpec({
+            engine: 'echarts',
+            option: {
+                xAxis: { type: 'category', data: ['Q1', 'Q2', 'Q3'] },
+                series: [{ type: 'bar', data: [10, { value: 20, label: { show: true } }, 30] }],
+            },
+        });
+        expect(styledPointChart?.Data[1]).toEqual({ label: 'Q2', value: 20 });
+    });
 });
