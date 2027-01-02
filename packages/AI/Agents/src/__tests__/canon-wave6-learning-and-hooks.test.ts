@@ -32,7 +32,10 @@ import {
     FilterSemanticallyMutatedNotesWithRecordChanges,
     MergeNoteContentHashes,
 } from '../learning/CanonDreamingD61Screener';
-import { SampleDreamingCandidatesFromDatabase } from '../learning/CanonDreamingCycleHelpers';
+import {
+    CreateDreamingPendingTargetNote,
+    SampleDreamingCandidatesFromDatabase,
+} from '../learning/CanonDreamingCycleHelpers';
 import {
     EnsureProviderScopedAICatalog,
     GetProviderScopedActions,
@@ -4548,6 +4551,70 @@ describe('Wave 6 / Slice 6.3 — D46 Hooks, MemoryToolManager, Dreaming, Harness
             Object.defineProperty(AIEngine.Instance, 'ModelTypes', { configurable: true, get: () => origModelTypes });
             Object.defineProperty(AIEngine.Instance, 'Vendors', { configurable: true, get: () => origVendors });
             Object.defineProperty(AIEngine.Instance, 'ModelVendors', { configurable: true, get: () => origModelVendors });
+        }
+    });
+
+    it('CreateDreamingPendingTargetNote persists Pending note via System user when caller is non-System', async () => {
+        const caller = { ID: 'caller-non-sys-1', Name: 'Dreaming Caller', Type: 'User', UserRoles: [] } as unknown as UserInfo;
+        const sysUser = { ID: 'system-user-id-1', Name: 'System', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+        const seenContextUsers: Array<UserInfo | undefined> = [];
+        const savedNotes: Array<Record<string, unknown>> = [];
+        const mockProvider = {
+            EntityByName: (name: string) => (name === 'MJ: AI Agent Notes' ? { Name: name } : undefined),
+            GetEntityObject: vi.fn(async (_entityName: string, ctxUser?: UserInfo) => {
+                seenContextUsers.push(ctxUser);
+                const record: Record<string, unknown> = {
+                    ID: 'pending-note-id-1',
+                    NewRecord: () => undefined,
+                    Save: async () => {
+                        savedNotes.push({ ...record });
+                        return true;
+                    },
+                };
+                return record;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        try {
+            const noteId = await CreateDreamingPendingTargetNote({
+                Input: { AgentID: 'agent-1', CompanyID: 'comp-1', UserID: 'user-1' },
+                Candidate: {
+                    ProposalType: 'Create Note',
+                    Title: 'T',
+                    Claim: 'Pending dreaming claim',
+                    Rationale: 'R',
+                    ProblemKey: 'pk:1',
+                    ProposedPayload: { type: 'Preference', note: 'Pending dreaming note text' },
+                },
+                ContextUser: caller,
+                Provider: mockProvider,
+            });
+            expect(noteId).toBe('pending-note-id-1');
+            expect(seenContextUsers).toEqual([sysUser]);
+            expect(savedNotes).toHaveLength(1);
+            expect(savedNotes[0].Status).toBe('Pending');
+            expect(savedNotes[0].IsCanonical).toBe(false);
+            expect(savedNotes[0].Note).toBe('Pending dreaming note text');
+
+            // Falls back cleanly to caller when no System user is registered in WellKnownUserSource
+            sysSpy.mockResolvedValueOnce(null);
+            await CreateDreamingPendingTargetNote({
+                Input: { AgentID: 'agent-1' },
+                Candidate: {
+                    ProposalType: 'Supersede Notes',
+                    Title: 'T2',
+                    Claim: 'Fallback claim',
+                    Rationale: 'R2',
+                    ProblemKey: 'pk:2',
+                    ProposedPayload: {},
+                },
+                ContextUser: caller,
+                Provider: mockProvider,
+            });
+            expect(seenContextUsers).toEqual([sysUser, caller]);
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

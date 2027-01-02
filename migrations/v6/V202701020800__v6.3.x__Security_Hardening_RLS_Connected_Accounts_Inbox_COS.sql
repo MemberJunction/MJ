@@ -1195,6 +1195,31 @@ REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteFile] FROM PUBLIC, [cdp_Dev
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteRecordArtifact] FROM PUBLIC, [cdp_Developer], [cdp_Integration];
+
+-- Revoke PUBLIC EXECUTE on sensitive Artifact CRUD procs (parity with PG WS4 hardening)
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateArtifactGuestShareLink] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateArtifactGuestShareLink] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactGuestShareLink] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateArtifactUse] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateArtifactUse] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactUse] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateArtifactWorkingState] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateArtifactWorkingState] FROM PUBLIC;
+REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteArtifactWorkingState] FROM PUBLIC;
+
+-- Align cdp_UI grants with UI EntityPermission on Cross-App Projects entities.
+-- SQL Server enforces least-privilege via same-schema ownership chaining on views and stored
+-- procedures (base tables are never granted directly to cdp_UI on SQL Server; the PG counterpart
+-- adds matching base-table grants because PG views/routines run with security_invoker = true).
+GRANT SELECT ON [${flyway:defaultSchema}].[vwAIAgentUserPolicyProjects] TO [cdp_UI];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwProjectRecordLinks] TO [cdp_UI];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwProjectLinkTypes] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentUserPolicyProject] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentUserPolicyProject] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentUserPolicyProject] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateProjectRecordLink] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateProjectRecordLink] TO [cdp_UI];
+GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteProjectRecordLink] TO [cdp_UI];
 GO
 
 -- =============================================================================

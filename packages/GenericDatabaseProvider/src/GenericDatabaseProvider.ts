@@ -1459,7 +1459,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!entity) {
             return '';
         }
-        const directClause = entity.GetEffectiveRowFilterWhereClause(
+        return entity.GetEffectiveRowFilterWhereClause(
             user,
             EntityPermissionType.Read,
             '',
@@ -1469,16 +1469,31 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
             }
         );
+    }
 
+    /**
+     * Computes an additional RunView cache-key partition segment (folded into the hashed `rls:`
+     * segment by {@link ComputeRunViewCacheFingerprint} without mutating the pure SQL predicate
+     * returned by {@link ComputeRunViewRLSWhereClause}, preserving INV-2).
+     */
+    protected override ComputeRunViewRLSCacheScopeSegment(
+        params: RunViewParams,
+        contextUser?: UserInfo,
+        directRLSClause?: string
+    ): string {
+        const user = contextUser ?? this.CurrentUser;
+        if (!user) {
+            return '';
+        }
+        const entity = this.ResolveRunViewEntitySync(params);
+        if (!entity) {
+            return '';
+        }
+        const directClause = directRLSClause ?? this.ComputeRunViewRLSWhereClause(params, user);
         if (directClause === '(1=0)') {
-            return directClause;
+            return '';
         }
-
-        const joinedSegment = this.computeRunViewJoinedRLSCacheSegment(entity, params, user, directClause);
-        if (!joinedSegment) {
-            return directClause;
-        }
-        return directClause ? `${directClause}|${joinedSegment}` : joinedSegment;
+        return this.computeRunViewJoinedRLSCacheSegment(entity, params, user, directClause);
     }
 
     /**
@@ -9460,7 +9475,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (entityInfo.RecordAccessModel === 'RecordGrant') {
             return true;
         }
-        if (this.ComputeRunViewRLSWhereClause(params, user).length > 0) {
+        const directRls = this.ComputeRunViewRLSWhereClause(params, user);
+        if (directRls.length > 0 || this.ComputeRunViewRLSCacheScopeSegment(params, user, directRls).length > 0) {
             return true;
         }
         if (!params.EntityName && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {

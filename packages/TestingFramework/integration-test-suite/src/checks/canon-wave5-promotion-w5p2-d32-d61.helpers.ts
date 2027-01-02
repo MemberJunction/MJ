@@ -16,6 +16,7 @@ import {
     FindProposalsForGraphConcept,
     FormatNeutralProposalReviewRequestText,
     GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS,
+    GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
@@ -775,6 +776,14 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
     suffix: string,
     tracker: Wave5TeardownTracker,
 ): Promise<{ readonly Note: MJAIAgentNoteEntity; readonly HeldDraftProposalID: string }> {
+    // Non-approver control: verify the shared Use-only proposer (`Type = 'User'`) strictly lacks
+    // graph Approve authority while serving as the first ordinary-user note author below.
+    AssertEqual(
+        await GraphEngine.Instance.CanUserApproveGraph(proposer, graph.ID, ctx.Provider),
+        false,
+        'W5P2 precondition: Use-only proposer must NOT hold graph Approve authority',
+    );
+
     const secondEmployee = await CreateWave5User(
         ctx,
         lookups.DeveloperRoleID,
@@ -783,6 +792,11 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
         suffix,
         tracker,
     );
+    // F-03 (UI: Accessible AI Agent Notes) restricts cross-user reads of personal notes to
+    // Owner/System. Reuse the existing `ctx.User` (System) as the cross-user synthesizer caller
+    // (avoiding creating any temporary Owner account that last-Owner delete guards could block),
+    // while keeping ordinary `Type = 'User'` accounts (`proposer` and `secondEmployee`) as the
+    // distinct stored note authors and `proposer` as the verified non-approver settlement control.
     const { Note: noteUser1 } = await CreateWave5ThrowawayAgentAndNote(
         ctx,
         lookups,
@@ -858,7 +872,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
                 RequestForUserID: null,
             },
         },
-        proposer,
+        ctx.User,
         ctx.Provider,
     );
     AssertEqual(empHeld.Proposal.Status, 'Draft', 'D61 Finding 658: spoofed note.UserID by single creator MUST stay held in Draft');
@@ -903,7 +917,7 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
                 RequestForUserID: null,
             },
         },
-        proposer,
+        ctx.User,
         ctx.Provider,
     );
     AssertEqual(empWithDoc.Proposal.Status, 'Awaiting Approval', 'D61 Finding 642: Note + document chunk MUST be offered');
@@ -936,12 +950,40 @@ async function verifyD61EmployeeStatementHoldAndCounterCases(
                 RequestForUserID: null,
             },
         },
-        proposer,
+        ctx.User,
         ctx.Provider,
     );
     AssertEqual(empTwoUsers.Proposal.Status, 'Awaiting Approval', 'D61 Finding 642: 2 real distinct users MUST offer EmployeeStatement');
     AssertEqual(empTwoUsers.Proposal.DistinctUserCount, 2, 'D61 Finding 642: server must count DistinctUserCount=2 from 2 stored Notes');
     Assert(Boolean(empTwoUsers.ApprovalRequestID), 'D61 Finding 642: 2-user EmployeeStatement MUST create ApprovalRequestID');
+
+    // Non-approver control MUST be refused settling the offered cross-user proposal with the exact
+    // missing-Approve refusal, leaving the persisted proposal untouched in 'Awaiting Approval'.
+    let nonApproverSettleErr = '';
+    try {
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            SettleCanonProposal(empTwoUsers.Proposal, 'Approved', proposer, ctx.Provider),
+        );
+    } catch (err: unknown) {
+        nonApproverSettleErr = err instanceof Error ? err.message : String(err);
+    }
+    Assert(
+        /lacks Approve permission on graph/i.test(nonApproverSettleErr),
+        `W5P2 non-approver control: Use-only proposer MUST be refused approving with missing-Approve error (got: '${nonApproverSettleErr}')`,
+    );
+    const reloadedUnsettled = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+        PROPOSAL_LEDGER_ENTITY,
+        ctx.User,
+    );
+    Assert(
+        await reloadedUnsettled.InnerLoad(CompositeKey.FromID(empTwoUsers.ProposalID)), // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+        'W5P2 non-approver control: failed reloading persisted cross-user proposal after refusal',
+    );
+    AssertEqual(
+        reloadedUnsettled.Status,
+        'Awaiting Approval',
+        'W5P2 non-approver control: refused settlement MUST leave persisted proposal in Awaiting Approval',
+    );
 
     return { Note: noteUser1, HeldDraftProposalID: empHeld.ProposalID };
 }

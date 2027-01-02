@@ -1307,6 +1307,66 @@ BEGIN
             EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig);
         END IF;
     END LOOP;
+
+    -- WS4 (PG): Revoke default PUBLIC EXECUTE on sensitive Artifact CRUD routines
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN (
+              'spCreateArtifactGuestShareLink', 'spUpdateArtifactGuestShareLink', 'spDeleteArtifactGuestShareLink',
+              'spCreateArtifactUse', 'spUpdateArtifactUse', 'spDeleteArtifactUse',
+              'spCreateArtifactWorkingState', 'spUpdateArtifactWorkingState', 'spDeleteArtifactWorkingState'
+          )
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+    END LOOP;
+
+    -- Align cdp_UI view/table/routine grants with UI EntityPermission on Cross-App Projects entities
+    -- (V202701011345 revoked cdp_UI before UI permissions were applied; revoking Developer/Integration
+    -- above left runtime logins without SELECT on vwAIAgentUserPolicyProjects / vwProjectRecordLinks).
+    -- Unlike SQL Server (which relies on same-schema ownership chaining and grants only views/SPs to
+    -- cdp_UI), PG views use security_invoker = true and CRUD routines are SECURITY INVOKER, so PG
+    -- requires explicit base-table SELECT/DML grants to deliver the exact same effective UI access.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        FOREACH v_rel IN ARRAY ARRAY[
+            'vwAIAgentUserPolicyProjects',
+            'vwProjectRecordLinks',
+            'vwProjectLinkTypes',
+            'ProjectLinkType'
+        ]
+        LOOP
+            IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+                EXECUTE format('GRANT SELECT ON "__mj".%I TO "cdp_UI"', v_rel);
+            END IF;
+        END LOOP;
+
+        FOREACH v_rel IN ARRAY ARRAY[
+            'AIAgentUserPolicyProject',
+            'ProjectRecordLink'
+        ]
+        LOOP
+            IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+                EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "__mj".%I TO "cdp_UI"', v_rel);
+            END IF;
+        END LOOP;
+
+        FOR r IN
+            SELECT p.oid::regprocedure AS sig
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = '__mj'
+              AND p.proname IN (
+                  'spCreateAIAgentUserPolicyProject', 'spUpdateAIAgentUserPolicyProject', 'spDeleteAIAgentUserPolicyProject',
+                  'spCreateProjectRecordLink', 'spUpdateProjectRecordLink', 'spDeleteProjectRecordLink'
+              )
+              AND p.prokind IN ('f', 'p')
+        LOOP
+            EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig);
+        END LOOP;
+    END IF;
 END $$;
 
 -- ============================================================================

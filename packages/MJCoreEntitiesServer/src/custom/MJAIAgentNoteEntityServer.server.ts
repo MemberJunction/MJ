@@ -891,10 +891,11 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             const enteringCanonical = !this.IsSaved || prevCanonical !== true || prevStatus !== 'Active';
             if (enteringCanonical && inScope && this.ContextCurrentUser?.ID) {
                 const now = new Date();
-                this.CanonApprovedByUserID = this.ContextCurrentUser.ID;
+                const approverUserId = this.resolveCanonPromotionApproverUserId();
+                this.CanonApprovedByUserID = approverUserId;
                 this.CanonApprovedAt = now;
                 this._serverStampedCanon = {
-                    CanonApprovedByUserID: this.ContextCurrentUser.ID,
+                    CanonApprovedByUserID: approverUserId,
                     CanonApprovedAtMs: now.getTime(),
                 };
             }
@@ -913,6 +914,22 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
                 CanonApprovedAtMs: null,
             };
         }
+    }
+
+    private resolveCanonPromotionApproverUserId(): string {
+        const user = this.ContextCurrentUser;
+        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+            [AI_AGENT_NOTE_CANON_PROMOTION_OPERATION],
+            AI_AGENT_NOTES_ENTITY_NAME,
+        );
+        const frameMatchesContext =
+            frame != null &&
+            (!frame.userId || (user != null && UUIDsEqual(frame.userId, user.ID))) &&
+            (!frame.targetRecordId || !this.ID?.trim() || UUIDsEqual(frame.targetRecordId, this.ID));
+        if (frameMatchesContext && frame.onBehalfOfUserId?.trim()) {
+            return frame.onBehalfOfUserId.trim();
+        }
+        return user!.ID;
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {

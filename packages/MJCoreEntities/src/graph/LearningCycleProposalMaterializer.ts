@@ -1343,7 +1343,11 @@ async function dispatchProposalTargetSettlement(
             if (!proposal.AppliedNoteID) {
                 throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no AppliedNoteID.`);
             }
-            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+            // MJ: AI Agent Notes restricts write DML to System; caller's Approve authority has
+            // already been verified by SettleCanonProposal, while CanonApprovedByUserID records
+            // the approving human steward via onBehalfOfUserId in the trusted scope frame.
+            const noteWriteUser = (await resolveSystemUser(provider)) ?? contextUser;
+            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
             if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
                 throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
             }
@@ -1407,7 +1411,8 @@ async function dispatchProposalTargetSettlement(
                         operationKey: AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
                         source: 'ServerEngine',
                         allowedEntities: [NOTE_ENTITY],
-                        userId: contextUser.ID,
+                        userId: noteWriteUser.ID,
+                        onBehalfOfUserId: contextUser.ID,
                         targetRecordId: note.ID,
                     },
                     async () => {
@@ -1430,7 +1435,7 @@ async function dispatchProposalTargetSettlement(
                             operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                             source: 'ServerEngine',
                             allowedEntities: [NOTE_ENTITY],
-                            userId: contextUser.ID,
+                            userId: noteWriteUser.ID,
                             targetRecordId: note.ID,
                         },
                         async () => {
@@ -1450,7 +1455,7 @@ async function dispatchProposalTargetSettlement(
                             operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                             source: 'ServerEngine',
                             allowedEntities: [NOTE_ENTITY],
-                            userId: contextUser.ID,
+                            userId: noteWriteUser.ID,
                             targetRecordId: note.ID,
                         },
                         async () => {
@@ -1544,6 +1549,7 @@ async function dispatchProposalTargetSettlement(
                 }
             }
 
+            const noteWriteUser = (await resolveSystemUser(provider)) ?? contextUser;
             const lockedNoteRows = new Map<string, LockedCanonAgentNoteRow>();
             if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
                 const lockTargets = [
@@ -1553,7 +1559,7 @@ async function dispatchProposalTargetSettlement(
                 for (const noteIdToLock of lockTargets) {
                     const lockedRow = await LockAndReadAgentNoteRowInTx(
                         noteIdToLock,
-                        contextUser,
+                        noteWriteUser,
                         provider,
                         'Supersede Notes settlement',
                     );
@@ -1563,7 +1569,7 @@ async function dispatchProposalTargetSettlement(
 
             // Astra R5-H1 / Opus R5-M6 / Astra R9-M7: Load & validate replacement note ownership,
             // Pending lifecycle, and target scope strictly UNDER the held row locks.
-            const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+            const replacement = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
             if (!(await replacement.InnerLoad(CompositeKey.FromID(replacementId)))) { // first-pk-ok: single PK ID
                 throw new Error(
                     `Replacement note '${replacementId}' for Supersede Notes proposal '${proposal.ID}' not found; refusing to archive originals.`,
@@ -1643,7 +1649,7 @@ async function dispatchProposalTargetSettlement(
                 };
 
                 for (const oldNoteId of uniqueSupersededIds) {
-                    const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+                    const oldNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, noteWriteUser);
                     if (!(await oldNote.InnerLoad(CompositeKey.FromID(oldNoteId)))) { // first-pk-ok: single PK ID
                         throw new Error(`Superseded note '${oldNoteId}' for proposal '${proposal.ID}' not found.`);
                     }
@@ -1704,7 +1710,7 @@ async function dispatchProposalTargetSettlement(
                     operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                     source: 'ServerEngine',
                     allowedEntities: [NOTE_ENTITY],
-                    userId: contextUser.ID,
+                    userId: noteWriteUser.ID,
                     targetRecordId: replacement.ID,
                 },
                 async () => {
@@ -1726,7 +1732,7 @@ async function dispatchProposalTargetSettlement(
                         operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                         source: 'ServerEngine',
                         allowedEntities: [NOTE_ENTITY],
-                        userId: contextUser.ID,
+                        userId: noteWriteUser.ID,
                         targetRecordId: oldNote.ID,
                     },
                     async () => {

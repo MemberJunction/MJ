@@ -122,6 +122,12 @@ export interface ServerOperationScopeFrame {
     readonly allowedEntities?: ReadonlyArray<string>;
     /** Optional acting User ID bound to this scope frame. When set, must match the entity's acting user. */
     readonly userId?: string;
+    /**
+     * Optional authoritative caller User ID on whose behalf a system-user server operation writes
+     * (e.g. a human steward approving a Canon note promotion persisted via `System` so server
+     * approval stamps record the approving steward rather than `System`).
+     */
+    readonly onBehalfOfUserId?: string;
     /** Optional server-generated nonce/token tying multi-step writes inside one operation frame (e.g. Finding 418). */
     readonly operationToken?: string;
     /** Optional record ID narrowing authority to a single target row (e.g. proposal settlement, Findings 415 & 421). */

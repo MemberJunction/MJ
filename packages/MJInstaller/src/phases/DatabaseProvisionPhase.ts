@@ -883,9 +883,10 @@ GO`;
   }
 
   /**
-   * SQL granting `VIEW DEFINITION ON SCHEMA::[__mj]` to the API runtime login so
-   * `VerifyRLSEnforcementRuntimeHealth` can inspect `sys.security_policies` and
-   * `sys.sql_modules` without `db_owner` privileges, or a skip-comment for `sa`.
+   * SQL granting `VIEW DEFINITION` on schema `[__mj]` and the current database to the API runtime
+   * login so `VerifyRLSEnforcementRuntimeHealth` and `LoadRLSViewGraph` can inspect
+   * `sys.security_policies` across all user schemas without `db_owner` privileges, enabling shared
+   * RunQuery/RunView cache slots and `row_delta` maintenance, or a skip-comment for `sa`.
    */
   private grantViewDefinitionBlock(user: string): string {
     if (this.isBuiltInSysadmin(user)) {
@@ -893,6 +894,7 @@ GO`;
 GO`;
     }
     return `GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO ${QuoteSqlIdentifier(user)};
+GRANT VIEW DEFINITION TO ${QuoteSqlIdentifier(user)};
 GO`;
   }
 

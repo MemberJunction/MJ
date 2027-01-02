@@ -4478,6 +4478,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
+     * Computes any auxiliary cache-key RLS partition segment beyond the direct SQL WHERE clause
+     * returned by {@link ComputeRunViewRLSWhereClause} (for example, session/volatile function
+     * guards or transitively joined native-RLS view posture on database providers).
+     *
+     * Kept separate from {@link ComputeRunViewRLSWhereClause} so INV-2 holds (the direct SQL
+     * predicate stays byte-identical to `EntityInfo.GetEffectiveRowFilterWhereClause`) while
+     * {@link ComputeRunViewCacheFingerprint} folds both into the hashed `rls:` cache segment.
+     */
+    protected ComputeRunViewRLSCacheScopeSegment(
+        _params: RunViewParams,
+        _contextUser?: UserInfo,
+        _directRLSClause?: string
+    ): string {
+        return '';
+    }
+
+    /**
      * The field-security cache key for one entity: a canonical list of the fields the user MAY read.
      *
      * Keyed on the ALLOWED set rather than the denied set for two reasons. Once metadata ships
@@ -4564,10 +4581,15 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param contextUser - The request's user; defaults to {@link CurrentUser}
      */
     public ComputeRunViewCacheFingerprint(params: RunViewParams, contextUser?: UserInfo): string {
+        const rlsWhereClause = this.ComputeRunViewRLSWhereClause(params, contextUser);
+        const rlsScopeSegment = this.ComputeRunViewRLSCacheScopeSegment(params, contextUser, rlsWhereClause);
+        const effectiveRlsKey = rlsScopeSegment
+            ? (rlsWhereClause ? `${rlsWhereClause}|${rlsScopeSegment}` : rlsScopeSegment)
+            : rlsWhereClause;
         const fingerprint = LocalCacheManager.Instance.GenerateRunViewFingerprint(
             params,
             this.InstanceConnectionString,
-            this.ComputeRunViewRLSWhereClause(params, contextUser),
+            effectiveRlsKey,
             undefined,
             this.ComputeRunViewFLSFingerprintKey(params, contextUser),
         );

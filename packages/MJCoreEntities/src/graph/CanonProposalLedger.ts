@@ -1386,7 +1386,11 @@ async function persistProposalAndSourcesInTx(ctx: {
                 typeof provider.GetEntityObject === 'function' &&
                 provider.EntityByName?.(AGENT_NOTES_ENTITY)
             ) {
-                const pendingNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, contextUser);
+                // MJ: AI Agent Notes restricts write DML to System; link OriginProposalID as System
+                // inside the authorized AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION frame after proposal
+                // authorization has already been verified.
+                const noteWriteUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, contextUser);
+                const pendingNote = await provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, noteWriteUser);
                 const loadedPending = await pendingNote.InnerLoad(CompositeKey.FromID(resolvedAppliedNoteID.trim())); // first-pk-ok: MJ: AI Agent Notes single PK ID
                 if (!loadedPending) {
                     throw new Error(
@@ -1420,7 +1424,7 @@ async function persistProposalAndSourcesInTx(ctx: {
                             operationKey: AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
                             source: 'ServerEngine',
                             allowedEntities: [AGENT_NOTES_ENTITY],
-                            userId: contextUser.ID,
+                            userId: noteWriteUser.ID,
                             targetRecordId: pendingNote.ID,
                         },
                         async () => {

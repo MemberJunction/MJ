@@ -5,7 +5,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { CompositeKey, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     HasProposalLedgerEntity,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
@@ -93,7 +93,11 @@ export async function CreateDreamingPendingTargetNote(params: {
     }
     const rawNote = params.Candidate.ProposedPayload['note'];
     const noteText = typeof rawNote === 'string' && rawNote.trim().length > 0 ? rawNote.trim() : params.Candidate.Claim;
-    const note = await params.Provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, params.ContextUser);
+    // MJ: AI Agent Notes restricts write DML to System (Developer/Integration/UI have CanCreate=false);
+    // caller-scoped evidence validation (ValidateDreamingNoteEvidenceScope) has already run before
+    // this hook, so persist the Pending non-canonical target note as System.
+    const noteWriteUser = await WellKnownUserSource.Instance.GetSystemUserOr(params.Provider, params.ContextUser);
+    const note = await params.Provider.GetEntityObject<MJAIAgentNoteEntity>(AGENT_NOTES_ENTITY, noteWriteUser);
     AssertCanonOperationNotAborted(params.AbortSignal, 'CreateDreamingPendingTargetNote');
     note.NewRecord();
     note.AgentID = params.Input.AgentID;

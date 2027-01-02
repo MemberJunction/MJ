@@ -60,19 +60,16 @@ interface EngineCacheKeyAccess {
 
 /** The members of a provider CA6 reads to rebuild the key it stores a RunView under. */
 interface ProviderCacheKeyAccess {
-    InstanceConnectionString: string;
-    ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string;
-    ComputeRunViewFLSFingerprintKey(params: RunViewParams, contextUser?: UserInfo): string | undefined;
+    ComputeRunViewCacheFingerprint(params: RunViewParams, contextUser?: UserInfo): string;
 }
 
 /**
- * The key a server provider stores a RunView's rows under for a user: the formula PreRunView and
- * every RunViews path share (row-filter clause for that user, then the field-security key).
+ * The key a server provider stores a RunView's rows under for a user: delegates to the provider's
+ * canonical `ComputeRunViewCacheFingerprint` (including direct RLS, joined-view RLS cache scope
+ * segments, field-security key, and any non-default view row ceiling).
  */
 function providerSlotKey(provider: ProviderCacheKeyAccess, params: RunViewParams, user: UserInfo): string {
-    return LocalCacheManager.Instance.GenerateRunViewFingerprint(
-        params, provider.InstanceConnectionString, provider.ComputeRunViewRLSWhereClause(params, user), undefined,
-        provider.ComputeRunViewFLSFingerprintKey(params, user));
+    return provider.ComputeRunViewCacheFingerprint(params, user);
 }
 
 /** Every engine in this process that has finished loading. */

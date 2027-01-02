@@ -54,6 +54,9 @@ class TestRLSCacheProvider extends GenericDatabaseProvider {
     public ExposeComputeRunViewRLSWhereClause(params: RunViewParams, user?: UserInfo): string {
         return this.ComputeRunViewRLSWhereClause(params, user);
     }
+    public ExposeComputeRunViewRLSCacheScopeSegment(params: RunViewParams, user?: UserInfo): string {
+        return this.ComputeRunViewRLSCacheScopeSegment(params, user);
+    }
     public ExposeResolveDatasetItemScope(
         datasetName: string,
         item: Record<string, unknown>,
@@ -93,7 +96,7 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         Type: 'User',
     });
 
-    it('F-25: partitions ComputeRunViewRLSWhereClause when an AllowCaching=1 view joins a native-RLS table via _rlsViewGraph', () => {
+    it('F-25 / KF4 (INV-2): keeps ComputeRunViewRLSWhereClause equal to pure SQL while ComputeRunViewRLSCacheScopeSegment + fingerprint partition joined native-RLS views', () => {
         const provider = new TestRLSCacheProvider();
         const apiKeyEntity = new EntityInfo({
             ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
@@ -121,7 +124,17 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         });
         vi.spyOn(scopeEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
 
-        provider.TestEntities = [apiKeyEntity, scopeEntity];
+        const directFilteredEntity = new EntityInfo({
+            ID: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbc',
+            Name: 'MJ: Query Categories',
+            SchemaName: '__mj',
+            BaseTable: 'QueryCategory',
+            BaseView: 'vwQueryCategories',
+            AllowCaching: true,
+        });
+        vi.spyOn(directFilteredEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue(`(([UserID] = '${alice.ID}'))`);
+
+        provider.TestEntities = [apiKeyEntity, scopeEntity, directFilteredEntity];
         const stamp = 'stamp-1';
         const graph = BuildRLSViewGraph(
             {
@@ -140,11 +153,22 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         );
         provider.SetRLSGraphForTest(graph, new Set(['MJ: API Keys']), stamp);
 
-        const aliceClause = provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: API Key Scopes' }, alice);
-        const bobClause = provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: API Key Scopes' }, bob);
-        expect(aliceClause).toContain('posture:');
-        expect(bobClause).toContain('posture:');
-        expect(aliceClause).not.toBe(bobClause);
+        // INV-2 (KF4): ComputeRunViewRLSWhereClause must NEVER append |scope: or |posture:
+        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: API Key Scopes' }, alice)).toBe('');
+        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Query Categories' }, alice)).toBe(`(([UserID] = '${alice.ID}'))`);
+
+        // F-25: ComputeRunViewRLSCacheScopeSegment and ComputeRunViewCacheFingerprint partition joined RLS views per caller
+        const aliceScope = provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: API Key Scopes' }, alice);
+        const bobScope = provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: API Key Scopes' }, bob);
+        expect(aliceScope).toContain('posture:');
+        expect(bobScope).toContain('posture:');
+        expect(aliceScope).not.toBe(bobScope);
+
+        const aliceFp = provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: API Key Scopes' }, alice);
+        const bobFp = provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: API Key Scopes' }, bob);
+        expect(aliceFp).toContain('|rls:');
+        expect(bobFp).toContain('|rls:');
+        expect(aliceFp).not.toBe(bobFp);
     });
 
     it('F-06: resolves ViewEntity without EntityName in GenericDatabaseProvider.ComputeRunViewRLSWhereClause', () => {
@@ -339,8 +363,9 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
             Annotations: [],
         });
 
-        // Before PrepareRunViewCache, graph is null -> fails closed to scope:<hash>
-        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toMatch(/^scope:/);
+        // Before PrepareRunViewCache, graph is null -> ComputeRunViewRLSWhereClause stays '' (INV-2) while scope segment fails closed to scope:<hash>
+        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: Queries' }, alice)).toMatch(/^scope:/);
 
         // PrepareRunViewCache lazy-loads _rlsViewGraph once; MJ: Queries now evaluates nothing-protected -> ''
         await (provider as unknown as { PrepareRunViewCache: (p: RunViewParams, u?: UserInfo) => Promise<void> }).PrepareRunViewCache(
@@ -348,7 +373,98 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
             alice
         );
         expect(loadGraphSpy).toHaveBeenCalledTimes(1);
-        expect(provider.ExposeComputeRunViewRLSWhereClause({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+    });
+
+    it('XS11: fails closed when policy visibility is incomplete (unreadable dbo) and keeps MJ: Queries maintainable for row_delta once database-level VIEW DEFINITION completes policy visibility', () => {
+        const provider = new TestRLSCacheProvider();
+        const queriesEntity = new EntityInfo({
+            ID: 'dddddddd-dddd-dddd-dddd-dddddddddd01',
+            Name: 'MJ: Queries',
+            SchemaName: '__mj',
+            BaseTable: 'Query',
+            BaseView: 'vwQueries',
+            AllowCaching: true,
+        });
+        vi.spyOn(queriesEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+
+        const apiKeyEntity = new EntityInfo({
+            ID: 'dddddddd-dddd-dddd-dddd-dddddddddd02',
+            Name: 'MJ: API Keys',
+            SchemaName: '__mj',
+            BaseTable: 'APIKey',
+            BaseView: 'vwAPIKeys',
+        });
+        vi.spyOn(apiKeyEntity, 'GetUserPermisions').mockReturnValue({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false });
+        vi.spyOn(apiKeyEntity, 'UserExemptFromRowLevelSecurity').mockReturnValue(false);
+        vi.spyOn(apiKeyEntity, 'GetEffectiveRowFilterWhereClause').mockImplementation((u) => `[UserID] = '${u.ID}'`);
+
+        const scopeEntity = new EntityInfo({
+            ID: 'dddddddd-dddd-dddd-dddd-dddddddddd03',
+            Name: 'MJ: API Key Scopes',
+            SchemaName: '__mj',
+            BaseTable: 'APIKeyScope',
+            BaseView: 'vwAPIKeyScopes',
+            AllowCaching: true,
+        });
+        vi.spyOn(scopeEntity, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+
+        provider.TestEntities = [queriesEntity, apiKeyEntity, scopeEntity];
+        const baseEdges = [
+            { SrcSchema: '__mj', SrcObject: 'vwQueries', SrcType: 'V', RefSchema: '__mj', RefObject: 'Query', RefType: 'U' },
+            { SrcSchema: '__mj', SrcObject: 'vwAPIKeyScopes', SrcType: 'V', RefSchema: '__mj', RefObject: 'APIKeyScope', RefType: 'U' },
+            { SrcSchema: '__mj', SrcObject: 'vwAPIKeyScopes', SrcType: 'V', RefSchema: '__mj', RefObject: 'APIKey', RefType: 'U' },
+        ];
+        const basePolicies = [
+            { TableSchema: '__mj', TableName: 'APIKey', PolicyName: 'sp_rls_APIKey', IsMJPolicy: true },
+        ];
+
+        // 1. Incomplete policy visibility (dbo unreadable) MUST fail closed to per-caller scope
+        //    so a hidden SQL Server security policy in another schema can never leak via shared cache!
+        const incompleteStamp = 'stamp-xs11-incomplete-vd';
+        const incompleteGraph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: incompleteStamp,
+                Edges: baseEdges,
+                Policies: basePolicies,
+                Annotations: [],
+                ReadableSchemas: ['__mj'],
+                UnreadablePolicySchemas: ['dbo'],
+            },
+            provider.TestEntities
+        );
+        provider.SetRLSGraphForTest(incompleteGraph, new Set(['MJ: API Keys']), incompleteStamp);
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: Queries' }, alice)).toMatch(/^scope:/);
+        expect(provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: Queries', ResultType: 'simple' }, alice)).toContain('|rls:');
+
+        // 2. Complete policy visibility (database-level VIEW DEFINITION granted -> UnreadablePolicySchemas: []):
+        //    unprotected __mj catalog view retains clean maintainable fingerprint (no |rls:) -> row_delta works!
+        const completeStamp = 'stamp-xs11-complete-vd';
+        const completeGraph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: completeStamp,
+                Edges: baseEdges,
+                Policies: basePolicies,
+                Annotations: [],
+                ReadableSchemas: ['__mj', 'dbo'],
+                UnreadablePolicySchemas: [],
+            },
+            provider.TestEntities
+        );
+        provider.SetRLSGraphForTest(completeGraph, new Set(['MJ: API Keys']), completeStamp);
+
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment({ EntityName: 'MJ: Queries' }, alice)).toBe('');
+        const queriesFp = provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: Queries', ResultType: 'simple' }, alice);
+        expect(queriesFp).not.toContain('|rls:');
+        expect(LocalCacheManager.Instance.IsRunViewFingerprintMaintainableOnSave(queriesFp)).toBe(true);
+
+        // Joined native-RLS view in __mj STILL partitions by posture per caller (F-25)!
+        const aliceScopeFp = provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: API Key Scopes' }, alice);
+        const bobScopeFp = provider.ComputeRunViewCacheFingerprint({ EntityName: 'MJ: API Key Scopes' }, bob);
+        expect(aliceScopeFp).toContain('|rls:');
+        expect(aliceScopeFp).not.toBe(bobScopeFp);
     });
 
     it('XS11: RunViewsWithCacheCheck prepares _rlsViewGraph and recovers after transient load failure + retry backoff expiry', async () => {
@@ -404,12 +520,13 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
 
         const viewParams: RunViewParams = { EntityName: 'MJ: Queries', CacheLocal: true };
 
-        // Call 1: transient graph load failure -> fails closed (per-user RLS segment) and hits DB
+        // Call 1: transient graph load failure -> fails closed (per-user RLS scope segment) and hits DB
         const firstRes = await provider.RunViewsWithCacheCheck([{ params: viewParams }], alice);
         expect(firstRes.success).toBe(true);
         expect(loadGraphSpy).toHaveBeenCalledTimes(1);
         expect(provider.InternalRunViewCalls).toBe(1);
-        expect(provider.ExposeComputeRunViewRLSWhereClause(viewParams, alice)).toMatch(/^scope:/);
+        expect(provider.ExposeComputeRunViewRLSWhereClause(viewParams, alice)).toBe('');
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment(viewParams, alice)).toMatch(/^scope:/);
 
         // Expire the retry backoff window so the next RunViewsWithCacheCheck retries loading the graph
         const graphState = (provider as unknown as { _rlsViewGraphState: { lastFailureAtMs: number } })._rlsViewGraphState;
@@ -420,7 +537,7 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         expect(secondRes.success).toBe(true);
         expect(loadGraphSpy).toHaveBeenCalledTimes(2);
         expect(provider.InternalRunViewCalls).toBe(2);
-        expect(provider.ExposeComputeRunViewRLSWhereClause(viewParams, alice)).toBe('');
+        expect(provider.ExposeComputeRunViewRLSCacheScopeSegment(viewParams, alice)).toBe('');
         expect(provider.ComputeRunViewCacheFingerprint(viewParams, alice)).not.toContain('|rls:');
 
         // Call 3: served directly from the clean shared server cache slot with zero DB hit

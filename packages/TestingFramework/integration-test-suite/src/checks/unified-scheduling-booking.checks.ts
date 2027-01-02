@@ -1208,6 +1208,17 @@ const usb4CyberAgentActionsConsentAndZeroLeak: NamedCheck = {
             );
             Assert(Boolean(uiSaveRes.Success && uiSaveRes.Output?.Success && uiSaveRes.Output?.AccountID), `USB4 (H3): UI-role Inbox.SaveCalendarAvailabilityAccount failed: ${uiSaveRes.ErrorMessage ?? uiSaveRes.Output?.ErrorMessage ?? ''}`);
             world.CreatedAccountIDs.push(uiSaveRes.Output!.AccountID!);
+            // Seed a clean empty busy projection for Claire's newly saved MSGraph account so it
+            // carries a valid LastSyncedAt / Healthy status instead of fail-closing Collective
+            // public booking slots below as a never-synced external calendar.
+            const projSvc = new AvailabilityProjectionService(ctx.Provider);
+            await projSvc.RefreshAccountProjection(
+                uiSaveRes.Output!.AccountID!,
+                new Date(`${wedDate}T00:00:00.000Z`),
+                new Date(`${wedDate}T23:59:59.000Z`),
+                [],
+                world.ClaireUser,
+            );
 
             const roDispatch = new InboxDispatchTeamBookingOperation();
             const uiDispRes = await roDispatch.Execute(
@@ -1268,7 +1279,10 @@ const usb4CyberAgentActionsConsentAndZeroLeak: NamedCheck = {
                 },
                 world.SysUser,
             );
-            Assert(reqHold.Success && !!reqHold.BookingID && Boolean(reqHold.Risk?.RequiresApproval), 'USB4 (H9/N1): RequestOnly hold must require approval');
+            Assert(
+                reqHold.Success && !!reqHold.BookingID && Boolean(reqHold.Risk?.RequiresApproval),
+                `USB4 (H9/N1): RequestOnly hold must require approval (Success=${String(reqHold.Success)}, ErrorCode=${reqHold.ErrorCode ?? 'none'}, ErrorMessage=${reqHold.ErrorMessage ?? ''})`,
+            );
             Assert(!!reqHold.DevOtpCode && reqHold.DevOtpCode.length === 6, 'USB4 (N1): RequestOnly hold must generate 6-digit OTP before extending to 48h');
             const initialExpiryMs = Date.parse(reqHold.HoldExpiresAtIso ?? '');
             Assert(initialExpiryMs - beforeHoldMs <= 6 * 60 * 1000, 'USB4 (N1): unverified RequestOnly hold must NOT exceed 5-minute TTL');
