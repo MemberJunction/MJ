@@ -254,6 +254,7 @@ describe('ADR-3 Hermes Bundle Diet', () => {
             'index.js',
             'filters/filter-pill.adapter.js',
             'query/viewer-query-planner.js',
+            'query/view-type-required-fields.util.js',
             'utils/field-formatter.core.js',
             'utils/record.util.js',
         ]) {
@@ -261,6 +262,34 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 bundleDiet.ResolveMobileBundleDietStub(`./${kept}`, `${viewingRoot}/${kept}`),
                 kept,
             ).toBeNull();
+        }
+        const displayRoot = '/repo/packages/UI/display-core/dist';
+        for (const kept of [
+            'index.js',
+            'events/index.js',
+            'engines/master-detail.engine.js',
+            'types/display-config.js',
+            'types/view-type-config-schemas.js',
+            'utils/date-utils.js',
+            'utils/field-formatter.engine.js',
+            'utils/field-name-tokens.util.js',
+            'utils/id-compare.util.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${kept}`, `${displayRoot}/${kept}`),
+                kept,
+            ).toBeNull();
+        }
+        for (const unused of [
+            'engines/hierarchy-layout.engine.js',
+            'engines/graph-layout.engine.js',
+            'engines/diagram-hierarchy.js',
+            'engines/pivot-aggregator.engine.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${unused}`, `${displayRoot}/${unused}`),
+                unused,
+            ).toBe(bundleDiet.VIEWING_CORE_UNUSED_STUB);
         }
         for (const unused of [
             'types/view-config-schemas.js',
@@ -580,6 +609,12 @@ describe('ADR-3 Hermes Bundle Diet', () => {
             bundleDiet.ResolveMobileBundleDietStub(
                 './approvals.js',
                 '/repo/packages/MJCoreEntities/dist/custom/approvals.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './engines/projects.js',
+                '/repo/packages/MJCoreEntities/dist/engines/projects.js',
             ),
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
         expect(
