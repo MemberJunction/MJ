@@ -75,6 +75,12 @@ export interface InboxThreadMeetingInvite {
     readonly JoinUrl?: string | null;
     readonly JoinProviderLabel?: string | null;
     readonly MyResponseStatus?: 'None' | 'Accepted' | 'Tentative' | 'Declined';
+    /** Semantic kind of calendar/meeting message (`Request`, `Response`, `Cancellation`, `Update`). */
+    readonly MeetingMessageType?: 'Request' | 'Response' | 'Cancellation' | 'Update';
+    /** Specific decision sent on a Meeting Response notice (`Accepted` / `Tentative` / `Declined`). */
+    readonly ResponseVerb?: 'Accepted' | 'Tentative' | 'Declined';
+    /** Display name or email of the responder on a Meeting Response notice. */
+    readonly ResponderName?: string | null;
     /** True when the event was cancelled (hides Join & RSVP controls). */
     readonly IsCancelled?: boolean;
     /** False when the user cannot respond (e.g. organizer copy, response notice, or cancellation). */

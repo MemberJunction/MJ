@@ -301,7 +301,13 @@ export function MobileInboxThreadDetail({
 
     // Live cross-calendar conflict check for embedded meeting invites when not injected by props
     useEffect(() => {
-        if (InviteConflictCheck !== null || !effectiveMeetingInvite?.MessageID || InitialMessages !== undefined) {
+        if (
+            InviteConflictCheck !== null ||
+            !effectiveMeetingInvite?.MessageID ||
+            InitialMessages !== undefined ||
+            effectiveMeetingInvite.IsCancelled ||
+            effectiveMeetingInvite.MeetingMessageType === 'Response'
+        ) {
             return undefined;
         }
         let cancelled = false;
@@ -313,7 +319,13 @@ export function MobileInboxThreadDetail({
         return () => {
             cancelled = true;
         };
-    }, [InviteConflictCheck, effectiveMeetingInvite?.MessageID, InitialMessages]);
+    }, [
+        InviteConflictCheck,
+        effectiveMeetingInvite?.MessageID,
+        effectiveMeetingInvite?.IsCancelled,
+        effectiveMeetingInvite?.MeetingMessageType,
+        InitialMessages,
+    ]);
 
     const handleEffectiveRespondToInvite = useCallback(
         (action: CalendarRsvpAction) => {

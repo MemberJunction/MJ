@@ -159,6 +159,99 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
         'Every 2 weeks on Monday, Wednesday',
       );
     });
+
+    it('attributes Responder and ResponseVerb on meetingAccepted/TentativelyAccepted/Declined without misattributing msg.from as Organizer', () => {
+      // Case 1: $expand=event unavailable — msg.from is the responder (Shankar), Organizer MUST stay undefined
+      const acceptedWithoutEvent = ParseOutlookGraphEventMessage(
+        {
+          '@odata.type': '#microsoft.graph.eventMessageResponse',
+          subject: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+          meetingMessageType: 'meetingAccepted',
+          responseType: 'accepted',
+          startDateTime: { dateTime: '2026-12-29T18:00:00.0000000', timeZone: 'UTC' },
+          endDateTime: { dateTime: '2026-12-29T18:30:00.0000000', timeZone: 'UTC' },
+          from: { emailAddress: { name: 'Shankar Sundarajan', address: 'shankar@example.com' } },
+        },
+        { SelfEmail: 'amith@example.com' },
+      );
+      expect(acceptedWithoutEvent).not.toBeNull();
+      expect(acceptedWithoutEvent?.MeetingMessageType).toBe('Response');
+      expect(acceptedWithoutEvent?.ResponseVerb).toBe('Accepted');
+      expect(acceptedWithoutEvent?.Responder).toEqual({
+        Name: 'Shankar Sundarajan',
+        Email: 'shankar@example.com',
+      });
+      expect(acceptedWithoutEvent?.Organizer).toBeUndefined();
+      expect(acceptedWithoutEvent?.CanRespond).toBe(false);
+
+      // Case 2: $expand=event present — Organizer is actual event organizer (Amith), Responder is Shankar
+      const declinedWithEvent = ParseOutlookGraphEventMessage(
+        {
+          '@odata.type': '#microsoft.graph.eventMessageResponse',
+          meetingMessageType: 'meetingDeclined',
+          from: { emailAddress: { name: 'Shankar Sundarajan', address: 'shankar@example.com' } },
+          event: {
+            id: 'AAMk-evt-setup-01',
+            iCalUId: 'uid-setup-01@example.com',
+            subject: 'Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+            start: { dateTime: '2026-12-29T18:00:00.0000000', timeZone: 'UTC' },
+            end: { dateTime: '2026-12-29T18:30:00.0000000', timeZone: 'UTC' },
+            organizer: { emailAddress: { name: 'Amith Nagarajan', address: 'amith@example.com' } },
+            responseStatus: { response: 'organizer' },
+          },
+        },
+        { SelfEmail: 'amith@example.com' },
+      );
+      expect(declinedWithEvent?.MeetingMessageType).toBe('Response');
+      expect(declinedWithEvent?.ResponseVerb).toBe('Declined');
+      expect(declinedWithEvent?.Organizer).toEqual({
+        Name: 'Amith Nagarajan',
+        Email: 'amith@example.com',
+      });
+      expect(declinedWithEvent?.Responder).toEqual({
+        Name: 'Shankar Sundarajan',
+        Email: 'shankar@example.com',
+      });
+      expect(declinedWithEvent?.CanRespond).toBe(false);
+
+      // Case 3: Graph's documented enum typo `meetingTenativelyAccepted` on a raw list payload WITHOUT @odata.type or responseType
+      const tentativeTypoRaw = ParseOutlookGraphEventMessage(
+        {
+          meetingMessageType: 'meetingTenativelyAccepted',
+          startDateTime: { dateTime: '2026-12-29T18:00:00.0000000', timeZone: 'UTC' },
+          endDateTime: { dateTime: '2026-12-29T18:30:00.0000000', timeZone: 'UTC' },
+          from: { emailAddress: { name: 'Shankar Sundarajan', address: 'shankar@example.com' } },
+        },
+        { SelfEmail: 'amith@example.com' },
+      );
+      expect(tentativeTypoRaw?.MeetingMessageType).toBe('Response');
+      expect(tentativeTypoRaw?.ResponseVerb).toBe('Tentative');
+      expect(tentativeTypoRaw?.Responder).toEqual({
+        Name: 'Shankar Sundarajan',
+        Email: 'shankar@example.com',
+      });
+      expect(tentativeTypoRaw?.Organizer).toBeUndefined();
+      expect(tentativeTypoRaw?.CanRespond).toBe(false);
+
+      // Case 4: `meetingTentativelyAccepted` spelling with FallbackFrom when Graph omits from
+      const tentativeResponse = ParseOutlookGraphEventMessage(
+        {
+          '@odata.type': '#microsoft.graph.eventMessageResponse',
+          meetingMessageType: 'meetingTentativelyAccepted',
+          startDateTime: { dateTime: '2026-12-29T18:00:00.0000000', timeZone: 'UTC' },
+          endDateTime: { dateTime: '2026-12-29T18:30:00.0000000', timeZone: 'UTC' },
+        },
+        {
+          SelfEmail: 'amith@example.com',
+          FallbackFrom: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+        },
+      );
+      expect(tentativeResponse?.MeetingMessageType).toBe('Response');
+      expect(tentativeResponse?.ResponseVerb).toBe('Tentative');
+      expect(tentativeResponse?.Responder?.Name).toBe('Shankar Sundarajan');
+      expect(tentativeResponse?.Organizer).toBeUndefined();
+      expect(tentativeResponse?.CanRespond).toBe(false);
+    });
   });
 
   describe('OutlookGraphInboxProvider.RespondToCalendarEvent', () => {

@@ -68,6 +68,7 @@ import {
 import {
   ApplyOptimisticMeetingRsvp,
   MapRsvpActionToResponseStatus,
+  ShouldCheckMeetingInviteConflicts,
 } from '../engines/meeting-invite.engine.js';
 import { RenderChannelThreadView } from './channel-thread-renderer.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
@@ -4804,12 +4805,18 @@ export class MJInboxThreadDetailController {
     const calVer = this.options.CalendarDataVersion ?? 0;
     const conflictCacheKey = `${msgKey}|${calVer}|${invite.StartISO ?? ''}|${invite.EndISO ?? ''}`;
     const activeThreadIdAtStart = this.options.Thread?.ID ?? null;
-    const cachedConflict = this.inviteConflictByMsgId.get(conflictCacheKey);
+    const msgCtx = {
+      Subject: message.Subject,
+      SenderName: message.SenderName,
+      SenderAddress: message.SenderAddress,
+    };
+    const canCheckConflicts = ShouldCheckMeetingInviteConflicts(invite, msgCtx);
+    const cachedConflict = canCheckConflicts ? this.inviteConflictByMsgId.get(conflictCacheKey) : undefined;
     if (
+      canCheckConflicts &&
       !cachedConflict &&
       this.options.OnCheckInviteConflicts &&
-      !this.inFlightInviteConflictChecks.has(conflictCacheKey) &&
-      invite.MeetingMessageType !== 'Cancellation'
+      !this.inFlightInviteConflictChecks.has(conflictCacheKey)
     ) {
       this.inFlightInviteConflictChecks.add(conflictCacheKey);
       void Promise.resolve(this.options.OnCheckInviteConflicts(message.ID))
@@ -4835,11 +4842,12 @@ export class MJInboxThreadDetailController {
       PendingRsvpAction: this.pendingMeetingRsvpByMsgId.get(msgKey) ?? null,
       InlineErrorMessage: this.meetingRsvpErrorByMsgId.get(msgKey) ?? null,
       StatusAnnouncement: this.meetingRsvpAnnouncementByMsgId.get(msgKey) ?? null,
-      ConflictCheck: cachedConflict?.Result ?? null,
-      CheckedSourceCount: cachedConflict?.CheckedSourceCount ?? 0,
-      OnProposeNewTime: this.options.OnProposeNewTime
-        ? (slots) => this.options.OnProposeNewTime?.(message, slots)
-        : undefined,
+      ConflictCheck: canCheckConflicts ? (cachedConflict?.Result ?? null) : null,
+      CheckedSourceCount: canCheckConflicts ? (cachedConflict?.CheckedSourceCount ?? 0) : 0,
+      OnProposeNewTime:
+        canCheckConflicts && this.options.OnProposeNewTime
+          ? (slots) => this.options.OnProposeNewTime?.(message, slots)
+          : undefined,
       OnRespond: this.options.OnRespondToMeetingInvite
         ? (msg, action) => {
             void this.handleMeetingRsvp(msg, action);
@@ -4868,7 +4876,15 @@ export class MJInboxThreadDetailController {
     const msgKey = message.ID.toLowerCase();
     if (this.pendingMeetingRsvpByMsgId.has(msgKey)) return;
     const prevInvite = this.getEffectiveMeetingInvite(message);
-    if (!prevInvite || !prevInvite.CanRespond || prevInvite.MeetingMessageType === 'Cancellation') {
+    if (
+      !prevInvite ||
+      !prevInvite.CanRespond ||
+      !ShouldCheckMeetingInviteConflicts(prevInvite, {
+        Subject: message.Subject,
+        SenderName: message.SenderName,
+        SenderAddress: message.SenderAddress,
+      })
+    ) {
       return;
     }
 

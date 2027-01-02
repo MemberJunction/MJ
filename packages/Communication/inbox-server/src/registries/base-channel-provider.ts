@@ -7606,6 +7606,44 @@ function isGraphEventMessageRequestSource(raw: unknown): boolean {
   return lower === '#microsoft.graph.eventmessagerequest' || lower.endsWith('.eventmessagerequest');
 }
 
+function isGraphEventMessageResponseSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawType = (raw as Record<string, unknown>)['@odata.type'];
+  if (typeof rawType === 'string') {
+    const lower = rawType.trim().toLowerCase();
+    if (lower === '#microsoft.graph.eventmessageresponse' || lower.endsWith('.eventmessageresponse')) {
+      return true;
+    }
+  }
+  const mmt = (raw as Record<string, unknown>)['meetingMessageType'];
+  if (typeof mmt === 'string') {
+    const lower = mmt.trim().toLowerCase();
+    return (
+      lower === 'meetingaccepted' ||
+      lower === 'meetingtentativelyaccepted' ||
+      lower === 'meetingtenativelyaccepted' ||
+      lower === 'meetingdeclined'
+    );
+  }
+  return false;
+}
+
+function extractFallbackFromRawEventMessage(
+  rawEventMessage: unknown,
+  rawFrom: string | null | undefined,
+): { Name?: string; Email: string } | undefined {
+  if (rawEventMessage && typeof rawEventMessage === 'object' && !Array.isArray(rawEventMessage)) {
+    const fromObj = (rawEventMessage as { from?: { emailAddress?: { name?: unknown; address?: unknown } | null } | null }).from;
+    const addr = typeof fromObj?.emailAddress?.address === 'string' ? fromObj.emailAddress.address.trim() : '';
+    const name = typeof fromObj?.emailAddress?.name === 'string' ? fromObj.emailAddress.name.trim() : '';
+    if (addr || name) {
+      return { ...(name ? { Name: name } : {}), Email: addr || name };
+    }
+  }
+  const fallbackAddr = (rawFrom ?? '').trim();
+  return fallbackAddr ? { Email: fallbackAddr } : undefined;
+}
+
 async function fetchGraphEventMessageWithFallback(
   endpoint: GraphRestEndpointInfo,
   providerMessageId: string,
@@ -7621,7 +7659,7 @@ async function fetchGraphEventMessageWithFallback(
   if (isGraphEventMessageRequestSource(rawEventMessage)) {
     const requestCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageRequest`;
     const requestExpandedUrl =
-      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
       `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
     const requestExpandedRes = await fetch(requestExpandedUrl, { method: 'GET', headers });
     if (requestExpandedRes.ok) {
@@ -7632,9 +7670,23 @@ async function fetchGraphEventMessageWithFallback(
     }
   }
 
+  if (isGraphEventMessageResponseSource(rawEventMessage)) {
+    const responseCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageResponse`;
+    const responseExpandedUrl =
+      `${responseCastBase}?$select=meetingMessageType,responseType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
+      `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+    const responseExpandedRes = await fetch(responseExpandedUrl, { method: 'GET', headers });
+    if (responseExpandedRes.ok) {
+      return (await responseExpandedRes.json()) as unknown;
+    }
+    if (responseExpandedRes.status !== 400 && responseExpandedRes.status !== 404) {
+      return null;
+    }
+  }
+
   const castBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessage`;
   const expandedUrl =
-    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
     `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
 
   const expandedRes = await fetch(expandedUrl, { method: 'GET', headers });
@@ -7642,7 +7694,7 @@ async function fetchGraphEventMessageWithFallback(
     return (await expandedRes.json()) as unknown;
   }
   if (expandedRes.status === 400 || expandedRes.status === 404) {
-    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location`;
+    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,from,subject`;
     const simpleRes = await fetch(simpleUrl, { method: 'GET', headers });
     if (simpleRes.ok) {
       return (await simpleRes.json()) as unknown;
@@ -7734,16 +7786,24 @@ async function fetchOutlookMeetingInvitesBatch(
           const fetchedEventMsg = endpoint
             ? await fetchGraphEventMessageWithFallback(endpoint, id, sourceMeta.RawEventMessage)
             : null;
+          const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta.RawEventMessage, raw.From);
           invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
             SelfEmail: mailbox,
             FallbackSubject: raw.Subject,
             FallbackBodyText: raw.Body,
+            FallbackFrom: fallbackFrom,
           });
         }
         if (!invite && icsAttachment) {
           const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
           if (icsText) {
-            invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
+            const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta?.RawEventMessage, raw.From);
+            invite = ParseIcsCalendarInvite(icsText, {
+              SelfEmail: mailbox,
+              SenderEmail: fallbackFrom?.Email,
+              SenderName: fallbackFrom?.Name,
+              FallbackSubject: raw.Subject,
+            });
           }
         }
         if (invite) {

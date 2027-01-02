@@ -16,6 +16,10 @@ import {
 } from '@memberjunction/core';
 import {
     NormalizeMeetingInvite,
+    ResolveEffectiveMeetingMessageType,
+    ResolveMeetingResponder,
+    ResolveMeetingResponseVerb,
+    ShouldCheckMeetingInviteConflicts,
     type CalendarRsvpAction,
 } from '@memberjunction/inbox-core/calendar';
 import type {
@@ -223,6 +227,14 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                         normalized.MyResponseStatus === 'Declined'
                             ? normalized.MyResponseStatus
                             : 'None';
+                    const msgContext = {
+                        Subject: typeof msg['Subject'] === 'string' ? msg['Subject'] : null,
+                        SenderName: typeof msg['SenderName'] === 'string' ? msg['SenderName'] : null,
+                        SenderAddress: typeof msg['SenderAddress'] === 'string' ? msg['SenderAddress'] : null,
+                    };
+                    const effectiveType = ResolveEffectiveMeetingMessageType(normalized, msgContext);
+                    const responder = ResolveMeetingResponder(normalized, msgContext);
+                    const responseVerb = ResolveMeetingResponseVerb(normalized, msgContext);
                     meetingInvite = {
                         MessageID: msgId,
                         AccountID: typeof msg['AccountID'] === 'string' ? msg['AccountID'] : null,
@@ -237,8 +249,11 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                         JoinUrl: normalized.JoinUrl ?? null,
                         JoinProviderLabel: providerLabel,
                         MyResponseStatus: myStatus,
-                        IsCancelled: normalized.MeetingMessageType === 'Cancellation',
-                        CanRespond: normalized.MeetingMessageType !== 'Cancellation' && normalized.CanRespond !== false,
+                        MeetingMessageType: effectiveType,
+                        ResponseVerb: responseVerb,
+                        ResponderName: responder?.Name ?? responder?.Email ?? null,
+                        IsCancelled: effectiveType === 'Cancellation',
+                        CanRespond: ShouldCheckMeetingInviteConflicts(normalized, msgContext) && normalized.CanRespond !== false,
                     };
                 }
             }
