@@ -8,8 +8,11 @@
  * - UUID validation & SQL escaping on ExtraFilter IDs
  */
 
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { SYSTEM_USER_ID, WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 
 interface AuthStateRow {
@@ -39,24 +42,45 @@ const { mockDb } = vi.hoisted(() => ({
         runViewQueries: [] as Array<{ EntityName: string; ExtraFilter?: string }>,
         oauthTokens: new Map<string, { ID: string; MCPServerConnectionID: string; CredentialID: string; TokenType: string; ExpiresAt: Date; Scope: string | null; IssuerURL: string; LastRefreshAt: Date | null; RefreshCount: number }>(),
         credentialById: new Map<string, Record<string, string>>(),
+        credentialIdByName: new Map<string, string>(),
+        systemOnlyUserId: null as string | null,
         nextId: 1,
     },
 }));
 
 const CONN_ID = '11111111-1111-4111-8111-111111111111';
 const SERVER_ID = '22222222-2222-4222-8222-222222222222';
-const ALICE: UserInfo = { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Email: 'alice@example.com' } as UserInfo;
-const BOB: UserInfo = { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Email: 'bob@example.com' } as UserInfo;
+const ALICE: UserInfo = { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Email: 'alice@example.com', Type: 'User' } as UserInfo;
+const BOB: UserInfo = { ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', Email: 'bob@example.com', Type: 'User' } as UserInfo;
+const SYSTEM_USER: UserInfo = { ID: SYSTEM_USER_ID, Email: 'system@example.com', Type: 'Owner' } as UserInfo;
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
+
+    const SYSTEM_ONLY_ENTITIES = new Set([
+        'MJ: O Auth Authorization States',
+        'MJ: O Auth Tokens',
+        'MJ: O Auth Client Registrations',
+        'MJ: O Auth Auth Server Metadata Cache',
+        'MJ: Credentials',
+    ]);
+
+    function isAllowed(entityName: string, contextUser?: { ID?: string }): boolean {
+        if (!mockDb.systemOnlyUserId || !SYSTEM_ONLY_ENTITIES.has(entityName)) {
+            return true;
+        }
+        return Boolean(contextUser?.ID && contextUser.ID.toLowerCase() === mockDb.systemOnlyUserId.toLowerCase());
+    }
 
     class MockRunView {
         static FromMetadataProvider() {
             return new MockRunView();
         }
-        async RunView(params: { EntityName: string; ExtraFilter?: string }) {
+        async RunView(params: { EntityName: string; ExtraFilter?: string }, contextUser?: { ID?: string }) {
             mockDb.runViewQueries.push(params);
+            if (!isAllowed(params.EntityName, contextUser)) {
+                return { Success: false, Results: [], ErrorMessage: `Permission denied on ${params.EntityName}` };
+            }
             if (params.EntityName === 'MJ: O Auth Authorization States') {
                 const match = params.ExtraFilter?.match(/StateParameter='([^']*)'/);
                 const stateParam = match ? match[1].replace(/''/g, "'") : '';
@@ -85,6 +109,12 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                 const row = mockDb.oauthTokens.get(cid);
                 return { Success: true, Results: row ? [{ ...row }] : [] };
             }
+            if (params.EntityName === 'MJ: Credentials') {
+                const match = params.ExtraFilter?.match(/Name='([^']*)'/);
+                const credName = match ? match[1].replace(/''/g, "'").toLowerCase() : '';
+                const credId = mockDb.credentialIdByName.get(credName);
+                return { Success: true, Results: credId ? [{ ID: credId }] : [] };
+            }
             return { Success: true, Results: [] };
         }
     }
@@ -92,12 +122,18 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     class MockEntity {
         private data: Record<string, unknown> = {};
         private loadedId: string | null = null;
-        constructor(private readonly entityName: string) {}
+        constructor(
+            private readonly entityName: string,
+            private readonly contextUser?: { ID?: string }
+        ) {}
         NewRecord() {
             this.loadedId = null;
             this.data = {};
         }
         async InnerLoad(key: { KeyValuePairs: Array<{ Value: string }> }) {
+            if (!isAllowed(this.entityName, this.contextUser)) {
+                return false;
+            }
             const id = key.KeyValuePairs[0]?.Value;
             if (this.entityName === 'MJ: O Auth Authorization States') {
                 const row = mockDb.authStates.get(id);
@@ -122,6 +158,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             this.data[field] = value;
         }
         async Save() {
+            if (!isAllowed(this.entityName, this.contextUser)) {
+                return false;
+            }
             if (this.entityName === 'MJ: O Auth Authorization States') {
                 const id = this.loadedId ?? `33333333-3333-4333-8333-${String(mockDb.nextId++).padStart(12, '0')}`;
                 this.data['ID'] = id;
@@ -152,8 +191,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         static get Provider() {
             return {};
         }
-        async GetEntityObject(entityName: string) {
-            return new MockEntity(entityName);
+        async GetEntityObject(entityName: string, contextUser?: { ID?: string }) {
+            return new MockEntity(entityName, contextUser);
         }
     }
 
@@ -170,9 +209,11 @@ vi.mock('@memberjunction/credentials', () => ({
     CredentialEngine: {
         Instance: {
             Config: vi.fn(async () => undefined),
+            getCredentialById: vi.fn(() => undefined),
             StoreUserDelegatedCredential: vi.fn(
                 async (opts: { ownerUserId: string; providerName: string; accessToken: string; refreshToken?: string }) => {
                     const id = `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
+                    const name = `UserOAuth3LO:${opts.providerName}:${opts.ownerUserId}`;
                     mockDb.delegatedStores.push({
                         ownerUserId: opts.ownerUserId,
                         providerName: opts.providerName,
@@ -183,6 +224,7 @@ vi.mock('@memberjunction/credentials', () => ({
                         ...(opts.refreshToken ? { refreshToken: opts.refreshToken } : {}),
                         ownerUserId: opts.ownerUserId,
                     });
+                    mockDb.credentialIdByName.set(name.toLowerCase(), id);
                     return { ID: id };
                 }
             ),
@@ -190,15 +232,17 @@ vi.mock('@memberjunction/credentials', () => ({
                 const id = `55555555-5555-4555-8555-${String(mockDb.nextId++).padStart(12, '0')}`;
                 mockDb.storedCredentials.push({ type, name, values: { ...values } });
                 mockDb.credentialById.set(id, { ...values });
+                mockDb.credentialIdByName.set(name.toLowerCase(), id);
                 return { ID: id };
             }),
             updateCredential: vi.fn(async (id: string, values: Record<string, string>) => {
                 mockDb.credentialById.set(id, { ...values });
             }),
-            getCredential: vi.fn(async (_name: string, opts: { credentialId?: string }) => {
-                const values = opts.credentialId ? mockDb.credentialById.get(opts.credentialId) : undefined;
+            getCredential: vi.fn(async (name: string, opts: { credentialId?: string }) => {
+                const resolvedId = opts.credentialId ?? mockDb.credentialIdByName.get(name.toLowerCase());
+                const values = resolvedId ? mockDb.credentialById.get(resolvedId) : undefined;
                 if (!values) throw new Error('Credential not found');
-                return { values: { ...values } };
+                return { credential: { ID: resolvedId }, values: { ...values } };
             }),
         },
     },
@@ -215,6 +259,8 @@ vi.mock('../oauth/OAuthAuditLogger.js', () => ({
     }),
 }));
 
+import { MCPClientManager } from '../MCPClientManager.js';
+import { AuthServerDiscovery } from '../oauth/AuthServerDiscovery.js';
 import { OAuthManager } from '../oauth/OAuthManager.js';
 import { TokenManager } from '../oauth/TokenManager.js';
 import { PKCEGenerator } from '../oauth/PKCEGenerator.js';
@@ -238,12 +284,15 @@ describe('F-11: MCP OAuth Hardening', () => {
         mockDb.runViewQueries = [];
         mockDb.oauthTokens.clear();
         mockDb.credentialById.clear();
+        mockDb.credentialIdByName.clear();
+        mockDb.systemOnlyUserId = null;
         mockDb.nextId = 1;
         delete GetGlobalObjectStore()['___MCP_OAUTH_CONSUMED_STATES'];
     });
 
     afterEach(() => {
         globalThis.fetch = originalFetch;
+        vi.restoreAllMocks();
     });
 
     describe('SSRF-safe SafeOAuthHttpFetch & URL validation', () => {
@@ -484,6 +533,263 @@ describe('F-11: MCP OAuth Hardening', () => {
                 }, ALICE)
             ).rejects.toThrow(/valid UUID/i);
             expect(mockDb.runViewQueries).toHaveLength(0);
+        });
+
+        it('P0-2: non-owner UI user completes full initiate -> complete -> load flow when OAuth tables are System-only', async () => {
+            mockDb.systemOnlyUserId = SYSTEM_USER_ID;
+            const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+            const isSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+                (u) => Boolean(u?.ID && u.ID.toLowerCase() === SYSTEM_USER_ID.toLowerCase())
+            );
+            mockDiscoveryAndTokenFetch();
+
+            try {
+                const manager = new OAuthManager();
+                const init = await manager.InitiateAuthorizationFlow(
+                    CONN_ID,
+                    SERVER_ID,
+                    {
+                        OAuthIssuerURL: 'https://auth.example.com',
+                        OAuthClientID: 'client-123',
+                        OAuthClientSecretEncrypted: 'secret-xyz',
+                    },
+                    'https://api.example.com',
+                    ALICE,
+                    { cookieBound: true }
+                );
+                expect(init.success).toBe(true);
+                expect(init.stateParameter?.startsWith('cb1.')).toBe(true);
+
+                // Cross-user Bob is still rejected even though DB queries run under System user
+                const bobAttempt = await manager.CompleteAuthorizationFlow(init.stateParameter!, 'code-1', BOB);
+                expect(bobAttempt.success).toBe(false);
+                expect(bobAttempt.errorCode).toBe('state_mismatch');
+
+                // Alice completes and can load her token; Bob cannot
+                const aliceComplete = await manager.CompleteAuthorizationFlow(init.stateParameter!, 'code-1', ALICE);
+                expect(aliceComplete.success).toBe(true);
+
+                const tm = new TokenManager();
+                expect((await tm.LoadTokens(CONN_ID, ALICE))?.accessToken).toBe('tok-access-1');
+                expect(await tm.LoadTokens(CONN_ID, BOB)).toBeNull();
+            } finally {
+                getSysSpy.mockRestore();
+                isSysSpy.mockRestore();
+            }
+        });
+    });
+
+    describe('P0-1: Per-user MCPClientManager OAuth2 transport isolation', () => {
+        it('keys OAuth2 connections per user so Bob never reuses Alice transport and disconnecting Alice keeps Bob alive', async () => {
+            const manager = new MCPClientManager();
+            const closedTransports: string[] = [];
+
+            interface OpenConnectionInternals {
+                openClientConnection(
+                    connectionId: string,
+                    options: { contextUser: UserInfo }
+                ): Promise<{
+                    client: { close: () => Promise<void> };
+                    transport: { close: () => Promise<void>; tag: string };
+                    serverConfig: { ID: string; Name: string; DefaultAuthType: string; TransportType: string };
+                    connectionConfig: { ID: string; AutoSyncTools: boolean };
+                    baseDefaultTarget: undefined;
+                    capabilities: Record<string, unknown>;
+                }>;
+                updateConnectionStatus(connectionId: string, status: string, contextUser: UserInfo): Promise<void>;
+            }
+
+            const internals = manager as unknown as OpenConnectionInternals;
+            vi.spyOn(internals, 'updateConnectionStatus').mockResolvedValue(undefined);
+            vi.spyOn(internals, 'openClientConnection').mockImplementation(async (_connId, opts) => {
+                const tag = `transport-for-${opts.contextUser.Email}`;
+                return {
+                    client: { close: vi.fn(async () => undefined) },
+                    transport: {
+                        tag,
+                        close: vi.fn(async () => {
+                            closedTransports.push(tag);
+                        }),
+                    },
+                    serverConfig: {
+                        ID: SERVER_ID,
+                        Name: 'OAuth MCP Server',
+                        DefaultAuthType: 'OAuth2',
+                        TransportType: 'StreamableHTTP',
+                    },
+                    connectionConfig: {
+                        ID: CONN_ID,
+                        AutoSyncTools: false,
+                    },
+                    baseDefaultTarget: undefined,
+                    capabilities: {},
+                };
+            });
+
+            // 1. Alice connects -> only Alice is connected
+            const aliceConn = await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true });
+            expect(manager.IsConnected(CONN_ID, ALICE)).toBe(true);
+            expect(manager.IsConnected(CONN_ID.toUpperCase(), ALICE)).toBe(true);
+            expect(manager.IsConnected(CONN_ID, BOB)).toBe(false);
+            expect(manager.GetConnectionInfo(CONN_ID, BOB)).toBeNull();
+            expect(manager.GetActiveConnections(ALICE)).toEqual([CONN_ID]);
+            expect(manager.GetActiveConnections(BOB)).toEqual([]);
+
+            // 2. Bob connects -> gets his own isolated transport, NOT Alice's
+            const bobConn = await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true });
+            expect(bobConn).not.toBe(aliceConn);
+            expect(bobConn.transport).not.toBe(aliceConn.transport);
+            expect(manager.IsConnected(CONN_ID, BOB)).toBe(true);
+            expect(manager.GetConnectionInfo(CONN_ID, ALICE)?.serverName).toBe('OAuth MCP Server');
+            expect(manager.GetConnectionInfo(CONN_ID, BOB)?.serverName).toBe('OAuth MCP Server');
+            // Re-calling connect() for Alice or Bob reuses ONLY that user's own transport
+            expect(await manager.connect(CONN_ID, { contextUser: ALICE, skipAutoSync: true })).toBe(aliceConn);
+            expect(await manager.connect(CONN_ID, { contextUser: BOB, skipAutoSync: true })).toBe(bobConn);
+
+            // 3. Disconnecting Alice closes ONLY Alice's transport; Bob remains connected
+            await manager.disconnect(CONN_ID, { contextUser: ALICE });
+            expect(closedTransports).toEqual([`transport-for-${ALICE.Email}`]);
+            expect(manager.IsConnected(CONN_ID, ALICE)).toBe(false);
+            expect(manager.IsConnected(CONN_ID, BOB)).toBe(true);
+
+            // 4. Disconnecting Bob cleans up completely
+            await manager.disconnect(CONN_ID, { contextUser: BOB });
+            expect(closedTransports).toEqual([`transport-for-${ALICE.Email}`, `transport-for-${BOB.Email}`]);
+            expect(manager.IsConnected(CONN_ID, BOB)).toBe(false);
+            expect(manager.GetActiveConnections()).toEqual([]);
+        });
+    });
+
+    describe('P1-9 & P2: GitHub App mint SSRF guard, SafeOAuthHttpFetch body/timeout, and RFC 8414 issuer equality', () => {
+        it('mintGitHubAppInstallationToken refuses SSRF URLs, 302 redirects, and never echoes raw upstream error body', async () => {
+            const { privateKey } = crypto.generateKeyPairSync('rsa', {
+                modulusLength: 2048,
+                privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+                publicKeyEncoding: { type: 'spki', format: 'pem' },
+            });
+            const manager = new MCPClientManager() as unknown as {
+                mintGitHubAppInstallationToken(
+                    appId: string,
+                    installationId: string,
+                    privateKeyPem: string,
+                    apiBaseUrl?: string
+                ): Promise<string>;
+            };
+
+            const fetchSpy = vi.fn();
+            globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+            // IMDS & loopback SSRF targets rejected before any network call
+            await expect(
+                manager.mintGitHubAppInstallationToken('123', '456', privateKey, 'http://169.254.169.254')
+            ).rejects.toThrow(/Blocked unsafe OAuth endpoint URL/i);
+            await expect(
+                manager.mintGitHubAppInstallationToken('123', '456', privateKey, 'https://127.0.0.1')
+            ).rejects.toThrow(/Blocked unsafe OAuth endpoint URL/i);
+            expect(fetchSpy).not.toHaveBeenCalled();
+
+            // 302 redirect refused
+            globalThis.fetch = vi.fn(async () =>
+                new Response(null, { status: 302, headers: { Location: 'https://evil.example/steal-jwt' } })
+            ) as unknown as typeof fetch;
+            await expect(
+                manager.mintGitHubAppInstallationToken('123', '456', privateKey, 'https://api.github.com')
+            ).rejects.toThrow(/redirects are blocked/i);
+
+            // HTTP 500 error MUST NOT echo raw upstream secret text
+            globalThis.fetch = vi.fn(async () =>
+                new Response('{"message":"TOP_SECRET_UPSTREAM_LEAK"}', { status: 500 })
+            ) as unknown as typeof fetch;
+            try {
+                await manager.mintGitHubAppInstallationToken('123', '456', privateKey, 'https://api.github.com');
+                expect.unreachable('Expected mintGitHubAppInstallationToken to reject on HTTP 500');
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                expect(msg).toContain('HTTP 500');
+                expect(msg).not.toContain('TOP_SECRET_UPSTREAM_LEAK');
+            }
+        });
+
+        it('SafeOAuthHttpFetch pinned Node transport supports URLSearchParams/Buffer bodies and enforces wall-clock timeout', async () => {
+            // Ensure globalThis.fetch is the real unmocked fetch so SafeOAuthHttpFetch executes executePinnedNodeRequest
+            globalThis.fetch = originalFetch;
+
+            let receivedBody = '';
+            let receivedContentType = '';
+            const server = http.createServer((req, res) => {
+                if (req.url === '/slow') {
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    res.write('chunk-1');
+                    // Never end response — must hit wall-clock timeout
+                    return;
+                }
+                const chunks: Buffer[] = [];
+                req.on('data', (c: Buffer) => chunks.push(c));
+                req.on('end', () => {
+                    receivedBody = Buffer.concat(chunks).toString('utf8');
+                    receivedContentType = String(req.headers['content-type'] ?? '');
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: true }));
+                });
+            });
+
+            await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const port = (server.address() as AddressInfo).port;
+            const baseUrl = `http://127.0.0.1:${port}`;
+
+            try {
+                // 1. URLSearchParams body
+                const params = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: 'rt-1' });
+                const r1 = await SafeOAuthHttpFetch(
+                    `${baseUrl}/token`,
+                    { method: 'POST', body: params },
+                    { AllowLocalhostDev: true, DnsLookupFn: async () => [{ address: '127.0.0.1', family: 4 }] }
+                );
+                expect(r1.status).toBe(200);
+                expect(receivedBody).toBe('grant_type=refresh_token&refresh_token=rt-1');
+                expect(receivedContentType).toContain('application/x-www-form-urlencoded');
+
+                // 2. Buffer body
+                const r2 = await SafeOAuthHttpFetch(
+                    `${baseUrl}/token`,
+                    { method: 'POST', body: Buffer.from('raw-buffer-payload', 'utf8') },
+                    { AllowLocalhostDev: true, DnsLookupFn: async () => [{ address: '127.0.0.1', family: 4 }] }
+                );
+                expect(r2.status).toBe(200);
+                expect(receivedBody).toBe('raw-buffer-payload');
+
+                // 3. Wall-clock timeout aborts slow/trickle response
+                await expect(
+                    SafeOAuthHttpFetch(
+                        `${baseUrl}/slow`,
+                        { method: 'GET' },
+                        {
+                            AllowLocalhostDev: true,
+                            TimeoutMs: 120,
+                            DnsLookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+                        }
+                    )
+                ).rejects.toThrow(/timed out/i);
+            } finally {
+                server.closeAllConnections?.();
+                await new Promise<void>((resolve) => server.close(() => resolve()));
+            }
+        });
+
+        it('AuthServerDiscovery enforces RFC 8414 §3.3 exact issuer equality', async () => {
+            globalThis.fetch = vi.fn(async () =>
+                new Response(
+                    JSON.stringify({
+                        issuer: 'https://evil-idp.example.com',
+                        authorization_endpoint: 'https://auth.example.com/authorize',
+                        token_endpoint: 'https://auth.example.com/token',
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                )
+            ) as unknown as typeof fetch;
+
+            const discovery = new AuthServerDiscovery();
+            await expect(discovery.GetMetadata('https://auth.example.com', ALICE)).rejects.toThrow(/issuer mismatch|Failed to discover/i);
         });
     });
 });

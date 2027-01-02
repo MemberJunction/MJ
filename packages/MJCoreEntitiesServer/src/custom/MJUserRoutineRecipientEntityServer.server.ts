@@ -5,6 +5,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    IsOwnerOrSystemUser,
     LogError,
     RunView,
     UserInfo,
@@ -18,7 +19,7 @@ import { MJUserRoutineRecipientEntity } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 
 /** Fields on `MJ: User Routine Recipients` that non-owner callers may not target with `'Use'` transaction variables. */
-const RECIPIENT_TX_VAR_GUARDED_FIELDS = ['ID', 'RoutineID'] as const;
+const RECIPIENT_TX_VAR_GUARDED_FIELDS = ['ID', 'RoutineID', 'UserID', 'Email'] as const;
 
 function isMetadataProvider(
     provider: IEntityDataProvider | null | undefined
@@ -30,10 +31,7 @@ function isSystemOrOwnerUser(user: UserInfo | null | undefined): boolean {
     if (!user) {
         return false;
     }
-    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
-        return true;
-    }
-    return user.Type?.trim().toLowerCase() === 'owner';
+    return WellKnownUserSource.Instance.IsSystemUser(user) || IsOwnerOrSystemUser(user);
 }
 
 /**
@@ -63,8 +61,60 @@ export class MJUserRoutineRecipientEntityServer extends MJUserRoutineRecipientEn
                 ValidationErrorType.Failure
             ));
         }
+        this.validateOwnership(result);
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    /**
+     * Synchronous ownership & transaction-variable guard (`P1-7`): blocks `'Use'` transaction
+     * variables targeting guarded identity/recipient fields, enforces `RoutineID` immutability on
+     * saved rows, and fails closed when `ContextCurrentUser` is missing on a database provider.
+     */
+    private validateOwnership(result: ValidationResult): void {
+        const actor = this.ContextCurrentUser;
+        if (isSystemOrOwnerUser(actor)) {
+            return;
+        }
+        if (IsSetByTransactionVariable(this, RECIPIENT_TX_VAR_GUARDED_FIELDS)) {
+            result.Errors.push(new ValidationErrorInfo(
+                'RoutineID',
+                'Transaction variables cannot target ID, RoutineID, UserID, or Email on MJ: User Routine Recipients.',
+                this.RoutineID ?? null,
+                ValidationErrorType.Failure
+            ));
+            return;
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType === 'Database' && !actor?.ID) {
+            result.Errors.push(new ValidationErrorInfo(
+                'RoutineID',
+                'Authenticated user context is required to manage routine recipients.',
+                this.RoutineID ?? null,
+                ValidationErrorType.Failure
+            ));
+            return;
+        }
+        if (this.IsSaved) {
+            const routineField =
+                typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RoutineID') : null;
+            const oldRoutineId =
+                typeof routineField?.OldValue === 'string' && routineField.OldValue.trim().length > 0
+                    ? routineField.OldValue.trim()
+                    : null;
+            const curRoutineId =
+                typeof this.RoutineID === 'string' && this.RoutineID.trim().length > 0
+                    ? this.RoutineID.trim()
+                    : null;
+            if (routineField?.Dirty && oldRoutineId && (!curRoutineId || !UUIDsEqual(oldRoutineId, curRoutineId))) {
+                result.Errors.push(new ValidationErrorInfo(
+                    'RoutineID',
+                    'RoutineID is immutable on an existing routine recipient.',
+                    this.RoutineID ?? null,
+                    ValidationErrorType.Failure
+                ));
+            }
+        }
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {

@@ -76,6 +76,7 @@ import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
 import { EntityReadPermissionError } from './EntityReadPermissionError.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import {
   GetImpersonationSession,
   IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
@@ -1184,11 +1185,31 @@ export class ResolverBase {
   ]);
 
   /**
+   * Returns true when `contextUser` is a scope-limited principal (anonymous/scoped magic link,
+   * widget guest, row-filtered/acting-context API key, or PublicAnonymous) that must NEVER inherit
+   * global `IsShared` or baseline seeded system views.
+   */
+  private isScopeLimitedSavedViewPrincipal(contextUser: UserInfo): boolean {
+    if (WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+      return false;
+    }
+    return (
+      IsScopeLimitedPrincipal(contextUser) ||
+      Boolean(contextUser.WidgetGuestContext) ||
+      Boolean(contextUser.APIKeyRowFilters && contextUser.APIKeyRowFilters.length > 0) ||
+      Boolean(contextUser.APIKeyActingContext) ||
+      contextUser.AuthMethod === 'PublicAnonymous'
+    );
+  }
+
+  /**
    * Evaluates per-caller authorization to read/run a saved `MJ: User Views` record (M10).
    * Never mutates the shared cached entity instance (`UserViewEngine` loads as System user).
    * Allows: System user, sysadmin Owner/System role, view owner (`UserID`), baseline seeded system
    * views, shared views (`IsShared === true`), or an explicit `CanUserView` / `ResourcePermissionEngine`
-   * grant to `contextUser`. Fails closed when `contextUser` is missing or none of the above holds.
+   * grant to `contextUser`. Scope-limited principals are NEVER granted access via `IsShared` or
+   * baseline seeded system views (and anonymous guests cannot access saved views). Fails closed
+   * when `contextUser` is missing or none of the above holds.
    */
   protected IsUserAuthorizedToViewSavedView(
     view: MJUserViewEntityExtended | null | undefined,
@@ -1203,6 +1224,22 @@ export class ResolverBase {
     }
     if (!contextUser?.ID) {
       return false;
+    }
+    if (this.isScopeLimitedSavedViewPrincipal(contextUser)) {
+      // Anonymous / guest sessions share a generic principal ID and must not execute saved views.
+      if (
+        contextUser.IsMagicLinkAnonymous ||
+        Boolean(contextUser.WidgetGuestContext) ||
+        contextUser.AuthMethod === 'PublicAnonymous'
+      ) {
+        return false;
+      }
+      // Non-anonymous scope-limited sessions (e.g. MagicLinkScope, row-filtered API key):
+      // reject IsShared and seeded system views; require explicit ownership or direct ResourcePermission grant.
+      if (view.UserID && UUIDsEqual(view.UserID, contextUser.ID)) {
+        return true;
+      }
+      return this.getUserViewResourcePermissionLevel(view, contextUser) !== null;
     }
     if (
       contextUser.Type?.trim().toLowerCase() === 'owner' ||
@@ -2411,6 +2448,20 @@ export class ResolverBase {
       for (let i = 0; i < params.length; i++) {
         const param = params[i];
         try {
+          const itemUser = (param.userPayload ? this.GetUserFromPayload(param.userPayload) : null) ?? contextUser;
+          // Defense-in-depth (M10): enforce saved-view read & SaveViewResults authorization in batch execution too.
+          if (param.viewInfo?.ID) {
+            const isSystemCaller = param.userPayload?.isSystemUser === true;
+            if (!this.IsUserAuthorizedToViewSavedView(param.viewInfo, itemUser ?? undefined, isSystemCaller)) {
+              finalResults[i] = this.buildFailedRunViewResult('Access denied to saved view', true);
+              continue;
+            }
+            if (param.saveViewResults === true && !this.IsUserAuthorizedToSaveViewResults(param.viewInfo, itemUser ?? undefined, isSystemCaller)) {
+              finalResults[i] = this.buildFailedRunViewResult('Access denied: cannot save view results for this view', true);
+              continue;
+            }
+          }
+
           // SECURITY: same GraphQL-boundary BaseView screen as RunViewGenericInternal.
           this.screenClientViewClauses(
             {
@@ -2421,7 +2472,7 @@ export class ResolverBase {
               aggregates: param.aggregates,
             },
             md,
-            contextUser ?? undefined,
+            itemUser ?? undefined,
           );
 
           if (param.viewInfo) {

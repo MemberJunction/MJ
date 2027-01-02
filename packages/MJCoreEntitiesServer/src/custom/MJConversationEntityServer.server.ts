@@ -7,9 +7,14 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsAnonymousUserIdentity,
+    IsOwnerOrSystemUser,
     LogError,
+    ResolveRLSScopeResourceID,
     RunView,
     RunViewParams,
+    UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
@@ -249,6 +254,8 @@ export class MJConversationEntityServer extends MJConversationEntity {
             checkParentOwnerOnlyChange(this),
             checkInheritanceReadingsAgree(this),
             checkAnchorTransactionVariables(this),
+            checkVisitorKeyChange(this),
+            checkLastConversationSync(this),
             this.checkCapabilityEnvelopeChange(),
         ]) {
             if (violation) {
@@ -265,6 +272,13 @@ export class MJConversationEntityServer extends MJConversationEntity {
         if (parentOwnerMessage) {
             result.Errors.push(
                 new ValidationErrorInfo('ParentID', parentOwnerMessage, this.ParentID ?? null, ValidationErrorType.Failure)
+            );
+            result.Success = false;
+        }
+        const lastConvMessage = await checkLastConversationTargetOwnership(this);
+        if (lastConvMessage) {
+            result.Errors.push(
+                new ValidationErrorInfo('LastConversationID', lastConvMessage, this.LastConversationID ?? null, ValidationErrorType.Failure)
             );
             result.Success = false;
         }
@@ -418,9 +432,19 @@ export class MJConversationEntityServer extends MJConversationEntity {
             this.recordSaveDenied(anchoredRefusal);
             return false;
         }
+        const visitorKeyViolation = checkVisitorKeyChange(this);
+        if (visitorKeyViolation) {
+            this.recordSaveDenied(visitorKeyViolation.Message);
+            return false;
+        }
         const parentOwnerRefusal = await checkParentTargetOwnership(this);
         if (parentOwnerRefusal) {
             this.recordSaveDenied(parentOwnerRefusal);
+            return false;
+        }
+        const lastConvRefusal = await checkLastConversationTargetOwnership(this);
+        if (lastConvRefusal) {
+            this.recordSaveDenied(lastConvRefusal);
             return false;
         }
         const projectAccessRefusal = await checkProjectTargetAccess(this);
@@ -947,6 +971,207 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
     }
     if (!parentRow.UserID || !UUIDsEqual(parentRow.UserID, user.ID)) {
         return 'You can only nest a conversation under a parent conversation that you own.';
+    }
+    return null;
+}
+
+/** Returns true when `user` is the System principal or a non-anonymous Owner-type user. */
+function isConversationSystemOrOwner(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return IsServerSystemUser(user) || IsOwnerOrSystemUser(user);
+}
+
+/** Resolves the verified anonymous session scope (`ExternalID`) and returning-visitor key (`VisitorKey`) off `user`. */
+function resolveAnonymousScopeForConversation(user: UserInfo): { ScopeId: string | null; VisitorKey: string | null } {
+    const scopeId =
+        ResolveRLSScopeResourceID(user) ??
+        (typeof user.AnonymousVisitorID === 'string' && user.AnonymousVisitorID.trim().length > 0
+            ? user.AnonymousVisitorID.trim()
+            : null);
+    const visitorKey =
+        typeof user.ReturningVisitorContext?.VisitorKey === 'string' &&
+        user.ReturningVisitorContext.VisitorKey.trim().length > 0
+            ? user.ReturningVisitorContext.VisitorKey.trim()
+            : null;
+    return { ScopeId: scopeId, VisitorKey: visitorKey };
+}
+
+/**
+ * Enforces `P0-6`: `VisitorKey` on `MJ: Conversations` is server-managed and cannot be authored
+ * or mutated by non-System / non-Owner callers (the only non-System create exception is the exact
+ * server-verified JWT claim carried on `ContextCurrentUser.ReturningVisitorContext.VisitorKey`).
+ */
+function checkVisitorKeyChange(entity: MJConversationEntityServer): ValidationErrorInfo | null {
+    const user = entity.ContextCurrentUser;
+    if (isConversationSystemOrOwner(user)) {
+        return null;
+    }
+    const viaTxVar = IsSetByTransactionVariableInISAChain(entity, ['VisitorKey']);
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('VisitorKey') : undefined;
+    const curStr = typeof entity.VisitorKey === 'string' && entity.VisitorKey.trim().length > 0
+        ? entity.VisitorKey.trim()
+        : null;
+    const oldStr = typeof field?.OldValue === 'string' && field.OldValue.trim().length > 0
+        ? field.OldValue.trim()
+        : null;
+
+    const mutated = viaTxVar || (
+        !entity.IsSaved
+            ? curStr !== null
+            : field
+                ? field.OldValue === undefined
+                    ? Boolean(field.Dirty) || curStr !== null
+                    : oldStr !== curStr
+                : curStr !== null
+    );
+    if (!mutated) {
+        return null;
+    }
+
+    // Permit the server-minted returning-visitor create path (SessionManager) when the new
+    // VisitorKey exactly matches the signed JWT claim stamped onto ReturningVisitorContext.
+    const verifiedVisitorKey = user?.ReturningVisitorContext?.VisitorKey?.trim() ?? null;
+    if (!entity.IsSaved && !viaTxVar && curStr !== null && verifiedVisitorKey !== null && curStr === verifiedVisitorKey) {
+        return null;
+    }
+
+    return new ValidationErrorInfo(
+        'VisitorKey',
+        'VisitorKey on MJ: Conversations is server-managed and cannot be set or modified directly by non-system callers.',
+        entity.VisitorKey ?? null,
+        ValidationErrorType.Failure,
+    );
+}
+
+/** Synchronous `LastConversationID` self-reference and transaction-variable guard (`P0-6`). */
+function checkLastConversationSync(entity: MJConversationEntityServer): ValidationErrorInfo | null {
+    const lastConvId = typeof entity.LastConversationID === 'string' ? entity.LastConversationID.trim() : '';
+    if (lastConvId && entity.ID && UUIDsEqual(lastConvId, entity.ID)) {
+        return new ValidationErrorInfo(
+            'LastConversationID',
+            'A conversation cannot reference itself as LastConversationID.',
+            lastConvId,
+            ValidationErrorType.Failure,
+        );
+    }
+    if (!isConversationSystemOrOwner(entity.ContextCurrentUser) && IsSetByTransactionVariableInISAChain(entity, ['LastConversationID'])) {
+        return new ValidationErrorInfo(
+            'LastConversationID',
+            'LastConversationID cannot be assigned via a TransactionVariable.',
+            null,
+            ValidationErrorType.Failure,
+        );
+    }
+    return null;
+}
+
+/**
+ * Enforces `P0-6`: whenever `LastConversationID` is set on create or mutated on update by a
+ * non-System / non-Owner caller, verifies the target prior conversation belongs to the caller:
+ * - Named users: `priorConvo.UserID` must equal `ContextCurrentUser.ID` (fails closed on `null`).
+ * - Anonymous / magic-link callers: `priorConvo.UserID` must be anonymous (`IsAnonymousUserIdentity` /
+ *   caller ID) AND `priorConvo.ExternalID` or `priorConvo.VisitorKey` must match the caller's
+ *   verified anonymous session scope.
+ */
+async function checkLastConversationTargetOwnership(entity: MJConversationEntityServer): Promise<string | null> {
+    const provider = toMetadataProvider(entity.ProviderToUse);
+    if (provider?.ProviderType !== 'Database') {
+        return null;
+    }
+    const user = entity.ContextCurrentUser;
+    if (isConversationSystemOrOwner(user)) {
+        return null;
+    }
+    if (IsSetByTransactionVariableInISAChain(entity, ['LastConversationID'])) {
+        return 'LastConversationID cannot be assigned via a TransactionVariable.';
+    }
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('LastConversationID') : undefined;
+    const targetId = typeof entity.LastConversationID === 'string' ? entity.LastConversationID.trim() : '';
+    if (!targetId) {
+        return null;
+    }
+    const oldStr = typeof field?.OldValue === 'string' ? field.OldValue.trim() : '';
+    const unchangedOnSaved =
+        entity.IsSaved &&
+        Boolean(field) &&
+        !field!.Dirty &&
+        oldStr.length > 0 &&
+        IsValidUUID(oldStr) &&
+        IsValidUUID(targetId) &&
+        UUIDsEqual(oldStr, targetId);
+    if (unchangedOnSaved) {
+        return null;
+    }
+    if (!user?.ID) {
+        return 'Authenticated user context is required to set LastConversationID.';
+    }
+    if (!IsValidUUID(targetId)) {
+        return 'LastConversationID must be a valid UUID.';
+    }
+    if (entity.ID && UUIDsEqual(targetId, entity.ID)) {
+        return 'A conversation cannot reference itself as LastConversationID.';
+    }
+
+    const readUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        user;
+    const rv = entity.RunViewProviderToUse
+        ? new RunView(entity.RunViewProviderToUse)
+        : RunView.FromMetadataProvider(provider);
+    const queryParams: RunViewParams = {
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: `ID='${EscapeSQLString(targetId)}'`,
+        Fields: ['ID', 'UserID', 'ExternalID', 'VisitorKey'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+    };
+    MarkInternalConversationSecurityQuery(queryParams);
+    const read = await rv.RunView<{
+        ID: string;
+        UserID: string | null;
+        ExternalID?: string | null;
+        VisitorKey?: string | null;
+    }>(queryParams, readUser);
+    if (!read.Success) {
+        return `Could not verify prior conversation ownership: ${read.ErrorMessage}`;
+    }
+    const prior = read.Results?.[0];
+    if (!prior || !prior.ID || !UUIDsEqual(prior.ID, targetId)) {
+        return 'The target prior conversation does not exist.';
+    }
+
+    if (IsAnonymousPrincipal(user)) {
+        const priorUserId = typeof prior.UserID === 'string' && prior.UserID.trim().length > 0 ? prior.UserID.trim() : null;
+        if (!priorUserId || (!IsAnonymousUserIdentity(priorUserId) && !UUIDsEqual(priorUserId, user.ID))) {
+            return 'Anonymous callers can only chain LastConversationID to a prior anonymous conversation belonging to their session.';
+        }
+        if (IsAnonymousUserIdentity(user) && !IsAnonymousUserIdentity(priorUserId)) {
+            return 'Anonymous callers can only chain LastConversationID to a prior anonymous conversation belonging to their session.';
+        }
+        const { ScopeId, VisitorKey } = resolveAnonymousScopeForConversation(user);
+        if (!ScopeId && !VisitorKey) {
+            return 'An anonymous session requires a verified session scope to chain LastConversationID.';
+        }
+        const priorExternal = typeof prior.ExternalID === 'string' && prior.ExternalID.trim().length > 0
+            ? prior.ExternalID.trim()
+            : null;
+        const priorVisitorKey = typeof prior.VisitorKey === 'string' && prior.VisitorKey.trim().length > 0
+            ? prior.VisitorKey.trim()
+            : null;
+        const matchesExternal = Boolean(ScopeId && priorExternal && priorExternal === ScopeId);
+        const matchesVisitorKey = Boolean(VisitorKey && priorVisitorKey && priorVisitorKey === VisitorKey);
+        if (!matchesExternal && !matchesVisitorKey) {
+            return 'Anonymous callers can only chain LastConversationID to a prior conversation matching their anonymous session scope.';
+        }
+        return null;
+    }
+
+    if (!prior.UserID || !UUIDsEqual(prior.UserID, user.ID)) {
+        return 'You can only chain LastConversationID to a prior conversation that you own.';
     }
     return null;
 }

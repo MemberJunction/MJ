@@ -97,7 +97,17 @@ WHERE cd."ConversationID" = {{ ConversationID | sqlString }}
       (
           conv."UserID" = {{ Context.UserID | sqlString }}
           AND conv."UserID" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
-          AND (conv."AnchorType" IS NULL OR conv."LinkedEntityID" IS NULL OR conv."LinkedRecordID" IS NULL)
+          AND NOT (
+              conv."AnchorType" IS NOT NULL
+              AND conv."LinkedEntityID" IS NOT NULL
+              AND conv."LinkedRecordID" IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM __mj."vwEntities" e_anc
+                  WHERE e_anc."ID" = conv."LinkedEntityID"
+                    AND e_anc."Name" IN ('MJ: Artifacts', 'MJ: Collections')
+              )
+          )
       )
       OR (
           (conv."AnchorType" IS NULL OR conv."LinkedEntityID" IS NULL OR conv."LinkedRecordID" IS NULL)

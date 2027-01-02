@@ -50,6 +50,10 @@ const credentialStore = {
     rows: [] as Array<{ ID: string; Name: string; IsActive: boolean; CredentialTypeID?: string; CredentialType?: string }>,
     types: [
         { ID: 'type-buffer', Name: 'Buffer' },
+        { ID: 'type-api-key', Name: 'API Key' },
+        { ID: 'type-api-key-endpoint', Name: 'API Key with Endpoint' },
+        { ID: 'type-oauth2-cc', Name: 'OAuth2 Client Credentials' },
+        { ID: 'type-oauth2-pw', Name: 'OAuth2 Password Grant' },
         { ID: 'type-mcp', Name: 'MCP OAuth Token' },
     ] as Array<{ ID: string; Name: string }>,
     values: {} as Record<string, string>,
@@ -59,6 +63,7 @@ const credentialStore = {
 
 const permissionState = {
     canReadCredentials: false,
+    alsImpersonated: false,
 };
 
 /**
@@ -99,6 +104,11 @@ vi.mock('@memberjunction/core', () => {
         UserInfo: class UserInfo {},
         Metadata: MetadataMock,
         EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+        ImpersonationEntityPolicy: {
+            Instance: {
+                IsImpersonated: () => permissionState.alsImpersonated,
+            },
+        },
         IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
             !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
         IsOwnerOrSystemUser: (u: { ID?: string; Type?: string; IsOwner?: boolean } | null | undefined) =>
@@ -230,6 +240,7 @@ beforeEach(() => {
     credentialStore.rows = [];
     credentialStore.values = {};
     permissionState.canReadCredentials = false;
+    permissionState.alsImpersonated = false;
     credentialStore.config.mockClear();
     credentialStore.getCredential.mockClear();
 });
@@ -402,6 +413,34 @@ describe('Buffer CredentialID — acting as another identity', () => {
         expect(result.ResultCode).toBe('INVALID_CREDENTIAL');
         expect(result.Message).toMatch(/belongs to another user/);
         expect(action.Calls).toHaveLength(0);
+    });
+
+    it('P1-2: rejects ALS-impersonated callers via ImpersonationEntityPolicy even without UserInfo.ImpersonationContext', async () => {
+        permissionState.alsImpersonated = true;
+        credentialRow({ accessToken: 'secret-token' });
+        const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' }, undefined, AUTHORIZED_OWNER_USER);
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('INSUFFICIENT_PERMISSIONS');
+        expect(action.Calls).toHaveLength(0);
+        expect(credentialStore.getCredential).not.toHaveBeenCalled();
+    });
+
+    it('P1-5: accepts real seeded MJ credential types (API Key, API Key with Endpoint, OAuth2 Client Credentials, OAuth2 Password Grant)', async () => {
+        const seededTypes = [
+            { id: 'type-api-key', name: 'API Key' },
+            { id: 'type-api-key-endpoint', name: 'API Key with Endpoint' },
+            { id: 'type-oauth2-cc', name: 'OAuth2 Client Credentials' },
+            { id: 'type-oauth2-pw', name: 'OAuth2 Password Grant' },
+        ];
+        for (const seeded of seededTypes) {
+            credentialRow(
+                { accessToken: `tok-${seeded.id}` },
+                { credentialTypeId: seeded.id, credentialType: seeded.name },
+            );
+            const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' });
+            expect(result.Success).toBe(true);
+            expect(action.Calls[0].token).toBe(`tok-${seeded.id}`);
+        }
     });
 });
 

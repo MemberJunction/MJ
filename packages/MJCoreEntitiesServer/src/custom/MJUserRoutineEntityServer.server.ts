@@ -10,6 +10,7 @@ import {
     EntitySaveOptions,
     EntityTransactionScope,
     ExecuteSQLOptions,
+    IsOwnerOrSystemUser,
     LogError,
     RunInEntityTransaction,
     RunView,
@@ -31,9 +32,13 @@ import {
     MJUserRoutineRunEntity,
 } from '@memberjunction/core-entities';
 import { CronExpressionHelper, ComputeRoutineNextRunAt } from '@memberjunction/scheduling-engine';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 
 /** Maximum depth when walking derived AI Agent `BaseAgentID` inheritance chains for routine `CanRun` checks. */
 const MAX_ROUTINE_AGENT_INHERITANCE_DEPTH = 5;
+
+/** Identity & target fields on `MJ: User Routines` that non-owner callers may not target via `'Use'` transaction variables. */
+const ROUTINE_TX_VAR_GUARDED_FIELDS = ['ID', 'UserID', 'TargetType', 'TargetID'] as const;
 
 type SqlParamValue = string | number | boolean | Date | null | undefined;
 type TimestampInput = Date | string | number | boolean | object | null | undefined;
@@ -687,7 +692,7 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
             return false;
         }
         if (
-            user.Type?.trim().toLowerCase() === 'owner' ||
+            IsOwnerOrSystemUser(user) ||
             WellKnownUserSource.Instance.IsSystemUser(user)
         ) {
             return true;
@@ -828,17 +833,44 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
     }
 
     /**
-     * Defense-in-depth ownership gate: a non-Owner-type context user may only save routines
-     * they own, and only with themselves as the owner. Both the PRE-save owner and the new
-     * UserID must be the caller. Owner-type users — admins and the scheduler's system user —
-     * are exempt.
+     * Defense-in-depth ownership gate (`P1-7`): fails closed when `ContextCurrentUser` is missing,
+     * blocks `'Use'` transaction variables targeting ownership or target fields, and requires both
+     * the pre-save owner (`OldValue`) and new `UserID` to match `ContextCurrentUser.ID`. Only
+     * non-anonymous Owner-type users and the System user are exempt.
      */
     private validateOwnership(result: ValidationResult): void {
         const user = this.ContextCurrentUser;
-        if (!user || user.Type?.trim().toLowerCase() === 'owner') {
+        if (!user) {
+            result.Errors.push(new ValidationErrorInfo(
+                'UserID',
+                'Routines are private to their owner — an authenticated user context is required to save a routine.',
+                this.UserID,
+                ValidationErrorType.Failure
+            ));
+            return;
+        }
+        if (IsOwnerOrSystemUser(user) || WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return;
+        }
+        if (IsSetByTransactionVariable(this, ROUTINE_TX_VAR_GUARDED_FIELDS)) {
+            result.Errors.push(new ValidationErrorInfo(
+                'UserID',
+                'Transaction variables cannot target ID, UserID, TargetType, or TargetID on MJ: User Routines.',
+                this.UserID,
+                ValidationErrorType.Failure
+            ));
             return;
         }
         const preSaveOwnerId = (this.GetFieldByName('UserID')?.OldValue as string | null | undefined) ?? this.UserID;
+        if (this.IsSaved && !preSaveOwnerId) {
+            result.Errors.push(new ValidationErrorInfo(
+                'UserID',
+                'Routines are private to their owner — cannot verify routine ownership without UserID.',
+                this.UserID,
+                ValidationErrorType.Failure
+            ));
+            return;
+        }
         const ownerIds = [preSaveOwnerId, this.UserID];
         if (ownerIds.some(ownerId => ownerId && !UUIDsEqual(ownerId, user.ID))) {
             result.Errors.push(new ValidationErrorInfo(

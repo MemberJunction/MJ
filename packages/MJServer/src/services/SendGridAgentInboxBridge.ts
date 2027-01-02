@@ -209,7 +209,9 @@ async function resolveSendGridAgentInboxAccountDescriptor(
         {
             EntityName: 'MJ: AI Agents',
             Fields: ['ID', 'OwnerUserID', 'EmailAddress', 'Status'],
-            ExtraFilter: `LOWER(EmailAddress)='${EscapeSQLString(recipientEmail)}'`,
+            // P2-11: Filter Status='Active' in SQL BEFORE MaxRows: 2 so 2 inactive agents
+            // sharing an address can never crowd out and hide an active agent.
+            ExtraFilter: `LOWER(EmailAddress)='${EscapeSQLString(recipientEmail)}' AND Status='Active'`,
             MaxRows: 2,
             ResultType: 'simple',
         },

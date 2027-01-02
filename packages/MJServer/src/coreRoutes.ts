@@ -362,7 +362,6 @@ function mountOAuthCallback(
         );
         return undefined;
     }
-    const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
     const originPolicy = collectConnectedAccountOriginPolicy(publicUrl);
     const originOptions: ConnectedAccountOriginOptions = {
         AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
@@ -377,7 +376,10 @@ function mountOAuthCallback(
         successRedirectUrl: ApiRoute('/oauth/success', { absolute: true }),
         errorRedirectUrl: ApiRoute('/oauth/error', { absolute: true }),
         // Constrains where a caller-supplied frontendReturnUrl may point (open-redirect guard).
-        allowedFrontendOrigins: allowedOrigins,
+        // Uses the same hardened Explorer/CORS origin policy as Connected Accounts so local dev
+        // (http://localhost:4201) and MJ_EXPLORER_URL work while arbitrary origins fail closed.
+        allowedFrontendOrigins: originPolicy.AllowedOrigins,
+        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
         RateLimits: rateLimits,
     });
     const connectedAccounts = CreateUserConnectedAccountOAuthRouters({

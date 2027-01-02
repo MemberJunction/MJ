@@ -12,7 +12,10 @@ vi.mock('@memberjunction/global', () => ({
 }));
 vi.mock('@memberjunction/core', () => ({
     EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: { Instance: { IsImpersonated: () => false } },
     IsAnonymousPrincipal: () => false,
+    IsOwnerOrSystemUser: () => false,
+    WellKnownUserSource: { Instance: { GetSystemUser: vi.fn().mockResolvedValue(null) } },
     Metadata: { Provider: undefined },
     LogError: vi.fn(),
     LogStatus: vi.fn(),
@@ -26,8 +29,10 @@ const { PDLCreditsExhaustedError, PDLRateLimitError, PDLAuthError } = await impo
 type Client = import('../PDLPersonClient.js').PDLPersonClient;
 type Match = import('../PDLPersonClient.js').PDLPersonMatch;
 
+const testUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Test User', Email: 'test@example.com' };
+
 function params(values: Record<string, unknown>): RunActionParams {
-    return { Params: Object.entries(values).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })), ContextUser: undefined } as unknown as RunActionParams;
+    return { Params: Object.entries(values).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })), ContextUser: testUser } as unknown as RunActionParams;
 }
 function match(key: string, matched: boolean): Match {
     return { Key: key, Matched: matched, PDLID: matched ? 'id' : null, Likelihood: matched ? 8 : null, LinkedInURL: null, Education: [], Experience: [], ErrorMessage: null };

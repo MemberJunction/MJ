@@ -481,8 +481,28 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
 
     private evaluatePersonalNoteOwnershipError(): ValidationErrorInfo | null {
         const user = this.ContextCurrentUser;
-        if (!user || IsAIAgentNoteSecurityExemptUser(user)) {
+        const isDatabaseProvider = IsMetadataProvider(this.ProviderToUse) && this.ProviderToUse.ProviderType === 'Database';
+        if (!user) {
+            if (isDatabaseProvider) {
+                return new ValidationErrorInfo(
+                    'UserID',
+                    'An authenticated user context is required to save an AI Agent Note.',
+                    this.UserID,
+                    ValidationErrorType.Failure,
+                );
+            }
             return null;
+        }
+        if (IsAIAgentNoteSecurityExemptUser(user)) {
+            return null;
+        }
+        if (IsSetByTransactionVariable(this, ['UserID', 'ID'])) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'UserID and ID on MJ: AI Agent Notes cannot be assigned via transaction variables.',
+                this.UserID,
+                ValidationErrorType.Failure,
+            );
         }
         const rawOldOwner = this.GetFieldByName('UserID')?.OldValue;
         const preSaveOwnerId = typeof rawOldOwner === 'string' && rawOldOwner.trim().length > 0

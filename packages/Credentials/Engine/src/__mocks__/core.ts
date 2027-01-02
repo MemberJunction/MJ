@@ -218,3 +218,29 @@ export class CompositeKey {
         return new CompositeKey(id);
     }
 }
+
+export interface ImpersonationEntityRules {
+    IsImpersonated(user: UserInfo): boolean;
+    IsForbiddenEntity(entity: EntityInfo): boolean;
+}
+
+export class ImpersonationEntityPolicy {
+    public static readonly Instance = new ImpersonationEntityPolicy();
+    private rules: ImpersonationEntityRules | null = null;
+
+    public Register(rules: ImpersonationEntityRules): void {
+        this.rules = rules;
+    }
+
+    public Clear(): void {
+        this.rules = null;
+    }
+
+    public IsImpersonated(user: UserInfo): boolean {
+        return Boolean(user.ImpersonationContext) || (this.rules?.IsImpersonated(user) ?? false);
+    }
+
+    public IsForbidden(entity: EntityInfo, user: UserInfo): boolean {
+        return this.IsImpersonated(user) && (this.rules === null || this.rules.IsForbiddenEntity(entity));
+    }
+}

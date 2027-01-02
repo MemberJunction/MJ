@@ -17,9 +17,16 @@
 
 import type { ActionResult, MJActionEntityExtended, RunActionParams } from '@memberjunction/actions-base';
 import type { ExecuteAgentParams } from '@memberjunction/ai-core-plus';
-import { IsAnonymousPrincipal, IsAnonymousUserIdentity, IsSystemUserIdentity, type UserInfo } from '@memberjunction/core';
+import {
+    IsAnonymousPrincipal,
+    IsAnonymousUserIdentity,
+    IsSystemUserIdentity,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import type { MJAIAgentUserPolicyEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { UUIDsEqual } from '@memberjunction/global';
+import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
 /** Action context keys stamped when an agent run executes on behalf of an elevated widget/anonymous guest. */
 export const ELEVATED_GUEST_ACTION_CONTEXT_KEYS = {
@@ -221,4 +228,106 @@ export function IsNonExtractableSystemOrGuestOwner(ownerUserId: string | null | 
         // UserCache may be uninitialized in isolated unit tests; canonical ID checks above still apply.
     }
     return false;
+}
+
+function isSystemPrincipal(user: UserInfo | null | undefined): boolean {
+    if (!user?.ID) {
+        return false;
+    }
+    if (IsSystemUserIdentity(user.ID)) {
+        return true;
+    }
+    try {
+        const cachedSystemUser = UserCache.Instance.GetSystemUser();
+        if (cachedSystemUser?.ID && UUIDsEqual(user.ID, cachedSystemUser.ID)) {
+            return true;
+        }
+    } catch {
+        // UserCache may be uninitialized in isolated unit tests; canonical ID check above still applies.
+    }
+    return false;
+}
+
+/**
+ * P0-4: Evaluates whether a target user's `MJ: AI Agent User Policies` row explicitly permits
+ * inter-agent coordination from `senderUserId`. Fails closed unless `Status === 'Active'` and
+ * `AllowInterAgentCoordination === true`, and enforces `Settings.allowedInterAgentSenderUserIDs`
+ * whenever configured on cross-user triggers.
+ */
+export function IsSenderAllowedByInterAgentPolicy(
+    policy:
+        | (Pick<MJAIAgentUserPolicyEntity, 'Status' | 'AllowInterAgentCoordination' | 'Settings'> & {
+              SettingsObject?: unknown;
+          })
+        | null
+        | undefined,
+    senderUserId: string,
+    isCrossUser: boolean
+): boolean {
+    if (!policy || policy.Status !== 'Active' || policy.AllowInterAgentCoordination !== true) {
+        return false;
+    }
+    if (!isCrossUser) {
+        return true;
+    }
+    const settingsObj: object | null =
+        policy.SettingsObject && typeof policy.SettingsObject === 'object'
+            ? policy.SettingsObject
+            : typeof policy.Settings === 'string'
+              ? SafeJSONParse<Record<string, unknown>>(policy.Settings)
+              : policy.Settings && typeof policy.Settings === 'object'
+                ? policy.Settings
+                : null;
+    const allowlist = settingsObj
+        ? (Reflect.get(settingsObj, 'allowedInterAgentSenderUserIDs') ??
+           Reflect.get(settingsObj, 'AllowedInterAgentSenderUserIDs'))
+        : undefined;
+    if (Array.isArray(allowlist) && allowlist.length > 0) {
+        return allowlist.some((id) => typeof id === 'string' && UUIDsEqual(id, senderUserId));
+    }
+    return true;
+}
+
+/**
+ * P0-6: Verifies that `currentConversation.LastConversationID` legitimately belongs to the same
+ * user or returning-visitor identity before binding `PrimaryScopeRecordID = LastConversationID`
+ * for recap memory injection. Fails closed on missing/unreadable prior conversations or mismatches.
+ */
+export async function VerifyPriorConversationOwnershipForRecap(
+    currentConversation: Pick<MJConversationEntity, 'ID' | 'UserID' | 'VisitorKey' | 'LastConversationID'>,
+    provider: IMetadataProvider,
+    contextUser: UserInfo | undefined
+): Promise<boolean> {
+    const lastConversationId = currentConversation.LastConversationID?.trim();
+    if (!lastConversationId) {
+        return false;
+    }
+    try {
+        const priorConvo = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
+        if (!priorConvo || !(await priorConvo.Load(lastConversationId))) {
+            return false;
+        }
+        const currentUserId = currentConversation.UserID?.trim();
+        const priorUserId = priorConvo.UserID?.trim();
+        if (!currentUserId || !priorUserId) {
+            return false;
+        }
+        if (IsAnonymousUserIdentity(currentUserId)) {
+            const currentVisitorKey = currentConversation.VisitorKey?.trim();
+            const priorVisitorKey = priorConvo.VisitorKey?.trim();
+            if (!currentVisitorKey || !priorVisitorKey) {
+                return false;
+            }
+            return IsAnonymousUserIdentity(priorUserId) && priorVisitorKey === currentVisitorKey;
+        }
+        if (!UUIDsEqual(priorUserId, currentUserId)) {
+            return false;
+        }
+        if (contextUser?.ID && !isSystemPrincipal(contextUser) && !UUIDsEqual(priorUserId, contextUser.ID)) {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
 }

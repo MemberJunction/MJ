@@ -1,6 +1,8 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     BaseEntityResult,
+    CompositeFilter,
     CompositeKey,
     DatabaseProviderBase,
     EntityDeleteOptions,
@@ -8,15 +10,25 @@ import {
     EntityFieldTSType,
     EntityInfo,
     EntitySaveOptions,
+    type FilterNode,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsCompositeFilter,
+    IsListFilter,
+    IsPlatformSQL,
+    IsRelatedFilter,
+    IsSimpleFilter,
     LogError,
     Metadata,
+    ParseFilterField,
+    type PlatformSQL,
     PostRunViewHook,
     PreRunViewHook,
     RegisterDataHook,
     RegisterEntitySingleRecordReadChecker,
     RegisterPostRunViewProtectedEntity,
     RunView,
+    type RunViewParameters,
     RunViewParams,
     RunViewResult,
     UserInfo,
@@ -34,6 +46,361 @@ export const PROJECT_RECORD_LINKS_ENTITY_NAME = 'MJ: Project Record Links';
 /** Fields masked on `MJ: Project Record Links` rows whose target `(EntityID, RecordID)` is unreadable (`F-41`). */
 export const PROJECT_RECORD_LINK_MASKED_FIELDS = ['DisplayLabel', 'Notes'] as const;
 
+/** Structural non-masked columns on `MJ: Project Record Links` permitted in caller filter/sort predicates (`P1-8`). */
+const PROJECT_RECORD_LINK_SAFE_ALLOWED_FIELDS: ReadonlySet<string> = new Set<string>([
+    'id',
+    'projectid',
+    'entityid',
+    'recordid',
+    'projectlinktypeid',
+    'ispinned',
+    'sortorder',
+    'addedbyuserid',
+    '__mj_createdat',
+    '__mj_updatedat',
+    'project',
+    'entity',
+    'projectlinktype',
+    'addedbyuser',
+]);
+
+const PROJECT_LINK_SQL_KEYWORDS: ReadonlySet<string> = new Set<string>([
+    'and',
+    'or',
+    'not',
+    'in',
+    'is',
+    'null',
+    'like',
+    'between',
+    'lower',
+    'upper',
+    'trim',
+    'ltrim',
+    'rtrim',
+    'cast',
+    'convert',
+    'nvarchar',
+    'varchar',
+    'char',
+    'nchar',
+    'text',
+    'uuid',
+    'uniqueidentifier',
+    'true',
+    'false',
+]);
+
+const PROJECT_LINK_SAFE_ORDER_BY_RE =
+    /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s+(?:ASC|DESC))?$/i;
+
+function isSqlIdentStart(ch: string): boolean {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
+}
+
+function isSqlIdentChar(ch: string): boolean {
+    return isSqlIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+function stripSqlCommentsAndLiteralsForLinkProbe(fragment: string, nestedBlockComments: boolean): string {
+    const out: string[] = [];
+    let i = 0;
+    while (i < fragment.length) {
+        const ch = fragment[i];
+        if (ch === '-' && fragment[i + 1] === '-') {
+            out.push(' ');
+            i += 2;
+            while (i < fragment.length && fragment[i] !== '\r' && fragment[i] !== '\n') i++;
+            continue;
+        }
+        if (ch === '/' && fragment[i + 1] === '*') {
+            let depth = 1;
+            let j = i + 2;
+            while (j < fragment.length && depth > 0) {
+                if (nestedBlockComments && fragment[j] === '/' && fragment[j + 1] === '*') {
+                    depth++;
+                    j += 2;
+                } else if (fragment[j] === '*' && fragment[j + 1] === '/') {
+                    depth--;
+                    j += 2;
+                } else {
+                    j++;
+                }
+            }
+            if (depth === 0) {
+                out.push(' ');
+                i = j;
+                continue;
+            }
+        }
+        if (ch === '"') {
+            let j = i + 1;
+            while (j < fragment.length) {
+                if (fragment[j] === '"') {
+                    if (fragment[j + 1] === '"') {
+                        j += 2;
+                    } else {
+                        out.push(fragment.slice(i, j + 1));
+                        i = j + 1;
+                        j = -1;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (j === -1) continue;
+        }
+        if (ch === '[') {
+            let j = i + 1;
+            while (j < fragment.length) {
+                if (fragment[j] === ']') {
+                    if (fragment[j + 1] === ']') {
+                        j += 2;
+                    } else {
+                        out.push(fragment.slice(i, j + 1));
+                        i = j + 1;
+                        j = -1;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (j === -1) continue;
+        }
+        const isPrefixedQuote =
+            (ch === 'E' || ch === 'e' || ch === 'N' || ch === 'n') &&
+            fragment[i + 1] === "'" &&
+            (i === 0 || !isSqlIdentChar(fragment[i - 1]));
+        if (ch === "'" || isPrefixedQuote) {
+            const isPgEscaped = (ch === 'E' || ch === 'e') && isPrefixedQuote;
+            let j = (isPrefixedQuote ? i + 1 : i) + 1;
+            while (j < fragment.length) {
+                if (isPgEscaped && fragment[j] === '\\' && j + 1 < fragment.length) {
+                    j += 2;
+                    continue;
+                }
+                if (fragment[j] === "'") {
+                    if (fragment[j + 1] === "'") {
+                        j += 2;
+                    } else {
+                        out.push(' ');
+                        i = j + 1;
+                        j = -1;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            if (j === -1) continue;
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+function readLinkSqlIdentifierAt(sql: string, pos: number): { RawLower: string; End: number } | null {
+    const ch = sql[pos];
+    if (ch === '[') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === ']') {
+                if (sql[j + 1] === ']') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/\]\]/g, ']').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (ch === '"') {
+        let j = pos + 1;
+        while (j < sql.length) {
+            if (sql[j] === '"') {
+                if (sql[j + 1] === '"') {
+                    j += 2;
+                    continue;
+                }
+                const rawLower = sql.slice(pos + 1, j).replace(/""/g, '"').trim().toLowerCase();
+                return rawLower.length > 0 ? { RawLower: rawLower, End: j + 1 } : null;
+            }
+            j++;
+        }
+        return null;
+    }
+    if (isSqlIdentStart(ch)) {
+        let j = pos + 1;
+        while (j < sql.length && isSqlIdentChar(sql[j])) j++;
+        return { RawLower: sql.slice(pos, j).toLowerCase(), End: j };
+    }
+    return null;
+}
+
+function linkSqlFragmentReferencesRestrictedColumn(
+    sqlText: string,
+    parameters?: RunViewParameters
+): boolean {
+    const normalizedParamKeys = new Set(
+        Object.keys(parameters ?? {}).map((k) => k.trim().replace(/^@/, '').toLowerCase())
+    );
+    const variants = sqlText.includes('/*')
+        ? [
+              stripSqlCommentsAndLiteralsForLinkProbe(sqlText, true),
+              stripSqlCommentsAndLiteralsForLinkProbe(sqlText, false),
+          ]
+        : [stripSqlCommentsAndLiteralsForLinkProbe(sqlText, true)];
+    for (const stripped of variants) {
+        let i = 0;
+        while (i < stripped.length) {
+            const ch = stripped[i];
+            if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+                i++;
+                continue;
+            }
+            if (ch === '@' && i + 1 < stripped.length && isSqlIdentStart(stripped[i + 1])) {
+                let j = i + 2;
+                while (j < stripped.length && isSqlIdentChar(stripped[j])) j++;
+                if (!normalizedParamKeys.has(stripped.slice(i + 1, j).toLowerCase())) {
+                    return true;
+                }
+                i = j;
+                continue;
+            }
+            if (ch === '[' || ch === '"' || isSqlIdentStart(ch)) {
+                const ident = readLinkSqlIdentifierAt(stripped, i);
+                if (!ident) {
+                    return true;
+                }
+                if (
+                    !PROJECT_LINK_SQL_KEYWORDS.has(ident.RawLower) &&
+                    !PROJECT_RECORD_LINK_SAFE_ALLOWED_FIELDS.has(ident.RawLower)
+                ) {
+                    return true;
+                }
+                i = ident.End;
+                continue;
+            }
+            i++;
+        }
+    }
+    return false;
+}
+
+function linkOrderByReferencesRestrictedColumn(orderByText: string): boolean {
+    const clauses = orderByText.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const clause of clauses) {
+        const match = PROJECT_LINK_SAFE_ORDER_BY_RE.exec(clause);
+        const col = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim().toLowerCase();
+        if (!col || !PROJECT_RECORD_LINK_SAFE_ALLOWED_FIELDS.has(col)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function linkPlatformSqlReferencesRestricted(
+    value: string | PlatformSQL | undefined,
+    parameters: RunViewParameters | undefined,
+    orderByMode: boolean
+): boolean {
+    if (value == null) {
+        return false;
+    }
+    const variants: string[] = [];
+    if (typeof value === 'string') {
+        variants.push(value);
+    } else if (IsPlatformSQL(value)) {
+        variants.push(
+            value.default,
+            ...(value.sqlserver ? [value.sqlserver] : []),
+            ...(value.postgresql ? [value.postgresql] : [])
+        );
+    } else {
+        return true;
+    }
+    for (const variant of variants) {
+        const trimmed = variant.trim();
+        if (trimmed.length === 0) continue;
+        if (orderByMode) {
+            if (linkOrderByReferencesRestrictedColumn(trimmed)) return true;
+        } else if (linkSqlFragmentReferencesRestrictedColumn(trimmed, parameters)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function linkCompositeFilterReferencesRestricted(filter: FilterNode | CompositeFilter): boolean {
+    const node = filter instanceof CompositeFilter ? filter.ToDescriptor() : filter;
+    if (IsSimpleFilter(node)) {
+        const parsed = ParseFilterField(node.field);
+        if (parsed.Source !== null) {
+            return true;
+        }
+        return !PROJECT_RECORD_LINK_SAFE_ALLOWED_FIELDS.has(parsed.Name.trim().toLowerCase());
+    }
+    if (IsRelatedFilter(node) || IsListFilter(node)) {
+        return true;
+    }
+    if (IsCompositeFilter(node)) {
+        return node.filters.some((child) => linkCompositeFilterReferencesRestricted(child));
+    }
+    return true;
+}
+
+/**
+ * Returns `true` when `user` carries session-level row restrictions (`APIKeyRowFilters` or
+ * `targetWithinActor` impersonation) that apply even to `Owner`-type users (`F-28` / `P1-8`).
+ */
+function userCarriesSessionRowRestrictions(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+        return true;
+    }
+    return Array.isArray(user.APIKeyRowFilters) && user.APIKeyRowFilters.length > 0;
+}
+
+/**
+ * Returns `true` when a `RunView` over `MJ: Project Record Links` filters, sorts, searches,
+ * loads a stored view, or aggregates over masked metadata columns (`DisplayLabel`, `Notes`),
+ * preventing blind filter/sort/`count_only` exfiltration oracles (`P1-8`).
+ */
+export function DoesProjectRecordLinkQueryProbeMaskedColumns(params: RunViewParams): boolean {
+    if (!params) {
+        return false;
+    }
+    if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
+        return true;
+    }
+    if (params.ViewID || params.ViewName || params.ViewEntity || params.Properties || params.ServerProperties) {
+        return true;
+    }
+    if (Array.isArray(params.Aggregates) && params.Aggregates.length > 0) {
+        return true;
+    }
+    if (linkPlatformSqlReferencesRestricted(params.OverrideExcludeFilter, params.Parameters, false)) {
+        return true;
+    }
+    if (params.Filter != null && linkCompositeFilterReferencesRestricted(params.Filter)) {
+        return true;
+    }
+    if (linkPlatformSqlReferencesRestricted(params.ExtraFilter, params.Parameters, false)) {
+        return true;
+    }
+    if (linkPlatformSqlReferencesRestricted(params.OrderBy, params.Parameters, true)) {
+        return true;
+    }
+    return false;
+}
+
 /** Maximum target primary keys verified per batched `RunViews` chunk during `ProjectRecordLink` read masking. */
 const PROJECT_LINK_TARGET_VERIFY_CHUNK_SIZE = 200;
 
@@ -45,14 +412,21 @@ export type ProjectRecordLinkRowDecision =
     | { readonly Action: 'Keep' }
     | { readonly Action: 'Transform'; readonly Row: unknown };
 
-function isProjectLinkReadExemptUser(user: UserInfo | null | undefined): boolean {
-    if (!user) {
+export function IsProjectRecordLinkReadExemptUser(user: UserInfo | null | undefined): boolean {
+    if (!user || IsAnonymousPrincipal(user)) {
         return false;
     }
     if (WellKnownUserSource.Instance.IsSystemUser(user)) {
         return true;
     }
+    if (userCarriesSessionRowRestrictions(user)) {
+        return false;
+    }
     return user.Type?.trim().toLowerCase() === 'owner';
+}
+
+function isProjectLinkReadExemptUser(user: UserInfo | null | undefined): boolean {
+    return IsProjectRecordLinkReadExemptUser(user);
 }
 
 function readRowStringField(row: unknown, fieldName: string): string | null {
@@ -472,6 +846,13 @@ export const ProjectRecordLinkPreRunViewHook: PreRunViewHook = (params, contextU
     if (isProjectLinkReadExemptUser(contextUser)) {
         return params;
     }
+    if (!contextUser) {
+        return AttachServerSecurityPredicate(params, '1 = 0');
+    }
+    // P1-8: Block blind filter/sort/search/count oracles probing masked DisplayLabel / Notes columns.
+    if (DoesProjectRecordLinkQueryProbeMaskedColumns(params)) {
+        return AttachServerSecurityPredicate(params, '1 = 0');
+    }
     if (!Array.isArray(params.Fields) || params.Fields.length === 0) {
         return params;
     }
@@ -504,10 +885,16 @@ export const ProjectRecordLinkPostRunViewHook: PostRunViewHook = async (
     if (originalFields) {
         getOriginalFieldsWeakMap().delete(params);
     }
-    if (!result.Success || !Array.isArray(result.Results) || result.Results.length === 0) {
+    if (!result.Success) {
         return result;
     }
     if (isProjectLinkReadExemptUser(contextUser)) {
+        return result;
+    }
+    if (!contextUser || DoesProjectRecordLinkQueryProbeMaskedColumns(params)) {
+        return { ...result, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+    if (!Array.isArray(result.Results) || result.Results.length === 0) {
         return result;
     }
     const provider = resolveProjectLinkHookProvider(hookProvider, contextUser);
@@ -671,7 +1058,10 @@ export class MJProjectRecordLinkEntityServer extends MJProjectRecordLinkEntity {
             const provider = this.resolveMetadataProvider();
             const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
             const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
-            const isOwnerType = contextUser?.Type?.trim().toLowerCase() === 'owner';
+            const isOwnerType =
+                !IsAnonymousPrincipal(contextUser) &&
+                !userCarriesSessionRowRestrictions(contextUser) &&
+                contextUser?.Type?.trim().toLowerCase() === 'owner';
 
             if (!isSystem) {
                 if (!contextUser || !provider) {
@@ -732,7 +1122,10 @@ export class MJProjectRecordLinkEntityServer extends MJProjectRecordLinkEntity {
             const provider = this.resolveMetadataProvider();
             const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
             const isSystem = WellKnownUserSource.Instance.IsSystemUser(contextUser);
-            const isOwnerType = contextUser?.Type?.trim().toLowerCase() === 'owner';
+            const isOwnerType =
+                !IsAnonymousPrincipal(contextUser) &&
+                !userCarriesSessionRowRestrictions(contextUser) &&
+                contextUser?.Type?.trim().toLowerCase() === 'owner';
 
             if (!isSystem) {
                 if (!contextUser || !provider) {

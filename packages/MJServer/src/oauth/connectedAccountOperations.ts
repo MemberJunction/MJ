@@ -1,4 +1,10 @@
-import { LogError, LogStatus, type UserInfo } from '@memberjunction/core';
+import {
+    ImpersonationEntityPolicy,
+    IsAnonymousPrincipal,
+    LogError,
+    LogStatus,
+    type UserInfo,
+} from '@memberjunction/core';
 import { RedactOAuthSecrets } from '@memberjunction/core-actions';
 import {
     CanUserManageOrganizationConnectors,
@@ -26,6 +32,31 @@ import {
 const MAX_ACCOUNT_LABEL_LENGTH = 100;
 
 /**
+ * Enforces an authenticated, non-anonymous, non-impersonated caller (checking both
+ * `UserInfo.ImpersonationContext` and ALS via `ImpersonationEntityPolicy`) before any
+ * connected-account mutation or upstream OAuth token revocation can execute.
+ */
+function assertNonImpersonatedConnectedAccountUser(
+    user: UserInfo | null | undefined,
+    actionDescription: string
+): void {
+    if (!user?.ID?.trim() || IsAnonymousPrincipal(user)) {
+        throw new ConnectedAccountOAuthError(
+            401,
+            'unauthorized',
+            `Authenticated user context is required to ${actionDescription}.`
+        );
+    }
+    if (Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user)) {
+        throw new ConnectedAccountOAuthError(
+            403,
+            'forbidden',
+            `Impersonated sessions cannot ${actionDescription}.`
+        );
+    }
+}
+
+/**
  * Validates `FieldSchemaJSON` credentials, enforces organization policy, and persists encrypted
  * API keys / personal access tokens into `MJ: User Connected Accounts` + token vault.
  */
@@ -39,13 +70,7 @@ export async function ExecuteConnectSecretAccountFlow(params: {
     GrantedScopes?: string | null;
 }): Promise<ConnectSecretAccountResult> {
     const { Store, RawTypeCode, User, Fields, Label, AccountId, GrantedScopes } = params;
-    if (!User?.ID?.trim()) {
-        throw new ConnectedAccountOAuthError(
-            401,
-            'unauthorized',
-            'Authenticated user context is required to connect an account.'
-        );
-    }
+    assertNonImpersonatedConnectedAccountUser(User, 'connect an account');
     const accountType = await Store.ResolveAccountType(RawTypeCode);
     if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
         throw new ConnectedAccountOAuthError(
@@ -140,13 +165,7 @@ export async function ExecuteDisconnectConnectedAccountFlow(params: {
     ) => Promise<void>;
 }): Promise<DisconnectAccountResult> {
     const { Store, RawTypeCode, User, RevokeTokensBestEffort } = params;
-    if (!User?.ID?.trim()) {
-        throw new ConnectedAccountOAuthError(
-            401,
-            'unauthorized',
-            'Authenticated user context is required to disconnect an account.'
-        );
-    }
+    assertNonImpersonatedConnectedAccountUser(User, 'disconnect an account');
     const accountType: ConnectedAccountTypeDescriptor | null = await Store.ResolveAccountType(RawTypeCode);
     if (!accountType) {
         throw new ConnectedAccountOAuthError(
@@ -229,9 +248,7 @@ export async function ExecuteSetTypeEnabledForOrgFlow(params: {
     AuthorizationMetadata?: ConnectedAccountAuthorizationMetadata | null;
 }): Promise<{ TypeId: string; Name: string; Code: string; IsEnabledForOrg: boolean }> {
     const { Store, RawTypeCode, User, Enabled } = params;
-    if (!User?.ID?.trim()) {
-        throw new ConnectedAccountOAuthError(401, 'unauthorized', 'Authentication required.');
-    }
+    assertNonImpersonatedConnectedAccountUser(User, 'modify organization connected account settings');
     const authMetadata =
         params.AuthorizationMetadata !== undefined
             ? params.AuthorizationMetadata
@@ -292,9 +309,7 @@ export async function ExecuteSetInboxChannelTypeEnabledForOrgFlow(params: {
     AuthorizationMetadata?: ConnectedAccountAuthorizationMetadata | null;
 }): Promise<SetInboxChannelTypeEnabledForOrgResult> {
     const { Store, RawTypeCode, ChannelTypeId, User, Enabled } = params;
-    if (!User?.ID?.trim()) {
-        throw new ConnectedAccountOAuthError(401, 'unauthorized', 'Authentication required.');
-    }
+    assertNonImpersonatedConnectedAccountUser(User, 'modify organization Inbox channel settings');
     const authMetadata =
         params.AuthorizationMetadata !== undefined
             ? params.AuthorizationMetadata

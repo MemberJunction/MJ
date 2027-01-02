@@ -1,7 +1,16 @@
 import { BaseAction } from '@memberjunction/actions';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { EscapeSQLString, IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { EntityPermissionType, IMetadataProvider, IsAnonymousPrincipal, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import {
+    EntityPermissionType,
+    IMetadataProvider,
+    ImpersonationEntityPolicy,
+    IsAnonymousPrincipal,
+    Metadata,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
 import { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import {
     ACCOUNTING_ERP_INTEGRATION_ALIASES,
@@ -184,12 +193,22 @@ export abstract class BaseAccountingAction extends BaseAction {
     }
 
     /**
+     * True when `contextUser` is operating inside an impersonation session (either stamped on
+     * `UserInfo.ImpersonationContext` or active in ALS via `ImpersonationEntityPolicy`).
+     */
+    protected isImpersonatedCaller(contextUser: UserInfo | null | undefined): boolean {
+        if (!contextUser) {
+            return false;
+        }
+        return Boolean(contextUser.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser);
+    }
+
+    /**
      * Enforces that `contextUser` is an authenticated, non-anonymous, non-impersonated caller
-     * authorized to read `MJ: Company Integrations` on the active provider (never falling back
-     * to a system user).
+     * authorized to read `MJ: Company Integrations` on the active provider.
      */
     protected assertCallerCanReadCompanyIntegrations(contextUser: UserInfo | undefined): void {
-        if (!contextUser || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonatedCaller(contextUser)) {
             throw new AccountingIntegrationError(
                 'Authenticated non-impersonated user context is required to access company integrations.',
                 'COMPANY_INTEGRATION_ACCESS_DENIED'
@@ -208,6 +227,75 @@ export abstract class BaseAccountingAction extends BaseAction {
     }
 
     /**
+     * Resolves the authority used to query `MJ: Company Integrations` for `companyId`:
+     * - Always rejects missing, anonymous, or impersonated (direct or ALS) callers.
+     * - When the caller holds `Read` permission on `MJ: Company Integrations` (or metadata lacks it),
+     *   queries directly under `contextUser`.
+     * - When F-33 revoked direct `MJ: Company Integrations` read on the caller's role (e.g. `UI`),
+     *   verifies `companyId` is a valid UUID, confirms `contextUser` has `Read` on `MJ: Companies`
+     *   and can read that exact company row under `contextUser`, and only then resolves `systemUser`
+     *   strictly for the company-scoped integration lookup (never returning raw credentials).
+     */
+    protected async resolveCompanyIntegrationReadContext(
+        companyId: string,
+        contextUser: UserInfo | undefined
+    ): Promise<{ queryUser: UserInfo; elevatedViaCompanyRead: boolean }> {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonatedCaller(contextUser)) {
+            throw new AccountingIntegrationError(
+                'Authenticated non-impersonated user context is required to access company integrations.',
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+        const md = this.requestProvider ?? Metadata.Provider;
+        const ciEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Company Integrations') : undefined;
+        if (!ciEntity || typeof ciEntity.CheckPermissions !== 'function') {
+            return { queryUser: contextUser, elevatedViaCompanyRead: false };
+        }
+        if (ciEntity.CheckPermissions(contextUser, EntityPermissionType.Read, false)) {
+            return { queryUser: contextUser, elevatedViaCompanyRead: false };
+        }
+
+        const trimmedCompanyId = companyId.trim();
+        if (!IsValidUUID(trimmedCompanyId)) {
+            throw new AccountingIntegrationError(
+                "Caller does not have read permission on 'MJ: Company Integrations'.",
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+        const companyEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Companies') : undefined;
+        if (!companyEntity || typeof companyEntity.CheckPermissions !== 'function' || !companyEntity.CheckPermissions(contextUser, EntityPermissionType.Read, false)) {
+            throw new AccountingIntegrationError(
+                "Caller does not have read permission on 'MJ: Company Integrations'.",
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+
+        const rv = this.requestProvider ? RunView.FromMetadataProvider(this.requestProvider) : new RunView();
+        const companyLookup = await rv.RunView<{ ID?: string }>({
+            EntityName: 'MJ: Companies',
+            ExtraFilter: `ID = '${EscapeSQLString(trimmedCompanyId)}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple'
+        }, contextUser);
+        if (!companyLookup.Success || !companyLookup.Results?.some(r => UUIDsEqual(r.ID, trimmedCompanyId))) {
+            throw new AccountingIntegrationError(
+                `Caller does not have read permission on 'MJ: Company Integrations' or company '${trimmedCompanyId}'.`,
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+
+        const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
+        if (!systemUser) {
+            throw new AccountingIntegrationError(
+                "Unable to resolve System user context for 'MJ: Company Integrations' lookup.",
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+        return { queryUser: systemUser, elevatedViaCompanyRead: true };
+    }
+
+    /**
      * The company's active connections whose Integration is one of `integrationNames`.
      *
      * Filters on the view's `Integration` column (the Integration's name). `Integration.Name` is
@@ -218,7 +306,7 @@ export abstract class BaseAccountingAction extends BaseAction {
         integrationNames: readonly string[],
         contextUser: UserInfo
     ): Promise<MJCompanyIntegrationEntity[]> {
-        this.assertCallerCanReadCompanyIntegrations(contextUser);
+        const { queryUser } = await this.resolveCompanyIntegrationReadContext(companyId, contextUser);
         if (integrationNames.length === 0) {
             throw new AccountingIntegrationError('No Integration names to search for.', 'NO_ACCOUNTING_INTEGRATION');
         }
@@ -232,7 +320,7 @@ export abstract class BaseAccountingAction extends BaseAction {
             ExtraFilter: `CompanyID = '${EscapeSQLString(companyId)}' AND IsActive = 1 AND Integration IN (${nameList})`,
             OrderBy: 'Integration, Name',
             ResultType: 'entity_object'
-        }, contextUser);
+        }, queryUser);
 
         if (!result.Success) {
             throw new AccountingIntegrationError(
@@ -282,7 +370,7 @@ export abstract class BaseAccountingAction extends BaseAction {
         allowedIntegrationNames: readonly string[],
         contextUser: UserInfo
     ): Promise<MJCompanyIntegrationEntity> {
-        this.assertCallerCanReadCompanyIntegrations(contextUser);
+        const { queryUser } = await this.resolveCompanyIntegrationReadContext(companyId, contextUser);
         if (!IsValidUUID(companyIntegrationId)) {
             throw new AccountingIntegrationError(
                 `CompanyIntegrationID '${companyIntegrationId}' is not a valid ID.`,
@@ -291,7 +379,7 @@ export abstract class BaseAccountingAction extends BaseAction {
         }
 
         const md = this.requestProvider ?? new Metadata();
-        const record = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', contextUser);
+        const record = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', queryUser);
         let loaded: boolean;
         try {
             loaded = await record.Load(companyIntegrationId);

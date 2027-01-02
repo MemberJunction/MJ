@@ -37,6 +37,9 @@ const ENTITY_OAUTH_AUTHORIZATION_STATES = 'MJ: O Auth Authorization States';
 /** Browser-binding cookie name for MCP OAuth flows (HttpOnly; SameSite=Lax; Secure on HTTPS). */
 export const MCP_OAUTH_BINDING_COOKIE_NAME = 'mj_mcp_oauth_cb';
 
+/** StateParameter prefix stamped by cookie-bound `POST /oauth/initiate` flows. */
+export const MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX = 'cb1.';
+
 /** Cookie TTL in seconds matching the 5-minute MCP OAuth authorization state window. */
 const MCP_OAUTH_COOKIE_MAX_AGE_SECONDS = 5 * 60; // 300s matching DEFAULT_AUTH_TIMEOUT_MINUTES
 
@@ -309,10 +312,41 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // SECURITY (F-11): Verify browser-binding cookie in constant time to prevent Login CSRF / account mix-up.
+            // SECURITY (F-11 / P1-5): Distinguish cookie-bound flows (started via POST /oauth/initiate,
+            // stamped with `cb1.` prefix and `mj_mcp_oauth_cb` cookie) from server-initiated flows
+            // (MCPResolver.InitiateMCPOAuth / OAuthManager.GetAccessToken) that cannot set a browser cookie.
+            const isCookieBoundFlow = state.startsWith(MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX);
             const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
-            if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
-                LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
+            const attachedUser = this.resolveAttachedRequestUser(req);
+
+            if (isCookieBoundFlow) {
+                // Cookie-bound flow: ALWAYS require exact constant-time matching cookie (fail closed if missing/mismatched).
+                if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
+                    LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
+                    this.redirectToError(
+                        res,
+                        'invalid_state',
+                        'Authorization browser session verification failed. Please retry from MemberJunction.',
+                        authState.frontendReturnUrl
+                    );
+                    return;
+                }
+            } else if (cookieValue !== null) {
+                // Non-prefixed flow that nevertheless presented a browser-binding cookie: require exact match.
+                if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
+                    LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
+                    this.redirectToError(
+                        res,
+                        'invalid_state',
+                        'Authorization browser session verification failed. Please retry from MemberJunction.',
+                        authState.frontendReturnUrl
+                    );
+                    return;
+                }
+            } else if (!attachedUser) {
+                // Server-initiated flow without a browser-binding cookie requires an authenticated session
+                // matching authState.userId (blocks unauthenticated Login CSRF / account mix-up).
+                LogError(`[OAuth Callback] Missing browser-binding cookie and authenticated session for connection ${authState.connectionId}`);
                 this.redirectToError(
                     res,
                     'invalid_state',
@@ -322,8 +356,8 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // If an authenticated user is attached on the request, enforce principal parity and reject scope-limited/impersonated sessions.
-            const attachedUser = req['mjUser'] as UserInfo | undefined;
+            // Whenever an authenticated user is attached on the request, enforce principal parity and
+            // reject scope-limited or impersonated sessions.
             if (attachedUser) {
                 if (
                     !UUIDsEqual(attachedUser.ID, authState.userId) ||
@@ -573,7 +607,7 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // Initiate the flow with optional frontend return URL
+            // Initiate the flow (stamped cookieBound: true so callback enforces exact browser-binding cookie)
             const allowedOrigins = this.collectEffectiveAllowedOrigins();
             const result = await this.oauthManager.initiateAuthorizationFlow(
                 connectionId,
@@ -581,13 +615,16 @@ export class OAuthCallbackHandler {
                 oauthConfig,
                 this.options.publicUrl,
                 contextUser,
-                frontendReturnUrl
-                    ? {
-                        frontendReturnUrl: String(frontendReturnUrl),
-                        allowedOrigins,
-                        allowAnyLoopbackOrigin: this.options.AllowAnyLoopbackOrigin === true,
-                    }
-                    : undefined
+                {
+                    cookieBound: true,
+                    ...(frontendReturnUrl
+                        ? {
+                            frontendReturnUrl: String(frontendReturnUrl),
+                            allowedOrigins,
+                            allowAnyLoopbackOrigin: this.options.AllowAnyLoopbackOrigin === true,
+                        }
+                        : {}),
+                }
             );
 
             if (result.success && result.stateParameter) {
@@ -735,6 +772,21 @@ export class OAuthCallbackHandler {
     // ========================================
     // Security & Cookie Binding Helpers
     // ========================================
+
+    /**
+     * Resolves an authenticated user attached to the request (`req.mjUser` or `req.userPayload`).
+     */
+    private resolveAttachedRequestUser(req: express.Request): UserInfo | undefined {
+        const direct = (req['mjUser'] ?? req.userPayload?.userRecord) as UserInfo | undefined;
+        if (direct) {
+            return direct;
+        }
+        const email = req.userPayload?.email?.trim().toLowerCase();
+        if (email) {
+            return UserCache.Users.find((u) => u.Email?.trim().toLowerCase() === email);
+        }
+        return undefined;
+    }
 
     /**
      * Requires an authenticated, non-scope-limited, non-impersonated user session.

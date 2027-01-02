@@ -1703,33 +1703,39 @@ async function main() {
             const viewCheck = await roleClient.query(`SELECT "ID", "ReauthEpisodeID", "CursorResetRevision" FROM "${schemaName}"."vwInboxAccounts" WHERE "ID" = $1`, [aliceOutlook.ID]);
             assert.equal(viewCheck.rows.length, 1, 'R4-M10 (security_invoker=false): cdp_UI must SELECT vwInboxAccounts');
           }
-          // ALL 10 guarded routines MUST execute cleanly under cdp_UI in BOTH security_invoker configurations!
+          // F-19: All 10 server-internal Inbox sync/reauth routines MUST be denied to cdp_UI in BOTH security_invoker configurations!
           const cdpOwner = `cdp-ui-role-test-${invokerFlag}`;
-          const acq = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxAcquireAccountSyncLease"($1, $2, 60, FALSE)`, [aliceOutlook.ID, cdpOwner]);
-          assert.equal(Number(acq.rows[0].Acquired), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxAcquireAccountSyncLease`);
-          const held = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxAssertAccountSyncLeaseHeld"($1, $2)`, [aliceOutlook.ID, cdpOwner]);
-          assert.equal(Number(held.rows[0].Held), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxAssertAccountSyncLeaseHeld`);
-          const ren = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxRenewAccountSyncLease"($1, $2, 60)`, [aliceOutlook.ID, cdpOwner]);
-          assert.equal(Number(ren.rows[0].Renewed), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxRenewAccountSyncLease`);
-          const commitReauth = await roleClient.query(
+          const assertDenied = async (label, sql, params) => {
+            await roleClient.query('SAVEPOINT sp_f19_deny');
+            let denied = false;
+            try {
+              await roleClient.query(sql, params);
+            } catch (e) {
+              if (e && (e.code === '42501' || /permission denied/i.test(String(e.message)))) {
+                denied = true;
+              } else {
+                throw e;
+              }
+            } finally {
+              await roleClient.query('ROLLBACK TO SAVEPOINT sp_f19_deny');
+              await roleClient.query('RELEASE SAVEPOINT sp_f19_deny');
+            }
+            assert.equal(denied, true, `F-19 / R4-M10 (security_invoker=${invokerFlag}): cdp_UI MUST be denied EXECUTE on ${label}`);
+          };
+          await assertDenied('spInboxAcquireAccountSyncLease', `SELECT * FROM "${schemaName}"."spInboxAcquireAccountSyncLease"($1, $2, 60, FALSE)`, [aliceOutlook.ID, cdpOwner]);
+          await assertDenied('spInboxAssertAccountSyncLeaseHeld', `SELECT * FROM "${schemaName}"."spInboxAssertAccountSyncLeaseHeld"($1, $2)`, [aliceOutlook.ID, cdpOwner]);
+          await assertDenied('spInboxRenewAccountSyncLease', `SELECT * FROM "${schemaName}"."spInboxRenewAccountSyncLease"($1, $2, 60)`, [aliceOutlook.ID, cdpOwner]);
+          await assertDenied(
+            'spInboxCommitAccountSyncBookkeeping',
             `SELECT * FROM "${schemaName}"."spInboxCommitAccountSyncBookkeeping"($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
             [aliceOutlook.ID, cdpOwner, m11Cfg.SyncConfigRevision, aliceUca.ID, liveUcaForRole, 'Reauth Required', true, 'cdp_UI role test 401', false, null, null, null, false, null, 1, null, false, true, 5, 5, null, true, 60, true],
           );
-          assert.equal(Number(commitReauth.rows[0].Committed), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxCommitAccountSyncBookkeeping`);
-          const roleEp = commitReauth.rows[0].ReauthEpisodeID;
-          const roleClaimExp = commitReauth.rows[0].ClaimExpiresAt;
-          const assertClaim = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxAssertReauthClaimHeld"($1, $2, $3)`, [aliceOutlook.ID, roleEp, roleClaimExp]);
-          assert.equal(Number(assertClaim.rows[0].Held), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxAssertReauthClaimHeld`);
-          const claimAttempt = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxClaimReauthNotificationDelivery"($1, 60, $2)`, [aliceOutlook.ID, roleEp]);
-          assert.equal(Number(claimAttempt.rows[0].Claimed), 0, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxClaimReauthNotificationDelivery`);
-          const markDeliv = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxMarkReauthNotificationDelivered"($1, $2, $3)`, [aliceOutlook.ID, roleEp, aliceUca.ID]);
-          assert.equal(Number(markDeliv.rows[0].Marked), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxMarkReauthNotificationDelivered`);
-          const resetR = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxResetAccountAfterReconnect"($1, $2, $3)`, [aliceOutlook.ID, aliceUca.ID, roleEp]);
-          assert.ok(resetR.rows.length === 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxResetAccountAfterReconnect`);
-          const cfgR = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxUpdateAccountSyncConfig"($1::uuid, FALSE, NULL::text, FALSE, FALSE, NULL::integer, FALSE, NULL::boolean, FALSE, NULL::timestamptz, NULL::integer, FALSE, 5, 1, TRUE)`, [aliceOutlook.ID]);
-          assert.equal(Number(cfgR.rows[0].Updated), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxUpdateAccountSyncConfig`);
-          const rel = await roleClient.query(`SELECT * FROM "${schemaName}"."spInboxReleaseAccountSyncLease"($1, $2)`, [aliceOutlook.ID, cdpOwner]);
-          assert.equal(Number(rel.rows[0].Released), 1, `R4-M10 (security_invoker=${invokerFlag}): cdp_UI must execute spInboxReleaseAccountSyncLease`);
+          await assertDenied('spInboxAssertReauthClaimHeld', `SELECT * FROM "${schemaName}"."spInboxAssertReauthClaimHeld"($1, $2, $3)`, [aliceOutlook.ID, aliceOutlook.ID, new Date().toISOString()]);
+          await assertDenied('spInboxClaimReauthNotificationDelivery', `SELECT * FROM "${schemaName}"."spInboxClaimReauthNotificationDelivery"($1, 60, $2)`, [aliceOutlook.ID, aliceOutlook.ID]);
+          await assertDenied('spInboxMarkReauthNotificationDelivered', `SELECT * FROM "${schemaName}"."spInboxMarkReauthNotificationDelivered"($1, $2, $3)`, [aliceOutlook.ID, aliceOutlook.ID, aliceUca.ID]);
+          await assertDenied('spInboxResetAccountAfterReconnect', `SELECT * FROM "${schemaName}"."spInboxResetAccountAfterReconnect"($1, $2, $3)`, [aliceOutlook.ID, aliceUca.ID, aliceOutlook.ID]);
+          await assertDenied('spInboxUpdateAccountSyncConfig', `SELECT * FROM "${schemaName}"."spInboxUpdateAccountSyncConfig"($1::uuid, FALSE, NULL::text, FALSE, FALSE, NULL::integer, FALSE, NULL::boolean, FALSE, NULL::timestamptz, NULL::integer, FALSE, 5, 1, TRUE)`, [aliceOutlook.ID]);
+          await assertDenied('spInboxReleaseAccountSyncLease', `SELECT * FROM "${schemaName}"."spInboxReleaseAccountSyncLease"($1, $2)`, [aliceOutlook.ID, cdpOwner]);
           await roleClient.query('ROLLBACK');
         }
       } finally {

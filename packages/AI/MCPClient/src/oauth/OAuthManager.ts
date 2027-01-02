@@ -18,6 +18,8 @@ import { OAuthErrorMessages } from './ErrorMessages.js';
 import {
     CONSUMED_PKCE_VERIFIER_SENTINEL,
     IsAllowedMCPOAuthRedirectUrl,
+    MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX,
+    ResolveOAuthStorageUser,
     SafeOAuthHttpFetch,
     SealPKCECodeVerifier,
     UnsealPKCECodeVerifier,
@@ -288,6 +290,7 @@ export class OAuthManager {
             frontendCallbackUrl?: string;
             allowedOrigins?: readonly string[];
             allowAnyLoopbackOrigin?: boolean;
+            cookieBound?: boolean;
         }
     ): Promise<InitiateAuthorizationResult> {
         try {
@@ -370,8 +373,11 @@ export class OAuthManager {
             // Generate PKCE challenge
             const pkce = this.pkceGenerator.generate();
 
-            // Generate state parameter
-            const stateParameter = this.pkceGenerator.generateState();
+            // Generate state parameter (stamped with cb1. marker when initiated via cookie-bound REST /oauth/initiate)
+            const rawState = this.pkceGenerator.generateState();
+            const stateParameter = options?.cookieBound === true
+                ? `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}${rawState}`
+                : rawState;
 
             // Build authorization URL
             const authUrl = new URL(metadata.authorization_endpoint);
@@ -452,6 +458,7 @@ export class OAuthManager {
             frontendCallbackUrl?: string;
             allowedOrigins?: readonly string[];
             allowAnyLoopbackOrigin?: boolean;
+            cookieBound?: boolean;
         }
     ): Promise<InitiateAuthorizationResult> {
         return this.InitiateAuthorizationFlow(connectionId, serverId, oauthConfig, publicUrl, contextUser, options);
@@ -896,6 +903,7 @@ export class OAuthManager {
     public async ClearExpiredAuthorizationStates(contextUser: UserInfo, provider?: IMetadataProvider): Promise<number> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
             const rv = RunView.FromMetadataProvider(md);
             const now = new Date().toISOString();
 
@@ -904,7 +912,7 @@ export class OAuthManager {
                 ExtraFilter: `Status='Pending' AND ExpiresAt < '${now}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!expired.Success || !expired.Results) {
                 return 0;
@@ -914,7 +922,7 @@ export class OAuthManager {
 
             for (const record of expired.Results) {
                 try {
-                    const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
+                    const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, storageUser);
                     const compositeKey = CompositeKey.FromID(record.ID); // first-pk-ok: ENTITY_OAUTH_AUTHORIZATION_STATES is the ID-keyed MJ core entity MJ: O Auth Authorization States
                     const loaded = await entity.InnerLoad(compositeKey);
                     if (loaded) {
@@ -1045,7 +1053,8 @@ export class OAuthManager {
     ): Promise<boolean> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, storageUser);
             const compositeKey = CompositeKey.FromID(stateId); // first-pk-ok: ENTITY_OAUTH_AUTHORIZATION_STATES is the ID-keyed MJ core entity MJ: O Auth Authorization States
             const loaded = await entity.InnerLoad(compositeKey);
             if (!loaded) {
@@ -1053,6 +1062,7 @@ export class OAuthManager {
             }
             const currentStatus = entity.Get('Status');
             const currentOwner = entity.Get('UserID');
+            // Explicit ownership check against acting user before mutating under System storage user (P0-2)
             if (currentStatus !== 'Pending' || !UUIDsEqual(String(currentOwner ?? ''), contextUser.ID)) {
                 return false;
             }
@@ -1076,7 +1086,7 @@ export class OAuthManager {
     }
 
     /**
-     * Saves authorization state to database.
+     * Saves authorization state to database under System storage user while binding UserID to acting user (P0-2).
      */
     private async saveAuthorizationState(
         state: OAuthAuthorizationState,
@@ -1085,7 +1095,8 @@ export class OAuthManager {
     ): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, storageUser);
 
             const sealedCodeVerifier = SealPKCECodeVerifier(state.pkce.codeVerifier, {
                 UserId: state.userId,
@@ -1119,13 +1130,15 @@ export class OAuthManager {
     }
 
     /**
-     * Loads authorization state from database.
+     * Loads authorization state from database under System storage user (P0-2).
+     * Callers MUST verify `UUIDsEqual(state.userId, contextUser.ID)` immediately after loading.
      */
     private async loadAuthorizationState(
         stateParameter: string,
         contextUser: UserInfo
     ): Promise<OAuthAuthorizationState | null> {
         try {
+            const storageUser = await ResolveOAuthStorageUser(undefined, contextUser);
             const rv = new RunView();
             const result = await rv.RunView<{
                 ID: string;
@@ -1148,7 +1161,7 @@ export class OAuthManager {
                 EntityName: ENTITY_OAUTH_AUTHORIZATION_STATES,
                 ExtraFilter: `StateParameter='${EscapeSQLString(stateParameter)}'`,
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!result.Success || !result.Results || result.Results.length === 0) {
                 return null;
@@ -1183,7 +1196,7 @@ export class OAuthManager {
     }
 
     /**
-     * Updates authorization state in database.
+     * Updates authorization state in database under System storage user (after ownership check).
      */
     private async updateAuthorizationState(
         stateId: string,
@@ -1196,11 +1209,17 @@ export class OAuthManager {
     ): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
+            const storageUser = await ResolveOAuthStorageUser(provider, contextUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, storageUser);
 
             const compositeKey = CompositeKey.FromID(stateId); // first-pk-ok: ENTITY_OAUTH_AUTHORIZATION_STATES is the ID-keyed MJ core entity MJ: O Auth Authorization States
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
+                const currentOwner = entity.Get('UserID');
+                if (currentOwner && !UUIDsEqual(String(currentOwner), contextUser.ID)) {
+                    LogError(`[OAuth] Refused cross-user authorization state update for state ${stateId}`);
+                    return;
+                }
                 entity.Set('Status', status);
                 if (status === 'Completed' || status === 'Failed' || status === 'Expired') {
                     entity.Set('CompletedAt', new Date());
@@ -1222,7 +1241,8 @@ export class OAuthManager {
     }
 
     /**
-     * Loads MCP Server connection config with OAuth settings.
+     * Loads MCP Server connection config with OAuth settings under System storage user
+     * (called only after authorization state ownership has been verified against acting user).
      */
     private async loadServerConfig(
         connectionId: string,
@@ -1236,6 +1256,7 @@ export class OAuthManager {
     } | null> {
         try {
             const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
+            const storageUser = await ResolveOAuthStorageUser(undefined, contextUser);
             const rv = new RunView();
 
             // First get connection to get server ID
@@ -1244,7 +1265,7 @@ export class OAuthManager {
                 ExtraFilter: `ID='${safeConnectionId}'`,
                 Fields: ['MCPServerID'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!connResult.Success || !connResult.Results || connResult.Results.length === 0) {
                 return null;
@@ -1264,7 +1285,7 @@ export class OAuthManager {
                 ExtraFilter: `ID='${safeServerId}'`,
                 Fields: ['OAuthIssuerURL', 'OAuthScopes', 'OAuthClientID', 'OAuthClientSecretEncrypted'],
                 ResultType: 'simple'
-            }, contextUser);
+            }, storageUser);
 
             if (!serverResult.Success || !serverResult.Results || serverResult.Results.length === 0) {
                 return null;

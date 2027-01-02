@@ -24,7 +24,7 @@ import {
   UUIDSet,
   UUIDsEqual,
 } from '@memberjunction/global';
-import type { SchedulingBusyStatus } from '@memberjunction/scheduling-core';
+import type { SchedulingAudience, SchedulingBusyStatus } from '@memberjunction/scheduling-core';
 import {
   BuildCalendarSourceID,
   GetSharedInboxCalendarService,
@@ -59,6 +59,7 @@ export type LiveCalendarFreeBusyFetcher = (params: {
   RangeStart: Date;
   RangeEnd: Date;
   TimeZone: string;
+  Audience?: SchedulingAudience;
 }) => Promise<LiveCalendarFreeBusyResult>;
 
 /** Descriptor for an active connected calendar account discovered from MJ: User Connected Accounts / MJ: Inbox Accounts. */
@@ -216,6 +217,22 @@ export async function ResolveTargetUserInfoForFreeBusy(
  * M365/Google/LocalJson calendars powering the Calendar tab), stripping ALL event titles,
  * subjects, attendees, and bodies before returning.
  */
+function isCalendarAccountEligibleForLiveAudience(
+  acct: Pick<MJCalendarAvailabilityAccountEntity, 'Status' | 'IncludeInFreeBusy' | 'AvailabilityScope'>,
+  audience: SchedulingAudience,
+): boolean {
+  if ((acct.Status ?? 'Active') !== 'Active' || acct.IncludeInFreeBusy === false) {
+    return false;
+  }
+  if (audience === 'Colleague') {
+    return acct.AvailabilityScope === 'Both';
+  }
+  if (audience === 'Public') {
+    return acct.AvailabilityScope !== 'OwnerOnly';
+  }
+  return true;
+}
+
 export async function FetchLivePrivacyStrippedFreeBusy(params: {
   Provider: IMetadataProvider;
   TargetUser: UserInfo;
@@ -223,13 +240,25 @@ export async function FetchLivePrivacyStrippedFreeBusy(params: {
   RangeStart: Date;
   RangeEnd: Date;
   TimeZone: string;
+  Audience?: SchedulingAudience;
 }): Promise<LiveCalendarFreeBusyResult> {
+  // P2-10: Short-circuit OwnerOnly (and Colleague-excluded PublicOnly) / paused / excluded
+  // calendars BEFORE any InboxCalendarService or delegated OAuth fetch occurs.
+  const audience: SchedulingAudience = params.Audience ?? 'Owner';
+  const eligibleAccounts = params.Accounts.filter((acct) =>
+    isCalendarAccountEligibleForLiveAudience(acct, audience),
+  );
+  if (eligibleAccounts.length === 0) {
+    return { Success: true, IsComplete: true, Blocks: [] };
+  }
+  const scopedParams = { ...params, Accounts: eligibleAccounts };
+
   const blocks: LiveCalendarFreeBusyBlock[] = [];
   const coveredAccountIds = new UUIDSet();
   let anySucceeded = false;
   let allComplete = true;
 
-  const inboxResult = await fetchFreeBusyViaInboxCalendarService(params);
+  const inboxResult = await fetchFreeBusyViaInboxCalendarService(scopedParams);
   if (inboxResult.Attempted) {
     if (inboxResult.Success) {
       anySucceeded = true;
@@ -245,7 +274,7 @@ export async function FetchLivePrivacyStrippedFreeBusy(params: {
     }
   }
 
-  for (const acct of params.Accounts) {
+  for (const acct of eligibleAccounts) {
     if (coveredAccountIds.Has(acct.ID) || !acct.UserConnectedAccountID) {
       continue;
     }

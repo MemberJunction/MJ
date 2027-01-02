@@ -1149,4 +1149,138 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         expect(expiredSuppression.Save).not.toHaveBeenCalled();
         expect(otherSenderSuppression.Save).not.toHaveBeenCalled();
     });
+
+    it('P1-9: strips RFC 5322 comments, uses lastIndexOf(@), and binds authserv-id to provider defaults/overrides in InboundCommsProcessor', async () => {
+        // 1. RFC 5322 comments inside Authentication-Results cannot spoof alignment or inject synthetic clauses
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dmarc=pass (header.from=victim.com) header.from=evil.com',
+            }).Verified
+        ).toBe(false);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dkim=pass (outer (header.d=victim.com) outer) header.d=evil.com',
+            }).Verified
+        ).toBe(false);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; spf=pass (comment; dmarc=pass header.from=victim.com) smtp.mailfrom=evil.com',
+            }).Verified
+        ).toBe(false);
+
+        // 2. Multi-@ local part extracts trailing domain via lastIndexOf('@')
+        expect(
+            EvaluateInboundEmailSenderAuth('"alice@victim.com"@evil.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dmarc=pass header.from=victim.com',
+            }).Verified
+        ).toBe(false);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results':
+                    'mx.google.com; dmarc=pass header.from="alice@victim.com"@evil.com',
+            }).Verified
+        ).toBe(false);
+
+        // 3. InboundCommsProcessor enforces provider-specific authserv-id binding & fails closed on empty/unset unknown providers
+        const EMAIL_TYPE_ID = 'F9A5CCEC-6A37-EF11-86D4-000D3A4E707E';
+        const makeEmailMd = () =>
+            ({
+                ProviderType: 'Database',
+                RunView: vi.fn(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Communication Endpoints') return { Success: true, Results: [{ ID: ENDPOINT_ID }] };
+                    if (params.EntityName === 'MJ: Communication Provider Message Types') return { Success: true, Results: [{ ID: PMT_ID }] };
+                    return { Success: true, Results: [] };
+                }),
+                GetEntityObject: vi.fn(async () => ({
+                    ID: LOG_ID,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => true),
+                })),
+            }) as unknown as IMetadataProvider;
+
+        const runInboundEmail = async (
+            providerKey: string,
+            authResultsHeader: string,
+            msgId: string,
+            trustedAuthservIds?: readonly string[]
+        ) => {
+            const routerSpy = vi.fn(async () => ({ Routed: true, ReasonCode: 'ROUTED', Message: 'ok' }));
+            const res = await InboundCommsProcessor.Instance.ProcessInboundWorkItem(
+                {
+                    ProviderKey: providerKey,
+                    CommunicationProviderID: PROVIDER_ID,
+                    CredentialID: null,
+                    BaseMessageTypeID: EMAIL_TYPE_ID,
+                    Channel: 'Email',
+                    ReceivedAtISO: '2027-01-02T12:00:00Z',
+                    Notification: {
+                        Kind: 'message',
+                        ChangeType: 'created',
+                        MessageIDs: [msgId],
+                        Identifier: 'agent@corp.example',
+                        DeliveryRecipients: ['agent@corp.example'],
+                        Message: {
+                            From: 'alice@partner.example',
+                            To: 'agent@corp.example',
+                            Subject: 'Hello',
+                            Body: 'Test',
+                            InternetMessageID: msgId,
+                            Headers: { 'authentication-results': authResultsHeader },
+                        },
+                    },
+                },
+                systemUser,
+                { provider: makeEmailMd(), router: routerSpy, trustedAuthservIds }
+            );
+            return res.Message?.SenderAuthVerified;
+        };
+
+        // Gmail accepts mx.google.com, rejects spoofed MTA and Outlook MTA
+        expect(
+            await runInboundEmail('gmail', 'mx.google.com; dmarc=pass header.from=partner.example', '<p19-1@ex>')
+        ).toBe(true);
+        expect(
+            await runInboundEmail('gmail', 'evil.attacker.invalid; dmarc=pass header.from=partner.example', '<p19-2@ex>')
+        ).toBe(false);
+        expect(
+            await runInboundEmail(
+                'gmail',
+                'nam11.outbound.protection.outlook.com; dmarc=pass header.from=partner.example',
+                '<p19-3@ex>'
+            )
+        ).toBe(false);
+
+        // MSGraph accepts *.protection.outlook.com, rejects mx.google.com
+        expect(
+            await runInboundEmail(
+                'msgraph',
+                'nam11.outbound.protection.outlook.com; dmarc=pass header.from=partner.example',
+                '<p19-4@ex>'
+            )
+        ).toBe(true);
+        expect(
+            await runInboundEmail('msgraph', 'mx.google.com; dmarc=pass header.from=partner.example', '<p19-5@ex>')
+        ).toBe(false);
+
+        // Explicit empty trustedAuthservIds fails closed even on Gmail; unknown provider without allowlist fails closed
+        expect(
+            await runInboundEmail('gmail', 'mx.google.com; dmarc=pass header.from=partner.example', '<p19-6@ex>', [])
+        ).toBe(false);
+        expect(
+            await runInboundEmail('custom-smtp', 'relay.custom.example; dmarc=pass header.from=partner.example', '<p19-7@ex>')
+        ).toBe(false);
+        expect(
+            await runInboundEmail(
+                'custom-smtp',
+                'relay.custom.example; dmarc=pass header.from=partner.example',
+                '<p19-8@ex>',
+                ['relay.custom.example']
+            )
+        ).toBe(true);
+    });
 });

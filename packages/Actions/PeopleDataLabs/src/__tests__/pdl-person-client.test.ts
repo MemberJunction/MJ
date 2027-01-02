@@ -2,7 +2,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@memberjunction/core', () => ({ LogError: vi.fn(), LogStatus: vi.fn(), RunView: class { RunView() { throw new Error('no database in unit tests'); } } }));
+vi.mock('@memberjunction/core', () => ({
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: { Instance: { IsImpersonated: () => false } },
+    IsAnonymousPrincipal: () => false,
+    IsOwnerOrSystemUser: () => false,
+    WellKnownUserSource: { Instance: { GetSystemUser: vi.fn().mockResolvedValue(null) } },
+    Metadata: { Provider: undefined },
+    LogError: vi.fn(),
+    LogStatus: vi.fn(),
+    RunView: class { RunView() { throw new Error('no database in unit tests'); } },
+}));
 vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { Config: vi.fn(), Credentials: [], GetCredential: vi.fn() } } }));
 
 process.env.PDL_API_KEY = 'env-key';
@@ -174,7 +184,8 @@ describe('PDLPersonClient', () => {
 
     describe('ForCompany', () => {
         it('uses the environment key when no company is given', async () => {
-            const resolved = await PDLPersonClient.ForCompany(null, undefined);
+            const testUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Test User', Email: 'test@example.com' } as unknown as import('@memberjunction/core').UserInfo;
+            const resolved = await PDLPersonClient.ForCompany(null, testUser);
             expect(resolved?.KeySource).toBe('environment');
             expect(resolved?.Client).toBeInstanceOf(PDLPersonClient);
         });

@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, SYSTEM_USER_ID, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 
 interface Deferred<T> {
     promise: Promise<T>;
@@ -36,7 +36,8 @@ interface StoredTokenRow {
 
 interface StoredCredential {
     ID: string;
-    values: { accessToken: string; refreshToken?: string };
+    name: string;
+    values: { accessToken: string; refreshToken?: string; ownerUserId?: string };
 }
 
 const { harness } = vi.hoisted(() => ({
@@ -56,6 +57,8 @@ const { harness } = vi.hoisted(() => ({
         readFailureCount: 0,
         /** Entity whose Delete() returns false. */
         undeletableEntity: null as null | string,
+        /** When set, non-matching callers are refused CRUD on System-only OAuth tables (P0-2 simulation). */
+        systemOnlyUserId: null as null | string,
         /** The process-wide default provider; token state is shared per provider. */
         provider: {} as { InstanceConnectionString?: string },
         /** Token rows of a provider with its own database; every other provider reads `tokenRows`. */
@@ -71,6 +74,21 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         return match ? match[1] : null;
     }
 
+    function extractCredentialName(extraFilter?: string): string | null {
+        const match = extraFilter?.match(/Name='([^']+)'/);
+        return match ? match[1].replace(/''/g, "'") : null;
+    }
+
+    function assertSystemOnlyAllowed(entityName: string, user?: { ID?: string }): boolean {
+        if (!harness.systemOnlyUserId) {
+            return true;
+        }
+        if (entityName === 'MJ: O Auth Tokens' || entityName === 'MJ: Credentials') {
+            return Boolean(user?.ID && user.ID.toLowerCase() === harness.systemOnlyUserId.toLowerCase());
+        }
+        return true;
+    }
+
     class FakeRunView {
         constructor(private readonly provider?: object) {}
 
@@ -78,7 +96,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             return new FakeRunView(provider);
         }
 
-        async RunView(params: { EntityName: string; ExtraFilter?: string }) {
+        async RunView(params: { EntityName: string; ExtraFilter?: string }, contextUser?: { ID?: string }) {
+            if (!assertSystemOnlyAllowed(params.EntityName, contextUser)) {
+                return { Success: false, Results: [], ErrorMessage: `Permission denied on ${params.EntityName}` };
+            }
             if (params.EntityName === 'MJ: O Auth Tokens') {
                 if (harness.readFailureCount > 0) {
                     harness.readFailureCount--;
@@ -92,6 +113,15 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                     Results: row ? [{ ...row }] : [],
                 };
             }
+            if (params.EntityName === 'MJ: Credentials') {
+                const name = extractCredentialName(params.ExtraFilter);
+                if (name) {
+                    const match = Array.from(harness.credentials.values()).find(
+                        (c) => c.name.toLowerCase() === name.toLowerCase()
+                    );
+                    return { Success: true, Results: match ? [{ ID: match.ID }] : [] };
+                }
+            }
             return { Success: true, Results: [] };
         }
     }
@@ -100,9 +130,11 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         private data: Record<string, unknown> = {};
         private loadedId: string | null = null;
         private readonly entityName: string;
+        private readonly contextUser?: { ID?: string };
 
-        constructor(entityName: string) {
+        constructor(entityName: string, contextUser?: { ID?: string }) {
             this.entityName = entityName;
+            this.contextUser = contextUser;
         }
 
         NewRecord() {
@@ -111,6 +143,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
 
         async InnerLoad(key: { KeyValuePairs: Array<{ Value: string }> }) {
+            if (!assertSystemOnlyAllowed(this.entityName, this.contextUser)) {
+                return false;
+            }
             const id = key.KeyValuePairs[0]?.Value;
             if (this.entityName === 'MJ: O Auth Tokens') {
                 for (const row of harness.tokenRows.values()) {
@@ -137,6 +172,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
 
         async Save() {
+            if (!assertSystemOnlyAllowed(this.entityName, this.contextUser)) {
+                return false;
+            }
             if (this.entityName === 'MJ: O Auth Tokens') {
                 if (harness.onSaveToken) {
                     await harness.onSaveToken();
@@ -169,6 +207,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
 
         async Delete() {
+            if (!assertSystemOnlyAllowed(this.entityName, this.contextUser)) {
+                return false;
+            }
             if (this.entityName === harness.undeletableEntity) {
                 return false;
             }
@@ -195,8 +236,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             return harness.provider;
         }
 
-        async GetEntityObject(entityName: string) {
-            return new FakeEntity(entityName);
+        async GetEntityObject(entityName: string, contextUser?: { ID?: string }) {
+            return new FakeEntity(entityName, contextUser);
         }
     }
 
@@ -213,24 +254,32 @@ vi.mock('@memberjunction/credentials', () => ({
     CredentialEngine: {
         Instance: {
             Config: vi.fn(async () => undefined),
-            storeCredential: vi.fn(async (_type: string, _name: string, values: { accessToken: string; refreshToken?: string }) => {
+            storeCredential: vi.fn(async (_type: string, name: string, values: { accessToken: string; refreshToken?: string; ownerUserId?: string }) => {
                 const id = `cred-${harness.nextId++}`;
-                harness.credentials.set(id, { ID: id, values: { ...values } });
+                harness.credentials.set(id, { ID: id, name, values: { ...values } });
                 return { ID: id };
             }),
-            updateCredential: vi.fn(async (id: string, values: { accessToken: string; refreshToken?: string }) => {
-                harness.credentials.set(id, { ID: id, values: { ...values } });
+            updateCredential: vi.fn(async (id: string, values: { accessToken: string; refreshToken?: string; ownerUserId?: string }) => {
+                const existing = harness.credentials.get(id);
+                harness.credentials.set(id, { ID: id, name: existing?.name ?? id, values: { ...values } });
             }),
-            getCredential: vi.fn(async (_name: string, options: { credentialId?: string }) => {
-                const cred = options.credentialId ? harness.credentials.get(options.credentialId) : undefined;
+            getCredential: vi.fn(async (name: string, options: { credentialId?: string }) => {
+                let cred: StoredCredential | undefined;
+                if (options.credentialId) {
+                    cred = harness.credentials.get(options.credentialId);
+                } else {
+                    cred = Array.from(harness.credentials.values()).find(
+                        (c) => c.name.toLowerCase() === name.toLowerCase()
+                    );
+                }
                 if (!cred) {
-                    throw new Error(`Credential ${options.credentialId} not found`);
+                    throw new Error(`Credential ${options.credentialId ?? name} not found`);
                 }
                 const snapshot = { ...cred.values };
                 if (harness.onGetCredential) {
                     await harness.onGetCredential();
                 }
-                return { values: snapshot };
+                return { credential: { ID: cred.ID }, values: snapshot };
             }),
         },
     },
@@ -269,27 +318,37 @@ function seedStoredToken(opts: {
     refreshToken?: string;
     expiresInSeconds: number;
     refreshCount?: number;
+    ownerUserId?: string | null;
+    updateTokenRow?: boolean;
 }): OAuthTokenSet {
     const expiresAt = Math.floor(Date.now() / 1000) + opts.expiresInSeconds;
+    const ownerUserId = opts.ownerUserId === undefined ? USER_A.ID : opts.ownerUserId;
     const credId = `cred-${harness.nextId++}`;
+    const credName = ownerUserId
+        ? `UserOAuth3LO:MCP:${CONNECTION_ID.toLowerCase()}:${ownerUserId.toLowerCase()}`
+        : `UserOAuth3LO:MCP:${CONNECTION_ID.toLowerCase()}`;
     harness.credentials.set(credId, {
         ID: credId,
+        name: credName,
         values: {
             accessToken: opts.accessToken,
             refreshToken: opts.refreshToken,
+            ...(ownerUserId ? { ownerUserId } : {}),
         },
     });
-    harness.tokenRows.set(CONNECTION_ID, {
-        ID: `tok-${harness.nextId++}`,
-        MCPServerConnectionID: CONNECTION_ID,
-        CredentialID: credId,
-        TokenType: 'Bearer',
-        ExpiresAt: new Date(expiresAt * 1000),
-        Scope: 'read',
-        IssuerURL: 'https://auth.example.com',
-        LastRefreshAt: null,
-        RefreshCount: opts.refreshCount ?? 0,
-    });
+    if (opts.updateTokenRow !== false) {
+        harness.tokenRows.set(CONNECTION_ID, {
+            ID: `tok-${harness.nextId++}`,
+            MCPServerConnectionID: CONNECTION_ID,
+            CredentialID: credId,
+            TokenType: 'Bearer',
+            ExpiresAt: new Date(expiresAt * 1000),
+            Scope: 'read',
+            IssuerURL: 'https://auth.example.com',
+            LastRefreshAt: null,
+            RefreshCount: opts.refreshCount ?? 0,
+        });
+    }
     return {
         accessToken: opts.accessToken,
         tokenType: 'Bearer',
@@ -325,8 +384,10 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         harness.saveFalseCount = 0;
         harness.readFailureCount = 0;
         harness.undeletableEntity = null;
+        harness.systemOnlyUserId = null;
         harness.provider = {};
         harness.rowsOfProvider.clear();
+        vi.restoreAllMocks();
     });
 
     afterEach(() => {
@@ -828,5 +889,149 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         harness.readFailureCount = 1;
         await expect(new TokenManager().StoreTokens(CONNECTION_ID, tokens, USER_A)).rejects.toThrow('deadlock victim');
         expect(harness.saveCount).toBe(0);
+    });
+
+    it('P0-1: isolates concurrent RefreshTokens and stored credentials across different users sharing one connection', async () => {
+        const aliceExpired = seedStoredToken({
+            accessToken: 'alice-access-1',
+            refreshToken: 'alice-refresh-1',
+            expiresInSeconds: -60,
+            ownerUserId: USER_A.ID,
+        });
+        const bobExpired = seedStoredToken({
+            accessToken: 'bob-access-1',
+            refreshToken: 'bob-refresh-1',
+            expiresInSeconds: -60,
+            ownerUserId: USER_B.ID,
+        });
+
+        const aliceGate = createDeferred<void>();
+        const aliceStarted = createDeferred<void>();
+        let tokenEndpointCalls = 0;
+
+        globalThis.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+            tokenEndpointCalls++;
+            const body = String(init.body ?? '');
+            if (body.includes('refresh_token=alice-refresh-1')) {
+                aliceStarted.resolve();
+                await aliceGate.promise;
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'alice-access-2',
+                        refresh_token: 'alice-refresh-2',
+                        expires_in: 3600,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            if (body.includes('refresh_token=bob-refresh-1')) {
+                return new Response(
+                    JSON.stringify({
+                        access_token: 'bob-access-2',
+                        refresh_token: 'bob-refresh-2',
+                        expires_in: 3600,
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            throw new Error(`Unexpected refresh body: ${body}`);
+        }) as typeof fetch;
+
+        const manager = new TokenManager();
+        const alicePromise = manager.RefreshTokens(CONNECTION_ID, aliceExpired, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+        await aliceStarted.promise;
+
+        // While Alice's refresh is still in flight, Bob refreshes on the SAME connection ID.
+        // Bob must NOT wait on or receive Alice's RefreshLocks promise.
+        const bobResult = await manager.RefreshTokens(CONNECTION_ID, bobExpired, CLIENT_REG, TOKEN_ENDPOINT, USER_B);
+        expect(bobResult.success).toBe(true);
+        expect(bobResult.tokens?.accessToken).toBe('bob-access-2');
+
+        aliceGate.resolve();
+        const aliceResult = await alicePromise;
+        expect(aliceResult.success).toBe(true);
+        expect(aliceResult.tokens?.accessToken).toBe('alice-access-2');
+        expect(tokenEndpointCalls).toBe(2);
+
+        // Cold in-memory cache (new provider key backed by the same DB rows) reads each user's own credential without cross-overwrite.
+        const coldProvider = newDatabase();
+        const freshManager = new TokenManager();
+        expect((await freshManager.LoadTokens(CONNECTION_ID, USER_A, coldProvider))?.accessToken).toBe('alice-access-2');
+        expect((await freshManager.LoadTokens(CONNECTION_ID, USER_B, coldProvider))?.accessToken).toBe('bob-access-2');
+
+        // Revoking Alice removes only Alice's credential; Bob keeps his tokens.
+        await freshManager.RevokeCredentials(CONNECTION_ID, USER_A, coldProvider);
+        expect(await freshManager.LoadTokens(CONNECTION_ID, USER_A, coldProvider)).toBeNull();
+        expect((await freshManager.LoadTokens(CONNECTION_ID, USER_B, coldProvider))?.accessToken).toBe('bob-access-2');
+    });
+
+    it('P0-1: LoadTokens fails closed when ownerUserId is missing for non-system callers, while allowing System user', async () => {
+        const systemUser = { ID: SYSTEM_USER_ID, Email: 'system@example.com' } as UserInfo;
+        const isSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u?.ID && u.ID.toLowerCase() === SYSTEM_USER_ID.toLowerCase())
+        );
+        try {
+            // Seed a legacy/unowned credential lacking ownerUserId
+            const credId = `cred-unowned-${harness.nextId++}`;
+            harness.credentials.set(credId, {
+                ID: credId,
+                name: `OAuth:${CONNECTION_ID}`,
+                values: { accessToken: 'legacy-token', refreshToken: 'legacy-refresh' },
+            });
+            harness.tokenRows.set(CONNECTION_ID, {
+                ID: `tok-unowned-${harness.nextId++}`,
+                MCPServerConnectionID: CONNECTION_ID,
+                CredentialID: credId,
+                TokenType: 'Bearer',
+                ExpiresAt: new Date(Date.now() + 3600_000),
+                Scope: 'read',
+                IssuerURL: 'https://auth.example.com',
+                LastRefreshAt: null,
+                RefreshCount: 0,
+            });
+
+            const manager = new TokenManager();
+            expect(await manager.LoadTokens(CONNECTION_ID, USER_A)).toBeNull();
+            expect((await manager.LoadTokens(CONNECTION_ID, systemUser))?.accessToken).toBe('legacy-token');
+        } finally {
+            isSysSpy.mockRestore();
+        }
+    });
+
+    it('P0-2: non-owner UI user succeeds on Store/Load/Refresh/Revoke when OAuth tables are System-only', async () => {
+        const systemUser = { ID: SYSTEM_USER_ID, Email: 'system@example.com' } as UserInfo;
+        harness.systemOnlyUserId = SYSTEM_USER_ID;
+        const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        const isSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u?.ID && u.ID.toLowerCase() === SYSTEM_USER_ID.toLowerCase())
+        );
+        try {
+            const manager = new TokenManager();
+            const initialTokens: OAuthTokenSet = {
+                accessToken: 'ui-access-1',
+                refreshToken: 'ui-refresh-1',
+                tokenType: 'Bearer',
+                expiresAt: Math.floor(Date.now() / 1000) - 60,
+                scope: 'read',
+                issuer: 'https://auth.example.com',
+                refreshCount: 0,
+            };
+
+            await manager.StoreTokens(CONNECTION_ID, initialTokens, USER_A);
+            expect((await manager.LoadTokens(CONNECTION_ID, USER_A))?.accessToken).toBe('ui-access-1');
+            // Cross-user isolation MUST still hold even though storage runs under System user
+            expect(await manager.LoadTokens(CONNECTION_ID, USER_B)).toBeNull();
+
+            stubTokenEndpoint();
+            const refreshed = await manager.RefreshTokens(CONNECTION_ID, initialTokens, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+            expect(refreshed.success).toBe(true);
+            expect(refreshed.tokens?.accessToken).toBe('access-2');
+
+            await manager.RevokeCredentials(CONNECTION_ID, USER_A);
+            expect(await manager.LoadTokens(CONNECTION_ID, USER_A)).toBeNull();
+        } finally {
+            getSysSpy.mockRestore();
+            isSysSpy.mockRestore();
+        }
     });
 });

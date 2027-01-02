@@ -317,7 +317,9 @@ async function resolveVerifiedConnectedAccountForCalendarSave(params: {
       ErrorMessage: `Provider '${Input.ProviderKey}' requires administrator privileges.`,
     };
   }
-  if (detectedKey && detectedKey !== Input.ProviderKey) {
+  // P2-10: Fail closed whenever the connected account's provider cannot be positively identified
+  // as a supported calendar provider matching Input.ProviderKey.
+  if (!detectedKey || detectedKey !== Input.ProviderKey) {
     return {
       Verified: false,
       ErrorMessage: 'Connected account provider does not match the requested calendar provider.',

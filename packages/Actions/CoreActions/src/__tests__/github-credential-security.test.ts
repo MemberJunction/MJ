@@ -10,11 +10,18 @@
  *   valid GitHub-typed credentials.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    ImpersonationEntityPolicy,
+    type IMetadataProvider,
+    RunView,
+    type UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
-import { CredentialEngine } from '@memberjunction/credentials';
+import { CredentialEngine, CredentialExpiredError } from '@memberjunction/credentials';
 import {
     GITHUB_ALLOWED_CREDENTIAL_TYPES,
+    GitHubRepoNotAllowedError,
     ResolveGitHubAuth,
 } from '../custom/github/github-credential-resolver.js';
 import { GitHubAuthError } from '../custom/github/github-client.js';
@@ -64,6 +71,7 @@ const systemUser = {
 function buildProvider(options: {
     canReadCredentials?: boolean;
     canReadCompanyIntegrations?: boolean;
+    canReadCompanies?: boolean;
 }): IMetadataProvider {
     return {
         EntityByName: (name: string) => {
@@ -80,6 +88,13 @@ function buildProvider(options: {
                     ID: 'e-ci',
                     Name: 'MJ: Company Integrations',
                     CheckPermissions: () => options.canReadCompanyIntegrations === true,
+                };
+            }
+            if (lower === 'mj: companies') {
+                return {
+                    ID: 'e-co',
+                    Name: 'MJ: Companies',
+                    CheckPermissions: () => options.canReadCompanies === true,
                 };
             }
             return undefined;
@@ -143,6 +158,7 @@ describe('F-05: GitHub credential resolution authorization & type enforcement', 
     });
 
     afterEach(() => {
+        ImpersonationEntityPolicy.Instance.Clear();
         vi.restoreAllMocks();
     });
 
@@ -276,5 +292,187 @@ describe('F-05: GitHub credential resolution authorization & type enforcement', 
             expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
             requireCallerAuthorization: true,
         }));
+    });
+
+    it('P1-4 & P1-2: rejects undefined, anonymous, direct-impersonated, and ALS-impersonated callers even when CredentialID is omitted (never falls back to default or GITHUB_TOKEN)', async () => {
+        const provider = buildProvider({ canReadCredentials: true, canReadCompanyIntegrations: true });
+        const envWithToken = { GITHUB_TOKEN: 'ghp_env_must_not_leak' };
+        const anonymousUser = {
+            ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+            Name: 'Anonymous',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+        } as unknown as UserInfo;
+        const impersonatedOwner = {
+            ...ownerUser,
+            ImpersonationContext: {
+                ActorUserID: UI_USER_ID,
+                TargetUserID: OWNER_USER_ID,
+                APIKeyID: 'key-1',
+                Mode: 'ActAs',
+            },
+        } as unknown as UserInfo;
+
+        await expect(ResolveGitHubAuth({ Provider: provider, Env: envWithToken })).rejects.toBeInstanceOf(GitHubAuthError);
+        await expect(
+            ResolveGitHubAuth({ ContextUser: anonymousUser, Provider: provider, Env: envWithToken })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+        await expect(
+            ResolveGitHubAuth({ ContextUser: impersonatedOwner, Provider: provider, Env: envWithToken })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+
+        ImpersonationEntityPolicy.Instance.Register({
+            IsImpersonated: (u) => u.ID === OWNER_USER_ID,
+            IsForbiddenEntity: () => true,
+        });
+        await expect(
+            ResolveGitHubAuth({ ContextUser: ownerUser, Provider: provider, Env: envWithToken })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
+        expect(getCredentialSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1-4: fails closed when UseUserDelegatedAuth is true and caller has no 3LO token (never falls back to org default or GITHUB_TOKEN)', async () => {
+        const provider = buildProvider({ canReadCredentials: true });
+        vi.spyOn(CredentialEngine.Instance, 'GetUserDelegatedCredential').mockResolvedValue(null);
+
+        await expect(
+            ResolveGitHubAuth({
+                UseUserDelegatedAuth: true,
+                ContextUser: uiUser,
+                Provider: provider,
+                Env: { GITHUB_TOKEN: 'ghp_env_should_not_be_used' },
+            })
+        ).rejects.toThrow(/No active user-delegated GitHub OAuth/i);
+
+        expect(getCredentialSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1-4: fails closed when explicit CompanyID misses (0 rows, non-UUID, or missing CredentialID) instead of falling back to default or GITHUB_TOKEN', async () => {
+        const provider = buildProvider({ canReadCredentials: true, canReadCompanyIntegrations: true });
+        const envWithToken = { GITHUB_TOKEN: 'ghp_env_should_not_be_used' };
+
+        // Non-UUID CompanyID
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: 'not-a-uuid',
+                ContextUser: ownerUser,
+                Provider: provider,
+                Env: envWithToken,
+            })
+        ).rejects.toThrow(/not a valid UUID/i);
+
+        // 0 rows returned (e.g. RLS filtered or unconfigured company)
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: COMPANY_ID,
+                ContextUser: ownerUser,
+                Provider: provider,
+                Env: envWithToken,
+            })
+        ).rejects.toThrow(/No active 'GitHub' integration found/i);
+
+        // Row with null CredentialID
+        runViewSpy.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: 'ci-no-cred', CompanyID: COMPANY_ID, CredentialID: null }],
+        });
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: COMPANY_ID,
+                ContextUser: ownerUser,
+                Provider: provider,
+                Env: envWithToken,
+            })
+        ).rejects.toThrow(/no linked CredentialID/i);
+
+        expect(getCredentialSpy).not.toHaveBeenCalled();
+    });
+
+    it('P1-4: resolveDefaultGitHubCredential rethrows GitHubRepoNotAllowedError and CredentialExpiredError instead of falling through to GITHUB_TOKEN', async () => {
+        const provider = buildProvider({ canReadCredentials: true });
+        const envWithToken = { GITHUB_TOKEN: 'ghp_env_must_not_bypass_allowlist' };
+
+        getCredentialSpy.mockResolvedValueOnce({
+            credential: { ID: ORG_GH_CRED_ID, Name: 'Org GitHub PAT' },
+            values: {
+                token: 'ghp_org_restricted_token',
+                allowedRepositories: 'MemberJunction/MJ',
+            },
+        });
+
+        await expect(
+            ResolveGitHubAuth({
+                ContextUser: uiUser,
+                Provider: provider,
+                TargetRepository: { owner: 'EvilOrg', repo: 'SecretRepo' },
+                Env: envWithToken,
+            })
+        ).rejects.toBeInstanceOf(GitHubRepoNotAllowedError);
+
+        getCredentialSpy.mockRejectedValueOnce(
+            new CredentialExpiredError('Org GitHub PAT', new Date('2025-01-01T00:00:00Z'), ORG_GH_CRED_ID, 30)
+        );
+        await expect(
+            ResolveGitHubAuth({
+                ContextUser: uiUser,
+                Provider: provider,
+                Env: envWithToken,
+            })
+        ).rejects.toBeInstanceOf(CredentialExpiredError);
+    });
+
+    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations & MJ: Credentials Read to resolve CompanyID GitHub integration when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
+        const uiProvider = buildProvider({
+            canReadCredentials: false,
+            canReadCompanyIntegrations: false,
+            canReadCompanies: true,
+        });
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        const runViewSpy = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
+            if (params.EntityName === 'MJ: Companies') {
+                const readable = params.ExtraFilter?.includes(COMPANY_ID) && user.ID === UI_USER_ID;
+                return { Success: true, Results: readable ? [{ ID: COMPANY_ID }] : [] };
+            }
+            if (params.EntityName === 'MJ: Company Integrations') {
+                expect(user.ID).toBe(SYSTEM_USER_ID);
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ci-gh-1', CompanyID: COMPANY_ID, CredentialID: ORG_GH_CRED_ID }],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+
+        const resolved = await ResolveGitHubAuth({
+            CompanyID: COMPANY_ID,
+            ContextUser: uiUser,
+            Provider: uiProvider,
+        });
+        expect(resolved?.Token).toBe('ghp_org_privileged_token');
+        expect(resolved?.Source).toBe('company-integration');
+        expect(getCredentialSpy).toHaveBeenCalledWith(
+            'Org GitHub PAT',
+            expect.objectContaining({
+                credentialId: ORG_GH_CRED_ID,
+                contextUser: uiUser,
+                expectedCredentialTypes: GITHUB_ALLOWED_CREDENTIAL_TYPES,
+                requireCallerAuthorization: false,
+            })
+        );
+
+        // Another company the UI user cannot read on MJ: Companies MUST fail closed!
+        const otherCompanyId = '44444444-0000-4000-8000-000000000002';
+        await expect(
+            ResolveGitHubAuth({
+                CompanyID: otherCompanyId,
+                ContextUser: uiUser,
+                Provider: uiProvider,
+                Env: { GITHUB_TOKEN: 'ghp_env_should_not_be_used' },
+            })
+        ).rejects.toBeInstanceOf(GitHubAuthError);
     });
 });

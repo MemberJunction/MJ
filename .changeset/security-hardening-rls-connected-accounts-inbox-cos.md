@@ -1,4 +1,5 @@
 ---
+"@memberjunction/actions-apollo": minor
 "@memberjunction/actions-bizapps-accounting": minor
 "@memberjunction/actions-bizapps-social": minor
 "@memberjunction/actions-peopledatalabs": minor
@@ -12,6 +13,7 @@
 "@memberjunction/credentials": minor
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/inbox-server": minor
+"@memberjunction/installer": minor
 "@memberjunction/integration-progress-artifacts": minor
 "@memberjunction/scheduling-engine": minor
 "@memberjunction/server": minor

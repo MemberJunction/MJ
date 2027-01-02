@@ -99,6 +99,11 @@ vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
   Metadata: vi.fn(),
   EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+  ImpersonationEntityPolicy: {
+    Instance: {
+      IsImpersonated: () => false,
+    },
+  },
   IsAnonymousPrincipal: () => false,
   IsOwnerOrSystemUser: () => true,
   LogStatus: vi.fn(),

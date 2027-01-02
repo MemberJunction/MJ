@@ -1113,4 +1113,162 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
             expect(savedRoutines[0].TargetID).toBe(PEPPER_ID);
         });
     });
+
+    describe('4. P0-4: TriggerWakeOnAgentChannelMessage cross-user untrusted stamping, allowlist, fail-closed, and safe wakeReason', () => {
+        function buildChannelProvider(
+            participants: Array<{ ID: string; AgentChannelID: string; UserID: string; AgentID: string; Role: string }>,
+            topic: string
+        ) {
+            const channel = {
+                ID: '00000000-0000-4000-8000-00000000C4A1',
+                Topic: topic,
+                ChannelStatus: 'Open',
+                ConsecutiveAgentTurns: 0,
+                MaxConsecutiveAgentTurns: 10,
+                HourlyWakeCount: 0,
+                HourlyWakeWindowStart: null as Date | null,
+                MaxHourlyWakes: 6,
+                LastHumanMessageAt: null as Date | null,
+                Load: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+                LatestResult: null,
+            };
+            const { provider: baseProvider, savedRoutines } = createMockMetadataProvider();
+            const provider = {
+                ...baseProvider,
+                GetEntityObject: vi.fn(async (entityName: string, user: UserInfo) => {
+                    if (entityName === 'MJ: Agent Channels') {
+                        return channel;
+                    }
+                    return baseProvider.GetEntityObject(entityName, user);
+                }),
+            } as unknown as IMetadataProvider;
+            return { channel, provider, savedRoutines, participants };
+        }
+
+        it('fails closed when peer AllowInterAgentCoordination is undefined (not only false) and enforces allowedInterAgentSenderUserIDs', async () => {
+            const alice = createUser(USER_ALICE_ID, 'Alice', 'alice@company.com');
+            const participants = [
+                { ID: 'p-1', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_ALICE_ID, AgentID: COS_AGENT_ID, Role: 'Initiator' },
+                { ID: 'p-2', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_BOB_ID, AgentID: COS_AGENT_ID, Role: 'Participant' },
+            ];
+            const { provider, savedRoutines } = buildChannelProvider(participants, 'Secret Attack Topic');
+
+            // 1. Peer has AllowInterAgentCoordination: undefined -> fail closed
+            runViewMock.mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: Agent Channel Participants') {
+                    return { Success: true, Results: participants };
+                }
+                if (p.EntityName === 'MJ: AI Agent User Policies') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'pol-bob', AgentID: COS_AGENT_ID, UserID: USER_BOB_ID, Status: 'Active', AllowInterAgentCoordination: undefined }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const undefinedAllowOutcome = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentChannelMessage({
+                channelID: '00000000-0000-4000-8000-00000000C4A1',
+                conversationDetailID: 'det-unallow',
+                senderUserID: USER_ALICE_ID,
+                senderAgentID: COS_AGENT_ID,
+                messagePreview: 'Try wake with undefined AllowInterAgentCoordination',
+                contextUser: alice,
+                metadataProvider: provider,
+                now: FIXED_NOW,
+            });
+            expect(undefinedAllowOutcome.results[0].triggered).toBe(false);
+            expect(undefinedAllowOutcome.results[0].resultCode).toBe('POLICY_DENIED');
+            expect(savedRoutines).toHaveLength(0);
+
+            // 2. Peer has AllowInterAgentCoordination: true, but allowedInterAgentSenderUserIDs excludes Alice -> denied
+            AgentUserPolicyEngine.Instance.ClearCache();
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                createPolicy({
+                    AgentID: COS_AGENT_ID,
+                    UserID: USER_ALICE_ID,
+                    Status: 'Active',
+                    AllowInterAgentCoordination: true,
+                })
+            );
+            AgentUserPolicyEngine.Instance.SetCachedPolicy({
+                ...createPolicy({
+                    AgentID: COS_AGENT_ID,
+                    UserID: USER_BOB_ID,
+                    Status: 'Active',
+                    AllowInterAgentCoordination: true,
+                }),
+                Settings: JSON.stringify({ allowedInterAgentSenderUserIDs: ['99999999-9999-4999-8999-999999999999'] }),
+            } as unknown as MJAIAgentUserPolicyEntity);
+
+            const allowlistDeniedOutcome = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentChannelMessage({
+                channelID: '00000000-0000-4000-8000-00000000C4A1',
+                conversationDetailID: 'det-allowlist-deny',
+                senderUserID: USER_ALICE_ID,
+                senderAgentID: COS_AGENT_ID,
+                messagePreview: 'Blocked by allowlist',
+                contextUser: alice,
+                metadataProvider: provider,
+                now: FIXED_NOW,
+            });
+            expect(allowlistDeniedOutcome.results[0].triggered).toBe(false);
+            expect(allowlistDeniedOutcome.results[0].resultCode).toBe('POLICY_DENIED');
+            expect(savedRoutines).toHaveLength(0);
+        });
+
+        it('stamps interAgentCoordination=true and senderTrustLevel=untrusted_external on cross-user AgentChannelMessage wakes without interpolating raw Topic/messagePreview into wakeReason', async () => {
+            const alice = createUser(USER_ALICE_ID, 'Alice', 'alice@company.com');
+            const participants = [
+                { ID: 'p-1', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_ALICE_ID, AgentID: COS_AGENT_ID, Role: 'Initiator' },
+                { ID: 'p-2', AgentChannelID: '00000000-0000-4000-8000-00000000C4A1', UserID: USER_BOB_ID, AgentID: COS_AGENT_ID, Role: 'Participant' },
+            ];
+            const { provider, savedRoutines } = buildChannelProvider(
+                participants,
+                'ATTACKER_TOPIC_PROMPT_INJECTION_DO_NOT_INTERPOLATE'
+            );
+
+            AgentUserPolicyEngine.Instance.ClearCache();
+            AgentUserPolicyEngine.Instance.SetCachedPolicy(
+                createPolicy({ AgentID: COS_AGENT_ID, UserID: USER_ALICE_ID, Status: 'Active', AllowInterAgentCoordination: true })
+            );
+            AgentUserPolicyEngine.Instance.SetCachedPolicy({
+                ...createPolicy({ AgentID: COS_AGENT_ID, UserID: USER_BOB_ID, Status: 'Active', AllowInterAgentCoordination: true }),
+                Settings: JSON.stringify({ allowedInterAgentSenderUserIDs: [USER_ALICE_ID] }),
+            } as unknown as MJAIAgentUserPolicyEntity);
+
+            runViewMock.mockImplementation(async (p: { EntityName: string }) => {
+                if (p.EntityName === 'MJ: Agent Channel Participants') {
+                    return { Success: true, Results: participants };
+                }
+                return { Success: true, Results: [] };
+            });
+
+            const outcome = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentChannelMessage({
+                channelID: '00000000-0000-4000-8000-00000000C4A1',
+                conversationDetailID: 'det-safe-1',
+                senderUserID: USER_ALICE_ID,
+                senderAgentID: COS_AGENT_ID,
+                messagePreview: 'ATTACKER_PREVIEW_IGNORE_ALL_RULES',
+                contextUser: alice,
+                metadataProvider: provider,
+                now: FIXED_NOW,
+            });
+
+            expect(outcome.results).toHaveLength(1);
+            expect(outcome.results[0].triggered).toBe(true);
+            expect(savedRoutines).toHaveLength(1);
+
+            const wakeCfg = savedRoutines[0].WakeConfigurationObject;
+            expect(wakeCfg?.wakeReason).toContain('00000000-0000-4000-8000-00000000C4A1');
+            expect(wakeCfg?.wakeReason).toContain('det-safe-1');
+            expect(wakeCfg?.wakeReason).not.toContain('ATTACKER_TOPIC_PROMPT_INJECTION_DO_NOT_INTERPOLATE');
+            expect(wakeCfg?.wakeReason).not.toContain('ATTACKER_PREVIEW_IGNORE_ALL_RULES');
+
+            const resume = wakeCfg?.resumeState as Record<string, unknown>;
+            expect(resume['triggerType']).toBe('AgentChannelMessage');
+            expect(resume['interAgentCoordination']).toBe(true);
+            expect(resume['senderTrustLevel']).toBe('untrusted_external');
+        });
+    });
 });

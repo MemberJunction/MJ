@@ -4,7 +4,10 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     LogError,
+    ResolveRLSScopeResourceID,
     RunView,
     UserInfo,
     ValidationErrorInfo,
@@ -43,8 +46,8 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
 /** The close reasons a session owner may record; every other value is stamped by the server. */
 const OWNER_CLOSE_REASONS: ReadonlySet<string> = new Set(['Explicit', 'Error']);
 
-/** Reference fields verified asynchronously on create/update for all non-system callers (`F-03`). */
-const SESSION_REF_TX_VAR_GUARDED_FIELDS = ['ConversationID', 'LastSessionID'] as const;
+/** Reference and ownership fields verified on create/update for all non-system/non-owner callers (`F-03` / `P1-7`). */
+const SESSION_REF_TX_VAR_GUARDED_FIELDS = ['UserID', 'ConversationID', 'LastSessionID'] as const;
 
 function isMetadataProvider(
     provider: IEntityDataProvider | null | undefined
@@ -57,6 +60,27 @@ function isServerSystemUser(user: UserInfo | null | undefined): boolean {
         return false;
     }
     return WellKnownUserSource.Instance.IsSystemUser(user);
+}
+
+function isSessionSystemOrOwner(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return isServerSystemUser(user) || IsOwnerOrSystemUser(user);
+}
+
+function resolveAnonymousSessionScope(actor: UserInfo): { ScopeId: string | null; VisitorKey: string | null } {
+    const scopeId =
+        ResolveRLSScopeResourceID(actor) ??
+        (typeof actor.AnonymousVisitorID === 'string' && actor.AnonymousVisitorID.trim().length > 0
+            ? actor.AnonymousVisitorID.trim()
+            : null);
+    const visitorKey =
+        typeof actor.ReturningVisitorContext?.VisitorKey === 'string' &&
+        actor.ReturningVisitorContext.VisitorKey.trim().length > 0
+            ? actor.ReturningVisitorContext.VisitorKey.trim()
+            : null;
+    return { ScopeId: scopeId, VisitorKey: visitorKey };
 }
 
 function hasUuidReferenceChanged(
@@ -96,6 +120,7 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
         const violations = [
             this.checkProtectedConfigKeys(),
             this.checkServerManagedCloseReason(),
+            this.checkSessionUserOwnership(),
             CheckAnonymousOwnershipKeyChange(this, 'ConversationID'),
         ].filter((v): v is ValidationErrorInfo => v !== null);
         if (violations.length > 0) {
@@ -134,10 +159,78 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
     }
 
     /**
-     * Enforces `F-03`: for all non-system callers on a database provider, verifies that any
-     * `ConversationID` or `LastSessionID` attached on create or changed on update belongs to
-     * and is readable by `ContextCurrentUser`, preventing active cross-user conversation
-     * summarization via `SessionJanitor` / `ReturningVisitorRecap`.
+     * Enforces `P1-7`: for non-System / non-Owner callers, `UserID` on `MJ: AI Agent Sessions`
+     * must equal `ContextCurrentUser.ID` on create and update (never spoofable via direct write,
+     * pre-save overwrite, or transaction variable).
+     */
+    private checkSessionUserOwnership(): ValidationErrorInfo | null {
+        const actor = this.ContextCurrentUser;
+        if (isSessionSystemOrOwner(actor)) {
+            return null;
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const isDatabaseProvider = provider?.ProviderType === 'Database';
+        if (IsSetByTransactionVariable(this, ['UserID'])) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'UserID on MJ: AI Agent Sessions cannot be assigned via transaction variables.',
+                null,
+                ValidationErrorType.Failure
+            );
+        }
+        if (!actor?.ID) {
+            if (isDatabaseProvider) {
+                return new ValidationErrorInfo(
+                    'UserID',
+                    'Authenticated user context is required to save an AI Agent Session.',
+                    this.UserID ?? null,
+                    ValidationErrorType.Failure
+                );
+            }
+            return null;
+        }
+        const userField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserID') : null;
+        const oldOwner =
+            typeof userField?.OldValue === 'string' && userField.OldValue.trim().length > 0
+                ? userField.OldValue.trim()
+                : null;
+        const curOwner =
+            typeof this.UserID === 'string' && this.UserID.trim().length > 0
+                ? this.UserID.trim()
+                : null;
+        if (oldOwner && !UUIDsEqual(oldOwner, actor.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'You can only modify AI Agent Sessions that you own.',
+                this.UserID ?? null,
+                ValidationErrorType.Failure
+            );
+        }
+        if (curOwner && !UUIDsEqual(curOwner, actor.ID)) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'An AI Agent Session UserID must match the current authenticated user.',
+                this.UserID ?? null,
+                ValidationErrorType.Failure
+            );
+        }
+        if (isDatabaseProvider && !curOwner) {
+            return new ValidationErrorInfo(
+                'UserID',
+                'An AI Agent Session UserID must match the current authenticated user.',
+                this.UserID ?? null,
+                ValidationErrorType.Failure
+            );
+        }
+        return null;
+    }
+
+    /**
+     * Enforces `F-03` & `P1-7`: for all non-system/non-owner callers on a database provider,
+     * verifies `UserID === actor.ID` and that any `ConversationID` or `LastSessionID` attached on
+     * create or changed on update belongs to `ContextCurrentUser` (including anonymous session
+     * scope isolation via `ExternalID` / `VisitorKey`), preventing cross-user and cross-guest
+     * session hijacking.
      */
     private async verifySessionReferencesForCaller(): Promise<ValidationErrorInfo | null> {
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
@@ -145,16 +238,21 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
             return null;
         }
         const actor = this.ContextCurrentUser;
-        if (isServerSystemUser(actor)) {
+        if (isSessionSystemOrOwner(actor)) {
             return null;
         }
         if (IsSetByTransactionVariable(this, SESSION_REF_TX_VAR_GUARDED_FIELDS)) {
             return new ValidationErrorInfo(
                 'ConversationID',
-                'ConversationID and LastSessionID on MJ: AI Agent Sessions cannot be assigned via transaction variables.',
+                'UserID, ConversationID, and LastSessionID on MJ: AI Agent Sessions cannot be assigned via transaction variables.',
                 null,
                 ValidationErrorType.Failure
             );
+        }
+
+        const userViolation = this.checkSessionUserOwnership();
+        if (userViolation) {
+            return userViolation;
         }
 
         const convId = typeof this.ConversationID === 'string' ? this.ConversationID.trim() : '';
@@ -199,11 +297,16 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
         }
         try {
             const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<{ ID?: string; UserID?: string | null }>(
+            const res = await rv.RunView<{
+                ID?: string;
+                UserID?: string | null;
+                ExternalID?: string | null;
+                VisitorKey?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `ID='${EscapeSQLString(conversationId)}'`,
-                    Fields: ['ID', 'UserID'],
+                    Fields: ['ID', 'UserID', 'ExternalID', 'VisitorKey'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple',
@@ -227,13 +330,42 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
                     ValidationErrorType.Failure
                 );
             }
-            if (row.UserID && !UUIDsEqual(row.UserID, actor.ID)) {
+            if (!row.UserID || !UUIDsEqual(row.UserID, actor.ID)) {
                 return new ValidationErrorInfo(
                     'ConversationID',
                     'An AI Agent Session can only be linked to a conversation that you own.',
                     conversationId,
                     ValidationErrorType.Failure
                 );
+            }
+            if (IsAnonymousPrincipal(actor)) {
+                const { ScopeId, VisitorKey } = resolveAnonymousSessionScope(actor);
+                if (!ScopeId && !VisitorKey) {
+                    return new ValidationErrorInfo(
+                        'ConversationID',
+                        'An anonymous session requires a verified session scope to link to a conversation.',
+                        conversationId,
+                        ValidationErrorType.Failure
+                    );
+                }
+                const convExternal =
+                    typeof row.ExternalID === 'string' && row.ExternalID.trim().length > 0
+                        ? row.ExternalID.trim()
+                        : null;
+                const convVisitorKey =
+                    typeof row.VisitorKey === 'string' && row.VisitorKey.trim().length > 0
+                        ? row.VisitorKey.trim()
+                        : null;
+                const matchesExternal = Boolean(ScopeId && convExternal && convExternal === ScopeId);
+                const matchesVisitorKey = Boolean(VisitorKey && convVisitorKey && convVisitorKey === VisitorKey);
+                if (!matchesExternal && !matchesVisitorKey) {
+                    return new ValidationErrorInfo(
+                        'ConversationID',
+                        'An anonymous AI Agent Session can only be linked to a conversation matching your anonymous session scope.',
+                        conversationId,
+                        ValidationErrorType.Failure
+                    );
+                }
             }
             return null;
         } catch (error) {
@@ -282,11 +414,11 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
         }
         try {
             const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<{ ID?: string; UserID?: string | null }>(
+            const res = await rv.RunView<{ ID?: string; UserID?: string | null; ConversationID?: string | null }>(
                 {
                     EntityName: 'MJ: AI Agent Sessions',
                     ExtraFilter: `ID='${EscapeSQLString(lastSessionId)}'`,
-                    Fields: ['ID', 'UserID'],
+                    Fields: ['ID', 'UserID', 'ConversationID'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple',
@@ -309,6 +441,26 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
                     lastSessionId,
                     ValidationErrorType.Failure
                 );
+            }
+            if (IsAnonymousPrincipal(actor)) {
+                const priorConvId = typeof row.ConversationID === 'string' ? row.ConversationID.trim() : '';
+                if (!priorConvId || !IsValidUUID(priorConvId)) {
+                    return new ValidationErrorInfo(
+                        'LastSessionID',
+                        'LastSessionID must reference a session scoped to your anonymous conversation.',
+                        lastSessionId,
+                        ValidationErrorType.Failure
+                    );
+                }
+                const convViolation = await this.verifyConversationOwnership(provider, actor, priorConvId);
+                if (convViolation) {
+                    return new ValidationErrorInfo(
+                        'LastSessionID',
+                        'LastSessionID must reference a session matching your anonymous session scope.',
+                        lastSessionId,
+                        ValidationErrorType.Failure
+                    );
+                }
             }
             return null;
         } catch (error) {

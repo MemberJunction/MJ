@@ -33,6 +33,11 @@ vi.mock('@memberjunction/actions', () => ({
 
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    EscapeSQLString: (v: string | null | undefined) => String(v ?? '').replace(/'/g, "''"),
+    IsValidUUID: (v: string | null | undefined) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v ?? '').trim()),
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+        Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase()),
 }));
 
 /**
@@ -56,6 +61,11 @@ vi.mock('@memberjunction/credentials', () => {
 });
 
 vi.mock('@memberjunction/core', () => ({
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: { Instance: { IsImpersonated: () => false } },
+    IsAnonymousPrincipal: () => false,
+    IsOwnerOrSystemUser: () => false,
+    WellKnownUserSource: { Instance: { GetSystemUser: vi.fn().mockResolvedValue(null) } },
     LogError: vi.fn(),
     LogStatus: vi.fn(),
     Metadata: class Metadata {
@@ -773,7 +783,7 @@ async function run(
 ) {
     const params = {
         Params: Object.entries(inputs).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })),
-        ContextUser: {},
+        ContextUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Test User', Email: 'test@example.com' },
     };
     const action = new ActionClass();
     // The only seam: substitute the client so no transport is constructed.

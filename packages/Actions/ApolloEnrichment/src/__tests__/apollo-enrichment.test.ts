@@ -21,6 +21,11 @@ vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { 
 const runViewMock = vi.fn();
 vi.mock('@memberjunction/core', () => ({
     BaseEntity: class BaseEntity {},
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    ImpersonationEntityPolicy: { Instance: { IsImpersonated: () => false } },
+    IsAnonymousPrincipal: () => false,
+    IsOwnerOrSystemUser: () => false,
+    WellKnownUserSource: { Instance: { GetSystemUser: vi.fn().mockResolvedValue(null) } },
     LogError: vi.fn(),
     LogStatus: vi.fn(),
     Metadata: class Metadata { static Provider = null; },
@@ -157,8 +162,10 @@ const CONTACT_PARAMS = [
     ['EntityName', 'Contacts'], ['EmailField', 'Email'], ['FirstNameField', 'FirstName'], ['LastNameField', 'LastName'],
     ['TitleField', 'Title'], ['EnrichedAtField', 'EnrichedAt'], ['Filter', 'EnrichedAt IS NULL'], ['DomainField', 'Domain'],
 ].map(([Name, Value]) => ({ Name, Value, Type: 'Input' }));
+const APOLLO_TEST_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Apollo Tester', Email: 'apollo@example.com' };
+
 async function runContacts(action: InstanceType<typeof ApolloEnrichmentContactsAction>, world: FakeWorld, extra: { Name: string; Value: unknown }[] = []) {
-    return (action as unknown as { Run(p: unknown): Promise<{ Success: boolean; ResultCode: string; Message: string }> }).Run({ Params: [...CONTACT_PARAMS, ...extra.map((p) => ({ ...p, Type: 'Input' }))], ContextUser: {}, Provider: world.md });
+    return (action as unknown as { Run(p: unknown): Promise<{ Success: boolean; ResultCode: string; Message: string }> }).Run({ Params: [...CONTACT_PARAMS, ...extra.map((p) => ({ ...p, Type: 'Input' }))], ContextUser: APOLLO_TEST_USER, Provider: world.md });
 }
 /** Contacts whose filter drains: unstamped rows, ordered by ID, after the key. */
 function contactsRunView(world: FakeWorld, pageSize = 500) {
@@ -196,7 +203,7 @@ describe('ApolloEnrichmentContactsAction', () => {
         const { action, createClient } = contactsAction({ BulkMatch: bulk });
         const result = await runContacts(action, world, [{ Name: 'CompanyID', Value: 'co-1' }]);
         expect(result.ResultCode).toBe('SUCCESS');
-        expect(createClient).toHaveBeenCalledWith('co-1', {});
+        expect(createClient).toHaveBeenCalledWith('co-1', APOLLO_TEST_USER);
     });
 
     it('A-6 and A-3: every row sent is stamped, a miss too, and a failed save does not skip the rows after it', async () => {
@@ -412,7 +419,7 @@ const ACCOUNT_MAPPING = { EntityName: 'Accounts', DomainField: 'Domain', Account
 const CONTACT_MAPPING = { EntityName: 'Contacts', EmailField: 'Email', AccountIDField: 'AccountID', EnrichedAtField: 'EnrichedAt', FirstNameField: 'FirstName', LastNameField: 'LastName', TitleField: 'Title', EmailSourceField: 'EmailSource', ActivityCountField: 'ActivityCount' };
 async function runAccounts(action: InstanceType<typeof ApolloEnrichmentAccountsAction>, world: FakeWorld, extra: { Name: string; Value: unknown }[] = []) {
     return (action as unknown as { Run(p: unknown): Promise<{ Success: boolean; ResultCode: string; Message: string }> }).Run({
-        Params: [{ Name: 'AccountEntityFieldMappings', Value: ACCOUNT_MAPPING, Type: 'Input' }, ...extra.map((p) => ({ ...p, Type: 'Input' }))], ContextUser: {}, Provider: world.md,
+        Params: [{ Name: 'AccountEntityFieldMappings', Value: ACCOUNT_MAPPING, Type: 'Input' }, ...extra.map((p) => ({ ...p, Type: 'Input' }))], ContextUser: APOLLO_TEST_USER, Provider: world.md,
     });
 }
 /** Accounts whose filter drains; contacts answered from the store by the predicates in the filter. */

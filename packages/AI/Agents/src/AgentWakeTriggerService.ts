@@ -70,6 +70,7 @@ import {
     WakeStartupGuard,
 } from './wake-coalescer';
 import { GetActiveInterAgentRequestScope } from './helpers/InterAgentRequestScope';
+import { IsSenderAllowedByInterAgentPolicy } from './helpers/ElevatedGuestPrincipal';
 
 /**
  * Strongly-typed `resumeState` payload carried on `AgentWake` routines.
@@ -1185,19 +1186,45 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
                 continue;
             }
             const policy = evalResult.Policy;
-            if (policy.AllowInterAgentCoordination === false) {
+            if (policy.AllowInterAgentCoordination !== true) {
                 results.push(
                     this.notTriggered(
                         'POLICY_DENIED',
-                        `Peer user "${peer.UserID}" has disabled inter-agent coordination.`
+                        'Peer user does not have inter-agent coordination explicitly enabled.'
                     )
                 );
                 continue;
             }
+            const isCrossUserPeer = !UUIDsEqual(peer.UserID, senderUserID);
+            if (isCrossUserPeer) {
+                const peerPolicyLookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                    targetAgentID,
+                    peer.UserID,
+                    systemUser,
+                    { provider: md }
+                );
+                if (
+                    peerPolicyLookup.status !== 'found' ||
+                    !IsSenderAllowedByInterAgentPolicy(peerPolicyLookup.policy, senderUserID, true)
+                ) {
+                    results.push(
+                        this.notTriggered(
+                            'POLICY_DENIED',
+                            'Peer user does not allow inter-agent coordination from this sender.'
+                        )
+                    );
+                    continue;
+                }
+            }
 
-            const wakeReason = `New message in Agent Channel "${channel.Topic}": ${trimmedPreview || '(no preview)'}`;
+            const wakeReason = input.conversationDetailID
+                ? `New message (${input.conversationDetailID}) in Agent Channel (${channel.ID})`
+                : `New message in Agent Channel (${channel.ID})`;
             const resumeState: AgentWakeResumeState = {
                 triggerType: 'AgentChannelMessage',
+                ...(isCrossUserPeer
+                    ? { interAgentCoordination: true, senderTrustLevel: 'untrusted_external' }
+                    : {}),
                 channelID: channel.ID,
                 topic: channel.Topic,
                 conversationDetailID: input.conversationDetailID ?? null,

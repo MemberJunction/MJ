@@ -16,6 +16,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    ANONYMOUS_USER_ID,
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
@@ -37,6 +38,7 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    MJAIAgentNoteEntity,
     MJArtifactVersionEntity,
     MJConversationArtifactEntity,
     MJConversationDetailArtifactEntity,
@@ -59,6 +61,11 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
+import {
+    EvaluateAIAgentNoteRows,
+    IsAIAgentNoteSecurityExemptUser,
+} from '../custom/AIAgentNoteReadSecurityHook';
+import { MJAIAgentNoteEntityServer } from '../custom/MJAIAgentNoteEntityServer.server';
 import {
     DisconnectUserConnectedAccounts,
     RegisterConnectedAccountProviderRevoker,
@@ -92,9 +99,13 @@ import {
 } from '../custom/MJConversationChildEntityServers.server';
 import {
     CheckSingleProjectRecordLinkReadAccess,
+    DoesProjectRecordLinkQueryProbeMaskedColumns,
     EnforceProjectRecordLinkDirectLoadMasking,
     EvaluateProjectRecordLinkRows,
+    IsProjectRecordLinkReadExemptUser,
     MJProjectRecordLinkEntityServer,
+    ProjectRecordLinkPostRunViewHook,
+    ProjectRecordLinkPreRunViewHook,
 } from '../custom/MJProjectRecordLinkEntityServer.server';
 
 const SYSTEM_ID = '00000000-0000-4000-8000-000000000001';
@@ -361,6 +372,14 @@ describe('F-02: VerifyCallerCanReadFile & file-binding entity servers', () => {
                 if (params.EntityName === 'MJ: Artifacts') {
                     return { Success: true, Results: [{ ID: ARTIFACT_B_ID, UserID: USER_B_ID, Type: 'Document', TypeID: 't-doc' }], RowCount: 1, TotalRowCount: 1 };
                 }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    if (filter.includes(VERSION_B_ID)) {
+                        return { Success: true, Results: [{ ID: VERSION_B_ID, ArtifactID: ARTIFACT_B_ID }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    if (filter.includes(VERSION_A_ID)) {
+                        return { Success: true, Results: [{ ID: VERSION_A_ID, ArtifactID: ARTIFACT_A_ID }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
             }),
         };
@@ -589,6 +608,7 @@ describe('F-03: MJAIAgentSessionEntityServer validates ConversationID & LastSess
             Object.defineProperties(ent, {
                 ID: { value: '99999999-9999-4999-8999-999999999999', writable: true, configurable: true },
                 IsSaved: { value: isSaved, writable: true, configurable: true },
+                UserID: { value: actor.ID, writable: true, configurable: true },
                 ConversationID: { value: convId, writable: true, configurable: true },
                 LastSessionID: { value: lastSessionId, writable: true, configurable: true },
                 ContextCurrentUser: { value: actor, writable: true, configurable: true },
@@ -1210,5 +1230,542 @@ describe('F-41: MJProjectRecordLinkEntityServer masks DisplayLabel & Notes when 
         expect(await EnforceProjectRecordLinkDirectLoadMasking(loadedEntity, userB, provider)).toBe(true);
         expect(fields[3].Value).toBeNull();
         expect(fields[4].Value).toBeNull();
+    });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 9. Workstream 4 Security Review Hardening (P0-6, P1-6, P1-7, P1-8, P2-8)
+// ═════════════════════════════════════════════════════════════════════════════
+function makeAnonymousUser(scopeId?: string, visitorKey?: string): UserInfo {
+    const user = new UserInfo(null, {
+        ID: ANONYMOUS_USER_ID,
+        Name: 'Anonymous',
+        Email: 'anonymous@magic-link.local',
+        Type: 'User',
+        IsActive: true,
+        UserRoles: [{ UserID: ANONYMOUS_USER_ID, RoleID: ROLE_UI_ID, Role: 'Widget Guest' }],
+    });
+    user.IsMagicLinkAnonymous = true;
+    if (scopeId) {
+        user.AnonymousVisitorID = scopeId;
+    }
+    if (visitorKey) {
+        user.ReturningVisitorContext = { VisitorKey: visitorKey };
+    }
+    return user;
+}
+
+describe('P0-6: MJConversationEntityServer guards VisitorKey and LastConversationID', () => {
+    it('rejects client-authored/mutated VisitorKey and enforces caller ownership + anonymous scope on LastConversationID', async () => {
+        const systemUser = makeUser(SYSTEM_ID, 'Owner');
+        const ownerUser = makeUser(OWNER_ID, 'Owner');
+        const userB = makeUser(USER_B_ID, 'User');
+        const guestA = makeAnonymousUser('scope-guest-a', 'vk-guest-a');
+        const guestB = makeAnonymousUser('scope-guest-b', 'vk-guest-b');
+        const unscopedGuest = makeAnonymousUser();
+        setupSystemUser(systemUser);
+        const superSave = vi.spyOn(MJConversationEntity.prototype, 'Save').mockResolvedValue(true);
+        vi.spyOn(MJConversationEntity.prototype, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        vi.spyOn(MJConversationEntity.prototype, 'ValidateAsync').mockImplementation(async () => ({ Success: true, Errors: [] }));
+
+        const CONV_NULL_OWNER = '88888888-8888-4888-8888-888888888883';
+        const CONV_ANON_A = '88888888-8888-4888-8888-888888888884';
+        const CONV_ANON_B = '88888888-8888-4888-8888-888888888885';
+
+        const convRows: Record<string, { ID: string; UserID: string | null; ExternalID: string | null; VisitorKey: string | null }> = {
+            [CONV_A_ID]: { ID: CONV_A_ID, UserID: USER_A_ID, ExternalID: null, VisitorKey: null },
+            [CONV_B_ID]: { ID: CONV_B_ID, UserID: USER_B_ID, ExternalID: null, VisitorKey: null },
+            [CONV_NULL_OWNER]: { ID: CONV_NULL_OWNER, UserID: null, ExternalID: null, VisitorKey: null },
+            [CONV_ANON_A]: { ID: CONV_ANON_A, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-guest-a', VisitorKey: 'vk-guest-a' },
+            [CONV_ANON_B]: { ID: CONV_ANON_B, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-guest-b', VisitorKey: 'vk-guest-b' },
+        };
+
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                for (const [id, row] of Object.entries(convRows)) {
+                    if (filter.includes(id)) {
+                        return { Success: true, Results: [row] };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const makeConv = (opts: {
+            actor: UserInfo;
+            isSaved?: boolean;
+            visitorKey?: string | null;
+            oldVisitorKey?: string | null;
+            lastConvId?: string | null;
+            oldLastConvId?: string | null;
+            txField?: string;
+        }) => {
+            const ent = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+            const hist: BaseEntityResult[] = [];
+            Object.defineProperties(ent, {
+                ID: { value: '88888888-8888-4888-8888-888888888899', writable: true, configurable: true },
+                IsSaved: { value: opts.isSaved ?? false, writable: true, configurable: true },
+                UserID: { value: opts.actor.ID, writable: true, configurable: true },
+                TypeID: { value: '10000000-0000-4000-8000-000000000099', writable: true, configurable: true },
+                VisitorKey: { value: opts.visitorKey ?? null, writable: true, configurable: true },
+                LastConversationID: { value: opts.lastConvId ?? null, writable: true, configurable: true },
+                ContextCurrentUser: { value: opts.actor, writable: true, configurable: true },
+                ProviderToUse: { value: provider, configurable: true },
+                RunViewProviderToUse: { value: provider, configurable: true },
+                TransactionGroup: {
+                    value: opts.txField
+                        ? { Variables: [{ EntityObject: ent, Type: 'Use', FieldName: opts.txField }] }
+                        : null,
+                    configurable: true,
+                },
+                GetFieldByName: {
+                    value: (name: string) => {
+                        if (name === 'VisitorKey') {
+                            return { Name: 'VisitorKey', Dirty: opts.visitorKey !== opts.oldVisitorKey, OldValue: opts.oldVisitorKey ?? null, Value: opts.visitorKey ?? null };
+                        }
+                        if (name === 'LastConversationID') {
+                            return { Name: 'LastConversationID', Dirty: opts.lastConvId !== opts.oldLastConvId, OldValue: opts.oldLastConvId ?? null, Value: opts.lastConvId ?? null };
+                        }
+                        if (name === 'UserID') {
+                            return { Name: 'UserID', Dirty: false, OldValue: opts.actor.ID, Value: opts.actor.ID };
+                        }
+                        return undefined;
+                    },
+                    configurable: true,
+                },
+                RegisterResultHistoryEntry: { value: (r: BaseEntityResult) => hist.push(r), configurable: true },
+            });
+            return { ent, hist };
+        };
+
+        // 1. Non-system/non-owner client authoring or mutating VisitorKey -> REJECTED in Validate() and Save()
+        const clientVkCreate = makeConv({ actor: userB, visitorKey: 'vk-victim' });
+        expect(clientVkCreate.ent.Validate().Success).toBe(false);
+        expect(await clientVkCreate.ent.Save()).toBe(false);
+
+        const clientVkUpdate = makeConv({ actor: userB, isSaved: true, visitorKey: 'vk-victim', oldVisitorKey: 'vk-orig' });
+        expect(clientVkUpdate.ent.Validate().Success).toBe(false);
+        expect(await clientVkUpdate.ent.Save()).toBe(false);
+
+        const guestSpoofVk = makeConv({ actor: guestB, visitorKey: 'vk-guest-a' });
+        expect(guestSpoofVk.ent.Validate().Success).toBe(false);
+        expect(await guestSpoofVk.ent.Save()).toBe(false);
+
+        const txVk = makeConv({ actor: userB, txField: 'VisitorKey' });
+        expect(txVk.ent.Validate().Success).toBe(false);
+        expect(await txVk.ent.Save()).toBe(false);
+
+        // 2. Named user chaining LastConversationID to victim or null-owner conversation -> REJECTED
+        const namedVictimPrior = makeConv({ actor: userB, lastConvId: CONV_A_ID });
+        expect((await namedVictimPrior.ent.ValidateAsync()).Success).toBe(false);
+        expect(await namedVictimPrior.ent.Save()).toBe(false);
+
+        const namedNullPrior = makeConv({ actor: userB, lastConvId: CONV_NULL_OWNER });
+        expect(await namedNullPrior.ent.Save()).toBe(false);
+
+        // 3. Anonymous guest chaining LastConversationID to named user or another guest's conversation or without scope -> REJECTED
+        expect(await makeConv({ actor: guestB, lastConvId: CONV_A_ID }).ent.Save()).toBe(false);
+        expect(await makeConv({ actor: guestB, lastConvId: CONV_ANON_A }).ent.Save()).toBe(false);
+        expect(await makeConv({ actor: unscopedGuest, lastConvId: CONV_ANON_A }).ent.Save()).toBe(false);
+        expect(superSave).not.toHaveBeenCalled();
+
+        // 4. Named user chaining own conversation, anonymous guest chaining own scoped conversation, System/Owner setting VisitorKey -> ALLOWED
+        expect(await makeConv({ actor: userB, lastConvId: CONV_B_ID }).ent.Save()).toBe(true);
+        expect(await makeConv({ actor: guestA, visitorKey: 'vk-guest-a', lastConvId: CONV_ANON_A }).ent.Save()).toBe(true);
+        expect(await makeConv({ actor: ownerUser, visitorKey: 'vk-admin', lastConvId: CONV_A_ID }).ent.Save()).toBe(true);
+        expect(await makeConv({ actor: systemUser, visitorKey: 'vk-sys', lastConvId: CONV_A_ID }).ent.Save()).toBe(true);
+        expect(superSave).toHaveBeenCalledTimes(4);
+    });
+});
+
+describe('P1-6: AIAgentNoteReadSecurityHook & MJAIAgentNoteEntityServer do not exempt Developer or Integration roles', () => {
+    it('denies Developer and Integration role exemption on reads, saves, and deletes while retaining Owner/System', async () => {
+        const systemUser = makeUser(SYSTEM_ID, 'Owner');
+        const ownerUser = makeUser(OWNER_ID, 'Owner');
+        const devUser = makeUser(USER_B_ID, 'User', [{ id: ROLE_DEV_ID, name: 'Developer' }]);
+        const integrationUser = makeUser('22222222-2222-4222-8222-222222222223', 'User', [{ id: '44444444-4444-4444-8444-444444444443', name: 'Integration' }]);
+        setupSystemUser(systemUser);
+
+        expect(IsAIAgentNoteSecurityExemptUser(devUser)).toBe(false);
+        expect(IsAIAgentNoteSecurityExemptUser(integrationUser)).toBe(false);
+        expect(IsAIAgentNoteSecurityExemptUser(ownerUser)).toBe(true);
+        expect(IsAIAgentNoteSecurityExemptUser(systemUser)).toBe(true);
+
+        const provider = { ProviderType: 'Database', Entities: [] } as unknown as IMetadataProvider;
+        const rows = [
+            { ID: 'n-a', UserID: USER_A_ID, AgentID: null },
+            { ID: 'n-b', UserID: USER_B_ID, AgentID: null },
+        ];
+        const devDecisions = await EvaluateAIAgentNoteRows(rows, { EntityName: 'MJ: AI Agent Notes' }, devUser, provider);
+        expect(devDecisions.map((d) => d.Action)).toEqual(['Drop', 'Keep']);
+
+        const intDecisions = await EvaluateAIAgentNoteRows(rows, { EntityName: 'MJ: AI Agent Notes' }, integrationUser, provider);
+        expect(intDecisions.map((d) => d.Action)).toEqual(['Drop', 'Drop']);
+
+        // Developer cannot modify or delete User A's personal note
+        vi.spyOn(MJAIAgentNoteEntity.prototype, 'ValidateAsync').mockImplementation(async () => ({ Success: true, Errors: [] }));
+        const superDelete = vi.spyOn(MJAIAgentNoteEntity.prototype, 'Delete').mockResolvedValue(true);
+        const makeNote = (actor: UserInfo) => {
+            const note = Object.create(MJAIAgentNoteEntityServer.prototype) as MJAIAgentNoteEntityServer;
+            const hist: BaseEntityResult[] = [];
+            Object.defineProperties(note, {
+                ID: { value: '10000000-0000-4000-8000-000000000070', writable: true, configurable: true },
+                IsSaved: { value: true, writable: true, configurable: true },
+                UserID: { value: USER_A_ID, writable: true, configurable: true },
+                Status: { value: 'Active', writable: true, configurable: true },
+                IsCanonical: { value: false, writable: true, configurable: true },
+                OriginProposalID: { value: null, writable: true, configurable: true },
+                ContextCurrentUser: { value: actor, writable: true, configurable: true },
+                ProviderToUse: { value: provider, configurable: true },
+                GetFieldByName: {
+                    value: (name: string) =>
+                        name === 'UserID'
+                            ? { Dirty: false, OldValue: USER_A_ID, NotLoaded: false }
+                            : { Dirty: false, OldValue: null, NotLoaded: false },
+                    configurable: true,
+                },
+                RegisterResultHistoryEntry: { value: (r: BaseEntityResult) => hist.push(r), configurable: true },
+            });
+            return note;
+        };
+
+        expect((await makeNote(devUser).ValidateAsync()).Success).toBe(false);
+        expect(await makeNote(devUser).Delete()).toBe(false);
+        expect((await makeNote(integrationUser).ValidateAsync()).Success).toBe(false);
+        expect(await makeNote(integrationUser).Delete()).toBe(false);
+        expect(superDelete).not.toHaveBeenCalled();
+
+        expect(await makeNote(ownerUser).Delete()).toBe(true);
+        expect(superDelete).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('P1-7: Shared-anonymous session/bridge isolation & UserRoutine/Recipient fail-closed sync Validate', () => {
+    it('MJAIAgentSessionEntityServer enforces UserID === actor, rejects Conversation.UserID == null, and isolates anonymous guests by ExternalID/VisitorKey', async () => {
+        const systemUser = makeUser(SYSTEM_ID, 'Owner');
+        const userB = makeUser(USER_B_ID, 'User');
+        const guestA = makeAnonymousUser('scope-a', 'vk-a');
+        const guestB = makeAnonymousUser('scope-b', 'vk-b');
+        const unscopedGuest = makeAnonymousUser();
+        setupSystemUser(systemUser);
+        const superSave = vi.spyOn(MJAIAgentSessionEntity.prototype, 'Save').mockResolvedValue(true);
+        vi.spyOn(MJAIAgentSessionEntity.prototype, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        vi.spyOn(MJAIAgentSessionEntity.prototype, 'ValidateAsync').mockImplementation(async () => ({ Success: true, Errors: [] }));
+
+        const CONV_NULL = '88888888-8888-4888-8888-888888888871';
+        const CONV_ANON_A = '88888888-8888-4888-8888-888888888872';
+        const CONV_ANON_B = '88888888-8888-4888-8888-888888888873';
+        const SESS_ANON_A = '99999999-9999-4999-8999-999999999971';
+
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                if (params.EntityName === 'MJ: Conversations') {
+                    if (filter.includes(CONV_NULL)) return { Success: true, Results: [{ ID: CONV_NULL, UserID: null, ExternalID: null, VisitorKey: null }] };
+                    if (filter.includes(CONV_ANON_A)) return { Success: true, Results: [{ ID: CONV_ANON_A, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-a', VisitorKey: 'vk-a' }] };
+                    if (filter.includes(CONV_ANON_B)) return { Success: true, Results: [{ ID: CONV_ANON_B, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-b', VisitorKey: 'vk-b' }] };
+                    if (filter.includes(CONV_B_ID)) return { Success: true, Results: [{ ID: CONV_B_ID, UserID: USER_B_ID, ExternalID: null, VisitorKey: null }] };
+                }
+                if (params.EntityName === 'MJ: AI Agent Sessions') {
+                    if (filter.includes(SESS_ANON_A)) {
+                        return { Success: true, Results: [{ ID: SESS_ANON_A, UserID: ANONYMOUS_USER_ID, ConversationID: CONV_ANON_A }] };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const makeSession = (actor: UserInfo, userId: string | null, convId: string | null, lastSessionId: string | null = null) => {
+            const ent = Object.create(MJAIAgentSessionEntityServer.prototype) as MJAIAgentSessionEntityServer;
+            const hist: BaseEntityResult[] = [];
+            Object.defineProperties(ent, {
+                ID: { value: '99999999-9999-4999-8999-999999999988', writable: true, configurable: true },
+                IsSaved: { value: false, writable: true, configurable: true },
+                UserID: { value: userId, writable: true, configurable: true },
+                ConversationID: { value: convId, writable: true, configurable: true },
+                LastSessionID: { value: lastSessionId, writable: true, configurable: true },
+                ContextCurrentUser: { value: actor, writable: true, configurable: true },
+                ProviderToUse: { value: provider, configurable: true },
+                GetFieldByName: { value: () => ({ Dirty: true, OldValue: null }), configurable: true },
+                RegisterResultHistoryEntry: { value: (r: BaseEntityResult) => hist.push(r), configurable: true },
+            });
+            return { ent, hist };
+        };
+
+        // 1. User B spoofing UserID = USER_A_ID or null -> REJECTED!
+        expect(await makeSession(userB, USER_A_ID, CONV_B_ID).ent.Save()).toBe(false);
+        expect(await makeSession(userB, null, CONV_B_ID).ent.Save()).toBe(false);
+
+        // 2. Conversation with UserID == null -> REJECTED (fail closed)!
+        expect(await makeSession(userB, USER_B_ID, CONV_NULL).ent.Save()).toBe(false);
+
+        // 3. Anonymous Guest B attempting to attach Anonymous Guest A's conversation or session -> REJECTED!
+        expect(await makeSession(guestB, ANONYMOUS_USER_ID, CONV_ANON_A).ent.Save()).toBe(false);
+        expect(await makeSession(guestB, ANONYMOUS_USER_ID, CONV_ANON_B, SESS_ANON_A).ent.Save()).toBe(false);
+        expect(await makeSession(unscopedGuest, ANONYMOUS_USER_ID, CONV_ANON_A).ent.Save()).toBe(false);
+        expect(superSave).not.toHaveBeenCalled();
+
+        // 4. Anonymous Guest A linking own scoped conversation & session -> ALLOWED!
+        expect(await makeSession(guestA, ANONYMOUS_USER_ID, CONV_ANON_A, SESS_ANON_A).ent.Save()).toBe(true);
+        expect(superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('MJAIAgentSessionBridgeEntityServer isolates anonymous guests by bridged conversation ExternalID/VisitorKey', async () => {
+        const systemUser = makeUser(SYSTEM_ID, 'Owner');
+        const guestA = makeAnonymousUser('scope-a', 'vk-a');
+        const guestB = makeAnonymousUser('scope-b', 'vk-b');
+        const unscopedGuest = makeAnonymousUser();
+        setupSystemUser(systemUser);
+
+        const CONV_ANON_A = '88888888-8888-4888-8888-888888888861';
+        const CONV_ANON_B = '88888888-8888-4888-8888-888888888862';
+
+        const provider = {
+            ProviderType: 'Database',
+            RunViews: vi.fn(async (paramsList: RunViewParams[]) =>
+                paramsList.map((params) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: AI Agent Sessions') {
+                        const rows: Array<{ ID: string; UserID: string; ConversationID: string }> = [];
+                        if (filter.includes(SESS_A_ID)) rows.push({ ID: SESS_A_ID, UserID: ANONYMOUS_USER_ID, ConversationID: CONV_ANON_A });
+                        if (filter.includes(SESS_B_ID)) rows.push({ ID: SESS_B_ID, UserID: ANONYMOUS_USER_ID, ConversationID: CONV_ANON_B });
+                        return { Success: true, Results: rows };
+                    }
+                    if (params.EntityName === 'MJ: Conversations') {
+                        const rows: Array<{ ID: string; UserID: string; ExternalID: string; VisitorKey: string }> = [];
+                        if (filter.includes(CONV_ANON_A)) rows.push({ ID: CONV_ANON_A, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-a', VisitorKey: 'vk-a' });
+                        if (filter.includes(CONV_ANON_B)) rows.push({ ID: CONV_ANON_B, UserID: ANONYMOUS_USER_ID, ExternalID: 'scope-b', VisitorKey: 'vk-b' });
+                        return { Success: true, Results: rows };
+                    }
+                    return { Success: true, Results: [] };
+                })
+            ),
+        } as unknown as IMetadataProvider;
+
+        const bridgeRows = [
+            { ID: 'br-anon-a', AgentSessionID: SESS_A_ID },
+            { ID: 'br-anon-b', AgentSessionID: SESS_B_ID },
+        ];
+
+        // Guest B only sees Guest B's bridge, NOT Guest A's despite shared ANONYMOUS_USER_ID!
+        const guestBDecisions = await EvaluateAIAgentSessionBridgeRows(bridgeRows, { EntityName: 'MJ: AI Agent Session Bridges' }, guestB, provider);
+        expect(guestBDecisions.map((d) => d.Action)).toEqual(['Drop', 'Keep']);
+
+        // Guest A only sees Guest A's bridge!
+        const guestADecisions = await EvaluateAIAgentSessionBridgeRows(bridgeRows, { EntityName: 'MJ: AI Agent Session Bridges' }, guestA, provider);
+        expect(guestADecisions.map((d) => d.Action)).toEqual(['Keep', 'Drop']);
+
+        // Unscoped anonymous guest sees NOTHING!
+        const unscopedDecisions = await EvaluateAIAgentSessionBridgeRows(bridgeRows, { EntityName: 'MJ: AI Agent Session Bridges' }, unscopedGuest, provider);
+        expect(unscopedDecisions.map((d) => d.Action)).toEqual(['Drop', 'Drop']);
+    });
+
+    it('MJUserRoutineEntityServer & MJUserRoutineRecipientEntityServer fail closed on null user and block tx variables in sync Validate()', () => {
+        const userB = makeUser(USER_B_ID, 'User');
+        vi.spyOn(MJUserRoutineEntity.prototype, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        vi.spyOn(MJUserRoutineRecipientEntity.prototype, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+
+        // 1. MJUserRoutineEntityServer: null ContextCurrentUser fails closed in Validate()
+        const routineNullUser = Object.create(MJUserRoutineEntityServer.prototype) as MJUserRoutineEntityServer;
+        Object.defineProperties(routineNullUser, {
+            IsSaved: { value: false, configurable: true },
+            UserID: { value: USER_A_ID, configurable: true },
+            ScheduleMode: { value: 'OneShot', configurable: true },
+            CronExpression: { value: null, configurable: true },
+            TargetType: { value: 'Agent', configurable: true },
+            TargetID: { value: AGENT_ROOT_ID, configurable: true },
+            ContextCurrentUser: { value: null, configurable: true },
+            GetFieldByName: { value: () => ({ Dirty: false, OldValue: null }), configurable: true },
+        });
+        expect(routineNullUser.Validate().Success).toBe(false);
+
+        // 2. MJUserRoutineEntityServer: transaction variable targeting UserID / TargetID blocked in sync Validate()
+        for (const fieldName of ['ID', 'UserID', 'TargetType', 'TargetID']) {
+            const routineTx = Object.create(MJUserRoutineEntityServer.prototype) as MJUserRoutineEntityServer;
+            Object.defineProperties(routineTx, {
+                IsSaved: { value: false, configurable: true },
+                UserID: { value: USER_B_ID, configurable: true },
+                ScheduleMode: { value: 'OneShot', configurable: true },
+                CronExpression: { value: null, configurable: true },
+                TargetType: { value: 'Agent', configurable: true },
+                TargetID: { value: AGENT_ROOT_ID, configurable: true },
+                ContextCurrentUser: { value: userB, configurable: true },
+                TransactionGroup: {
+                    value: { Variables: [{ EntityObject: routineTx, Type: 'Use', FieldName: fieldName }] },
+                    configurable: true,
+                },
+                GetFieldByName: { value: () => ({ Dirty: false, OldValue: USER_B_ID }), configurable: true },
+            });
+            expect(routineTx.Validate().Success).toBe(false);
+        }
+
+        // 3. MJUserRoutineRecipientEntityServer: null user on Database provider + tx vars in sync Validate()
+        const recipNullUser = Object.create(MJUserRoutineRecipientEntityServer.prototype) as MJUserRoutineRecipientEntityServer;
+        Object.defineProperties(recipNullUser, {
+            IsSaved: { value: false, configurable: true },
+            RoutineID: { value: ROUTINE_B_ID, configurable: true },
+            UserID: { value: USER_B_ID, configurable: true },
+            Email: { value: null, configurable: true },
+            ContextCurrentUser: { value: null, configurable: true },
+            ProviderToUse: { value: { ProviderType: 'Database' }, configurable: true },
+            GetFieldByName: { value: () => null, configurable: true },
+        });
+        expect(recipNullUser.Validate().Success).toBe(false);
+
+        for (const fieldName of ['ID', 'RoutineID', 'UserID', 'Email']) {
+            const recipTx = Object.create(MJUserRoutineRecipientEntityServer.prototype) as MJUserRoutineRecipientEntityServer;
+            Object.defineProperties(recipTx, {
+                IsSaved: { value: false, configurable: true },
+                RoutineID: { value: ROUTINE_B_ID, configurable: true },
+                UserID: { value: USER_B_ID, configurable: true },
+                Email: { value: null, configurable: true },
+                ContextCurrentUser: { value: userB, configurable: true },
+                ProviderToUse: { value: { ProviderType: 'Database' }, configurable: true },
+                TransactionGroup: {
+                    value: { Variables: [{ EntityObject: recipTx, Type: 'Use', FieldName: fieldName }] },
+                    configurable: true,
+                },
+                GetFieldByName: { value: () => null, configurable: true },
+            });
+            expect(recipTx.Validate().Success).toBe(false);
+        }
+    });
+});
+
+describe('P1-8: ProjectRecordLinkPreRunViewHook blocks blind filter/sort/search/count oracles & session-restricted Owners', () => {
+    it('pushes 1 = 0 when ExtraFilter, OrderBy, or UserSearchString probes DisplayLabel/Notes and does not exempt restricted Owners', async () => {
+        const userB = makeUser(USER_B_ID, 'User', [{ id: ROLE_UI_ID, name: 'UI' }]);
+        const ownerUser = makeUser(OWNER_ID, 'Owner', [{ id: ROLE_UI_ID, name: 'UI' }]);
+        const restrictedOwner = makeUser(OWNER_ID, 'Owner', [{ id: ROLE_UI_ID, name: 'UI' }]);
+        restrictedOwner.APIKeyRowFilters = [
+            { EntityID: ENT_PUBLIC_ID, PermissionType: EntityPermissionType.Read, FilterID: '44444444-4444-4444-8444-444444444499' },
+        ];
+
+        expect(IsProjectRecordLinkReadExemptUser(ownerUser)).toBe(true);
+        expect(IsProjectRecordLinkReadExemptUser(restrictedOwner)).toBe(false);
+        expect(IsProjectRecordLinkReadExemptUser(userB)).toBe(false);
+
+        // Safe query on ProjectID + SortOrder is NOT blocked
+        const safeParams: RunViewParams = {
+            EntityName: 'MJ: Project Record Links',
+            ExtraFilter: `ProjectID = '${PROJ_B_ID}'`,
+            OrderBy: 'IsPinned DESC, SortOrder ASC',
+            ResultType: 'simple',
+        };
+        expect(DoesProjectRecordLinkQueryProbeMaskedColumns(safeParams)).toBe(false);
+        const safePre = await ProjectRecordLinkPreRunViewHook(safeParams, userB);
+        expect(GetServerSecurityPredicates(safePre)).toEqual([]);
+
+        // Blind oracles via ExtraFilter, OrderBy, UserSearchString, and count_only -> BLOCKED with 1 = 0
+        const probes: RunViewParams[] = [
+            { EntityName: 'MJ: Project Record Links', ExtraFilter: "DisplayLabel LIKE 'M&A%'", ResultType: 'count_only' },
+            { EntityName: 'MJ: Project Record Links', ExtraFilter: "[Notes] LIKE '%confidential%'", ResultType: 'simple' },
+            { EntityName: 'MJ: Project Record Links', OrderBy: 'DisplayLabel ASC', ResultType: 'simple' },
+            { EntityName: 'MJ: Project Record Links', UserSearchString: 'Secret Deal', ResultType: 'simple' },
+        ];
+        for (const probe of probes) {
+            expect(DoesProjectRecordLinkQueryProbeMaskedColumns(probe)).toBe(true);
+            const preUser = await ProjectRecordLinkPreRunViewHook(probe, userB);
+            expect(GetServerSecurityPredicates(preUser)).toContain('1 = 0');
+
+            // Restricted Owner is ALSO blocked!
+            const preRestrictedOwner = await ProjectRecordLinkPreRunViewHook(probe, restrictedOwner);
+            expect(GetServerSecurityPredicates(preRestrictedOwner)).toContain('1 = 0');
+
+            // Defense in depth in PostRunView returns 0 rows / 0 count
+            const post = await ProjectRecordLinkPostRunViewHook(
+                probe,
+                { Success: true, Results: [{ ID: 'l1', DisplayLabel: 'M&A' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' },
+                userB
+            );
+            expect(post.Results).toEqual([]);
+            expect(post.TotalRowCount).toBe(0);
+
+            // Unrestricted Owner is allowed
+            const preOwner = await ProjectRecordLinkPreRunViewHook(probe, ownerUser);
+            expect(GetServerSecurityPredicates(preOwner)).toEqual([]);
+        }
+    });
+});
+
+describe('P2-8: Version-level CanReadArtifactVersion & MJConversationDetailAttachmentEntityServer ArtifactVersionID check', () => {
+    it('blocks delegated version-level denials on both MJConversationDetailArtifactEntityServer and MJConversationDetailAttachmentEntityServer', async () => {
+        const systemUser = makeUser(SYSTEM_ID, 'Owner');
+        const userB = makeUser(USER_B_ID, 'User');
+        setupSystemUser(systemUser);
+        const detailArtSuperSave = vi.spyOn(MJConversationDetailArtifactEntity.prototype, 'Save').mockResolvedValue(true);
+        const attachSuperSave = vi.spyOn(MJConversationDetailAttachmentEntity.prototype, 'Save').mockResolvedValue(true);
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: ARTIFACT_B_ID,
+            CanRead: true,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Delegate',
+            Reason: 'Delegate',
+        });
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'CanReadArtifactVersion').mockImplementation(
+            async (_provider, _artId, versionId) => UUIDsEqual(versionId, VERSION_B_ID)
+        );
+
+        const provider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    if (filter.includes(VERSION_A_ID)) return { Success: true, Results: [{ ID: VERSION_A_ID, ArtifactID: ARTIFACT_B_ID }] };
+                    if (filter.includes(VERSION_B_ID)) return { Success: true, Results: [{ ID: VERSION_B_ID, ArtifactID: ARTIFACT_B_ID }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. MJConversationDetailArtifactEntityServer rejects VERSION_A_ID when CanReadArtifactVersion returns false
+        const detailArtDenied = Object.create(MJConversationDetailArtifactEntityServer.prototype) as MJConversationDetailArtifactEntityServer;
+        const dHist: BaseEntityResult[] = [];
+        Object.defineProperties(detailArtDenied, {
+            ID: { value: '10000000-0000-4000-8000-000000000081', writable: true, configurable: true },
+            IsSaved: { value: false, writable: true, configurable: true },
+            ConversationDetailID: { value: '10000000-0000-4000-8000-000000000082', writable: true, configurable: true },
+            ArtifactVersionID: { value: VERSION_A_ID, writable: true, configurable: true },
+            ContextCurrentUser: { value: userB, writable: true, configurable: true },
+            ProviderToUse: { value: provider, configurable: true },
+            GetFieldByName: { value: () => ({ Dirty: true, OldValue: null }), configurable: true },
+            RegisterResultHistoryEntry: { value: (r: BaseEntityResult) => dHist.push(r), configurable: true },
+        });
+        expect(await detailArtDenied.Save()).toBe(false);
+        expect(dHist[0]?.Message).toMatch(/artifact version/i);
+        expect(detailArtSuperSave).not.toHaveBeenCalled();
+
+        // 2. MJConversationDetailAttachmentEntityServer rejects client-supplied VERSION_A_ID, allows VERSION_B_ID
+        const makeAtt = (versionId: string) => {
+            const att = Object.create(MJConversationDetailAttachmentEntityServer.prototype) as MJConversationDetailAttachmentEntityServer;
+            const hist: BaseEntityResult[] = [];
+            Object.defineProperties(att, {
+                _resultHistory: { value: hist, writable: true, configurable: true },
+                ResultHistory: { get: () => hist, configurable: true },
+                IsSaved: { value: false, writable: true, configurable: true },
+                ID: { value: '10000000-0000-4000-8000-000000000083', writable: true, configurable: true },
+                ConversationDetailID: { value: '10000000-0000-4000-8000-000000000084', writable: true, configurable: true },
+                ArtifactVersionID: { value: versionId, writable: true, configurable: true },
+                FileID: { value: null, writable: true, configurable: true },
+                ContextCurrentUser: { value: userB, writable: true, configurable: true },
+                ProviderToUse: { value: provider, configurable: true },
+                GetFieldByName: { value: () => ({ Dirty: true, OldValue: null }), configurable: true },
+            });
+            return { att, hist };
+        };
+
+        const attDenied = makeAtt(VERSION_A_ID);
+        expect(await attDenied.att.Save()).toBe(false);
+        expect(attDenied.hist[0]?.Message).toMatch(/artifact version/i);
+        expect(attachSuperSave).not.toHaveBeenCalled();
+
+        expect(await makeAtt(VERSION_B_ID).att.Save()).toBe(true);
+        expect(attachSuperSave).toHaveBeenCalledTimes(1);
     });
 });

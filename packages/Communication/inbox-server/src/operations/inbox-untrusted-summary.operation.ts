@@ -13,6 +13,7 @@ import {
 import {
     AgentExecutionContext,
     BaseRemotableOperation,
+    ProjectEntityValuesForUser,
     RemoteOperationError,
     RunView,
     WellKnownUserSource,
@@ -22,6 +23,43 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ParseUntrustedTrustRatingFromRuleEvaluation } from '../ai/inbox-untrusted-trust-rater';
+
+/** RFC 1035 maximum DNS domain name length (253 octets) capping SenderDomain output. */
+const MAX_SENDER_DOMAIN_LENGTH = 253; // RFC 1035 max hostname length prevents unbounded attacker prose leakage
+
+/** Strict multi-label RFC 1035/1123 hostname regex accepting only valid DNS domains. */
+const STRICT_SENDER_HOSTNAME_RE =
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function extractSafeSenderDomain(rawAddress: string | null | undefined): string | null {
+    const trimmed = (rawAddress ?? '').trim().toLowerCase();
+    if (!trimmed) {
+        return null;
+    }
+    let candidate = trimmed;
+    const openIdx = candidate.lastIndexOf('<');
+    const closeIdx = candidate.lastIndexOf('>');
+    if (openIdx >= 0 && closeIdx > openIdx && closeIdx === candidate.length - 1) {
+        candidate = candidate.slice(openIdx + 1, closeIdx).trim();
+    }
+    const atIdx = candidate.lastIndexOf('@');
+    if (atIdx <= 0 || atIdx >= candidate.length - 1) {
+        return null;
+    }
+    const domain = candidate.slice(atIdx + 1);
+    if (domain.length === 0 || domain.length > MAX_SENDER_DOMAIN_LENGTH) {
+        return null;
+    }
+    return STRICT_SENDER_HOSTNAME_RE.test(domain) ? domain : null;
+}
+
+function readProjectedStringField(
+    projected: Record<string, unknown>,
+    fieldName: string,
+): string | null {
+    const val = projected[fieldName];
+    return typeof val === 'string' ? val : null;
+}
 
 function deriveHasAttachmentsFromJson(attachmentsJson: string | null | undefined): boolean {
     if (!attachmentsJson || !attachmentsJson.trim()) {
@@ -156,13 +194,23 @@ export class AgentInboxGetUntrustedMessageSummaryServerOperation extends BaseRem
             throw new RemoteOperationError('NOT_FOUND', 'Inbox message not found or not accessible.');
         }
 
-        const rating = ParseUntrustedTrustRatingFromRuleEvaluation(row.RuleEvaluationJSON);
-        const senderAddr = (row.SenderAddress ?? '').trim().toLowerCase();
-        const atIdx = senderAddr.indexOf('@');
-        const senderDomain = atIdx > 0 && atIdx < senderAddr.length - 1 ? senderAddr.slice(atIdx + 1) : null;
-        const trustState = row.TrustState || 'Untrusted';
-        const sanitizerStatus = row.SanitizerStatus || 'Pending';
-        const hasAttachments = deriveHasAttachmentsFromJson(row.AttachmentsJSON);
+        // P2-9: Apply field-level security projection for the calling user because the row
+        // was loaded under System context inside RunWithoutAgent.
+        const projectedRow = (msgEntityInfo
+            ? (ProjectEntityValuesForUser(provider, msgEntityInfo, row, user) ?? row)
+            : row) as Record<string, unknown>;
+
+        const rating = ParseUntrustedTrustRatingFromRuleEvaluation(
+            readProjectedStringField(projectedRow, 'RuleEvaluationJSON'),
+        );
+        const senderDomain = extractSafeSenderDomain(
+            readProjectedStringField(projectedRow, 'SenderAddress'),
+        );
+        const trustState = readProjectedStringField(projectedRow, 'TrustState') || 'Untrusted';
+        const sanitizerStatus = readProjectedStringField(projectedRow, 'SanitizerStatus') || 'Pending';
+        const hasAttachments = deriveHasAttachmentsFromJson(
+            readProjectedStringField(projectedRow, 'AttachmentsJSON'),
+        );
 
         const factsSummary = [
             `TrustState=${trustState}`,

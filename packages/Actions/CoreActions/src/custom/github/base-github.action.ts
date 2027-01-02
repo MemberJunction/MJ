@@ -20,7 +20,7 @@ import {
     GitHubRequestError,
     GitHubRestClient,
 } from './github-client';
-import { ResolveGitHubAuth } from './github-credential-resolver';
+import { GitHubRepoNotAllowedError, ResolveGitHubAuth } from './github-credential-resolver';
 import type { GitHubInstallationPermissions, GitHubRepoCoordinate, GitHubResolvedAuth } from './github-types';
 
 
@@ -180,6 +180,13 @@ export abstract class GitHubBaseAction extends BaseAction {
                 : undefined,
             Permissions: options.permissions,
         });
+        if (!auth) {
+            throw new GitHubAuthError(
+                'No GitHub credentials configured. Configure a GitHub App / PAT credential, connect a user GitHub OAuth account, or set GITHUB_TOKEN.',
+                401,
+                'credential-resolver',
+            );
+        }
 
         let coordinate = preCoordinate;
         if (!coordinate && (rawRepository || rawRepo)) {
@@ -205,6 +212,14 @@ export abstract class GitHubBaseAction extends BaseAction {
             return {
                 Success: false,
                 ResultCode: error.PolicyCode,
+                Message: error.message,
+                Params: params.Params,
+            };
+        }
+        if (error instanceof GitHubRepoNotAllowedError) {
+            return {
+                Success: false,
+                ResultCode: 'REPO_NOT_ALLOWED',
                 Message: error.message,
                 Params: params.Params,
             };

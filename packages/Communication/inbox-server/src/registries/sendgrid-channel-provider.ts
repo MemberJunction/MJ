@@ -552,11 +552,13 @@ export class SendGridInboxChannelProvider extends AudienceAwareChannelProviderBa
     private async resolveSendGridCredentials(
         ctx: InboxChannelProviderContext
     ): Promise<ProviderCredentialsBase & Record<string, unknown>> {
-        // Security (F-34 / M3): Enforce the Microsoft Graph-style org-credential scope gate
-        // BEFORE resolving CredentialID so Personal accounts can NEVER hijack org SendGrid keys.
+        // Security (F-34 / M3 / P1-5): Enforce the org-credential scope gate BEFORE resolving
+        // CredentialID so Personal non-agent mailboxes (AgentID == null) can NEVER hijack org
+        // SendGrid keys, while server-provisioned personal derived-agent mailboxes (AgentID != null)
+        // and Org Shared accounts continue to send via org SendGrid.
         const canUseOrgCredential =
             IsSharedInboxAccountScope(ctx.Account.AccountScope) ||
-            (!ctx.Account.OwnerUserID && Boolean(ctx.Account.AgentID));
+            Boolean(ctx.Account.AgentID);
         if (!canUseOrgCredential) {
             throw new InboxChannelError(
                 `Personal Inbox account '${ctx.Account.DisplayLabel || ctx.Account.ID}' may not use an organization CredentialID; connect a personal OAuth account instead.`,

@@ -169,17 +169,16 @@ function matchesRunId(payloadRunId: string | undefined, argRunId: string): boole
 }
 
 function matchesCompanyIntegrationId(payload: IntegrationProgressTopicPayload, argCompanyIntegrationId: string): boolean {
-    if (
-        payload.CompanyIntegrationID &&
-        (UUIDsEqual(payload.CompanyIntegrationID, argCompanyIntegrationId) ||
-            payload.CompanyIntegrationID === argCompanyIntegrationId)
-    ) {
-        return true;
+    const matchesId = (id: string): boolean =>
+        UUIDsEqual(id, argCompanyIntegrationId) || id === argCompanyIntegrationId;
+    if (Array.isArray(payload.CompanyIntegrationIDs) && payload.CompanyIntegrationIDs.length > 0) {
+        if (!payload.CompanyIntegrationIDs.every(matchesId)) {
+            return false;
+        }
+        return !payload.CompanyIntegrationID || matchesId(payload.CompanyIntegrationID);
     }
-    if (Array.isArray(payload.CompanyIntegrationIDs)) {
-        return payload.CompanyIntegrationIDs.some(
-            (id) => UUIDsEqual(id, argCompanyIntegrationId) || id === argCompanyIntegrationId
-        );
+    if (payload.CompanyIntegrationID) {
+        return matchesId(payload.CompanyIntegrationID);
     }
     return false;
 }
@@ -188,10 +187,13 @@ function matchesCompanyIntegrationId(payload: IntegrationProgressTopicPayload, a
  * Fail-closed predicate used by the `@Subscription` filter (M9 / F-12) — exported for unit testing.
  * Enforces ALL of:
  * 1. At least one non-empty scoping argument (`runID`, `companyIntegrationID`, or `topic`) is required.
- * 2. Every supplied scoping argument must match the payload.
+ * 2. Every supplied scoping argument must match the payload (using `.every` across `CompanyIntegrationIDs`).
  * 3. Caller must be authenticated (or System user), NOT scope-limited, and NOT impersonating.
  * 4. Caller must hold `CanRead` on `MJ: Company Integration Runs` (or be System user).
- * 5. When `payload.OwnerUserID` is stamped, caller must be the run owner, an Owner/admin, or System user.
+ * 5. Global/unscoped topic subscriptions (`topic` without `runID` or `companyIntegrationID`, or events
+ *    lacking both `CompanyIntegrationID` and `OwnerUserID`) require `Owner` or `System` role (unless
+ *    the payload is explicitly owned by the subscribing user).
+ * 6. When `payload.OwnerUserID` is stamped, caller must be the run owner, an Owner/System admin, or System user.
  */
 export function MatchesIntegrationSubscription(
     payload: IntegrationProgressTopicPayload,
@@ -229,8 +231,18 @@ export function MatchesIntegrationSubscription(
     if (!userCanReadIntegrationRuns(user, context)) {
         return false;
     }
-    const isAdminOwner = user.Type?.trim().toLowerCase() === 'owner';
-    if (payload?.OwnerUserID && !isAdminOwner && !UUIDsEqual(payload.OwnerUserID, user.ID)) {
+    const isAdminOrSystem =
+        user.Type?.trim().toLowerCase() === 'owner' ||
+        Boolean(user.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system'));
+    const isRunOwner = Boolean(payload?.OwnerUserID && UUIDsEqual(payload.OwnerUserID, user.ID));
+    const isTopicOnlySubscription = Boolean(topic) && !runID && !companyIntegrationID;
+    if (isTopicOnlySubscription && !isAdminOrSystem && !isRunOwner) {
+        return false;
+    }
+    if (!payload?.CompanyIntegrationID && !payload?.OwnerUserID && !isAdminOrSystem) {
+        return false;
+    }
+    if (payload?.OwnerUserID && !isAdminOrSystem && !isRunOwner) {
         return false;
     }
     return true;

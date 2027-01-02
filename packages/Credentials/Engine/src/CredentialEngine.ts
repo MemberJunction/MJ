@@ -4,6 +4,7 @@ import {
     EntityInfo,
     EntityPermissionType,
     IMetadataProvider,
+    ImpersonationEntityPolicy,
     IsAnonymousPrincipal,
     IsOwnerOrSystemUser,
     LogError,
@@ -691,7 +692,22 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     ): Promise<CredentialValidationResult> {
         this.TryThrowIfNotLoaded();
 
-        const credential = this.GetCredentialById(credentialId);
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialId,
+                contextUser?.ID ?? null,
+                'Authenticated user context is required.'
+            );
+        }
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialId,
+                contextUser.ID,
+                'Impersonation sessions cannot access credentials.'
+            );
+        }
+
+        const credential = this.findCredentialById(credentialId);
         if (!credential) {
             return {
                 isValid: false,
@@ -700,6 +716,29 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 validatedAt: new Date()
             };
         }
+
+        // Enforce RBAC, impersonation, and 3LO ownership BEFORE revealing status or parsing Values.
+        this.assertCallerAuthorized(credential, {
+            contextUser,
+            requireCallerAuthorization: true
+        });
+
+        // Enforce active and expiration state consistent with GetCredential.
+        if (credential.IsActive === false) {
+            throw new CredentialInactiveError(credential.Name, credential.ID);
+        }
+        const expiration = this.GetExpirationStatus(credential);
+        if (!expiration.usable) {
+            throw new CredentialExpiredError(
+                credential.Name,
+                expiration.expiresAt!,
+                credential.ID,
+                Math.abs(expiration.daysUntilExpiration ?? 0)
+            );
+        }
+
+        const values = this.parseCredentialValues(credential);
+        this.assertOwnerUserMatch(credential, values, contextUser);
 
         // Get credential type for validation endpoint
         const credType = this._credentialTypes.find(t => UUIDsEqual(t.ID, credential.CredentialTypeID));
@@ -712,8 +751,6 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             };
         }
 
-        const values = this.parseCredentialValues(credential);
-
         // Call validation endpoint
         const result = await this.callValidationEndpoint(credType.ValidationEndpoint, values);
 
@@ -725,7 +762,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         // Log validation
         await this.logAccess(credential, contextUser, {
             operation: 'Validate',
-            success: result.isValid
+            success: result.isValid,
+            expirationStatus: expiration.status
         });
 
         return result;
@@ -760,15 +798,29 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     ): Promise<MJCredentialEntity> {
         this.TryThrowIfNotLoaded();
 
-        if (!contextUser?.ID || !UUIDsEqual(options.ownerUserId, contextUser.ID)) {
+        const credentialName = this.BuildUserDelegatedCredentialName(options.providerName, options.ownerUserId);
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialName,
+                contextUser?.ID ?? null,
+                'Authenticated non-anonymous user context is required to store user-delegated credentials.'
+            );
+        }
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credentialName,
+                contextUser.ID,
+                'Impersonation sessions cannot store user-delegated credentials.'
+            );
+        }
+        if (!UUIDsEqual(options.ownerUserId, contextUser.ID)) {
             throw new CredentialOwnerMismatchError(
-                this.BuildUserDelegatedCredentialName(options.providerName, options.ownerUserId),
+                credentialName,
                 options.ownerUserId,
-                contextUser?.ID ?? null
+                contextUser.ID
             );
         }
 
-        const credentialName = this.BuildUserDelegatedCredentialName(options.providerName, options.ownerUserId);
         const payload = this.buildUserDelegatedPayload(options);
 
         // One chain per credential name covers the create path too: two first-time stores for the
@@ -880,8 +932,19 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         contextUser: UserInfo
     ): Promise<ResolvedCredential<UserDelegatedOAuthCredentialValues> | null> {
         this.TryThrowIfNotLoaded();
-        if (!contextUser?.ID) {
-            return null;
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                `${USER_DELEGATED_CREDENTIAL_PREFIX}${providerName.trim()}`,
+                contextUser?.ID ?? null,
+                'Authenticated non-anonymous user context is required to access user-delegated credentials.'
+            );
+        }
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                this.BuildUserDelegatedCredentialName(providerName, contextUser.ID),
+                contextUser.ID,
+                'Impersonation sessions cannot access user-delegated credentials.'
+            );
         }
         const credentialName = this.BuildUserDelegatedCredentialName(providerName, contextUser.ID);
         const match = this._credentials.find(
@@ -905,8 +968,19 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         contextUser: UserInfo
     ): Promise<boolean> {
         this.TryThrowIfNotLoaded();
-        if (!contextUser?.ID) {
-            return false;
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                `${USER_DELEGATED_CREDENTIAL_PREFIX}${providerName.trim()}`,
+                contextUser?.ID ?? null,
+                'Authenticated non-anonymous user context is required to revoke user-delegated credentials.'
+            );
+        }
+        if (this.isImpersonated(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                this.BuildUserDelegatedCredentialName(providerName, contextUser.ID),
+                contextUser.ID,
+                'Impersonation sessions cannot revoke user-delegated credentials.'
+            );
         }
         const credentialName = this.BuildUserDelegatedCredentialName(providerName, contextUser.ID);
         const match = this._credentials.find(
@@ -1033,8 +1107,20 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
+     * True when `contextUser` is operating under an impersonation session, whether stamped on
+     * `UserInfo.ImpersonationContext` or tracked via ALS in `ImpersonationEntityPolicy`.
+     */
+    private isImpersonated(contextUser: UserInfo | null | undefined): boolean {
+        if (!contextUser) {
+            return false;
+        }
+        return Boolean(contextUser.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser);
+    }
+
+    /**
      * Enforces caller authorization before parsing `Values`:
-     * - Always validates user-delegated (`UserOAuth3LO:*`) ownership and blocks impersonation/anonymous principals.
+     * - Always validates user-delegated (`UserOAuth3LO:*`) ownership and blocks malformed names,
+     *   impersonation (including ALS sessions), and anonymous principals.
      * - When `options.requireCallerAuthorization` is true, requires a non-anonymous, non-impersonated
      *   caller who is a System/Owner principal, owns the 3LO credential, or holds `Read` permission
      *   on `MJ: Credentials`.
@@ -1048,14 +1134,21 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
 
         if (isDelegated) {
             const embeddedOwner = this.extractDelegatedOwnerUserId(credential.Name);
-            if (!contextUser?.ID || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+            if (!embeddedOwner) {
+                throw new CredentialAccessDeniedError(
+                    credential.Name,
+                    contextUser?.ID ?? null,
+                    'Malformed user-delegated credential name; owner cannot be verified.'
+                );
+            }
+            if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonated(contextUser)) {
                 throw new CredentialOwnerMismatchError(
                     credential.Name,
-                    embeddedOwner ?? 'unknown',
+                    embeddedOwner,
                     contextUser?.ID ?? null
                 );
             }
-            if (embeddedOwner && !UUIDsEqual(embeddedOwner, contextUser.ID)) {
+            if (!UUIDsEqual(embeddedOwner, contextUser.ID)) {
                 throw new CredentialOwnerMismatchError(credential.Name, embeddedOwner, contextUser.ID);
             }
         }
@@ -1071,7 +1164,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 'Authenticated user context is required.'
             );
         }
-        if (contextUser.ImpersonationContext) {
+        if (this.isImpersonated(contextUser)) {
             throw new CredentialAccessDeniedError(
                 credential.Name,
                 contextUser.ID,
@@ -1103,22 +1196,30 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * Enforces that any credential payload carrying `ownerUserId` can only be resolved by that
-     * exact, non-anonymous, non-impersonated user.
+     * Enforces that any credential payload carrying `ownerUserId` (or any `UserOAuth3LO:*`
+     * credential) can only be resolved by that exact, non-anonymous, non-impersonated user.
      */
     private assertOwnerUserMatch(
         credential: MJCredentialEntity,
         parsedValues: Record<string, string>,
         contextUser: UserInfo | undefined
     ): void {
+        const isDelegated = this.isUserDelegatedCredential(credential);
         if (!parsedValues.ownerUserId) {
+            if (isDelegated) {
+                throw new CredentialOwnerMismatchError(
+                    credential.Name,
+                    this.extractDelegatedOwnerUserId(credential.Name) ?? 'unknown',
+                    contextUser?.ID ?? null
+                );
+            }
             return;
         }
         const requestingUserId = contextUser?.ID ?? null;
         if (
             !requestingUserId ||
             IsAnonymousPrincipal(contextUser) ||
-            Boolean(contextUser?.ImpersonationContext) ||
+            this.isImpersonated(contextUser) ||
             !UUIDsEqual(parsedValues.ownerUserId, requestingUserId)
         ) {
             throw new CredentialOwnerMismatchError(
@@ -1139,7 +1240,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         }
         const remainder = trimmed.slice(USER_DELEGATED_CREDENTIAL_PREFIX.length);
         const lastColon = remainder.lastIndexOf(':');
-        if (lastColon < 0) {
+        if (lastColon <= 0) {
             return null;
         }
         const candidate = remainder.slice(lastColon + 1).trim();

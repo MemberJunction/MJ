@@ -321,7 +321,15 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
     let accounts: MJCalendarAvailabilityAccountEntity[] = [];
     try {
       sysUser = (await WellKnownUserSource.Instance.GetSystemUser(mdProvider)) ?? undefined;
-      if (sysUser && params.HostUserIDs.length > 0) {
+      if (!sysUser) {
+        // P2-10: Fail closed when GetSystemUser() returns null — never report { Free: true }
+        // without querying the host's active calendar accounts.
+        return {
+          Free: false,
+          Reason: 'System user is unavailable for live calendar free/busy verification; failing closed.',
+        };
+      }
+      if (params.HostUserIDs.length > 0) {
         const rv = RunView.FromMetadataProvider(mdProvider);
         const idList = params.HostUserIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const res = await rv.RunView<MJCalendarAvailabilityAccountEntity>(

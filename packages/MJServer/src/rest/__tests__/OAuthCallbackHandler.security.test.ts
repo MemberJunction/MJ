@@ -86,6 +86,7 @@ import type { UserInfo } from '@memberjunction/core';
 import {
     OAuthCallbackHandler,
     MCP_OAUTH_BINDING_COOKIE_NAME,
+    MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX,
     type OAuthCallbackHandlerOptions,
 } from '../OAuthCallbackHandler.js';
 
@@ -203,6 +204,14 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             await handler.initiateFlow(req, res);
 
             expect(state.statusCode).toBe(200);
+            expect(initiateAuthorizationFlowMock).toHaveBeenCalledWith(
+                CONN_ID,
+                SERVER_ID,
+                expect.any(Object),
+                'https://api.example.com',
+                ALICE_USER,
+                expect.objectContaining({ cookieBound: true }),
+            );
             const setCookies = state.headers.get('set-cookie') ?? [];
             expect(setCookies).toHaveLength(1);
             expect(setCookies[0]).toContain(`${MCP_OAUTH_BINDING_COOKIE_NAME}=`);
@@ -523,6 +532,125 @@ describe('OAuthCallbackHandler — F-11 Security Hardening', () => {
             );
             expect(state.statusCode).toBe(400);
             expect(initiateAuthorizationFlowMock).not.toHaveBeenCalled();
+        });
+
+        it('P1-5: allows loopback origins only when AllowAnyLoopbackOrigin is enabled, while still refusing evil origins', () => {
+            const devHandler = makeHandler({
+                allowedFrontendOrigins: ['https://app.example.com'],
+                AllowAnyLoopbackOrigin: true,
+            });
+            expect(devHandler.parseAllowedFrontendReturnUrl('http://localhost:4201/oauth/callback')?.origin).toBe('http://localhost:4201');
+            expect(devHandler.parseAllowedFrontendReturnUrl('http://127.0.0.1:4201/cb')?.origin).toBe('http://127.0.0.1:4201');
+            expect(devHandler.parseAllowedFrontendReturnUrl('https://evil.test/steal')).toBeNull();
+            expect(devHandler.parseAllowedFrontendReturnUrl('javascript:alert(1)')).toBeNull();
+
+            const prodHandler = makeHandler({
+                allowedFrontendOrigins: ['https://app.example.com'],
+                AllowAnyLoopbackOrigin: false,
+            });
+            expect(prodHandler.parseAllowedFrontendReturnUrl('http://localhost:4201/oauth/callback')).toBeNull();
+        });
+    });
+
+    describe('P1-5: Cookie-bound vs server-initiated (cookie-less) callback flows', () => {
+        it('cookie-bound state (cb1.) fails closed without matching cookie even if req.userPayload matches Alice', async () => {
+            const handler = makeHandler();
+            const boundState = `${MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX}state-bound-1`;
+            runViewMock.mockResolvedValueOnce({
+                Success: true,
+                Results: [{
+                    MCPServerConnectionID: CONN_ID,
+                    UserID: ALICE_ID,
+                    Status: 'Pending',
+                    ErrorCode: null,
+                    ErrorDescription: null,
+                    ExpiresAt: new Date(Date.now() + 300_000),
+                    CompletedAt: null,
+                    FrontendReturnURL: 'https://app.example.com/mcp',
+                }],
+            });
+
+            const req = {
+                query: { code: 'alice-code', state: boundState },
+                originalUrl: `/api/v1/oauth/callback?code=alice-code&state=${boundState}`,
+                headers: {},
+                userPayload: { email: ALICE_USER.Email, userRecord: ALICE_USER },
+                secure: true,
+                get: () => undefined,
+            } as unknown as express.Request;
+            const { res, state } = makeMockRes();
+
+            await handler.handleCallback(req, res);
+
+            expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
+            expect(state.redirectUrl).toContain('error=invalid_state');
+        });
+
+        it('server-initiated (non-cb1.) state succeeds when req.userPayload matches authState.UserID, and blocks cross-user or unauthenticated callers', async () => {
+            const handler = makeHandler();
+            const serverState = 'server-initiated-state-1';
+            const pendingRow = {
+                MCPServerConnectionID: CONN_ID,
+                UserID: ALICE_ID,
+                Status: 'Pending',
+                ErrorCode: null,
+                ErrorDescription: null,
+                ExpiresAt: new Date(Date.now() + 300_000),
+                CompletedAt: null,
+                FrontendReturnURL: 'https://app.example.com/mcp',
+            };
+
+            // 1. Cross-user req.userPayload (Bob) -> forbidden
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            const bobRes = makeMockRes();
+            await handler.handleCallback(
+                {
+                    query: { code: 'c1', state: serverState },
+                    originalUrl: `/api/v1/oauth/callback?code=c1&state=${serverState}`,
+                    headers: {},
+                    userPayload: { email: BOB_USER.Email, userRecord: BOB_USER },
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                bobRes.res,
+            );
+            expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
+            expect(bobRes.state.redirectUrl).toContain('error=forbidden');
+
+            // 2. Scope-limited req.userPayload -> forbidden
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            const anonRes = makeMockRes();
+            await handler.handleCallback(
+                {
+                    query: { code: 'c1', state: serverState },
+                    originalUrl: `/api/v1/oauth/callback?code=c1&state=${serverState}`,
+                    headers: {},
+                    userPayload: { email: ALICE_USER.Email, userRecord: { ...ALICE_USER, IsMagicLinkAnonymous: true } },
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                anonRes.res,
+            );
+            expect(completeAuthorizationFlowMock).not.toHaveBeenCalled();
+            expect(anonRes.state.redirectUrl).toContain('error=forbidden');
+
+            // 3. Matching authenticated owner (Alice) -> succeeds
+            runViewMock.mockResolvedValueOnce({ Success: true, Results: [pendingRow] });
+            completeAuthorizationFlowMock.mockResolvedValueOnce({ success: true });
+            const aliceRes = makeMockRes();
+            await handler.handleCallback(
+                {
+                    query: { code: 'c-alice', state: serverState },
+                    originalUrl: `/api/v1/oauth/callback?code=c-alice&state=${serverState}`,
+                    headers: {},
+                    userPayload: { email: ALICE_USER.Email, userRecord: ALICE_USER },
+                    secure: true,
+                    get: () => undefined,
+                } as unknown as express.Request,
+                aliceRes.res,
+            );
+            expect(completeAuthorizationFlowMock).toHaveBeenCalledWith(serverState, 'c-alice', ALICE_USER);
+            expect(aliceRes.state.redirectUrl).toContain('oauth=success');
         });
     });
 });

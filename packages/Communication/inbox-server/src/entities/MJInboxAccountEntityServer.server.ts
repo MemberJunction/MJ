@@ -267,7 +267,6 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
     };
 
     const credValue = this.readFieldString('CredentialID');
-    const accountScope = this.readFieldString('AccountScope');
     if (!this.IsSaved) {
       if (credValue) {
         return {
@@ -275,7 +274,7 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
           Message: 'Direct client assignment of CredentialID on MJ: Inbox Accounts is prohibited.',
         };
       }
-    } else if (isChanged('CredentialID') || (accountScope === 'Personal' && credValue)) {
+    } else if (isChanged('CredentialID')) {
       return {
         FieldName: 'CredentialID',
         Message: 'Direct client assignment or mutation of CredentialID on MJ: Inbox Accounts is prohibited.',

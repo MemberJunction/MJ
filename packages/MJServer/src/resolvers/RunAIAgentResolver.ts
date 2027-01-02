@@ -575,7 +575,7 @@ export class RunAIAgentResolver extends ResolverBase {
                     sourceConversationDetail: replyDetail,
                     hooks: {
                         OnHopStart: (hop, previousRun) => {
-                            const prevSanitized = JSON.stringify(this.sanitizeAgentResult(previousRun.agentResult, currentUser));
+                            const prevSanitized = JSON.stringify(this.sanitizeAgentResult(previousRun.agentResult, userPayload.ElevatedFrom ?? currentUser));
                             currentPublisher.PublishFinal(
                                 previousRun.agentResult,
                                 previousRun.agentResult.agentRun?.ConversationDetailID ?? previousRun.conversationDetailId,
@@ -634,7 +634,7 @@ export class RunAIAgentResolver extends ResolverBase {
                     };
                 }
                 if (lastOutcome?.agentResult) {
-                    const lastHopSanitized = JSON.stringify(this.sanitizeAgentResult(lastOutcome.agentResult, currentUser));
+                    const lastHopSanitized = JSON.stringify(this.sanitizeAgentResult(lastOutcome.agentResult, userPayload.ElevatedFrom ?? currentUser));
                     currentPublisher.PublishFinal(
                         lastOutcome.agentResult,
                         lastOutcome.agentResult.agentRun?.ConversationDetailID ?? lastOutcome.targetConversationDetailId,
@@ -647,7 +647,7 @@ export class RunAIAgentResolver extends ResolverBase {
             const executionTime = Date.now() - startTime;
 
             // Create sanitized payload for JSON serialization (always tied to the source detail)
-            const sanitizedResult = this.sanitizeAgentResult(result, currentUser);
+            const sanitizedResult = this.sanitizeAgentResult(result, userPayload.ElevatedFrom ?? currentUser);
             const returnResult = JSON.stringify(sanitizedResult);
 
             // Publish final events with enriched result data when no handoff hop already finalized via OnHopStart

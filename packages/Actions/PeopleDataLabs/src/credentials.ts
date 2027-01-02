@@ -13,11 +13,14 @@
 import {
     EntityPermissionType,
     type IMetadataProvider,
+    ImpersonationEntityPolicy,
     IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     LogError,
     Metadata,
     RunView,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntityType } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
@@ -74,65 +77,138 @@ export function ExtractPDLKey(values: string | null | undefined, credentialName:
 }
 
 /**
- * Resolve the key for this run. Returns null when nothing is configured, so an action can answer
- * `CREDENTIALS_NOT_FOUND`; throws when `companyID` resolution fails authorization, credential-type
- * verification, or credential parsing (never falling through to another company's or env key).
+ * Resolve the key for this run.
+ * - Requires an authenticated, non-anonymous, non-impersonated `contextUser` on ALL paths
+ *   (including the `PDL_API_KEY` environment fallback).
+ * - When `companyID` is explicitly provided, FAILS CLOSED on any missing/unauthorized/unlinked
+ *   integration or credential (never silently falling back to `PDL_API_KEY`).
+ * - Returns `null` only when `companyID` is omitted and `PDL_API_KEY` is unset.
  */
 export async function ResolvePDLAPIKey(
     companyID: string | null,
     contextUser: UserInfo | undefined,
     provider?: IMetadataProvider,
 ): Promise<ResolvedPDLKey | null> {
+    const authorizedUser = assertAuthenticatedPDLCaller(contextUser);
     if (companyID) {
-        const fromCredential = await resolveFromCompany(companyID, contextUser, provider);
-        if (fromCredential) return fromCredential;
+        return resolveFromCompany(companyID, authorizedUser, provider);
     }
     const env = PDLAPIKey.trim();
     if (env.length > 0) return { apiKey: env, source: 'environment', companyIntegrationID: null };
     return null;
 }
 
-function assertAuthorizedCompanyContext(
-    contextUser: UserInfo | undefined,
-    provider?: IMetadataProvider,
-): UserInfo {
-    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
-        throw new Error('Authenticated non-impersonated user context is required to resolve company People Data Labs credentials.');
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
     }
-    const md = provider ?? Metadata.Provider;
-    const ciEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Company Integrations') : undefined;
-    if (ciEntity && typeof ciEntity.CheckPermissions === 'function') {
-        if (!ciEntity.CheckPermissions(contextUser, EntityPermissionType.Read, false)) {
-            throw new Error("Caller does not have read permission on 'MJ: Company Integrations'.");
-        }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
+}
+
+function assertAuthenticatedPDLCaller(contextUser: UserInfo | undefined): UserInfo {
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonatedCaller(contextUser)) {
+        throw new Error('Authenticated non-impersonated user context is required to resolve People Data Labs credentials.');
     }
     return contextUser;
 }
 
+function canCallerReadEntity(
+    contextUser: UserInfo,
+    entityName: string,
+    provider?: IMetadataProvider,
+): boolean | null {
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName(entityName) : undefined;
+    if (!entityInfo || typeof entityInfo.CheckPermissions !== 'function') {
+        return null;
+    }
+    return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+}
+
+async function resolveCompanyIntegrationQueryContext(
+    companyID: string,
+    authorizedUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<{ queryUser: UserInfo; elevatedViaCompanyRead: boolean }> {
+    const canReadCompanyIntegrations = canCallerReadEntity(authorizedUser, 'MJ: Company Integrations', provider);
+    if (canReadCompanyIntegrations !== false) {
+        return { queryUser: authorizedUser, elevatedViaCompanyRead: false };
+    }
+
+    // F-33 removed direct `MJ: Company Integrations` read from the `UI` role.
+    // Allow company-scoped PDL lookup ONLY when caller holds `Read` permission on `MJ: Companies`
+    // and can read the requested `companyID` row under their own context.
+    const canReadCompanies = canCallerReadEntity(authorizedUser, 'MJ: Companies', provider);
+    if (canReadCompanies !== true) {
+        throw new Error("Caller does not have read permission on 'MJ: Company Integrations'.");
+    }
+
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const companyLookup = await rv.RunView<{ ID?: string }>(
+        {
+            EntityName: 'MJ: Companies',
+            ExtraFilter: `ID = '${EscapeSQLString(companyID)}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        authorizedUser,
+    );
+    if (!companyLookup.Success || !companyLookup.Results?.some((r) => UUIDsEqual(r.ID, companyID))) {
+        throw new Error(`Caller does not have read permission on 'MJ: Company Integrations' or company '${companyID}'.`);
+    }
+
+    const md = provider ?? Metadata.Provider;
+    const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
+    if (!systemUser) {
+        throw new Error("Unable to resolve System user context for 'MJ: Company Integrations' lookup.");
+    }
+    return { queryUser: systemUser, elevatedViaCompanyRead: true };
+}
+
 async function resolveFromCompany(
     companyID: string,
-    contextUser: UserInfo | undefined,
+    authorizedUser: UserInfo,
     provider?: IMetadataProvider,
-): Promise<ResolvedPDLKey | null> {
-    const authorizedUser = assertAuthorizedCompanyContext(contextUser, provider);
+): Promise<ResolvedPDLKey> {
     const trimmedCompanyID = companyID.trim();
     // Validate rather than escape alone: the value goes into an ExtraFilter, and boolean logic such as
     // `x' OR '1'='1` would select another tenant's row. A UUID check admits nothing else.
     if (!IsValidUUID(trimmedCompanyID)) {
         LogError(`ResolvePDLAPIKey: CompanyID '${companyID}' is not a UUID; refusing to build a filter from it.`);
-        return null;
+        throw new Error(`CompanyID '${companyID}' is not a valid UUID.`);
     }
-    const row = await loadCompanyIntegration(trimmedCompanyID, authorizedUser, provider);
-    if (!row) return null;
+
+    const { queryUser, elevatedViaCompanyRead } = await resolveCompanyIntegrationQueryContext(
+        trimmedCompanyID,
+        authorizedUser,
+        provider,
+    );
+
+    const row = await loadCompanyIntegration(trimmedCompanyID, queryUser, provider);
+    if (!row) {
+        throw new Error(`No active '${PDL_INTEGRATION_NAME}' integration found for company '${trimmedCompanyID}'.`);
+    }
     if (!UUIDsEqual(row.CompanyID, trimmedCompanyID)) {
         throw new Error(`CompanyIntegration ${row.ID} does not belong to company ${trimmedCompanyID}.`);
     }
     if (!row.CredentialID) {
-        LogError(`ResolvePDLAPIKey: CompanyIntegration ${row.ID} has no CredentialID. The APIKey column is not read; link an MJ: Credentials record instead.`);
-        return null;
+        const msg = `CompanyIntegration ${row.ID} has no CredentialID. The APIKey column is not read; link an MJ: Credentials record instead.`;
+        LogError(`ResolvePDLAPIKey: ${msg}`);
+        throw new Error(msg);
     }
-    const apiKey = await resolveCredentialKey(row.CredentialID, authorizedUser, provider);
-    return apiKey ? { apiKey, source: 'credential', companyIntegrationID: row.ID } : null;
+
+    const canReadCreds = canCallerReadEntity(authorizedUser, 'MJ: Credentials', provider);
+    const callerExplicitlyDeniedCredentials = !IsOwnerOrSystemUser(authorizedUser) && canReadCreds === false;
+    const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
+    const apiKey = await resolveCredentialKey(
+        row.CredentialID,
+        authorizedUser,
+        elevatedViaCompanyRead ? queryUser : authorizedUser,
+        requireCallerAuthorization,
+        provider,
+    );
+    return { apiKey, source: 'credential', companyIntegrationID: row.ID };
 }
 
 async function loadCompanyIntegration(
@@ -178,9 +254,11 @@ function isAllowedPDLCredentialType(typeName: string): boolean {
 async function resolveCredentialKey(
     credentialID: string,
     contextUser: UserInfo,
+    configUser: UserInfo,
+    requireCallerAuthorization: boolean,
     provider?: IMetadataProvider,
-): Promise<string | null> {
-    await CredentialEngine.Instance.Config(false, contextUser, provider);
+): Promise<string> {
+    await CredentialEngine.Instance.Config(false, configUser, provider);
     const credential = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, credentialID));
     if (!credential) {
         const msg = `People Data Labs credential ${credentialID} could not be loaded.`;
@@ -204,7 +282,7 @@ async function resolveCredentialKey(
         contextUser,
         subsystem: 'PeopleDataLabs',
         expectedCredentialTypes: PDL_ALLOWED_CREDENTIAL_TYPES,
-        requireCallerAuthorization: true,
+        requireCallerAuthorization,
     });
     const values = resolved.values;
     const ownerUserId = values?.ownerUserId;
@@ -212,6 +290,10 @@ async function resolveCredentialKey(
         throw new Error(`People Data Labs credential '${credential.Name}' belongs to another user.`);
     }
     const apiKey = ExtractPDLKey(values ? JSON.stringify(values) : null, credential.Name);
-    if (!apiKey) LogError(`ResolvePDLAPIKey: MJ: Credentials record '${credential.Name}' contains no apiKey value.`);
+    if (!apiKey) {
+        const msg = `People Data Labs credential '${credential.Name}' contains no apiKey value.`;
+        LogError(`ResolvePDLAPIKey: ${msg}`);
+        throw new Error(msg);
+    }
     return apiKey;
 }

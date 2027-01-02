@@ -1381,26 +1381,32 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
         expect(provider.DatasetReads).toHaveLength(3);
     });
 
-    describe('M11: per-user MJ: Dashboards filtering & scope-limited omission of Dashboards/Queries', () => {
+    describe('M11: per-user MJ: Dashboards filtering, shared base caching & scope-limited omission', () => {
         const DASH_ALICE = 'aaaaaaaa-0000-4000-8000-000000000001';
         const DASH_BOB_PRIVATE = 'bbbbbbbb-0000-4000-8000-000000000002';
         const DASH_BOB_GRANTED = 'bbbbbbbb-0000-4000-8000-000000000003';
         const DASH_CAT_GRANTED = 'bbbbbbbb-0000-4000-8000-000000000004';
         const DASH_SYSTEM = 'cccccccc-0000-4000-8000-000000000005';
         const DASH_CODE_BUILTIN = 'dddddddd-0000-4000-8000-000000000006';
-        const DASH_SHARED = 'eeeeeeee-0000-4000-8000-000000000007';
+        const DASH_OWNED_CAT = 'eeeeeeee-0000-4000-8000-000000000007';
         const CAT_SHARED_ID = 'ffffffff-0000-4000-8000-000000000008';
+        const CAT_ALICE_OWNED_ID = 'ffffffff-0000-4000-8000-000000000009';
+        const OWNER_USER = {
+            ID: '44444444-4444-4444-8444-444444444444',
+            Email: 'owner@example.org',
+            Type: 'Owner',
+        } as UserInfo;
 
         function addDashboardsItem(p: FakeProvider): void {
             p.Items.push(
                 ProviderItem('MJ: Dashboards', 'Dashboards', [
-                    { ID: DASH_ALICE, Name: 'Alice Private', UserID: ALICE.ID, Type: 'Config', Scope: 'Global' },
-                    { ID: DASH_BOB_PRIVATE, Name: 'Bob Private (default Global scope)', UserID: BOB.ID, Type: 'Config', Scope: 'Global' },
-                    { ID: DASH_BOB_GRANTED, Name: 'Bob Granted Directly', UserID: BOB.ID, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_ALICE, Name: 'Alice Private', UserID: ALICE.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_BOB_PRIVATE, Name: 'Bob Private (default Global scope)', UserID: BOB.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_BOB_GRANTED, Name: 'Bob Granted Directly', UserID: BOB.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
                     { ID: DASH_CAT_GRANTED, Name: 'Bob Category Granted', UserID: BOB.ID, CategoryID: CAT_SHARED_ID, Type: 'Config', Scope: 'Global' },
-                    { ID: DASH_SYSTEM, Name: 'System Dashboard', UserID: SYSTEM_USER.ID, Type: 'Config', Scope: 'Global' },
-                    { ID: DASH_CODE_BUILTIN, Name: 'Code Builtin', UserID: null, Type: 'Code', Scope: 'Global' },
-                    { ID: DASH_SHARED, Name: 'Explicitly Shared', UserID: BOB.ID, Type: 'Config', IsShared: true },
+                    { ID: DASH_SYSTEM, Name: 'System Dashboard', UserID: SYSTEM_USER.ID, CategoryID: null, Type: 'Config', Scope: 'Global' },
+                    { ID: DASH_CODE_BUILTIN, Name: 'Code Builtin', UserID: null, CategoryID: null, Type: 'Code', Scope: 'Global' },
+                    { ID: DASH_OWNED_CAT, Name: 'In Alice Owned Category', UserID: BOB.ID, CategoryID: CAT_ALICE_OWNED_ID, Type: 'Config', Scope: 'Global' },
                 ]),
             );
             p.Items.push(
@@ -1410,7 +1416,22 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
             );
         }
 
-        it('filters MJ: Dashboards per user (hiding Bob private dashboards even with Scope=Global) while keeping System full view', async () => {
+        function columnarRowsOf(served: ServedDataset, code: string): Row[] {
+            const item = Items(served).find((i) => i.Code === code);
+            if (!item || Array.isArray(item.Results)) {
+                throw new Error(`item ${code} was not served in columnar format`);
+            }
+            const { Columns, Rows } = item.Results;
+            return Rows.map((tuple) => {
+                const obj: Row = {};
+                Columns.forEach((col, idx) => {
+                    obj[col] = tuple[idx];
+                });
+                return obj;
+            });
+        }
+
+        it('caches the shared MJ_Metadata base across users while filtering MJ: Dashboards per caller in both JSON and columnar formats', async () => {
             addDashboardsItem(provider);
             vi.spyOn(DashboardEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
             vi.spyOn(DashboardEngine.Instance, 'DashboardPermissions', 'get').mockReturnValue([
@@ -1419,9 +1440,11 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
             vi.spyOn(DashboardEngine.Instance, 'DashboardCategoryPermissions', 'get').mockReturnValue([
                 { DashboardCategoryID: CAT_SHARED_ID, UserID: ALICE.ID, CanRead: true } as never,
             ]);
-            vi.spyOn(DashboardEngine.Instance, 'DashboardCategories', 'get').mockReturnValue([]);
+            vi.spyOn(DashboardEngine.Instance, 'DashboardCategories', 'get').mockReturnValue([
+                { ID: CAT_ALICE_OWNED_ID, UserID: ALICE.ID } as never,
+            ]);
 
-            const aliceRes = await Get(ALICE);
+            const aliceRes = await Get(ALICE, 'json');
             const aliceDashIds = RowsOf(aliceRes, 'Dashboards').map((r) => r['ID']);
             expect(aliceDashIds).toEqual([
                 DASH_ALICE,
@@ -1429,19 +1452,35 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
                 DASH_CAT_GRANTED,
                 DASH_SYSTEM,
                 DASH_CODE_BUILTIN,
-                DASH_SHARED,
+                DASH_OWNED_CAT,
             ]);
             expect(aliceDashIds).not.toContain(DASH_BOB_PRIVATE);
 
-            // Bob does NOT see Alice's private dashboard
-            const bobRes = await Get(BOB);
+            // Bob does NOT see Alice's private dashboard — served from the SAME single DB read!
+            const bobRes = await Get(BOB, 'json');
             const bobDashIds = RowsOf(bobRes, 'Dashboards').map((r) => r['ID']);
             expect(bobDashIds).toContain(DASH_BOB_PRIVATE);
             expect(bobDashIds).not.toContain(DASH_ALICE);
 
-            // System user receives all dashboards unmodified
-            const sysRes = await Get(SYSTEM_USER);
+            // Owner and System users receive all dashboards unmodified — still from the SAME single DB read!
+            const ownerRes = await Get(OWNER_USER, 'json');
+            expect(RowsOf(ownerRes, 'Dashboards')).toHaveLength(7);
+            const sysRes = await Get(SYSTEM_USER, 'json');
             expect(RowsOf(sysRes, 'Dashboards')).toHaveLength(7);
+
+            // Shared DB read was reused across Alice, Bob, Owner, and System (P1-5 caching fix!)
+            expect(provider.DatasetReads).toHaveLength(1);
+            expect(provider.DatasetReads[0].Caller).toBe(SYSTEM_USER.Email);
+
+            // Columnar format also reuses ONE shared DB read across all callers with per-user Dashboards filtering
+            const aliceCol = await Get(ALICE, 'columnar');
+            const bobCol = await Get(BOB, 'columnar');
+            const sysCol = await Get(SYSTEM_USER, 'columnar');
+            expect(columnarRowsOf(aliceCol, 'Dashboards').map((r) => r['ID'])).toEqual(aliceDashIds);
+            expect(columnarRowsOf(bobCol, 'Dashboards').map((r) => r['ID'])).not.toContain(DASH_ALICE);
+            expect(columnarRowsOf(bobCol, 'Dashboards').map((r) => r['ID'])).toContain(DASH_BOB_PRIVATE);
+            expect(columnarRowsOf(sysCol, 'Dashboards')).toHaveLength(7);
+            expect(provider.DatasetReads).toHaveLength(2);
         });
 
         it('strips MJ: Dashboards and MJ: Queries / MJ: Query SQLs for scope-limited principals without poisoning normal users', async () => {

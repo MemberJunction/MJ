@@ -464,9 +464,21 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
         const targetAcct = (acctLookup.Results ?? []).find((r) => STRICT_EMAIL_PATTERN.test((r.AddressOrHandle ?? '').trim())) ?? null;
         if (targetAcct) {
             try {
-                const acctEntity = await provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', user);
+                // P1-5: Direct client updates on AgentID-bound MJ: Inbox Accounts are intentionally
+                // blocked for non-Owner users via RLS and MJInboxAccountEntityServer. After verifying
+                // caller ownership of both the derived agent and the inbox account above, persist
+                // the validated AddressOrHandle update under the verified System user.
+                const acctEntity = await provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', duplicateCheckUser);
                 if (!(await acctEntity.Load(targetAcct.ID))) {
                     throw new Error('Could not load agent inbox account.');
+                }
+                if (
+                    !acctEntity.AgentID ||
+                    !UUIDsEqual(acctEntity.AgentID, agent.ID) ||
+                    !acctEntity.OwnerUserID ||
+                    !UUIDsEqual(acctEntity.OwnerUserID, user.ID)
+                ) {
+                    throw new Error('Agent inbox account ownership verification failed.');
                 }
                 acctEntity.AddressOrHandle = normalizedAddress;
                 if (!(await acctEntity.Save())) {

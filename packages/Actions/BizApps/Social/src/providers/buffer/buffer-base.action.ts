@@ -3,6 +3,7 @@ import { BaseSocialMediaAction, SocialPost, SocialAnalytics, MediaFile } from '.
 import {
   EntityPermissionType,
   IMetadataProvider,
+  ImpersonationEntityPolicy,
   IsAnonymousPrincipal,
   IsOwnerOrSystemUser,
   LogStatus,
@@ -21,8 +22,16 @@ import { CredentialEngine } from '@memberjunction/credentials';
 export type BufferPostStatus = 'draft' | 'buffer' | 'sent' | 'failed' | 'canceled' | 'approved' | 'rejected';
 export type BufferShareMode = 'addToQueue' | 'shareNext' | 'shareNow' | 'customScheduled';
 
-/** Credential type names explicitly permitted when overriding Buffer authentication via `CredentialID`. */
+/**
+ * Credential type names explicitly permitted when overriding Buffer authentication via `CredentialID`.
+ * Includes the real seeded generic API/OAuth types from `metadata/credential-types/.credential-types.json`
+ * as well as custom `Buffer*` types, while excluding unrelated provider token types (e.g. `MCP OAuth Token`).
+ */
 export const BUFFER_ALLOWED_CREDENTIAL_TYPES: ReadonlyArray<string> = Object.freeze([
+  'API Key',
+  'API Key with Endpoint',
+  'OAuth2 Client Credentials',
+  'OAuth2 Password Grant',
   'Buffer',
   'Buffer API',
   'Buffer OAuth',
@@ -344,7 +353,9 @@ export abstract class BufferBaseAction extends BaseSocialMediaAction {
     });
 
     const contextUser = params.ContextUser;
-    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+    const isImpersonated = Boolean(contextUser?.ImpersonationContext) ||
+      Boolean(contextUser && ImpersonationEntityPolicy.Instance.IsImpersonated(contextUser));
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonated) {
       return {
         Success: false,
         ResultCode: 'INSUFFICIENT_PERMISSIONS',

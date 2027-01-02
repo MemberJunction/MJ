@@ -39,6 +39,7 @@ import {
     SKILL_ACTIVATION_REFUSED_TEMPLATE_NAME,
 } from '../agent-doc-templates';
 import type { AgentRunContext } from '../AgentRunContext';
+import { GetElevatedFromPrincipal } from '../ElevatedGuestPrincipal';
 import { BaseAgentSkillsHelper } from './BaseAgentSkillsHelper';
 
 /**
@@ -93,11 +94,12 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
             };
         }
 
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         const availableSkills = await ctx.Hooks.AvailableSkills(
-            AIEngine.Instance.GetAutoActivatableSkillsForAgent(params.agent, params.contextUser),
+            AIEngine.Instance.GetAutoActivatableSkillsForAgent(params.agent, effectiveSkillUser),
             'auto-activation',
             params.agent,
-            params.contextUser
+            effectiveSkillUser
         );
 
         const missingSkills = requested.filter(req => {
@@ -152,11 +154,12 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
             return await ctx.Hooks.ExecutePromptStep(params, config, previousDecision, stepCount);
         }
 
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         const resolvedSkills = await ctx.Hooks.AvailableSkills(
-            ctx.Hooks.ResolveSkillActivations(requested, params.agent, params.contextUser),
+            ctx.Hooks.ResolveSkillActivations(requested, params.agent, effectiveSkillUser),
             'auto-activation',
             params.agent,
-            params.contextUser
+            effectiveSkillUser
         );
         const activatedSet = new UUIDSet(ctx.ActivatedSkillIDs);
         const newlyActivated = resolvedSkills.filter(skill => !activatedSet.Has(skill.ID));
@@ -246,11 +249,12 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
             return;
         }
 
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         const allowed = await ctx.Hooks.AvailableSkills(
-            AIEngine.Instance.GetSkillsForAgent(params.agent, params.contextUser),
+            AIEngine.Instance.GetSkillsForAgent(params.agent, effectiveSkillUser),
             'requested',
             params.agent,
-            params.contextUser
+            effectiveSkillUser
         );
         const allowedSet = new UUIDSet(allowed.map(s => s.ID));
         const explicitSet = new UUIDSet(explicitIds);
@@ -317,7 +321,8 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
 
     public override async LoadConversationSkillIDs(_ctx: AgentRunContext, params: ExecuteAgentParams): Promise<string[]> {
         const conversationId = params.conversationId;
-        if (!conversationId || params.isNewConversation || !params.contextUser) return [];
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        if (!conversationId || params.isNewConversation || !effectiveSkillUser) return [];
         const cachedSkills = AIEngine.Instance.Skills;
         if (
             AIEngine.Instance.Loaded &&
@@ -336,7 +341,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
                     Fields: ['SkillID'],
                     ResultType: 'simple',
                 },
-                params.contextUser
+                effectiveSkillUser
             );
             if (!result.Success) {
                 LogErrorEx({
@@ -363,7 +368,8 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         params: ExecuteAgentParams
     ): Promise<void> {
         const conversationId = params.conversationId;
-        if (!conversationId || !params.contextUser) return;
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        if (!conversationId || !effectiveSkillUser) return;
         if (skill.ActivationScope !== 'Conversation') return;
         if (ctx.ConversationSkillIDs.some(id => UUIDsEqual(id, skill.ID))) return;
         try {
@@ -377,7 +383,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                 },
-                params.contextUser
+                effectiveSkillUser
             );
             if (!existing.Success) {
                 LogErrorEx({
@@ -393,7 +399,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
                 hit ??
                 (await provider.GetEntityObject<MJConversationSkillEntity>(
                     'MJ: Conversation Skills',
-                    params.contextUser
+                    effectiveSkillUser
                 ));
             if (!hit) {
                 row.ConversationID = conversationId;
@@ -516,8 +522,9 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         if (!target) {
             return;
         }
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         try {
-            await ctx.Hooks.EnsureTemplateEngineConfigured(params.contextUser);
+            await ctx.Hooks.EnsureTemplateEngineConfigured(effectiveSkillUser);
         } catch {
             return;
         }
@@ -525,7 +532,7 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         const rendered = await RenderAgentDocTemplate(
             SKILL_ACTIVATION_REFUSED_TEMPLATE_NAME,
             { skillNames: names.join(', '), reason },
-            { contextUser: params.contextUser, autoescape: false }
+            { contextUser: effectiveSkillUser, autoescape: false }
         );
         if (rendered !== null) {
             target.content = rendered;
@@ -589,12 +596,13 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         if (!IsTemplatedSkillInstructions(stored)) {
             return stored;
         }
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
         try {
-            await ctx.Hooks.EnsureTemplateEngineConfigured(params.contextUser);
+            await ctx.Hooks.EnsureTemplateEngineConfigured(effectiveSkillUser);
             const result = await TemplateEngineServer.Instance.RenderTemplateSimple(
                 stored,
                 await ctx.Hooks.BuildSkillTemplateData(params, payload),
-                { ContextUser: params.contextUser }
+                { ContextUser: effectiveSkillUser }
             );
             if (result.Success && result.Output != null) {
                 return result.Output.trimStart();
@@ -611,7 +619,8 @@ export class AgentSkillsHelper extends BaseAgentSkillsHelper {
         params: ExecuteAgentParams,
         payload: unknown
     ): Promise<Record<string, unknown>> {
-        const placeholders = await SystemPlaceholderManager.ResolveAvailablePlaceholders({ contextUser: params.contextUser });
+        const effectiveSkillUser = GetElevatedFromPrincipal(params) ?? params.contextUser;
+        const placeholders = await SystemPlaceholderManager.ResolveAvailablePlaceholders({ contextUser: effectiveSkillUser });
         return {
             ...placeholders,
             ...(params.data ?? {}),

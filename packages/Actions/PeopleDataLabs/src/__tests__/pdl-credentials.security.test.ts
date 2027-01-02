@@ -12,7 +12,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 
-const { runViewMock, getCredentialMock, credConfigMock, credState } = vi.hoisted(() => ({
+const { runViewMock, getCredentialMock, credConfigMock, credState, authState } = vi.hoisted(() => ({
     runViewMock: vi.fn(),
     getCredentialMock: vi.fn(),
     credConfigMock: vi.fn(),
@@ -22,6 +22,10 @@ const { runViewMock, getCredentialMock, credConfigMock, credState } = vi.hoisted
             { ID: 'type-apikey', Name: 'API Key' },
             { ID: 'type-mcp', Name: 'MCP OAuth Token' },
         ],
+    },
+    authState: {
+        alsImpersonated: false,
+        systemUser: { ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E', Name: 'System', Email: 'not.set@nowhere.com', Type: 'Owner' } as Record<string, unknown> | null,
     },
 }));
 
@@ -44,8 +48,20 @@ vi.mock('@memberjunction/core', () => {
     }
     return {
         EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+        ImpersonationEntityPolicy: {
+            Instance: {
+                IsImpersonated: () => authState.alsImpersonated,
+            },
+        },
         IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
             !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+        IsOwnerOrSystemUser: (u: { ID?: string; Type?: string; IsOwner?: boolean } | null | undefined) =>
+            Boolean(u && (u.IsOwner === true || u.Type?.toLowerCase() === 'owner' || u.ID === 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')),
+        WellKnownUserSource: {
+            Instance: {
+                GetSystemUser: vi.fn(async () => authState.systemUser),
+            },
+        },
         Metadata: { Provider: undefined },
         LogError: vi.fn(),
         LogStatus: vi.fn(),
@@ -78,22 +94,42 @@ const CRED_ID = 'dddddddd-0000-4000-8000-000000000001';
 
 const alice = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alice', Email: 'alice@contoso.com' } as unknown as UserInfo;
 
-function providerWithCanRead(canReadCompanyIntegrations: boolean): IMetadataProvider {
+function providerWithCanRead(
+    canReadCompanyIntegrations: boolean,
+    options: { canReadCompanies?: boolean; canReadCredentials?: boolean } = {},
+): IMetadataProvider {
     return {
-        EntityByName: (name: string) =>
-            name === 'MJ: Company Integrations'
-                ? {
-                      ID: 'ci-entity',
-                      Name: 'MJ: Company Integrations',
-                      CheckPermissions: () => canReadCompanyIntegrations,
-                  }
-                : undefined,
+        EntityByName: (name: string) => {
+            if (name === 'MJ: Company Integrations') {
+                return {
+                    ID: 'ci-entity',
+                    Name: 'MJ: Company Integrations',
+                    CheckPermissions: () => canReadCompanyIntegrations,
+                };
+            }
+            if (name === 'MJ: Companies' && options.canReadCompanies !== undefined) {
+                return {
+                    ID: 'co-entity',
+                    Name: 'MJ: Companies',
+                    CheckPermissions: () => options.canReadCompanies === true,
+                };
+            }
+            if (name === 'MJ: Credentials' && options.canReadCredentials !== undefined) {
+                return {
+                    ID: 'cred-entity',
+                    Name: 'MJ: Credentials',
+                    CheckPermissions: () => options.canReadCredentials === true,
+                };
+            }
+            return undefined;
+        },
     } as unknown as IMetadataProvider;
 }
 
 describe('F-35: PeopleDataLabs multi-company credential isolation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        authState.alsImpersonated = false;
         credState.rows = [
             { ID: CRED_ID, Name: 'Company A PDL Key', IsActive: true, CredentialTypeID: 'type-apikey', CredentialType: 'API Key' },
         ];
@@ -196,5 +232,82 @@ describe('F-35: PeopleDataLabs multi-company credential isolation', () => {
         await expect(
             ResolvePDLAPIKey(COMPANY_A_ID, alice, providerWithCanRead(true))
         ).rejects.toThrow(/belongs to another user/i);
+    });
+
+    it('P1-4 & P1-2: rejects undefined, anonymous, direct-impersonated, and ALS-impersonated contextUser EVEN when companyID is omitted (never falls back to PDL_API_KEY)', async () => {
+        await expect(ResolvePDLAPIKey(null, undefined)).rejects.toThrow(/non-impersonated/i);
+
+        const anonymous = { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', IsMagicLinkAnonymous: true } as unknown as UserInfo;
+        await expect(ResolvePDLAPIKey(null, anonymous)).rejects.toThrow(/non-impersonated/i);
+
+        const impersonated = {
+            ...alice,
+            ImpersonationContext: { Mode: 'ActAs', TargetUserID: alice.ID },
+        } as unknown as UserInfo;
+        await expect(ResolvePDLAPIKey(null, impersonated)).rejects.toThrow(/non-impersonated/i);
+
+        authState.alsImpersonated = true;
+        await expect(ResolvePDLAPIKey(null, alice)).rejects.toThrow(/non-impersonated/i);
+        await expect(ResolvePDLAPIKey(COMPANY_A_ID, alice, providerWithCanRead(true))).rejects.toThrow(/non-impersonated/i);
+        authState.alsImpersonated = false;
+
+        // Authenticated non-impersonated user with omitted companyID gets env key
+        const envResolved = await ResolvePDLAPIKey(null, alice);
+        expect(envResolved).toEqual({
+            apiKey: 'env-fallback-key-must-not-leak',
+            source: 'environment',
+            companyIntegrationID: null,
+        });
+    });
+
+    it('P1-4: fails closed when explicit companyID misses (RLS empty result, non-UUID, or missing CredentialID) instead of falling back to PDL_API_KEY', async () => {
+        // Non-UUID CompanyID
+        await expect(ResolvePDLAPIKey('not-a-uuid', alice, providerWithCanRead(true))).rejects.toThrow(/not a valid UUID/i);
+
+        // RLS returns { Success: true, Results: [] }
+        runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });
+        await expect(ResolvePDLAPIKey(COMPANY_B_ID, alice, providerWithCanRead(true))).rejects.toThrow(
+            /No active 'People Data Labs' integration found/i
+        );
+
+        // Row with null CredentialID
+        runViewMock.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: null }],
+        });
+        await expect(ResolvePDLAPIKey(COMPANY_A_ID, alice, providerWithCanRead(true))).rejects.toThrow(/no CredentialID/i);
+    });
+
+    it('P1-5 (F-33 UI usability): allows UI user lacking MJ: Company Integrations/Credentials Read when they can read the Company on MJ: Companies, and fails closed when they cannot', async () => {
+        const uiProvider = providerWithCanRead(false, { canReadCompanies: true, canReadCredentials: false });
+        runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }, user: UserInfo) => {
+            if (params.EntityName === 'MJ: Companies') {
+                const readable = params.ExtraFilter?.includes(COMPANY_A_ID) && user.ID === alice.ID;
+                return { Success: true, Results: readable ? [{ ID: COMPANY_A_ID }] : [] };
+            }
+            if (params.EntityName === 'MJ: Company Integrations') {
+                expect(user.ID).toBe(authState.systemUser?.ID);
+                return { Success: true, Results: [{ ID: CI_ID, CompanyID: COMPANY_A_ID, CredentialID: CRED_ID }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        getCredentialMock.mockResolvedValueOnce({ values: { apiKey: 'pdl-ui-company-a-key' } });
+
+        const resolved = await ResolvePDLAPIKey(COMPANY_A_ID, alice, uiProvider);
+        expect(resolved).toEqual({
+            apiKey: 'pdl-ui-company-a-key',
+            source: 'credential',
+            companyIntegrationID: CI_ID,
+        });
+        expect(getCredentialMock).toHaveBeenCalledWith('Company A PDL Key', {
+            credentialId: CRED_ID,
+            contextUser: alice,
+            subsystem: 'PeopleDataLabs',
+            expectedCredentialTypes: PDL_ALLOWED_CREDENTIAL_TYPES,
+            requireCallerAuthorization: false,
+        });
+
+        // Company B not readable by alice on MJ: Companies MUST fail closed (never fall back to PDL_API_KEY)
+        await expect(ResolvePDLAPIKey(COMPANY_B_ID, alice, uiProvider)).rejects.toThrow(/MJ: Company Integrations/i);
     });
 });

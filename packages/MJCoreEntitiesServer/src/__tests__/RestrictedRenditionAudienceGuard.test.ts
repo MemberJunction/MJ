@@ -2790,12 +2790,21 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             const unrestrictedFileId = '88888888-8888-4888-8888-888888888892';
             const otherFileId = '88888888-8888-4888-8888-888888888893';
 
+            const attachmentArtifactId = '99999999-9999-4999-8999-999999999904';
+            const attachmentVersionId = '99999999-9999-4999-8999-999999999903';
             const provider = createMockProvider(async (params) => {
+                const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
                 if (params.EntityName === 'MJ: Files') {
-                    const match = String(params.ExtraFilter ?? '').match(/'([0-9a-f-]{36})'/i);
+                    const match = filter.match(/'([0-9a-f-]{36})'/i);
                     return match ? okResult([{ ID: match[1] }]) : emptyResult();
                 }
-                if (params.EntityName === 'MJ: Artifact Renditions' && params.ExtraFilter?.includes(restrictedFileId)) {
+                if (params.EntityName === 'MJ: Artifact Versions' && filter.includes(attachmentVersionId)) {
+                    return okResult([{ ID: attachmentVersionId, ArtifactID: attachmentArtifactId }]);
+                }
+                if (params.EntityName === 'MJ: Artifacts' && filter.includes(attachmentArtifactId)) {
+                    return okResult([{ ID: attachmentArtifactId, UserID: bobUnentitled.ID, Visibility: 'Always' }]);
+                }
+                if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes(restrictedFileId)) {
                     return okResult([
                         {
                             ID: RENDITION_ID,

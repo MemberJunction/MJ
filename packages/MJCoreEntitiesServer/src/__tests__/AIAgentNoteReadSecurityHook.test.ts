@@ -120,15 +120,19 @@ describe('AIAgentNoteReadSecurityHook', () => {
     const userB = makeUser(USER_B, [{ id: 'role-ui', name: 'UI' }], 'User');
     const owner = makeUser(OWNER_ID, [{ id: 'role-ui', name: 'UI' }], 'Owner');
     const developer = makeUser(DEV_ID, [{ id: 'role-dev', name: 'Developer' }], 'User');
+    const integration = makeUser('dddddddd-0000-4000-8000-000000000005', [{ id: 'role-int', name: 'Integration' }], 'User');
+    const systemRoleUser = makeUser('dddddddd-0000-4000-8000-000000000006', [{ id: 'role-sys', name: 'System' }], 'User');
 
-    it('identifies exempt vs non-exempt principals accurately', () => {
+    it('identifies exempt vs non-exempt principals accurately (P1-6: only Owner/System, NOT Developer/Integration)', () => {
         expect(IsAIAgentNoteSecurityExemptUser(userB)).toBe(false);
         expect(IsAIAgentNoteSecurityExemptUser(owner)).toBe(true);
-        expect(IsAIAgentNoteSecurityExemptUser(developer)).toBe(true);
+        expect(IsAIAgentNoteSecurityExemptUser(systemRoleUser)).toBe(true);
+        expect(IsAIAgentNoteSecurityExemptUser(developer)).toBe(false);
+        expect(IsAIAgentNoteSecurityExemptUser(integration)).toBe(false);
         expect(IsAIAgentNoteSecurityExemptUser(null)).toBe(false);
     });
 
-    it('pushes dialect-quoted SQL UserID/NULL predicate in PreRunView for UI users and skips for Owner/Developer', async () => {
+    it('pushes dialect-quoted SQL UserID/NULL predicate in PreRunView for UI and Developer users and skips for Owner/System', async () => {
         const msProvider = makeProvider('sqlserver');
         const msUpdated = await AIAgentNotePreRunViewHook(
             { EntityName: 'MJ: AI Agent Notes', Fields: ['ID', 'Note'], ResultType: 'simple' },
@@ -158,7 +162,7 @@ describe('AIAgentNoteReadSecurityHook', () => {
         expect(GetServerSecurityPredicates(ownerUpdated)).toEqual([]);
 
         const devUpdated = await AIAgentNotePreRunViewHook({ EntityName: 'MJ: AI Agent Notes' }, developer, msProvider);
-        expect(GetServerSecurityPredicates(devUpdated)).toEqual([]);
+        expect(GetServerSecurityPredicates(devUpdated)).toEqual([`([UserID] = '${DEV_ID}' OR [UserID] IS NULL)`]);
     });
 
     it('keeps own notes, global notes, and readable-agent shared notes while dropping another user personal notes and private-agent notes', async () => {
@@ -289,19 +293,26 @@ describe('AIAgentNoteReadSecurityHook', () => {
                 UserID: USER_A,
                 AgentID: null,
             }),
+        ).toBe(false);
+
+        expect(
+            await CheckSingleAIAgentNoteReadAccess(provider, owner, 'MJ: AI Agent Notes', {
+                ID: 'n-a',
+                UserID: USER_A,
+                AgentID: null,
+            }),
         ).toBe(true);
     });
 
-    it('bypasses Fields widening and 5000-row count probes in CreateProtectedEntityReadHooks for non-Owner exempt roles (Developer, Agent Administrator)', async () => {
+    it('bypasses Fields widening and 5000-row count probes in CreateProtectedEntityReadHooks only for Owner and System principals (P1-6)', async () => {
         const provider = makeProvider('sqlserver');
-        const agentAdmin = makeUser('eeeeeeee-0000-4000-8000-000000000005', [{ id: 'role-aa', name: 'Agent Administrator' }], 'User');
         const runViewSpy = vi.fn();
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: runViewSpy,
             RunViews: runViewSpy,
         } as unknown as RunView);
 
-        for (const exemptUser of [developer, agentAdmin]) {
+        for (const exemptUser of [owner, systemRoleUser]) {
             const narrowParams: RunViewParams = {
                 EntityName: 'MJ: AI Agent Notes',
                 Fields: ['ID', 'Note'],

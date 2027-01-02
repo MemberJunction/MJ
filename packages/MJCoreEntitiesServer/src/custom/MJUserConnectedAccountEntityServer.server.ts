@@ -8,6 +8,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    ImpersonationEntityPolicy,
     LogError,
     Metadata,
     PreRunViewHook,
@@ -120,6 +121,18 @@ function isServerSystemUser(user: UserInfo | null | undefined): boolean {
         (systemUserId && UUIDsEqual(user.ID, systemUserId)) ||
             WellKnownUserSource.Instance.IsSystemUser(user)
     );
+}
+
+/**
+ * Returns true when `user` is operating inside an impersonation session (either stamped on
+ * `UserInfo.ImpersonationContext` or active in ALS via `ImpersonationEntityPolicy`).
+ * Connected accounts and their OAuth tokens are strictly off-limits to impersonation sessions.
+ */
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
 }
 
 function resolveRunViewEntityName(params: RunViewParams): string {
@@ -274,6 +287,9 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
         if (resolveRunViewEntityName(params).toLowerCase() !== USER_CONNECTED_ACCOUNT_ENTITY_NAME.toLowerCase()) {
             return params;
         }
+        if (isImpersonatedCaller(contextUser)) {
+            return AttachServerSecurityPredicate(params, '1 = 0');
+        }
         if (isServerSystemUser(contextUser)) {
             return params;
         }
@@ -291,6 +307,9 @@ export function RegisterUserConnectedAccountReadSecurityHook(): void {
     RegisterEntitySingleRecordReadChecker(
         USER_CONNECTED_ACCOUNT_ENTITY_NAME,
         async (_provider, contextUser, _entityName, record) => {
+            if (isImpersonatedCaller(contextUser)) {
+                return false;
+            }
             if (isServerSystemUser(contextUser)) {
                 return true;
             }
@@ -398,11 +417,15 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]
     ): Promise<boolean> {
+        const actor = this.ContextCurrentUser;
+        if (isImpersonatedCaller(actor)) {
+            this.NewRecord();
+            return false;
+        }
         const loaded = await super.InnerLoad(CompositeKey, EntityRelationshipsToLoad);
         if (!loaded) {
             return false;
         }
-        const actor = this.ContextCurrentUser;
         if (isServerSystemUser(actor)) {
             return true;
         }
@@ -414,12 +437,20 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied(
+                'Impersonated sessions cannot create or modify connected accounts.',
+                this.IsSaved ? 'update' : 'create'
+            );
+            return false;
+        }
+
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
         if (provider?.ProviderType !== 'Database') {
             return super.Save(options);
         }
 
-        const user = this.ContextCurrentUser;
         const isSystemUser = isServerSystemUser(user);
         const userIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserID') : undefined;
         const typeIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('TypeID') : undefined;
@@ -739,12 +770,17 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (isImpersonatedCaller(user)) {
+            this.recordDenied('Impersonated sessions cannot delete connected accounts.', 'delete');
+            return false;
+        }
+
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
         if (provider?.ProviderType !== 'Database') {
             return super.Delete(options);
         }
 
-        const user = this.ContextCurrentUser;
         const isSystemUser = isServerSystemUser(user);
         if (!isSystemUser) {
             if (!user || !UUIDsEqual(this.UserID, user.ID)) {
@@ -964,6 +1000,9 @@ export async function DisconnectUserConnectedAccounts(
 ): Promise<DisconnectUserConnectedAccountResult> {
     if (!actingUser?.ID?.trim()) {
         throw new Error('Authenticated user context is required to disconnect an account.');
+    }
+    if (isImpersonatedCaller(actingUser)) {
+        throw new Error('Impersonated sessions cannot disconnect connected accounts.');
     }
     const isSystemCaller = isServerSystemUser(actingUser);
     const targetAccountId = params.ConnectedAccountID?.trim() || '';

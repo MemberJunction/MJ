@@ -11,7 +11,9 @@ import {
     DecideInlineStorage,
     RecordRestrictedEntitlementDenial,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
+import { VerifyCallerCanReadArtifactVersion } from './MJConversationChildEntityServers.server';
 import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 import { HasFileIdFieldChanged, VerifyCallerCanReadFile } from './fileAccessGuard';
 
@@ -48,8 +50,29 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
         return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Detail Attachments');
     }
 
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        const actor = this.ContextCurrentUser;
+        if (!IsServerSystemUser(actor) && IsSetByTransactionVariable(this, ['ID', 'FileID', 'ArtifactVersionID'])) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'ArtifactVersionID',
+                    'Transaction variables cannot target ID, FileID, or ArtifactVersionID on MJ: Conversation Detail Attachments.',
+                    this.ArtifactVersionID ?? null,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+        }
+        return result;
     }
 
     public override async ValidateAsync(): Promise<ValidationResult> {
@@ -75,6 +98,16 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
         const provider = ResolveMetadataProvider(this.ProviderToUse, actor);
 
         if (provider?.ProviderType === 'Database' && !IsServerSystemUser(actor)) {
+            if (IsSetByTransactionVariable(this, ['ID', 'FileID', 'ArtifactVersionID'])) {
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJConversationDetailAttachmentEntityServer',
+                    actor,
+                    'Transaction variables cannot target ID, FileID, or ArtifactVersionID on MJ: Conversation Detail Attachments.',
+                    action,
+                );
+            }
+
             const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
             if (rawFileId.length > 0 && HasFileIdFieldChanged(this, 'FileID', isNewSave, rawFileId)) {
                 const fileReadCheck = await VerifyCallerCanReadFile(provider, rawFileId, actor);
@@ -102,6 +135,31 @@ export class MJConversationDetailAttachmentEntityServer extends MJConversationDe
                         actor,
                         reuseGuard.Reason ??
                             'Cannot attach a restricted rendition FileID to a conversation.',
+                        action,
+                    );
+                }
+            }
+
+            // P2-8: Verify caller read access (including version-level CanReadArtifactVersion) on any
+            // client-supplied or mutated ArtifactVersionID.
+            const rawVersionId = typeof this.ArtifactVersionID === 'string' ? this.ArtifactVersionID.trim() : '';
+            if (rawVersionId.length > 0 && HasFileIdFieldChanged(this, 'ArtifactVersionID', isNewSave, rawVersionId)) {
+                if (!actor) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        'Authenticated user context is required to link an ArtifactVersionID to an attachment.',
+                        action,
+                    );
+                }
+                const versionRefusal = await VerifyCallerCanReadArtifactVersion(provider, actor, rawVersionId);
+                if (versionRefusal) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJConversationDetailAttachmentEntityServer',
+                        actor,
+                        versionRefusal,
                         action,
                     );
                 }

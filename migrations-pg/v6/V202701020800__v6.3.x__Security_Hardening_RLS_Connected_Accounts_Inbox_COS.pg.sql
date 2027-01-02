@@ -91,18 +91,18 @@ WHERE NOT EXISTS (
 -- 1e. UI: Accessible Resource Permissions (F-21)
 UPDATE "__mj"."RowLevelSecurityFilter"
 SET "Name" = 'UI: Accessible Resource Permissions',
-    "Description" = 'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations/Projects owned by the caller.',
-    "FilterText" = '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')))',
-    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+    "Description" = 'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations, Projects, Dashboards, User Views, Lists, Transcripts, or Notetaker Sessions owned by the caller.',
+    "FilterText" = '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''D8AFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM [__mj].[Dashboard] [d] WHERE LOWER(CAST([d].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [d].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''DDAFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM [__mj].[UserView] [uv] WHERE LOWER(CAST([uv].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [uv].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''E64D433E-F36B-1410-8560-0041FA62858A'' AND EXISTS (SELECT 1 FROM [__mj].[List] [l] WHERE LOWER(CAST([l].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [l].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''75118906-967B-49E3-9C6F-AC41DC675986'' AND EXISTS (SELECT 1 FROM [__mj].[Transcript] [t] WHERE LOWER(CAST([t].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [t].[OwnerUserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A'' AND EXISTS (SELECT 1 FROM [__mj].[NotetakerSession] [ns] WHERE LOWER(CAST([ns].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [ns].[OwnerUserID] = ''{{UserID}}'')))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''D8AFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Dashboard\" d WHERE LOWER(d.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND d.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''DDAFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM \"__mj\".\"UserView\" uv WHERE LOWER(uv.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND uv.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''E64D433E-F36B-1410-8560-0041FA62858A'' AND EXISTS (SELECT 1 FROM \"__mj\".\"List\" l WHERE LOWER(l.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND l.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''75118906-967B-49E3-9C6F-AC41DC675986'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Transcript\" t WHERE LOWER(t.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND t.\"OwnerUserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A'' AND EXISTS (SELECT 1 FROM \"__mj\".\"NotetakerSession\" ns WHERE LOWER(ns.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND ns.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
 WHERE "ID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid;
 
 INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
 SELECT
     '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid,
     'UI: Accessible Resource Permissions',
-    'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations/Projects owned by the caller.',
-    '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')))',
-    '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+    'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations, Projects, Dashboards, User Views, Lists, Transcripts, or Notetaker Sessions owned by the caller.',
+    '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''D8AFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM [__mj].[Dashboard] [d] WHERE LOWER(CAST([d].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [d].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''DDAFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM [__mj].[UserView] [uv] WHERE LOWER(CAST([uv].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [uv].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''E64D433E-F36B-1410-8560-0041FA62858A'' AND EXISTS (SELECT 1 FROM [__mj].[List] [l] WHERE LOWER(CAST([l].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [l].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''75118906-967B-49E3-9C6F-AC41DC675986'' AND EXISTS (SELECT 1 FROM [__mj].[Transcript] [t] WHERE LOWER(CAST([t].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [t].[OwnerUserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A'' AND EXISTS (SELECT 1 FROM [__mj].[NotetakerSession] [ns] WHERE LOWER(CAST([ns].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [ns].[OwnerUserID] = ''{{UserID}}'')))',
+    '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''D8AFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Dashboard\" d WHERE LOWER(d.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND d.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''DDAFCCEC-6A37-EF11-86D4-000D3A4E707E'' AND EXISTS (SELECT 1 FROM \"__mj\".\"UserView\" uv WHERE LOWER(uv.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND uv.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''E64D433E-F36B-1410-8560-0041FA62858A'' AND EXISTS (SELECT 1 FROM \"__mj\".\"List\" l WHERE LOWER(l.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND l.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''75118906-967B-49E3-9C6F-AC41DC675986'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Transcript\" t WHERE LOWER(t.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND t.\"OwnerUserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''349BB2CB-CDF0-4B3C-99A1-D7E0111C4E2A'' AND EXISTS (SELECT 1 FROM \"__mj\".\"NotetakerSession\" ns WHERE LOWER(ns.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND ns.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
 WHERE NOT EXISTS (
     SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid
 );
@@ -158,7 +158,8 @@ WHERE e."ID" = ep."EntityID"
       'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
-  );
+  )
+  AND ep."Type" = 'Allow';
 
 INSERT INTO "__mj"."EntityPermission" (
     "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
@@ -220,7 +221,8 @@ WHERE e."ID" = ep."EntityID"
       'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
-  );
+  )
+  AND ep."Type" = 'Allow';
 
 INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
 SELECT e."ID", r."ID", 'Allow', FALSE, FALSE, FALSE, FALSE
@@ -287,12 +289,14 @@ WHERE e."ID" = ep."EntityID"
     'MJ: O Auth Authorization States',
     'MJ: Projects',
     'MJ: Project Record Links',
+    'MJ: AI Agent User Policy Projects',
     'MJ: Conversation Compaction Runs'
   )
   AND ep."RoleID" IN (
       'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
-  );
+  )
+  AND ep."Type" = 'Allow';
 
 INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
 SELECT e."ID", r."ID", 'Allow', FALSE, FALSE, FALSE, FALSE
@@ -318,6 +322,7 @@ WHERE e."Name" IN (
     'MJ: O Auth Authorization States',
     'MJ: Projects',
     'MJ: Project Record Links',
+    'MJ: AI Agent User Policy Projects',
     'MJ: Conversation Compaction Runs'
 )
   AND NOT EXISTS (
@@ -354,7 +359,8 @@ WHERE e."ID" = ep."EntityID"
       'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
-  );
+  )
+  AND ep."Type" = 'Allow';
 
 -- 2g. F-21: Attach Read/Update/Delete RLS to MJ: Resource Permissions & Read RLS to MJ: Conversation Compaction Runs
 UPDATE "__mj"."EntityPermission" AS ep
@@ -368,7 +374,8 @@ WHERE e."ID" = ep."EntityID"
       'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
       'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
-  );
+  )
+  AND ep."Type" = 'Allow';
 
 UPDATE "__mj"."EntityPermission" AS ep
 SET "CanRead" = TRUE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE,
@@ -478,7 +485,8 @@ FROM "__mj"."Entity" AS e,
 WHERE e."ID" = ep."EntityID"
   AND r."ID" = ep."RoleID"
   AND e."Name" = 'MJ: Conversation Detail Ratings'
-  AND r."Name" = 'Feedback Reviewer';
+  AND r."Name" = 'Feedback Reviewer'
+  AND ep."Type" = 'Allow';
 
 -- ============================================================================
 -- 3. Entity & EntityField Security Flags + RecordChange Purge (F-02, F-07..F-09, F-45, F-46, M1)
@@ -516,6 +524,24 @@ WHERE e."ID" = ef."EntityID"
   AND ef."Name" = 'RecordingFileID';
 
 -- F-45: Purge historical RecordChange snapshots containing encrypted credential blobs / disconnected account emails
+-- Clear non-cascading FK references (RestoredFromID self-FK and VersionLabelItem.RecordChangeID) first.
+UPDATE "__mj"."RecordChange"
+SET "RestoredFromID" = NULL
+WHERE "RestoredFromID" IN (
+    SELECT rc."ID"
+    FROM "__mj"."RecordChange" AS rc
+    INNER JOIN "__mj"."Entity" AS e ON e."ID" = rc."EntityID"
+    WHERE e."Name" IN ('MJ: Credentials', 'MJ: User Connected Accounts')
+);
+
+DELETE FROM "__mj"."VersionLabelItem"
+WHERE "RecordChangeID" IN (
+    SELECT rc."ID"
+    FROM "__mj"."RecordChange" AS rc
+    INNER JOIN "__mj"."Entity" AS e ON e."ID" = rc."EntityID"
+    WHERE e."Name" IN ('MJ: Credentials', 'MJ: User Connected Accounts')
+);
+
 DELETE FROM "__mj"."RecordChange"
 WHERE "EntityID" IN (
     SELECT "ID"
@@ -529,7 +555,7 @@ WHERE "EntityID" IN (
 
 CREATE UNIQUE INDEX "UQ_InboxAccount_ChannelType_Address_Agent"
     ON "__mj"."InboxAccount" ("ChannelTypeID", LOWER("AddressOrHandle"))
-    WHERE "AgentID" IS NOT NULL;
+    WHERE "AgentID" IS NOT NULL AND "AddressOrHandle" IS NOT NULL;
 
 -- ============================================================================
 -- 5. Immutable Ownership & CapabilityEnvelope Triggers (F-36, F-43)
@@ -653,9 +679,10 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
-    -- F-43: CapabilityEnvelopeJSON is server-managed; block non-System/non-bypass mutations
-    IF NEW."CapabilityEnvelopeJSON" IS DISTINCT FROM OLD."CapabilityEnvelopeJSON" THEN
-        RAISE EXCEPTION 'Server-managed column CapabilityEnvelopeJSON on Conversation cannot be modified by non-System callers.'
+    -- F-43 / F-02: CapabilityEnvelopeJSON and RecordingFileID are server-managed; block non-System/non-bypass mutations
+    IF NEW."CapabilityEnvelopeJSON" IS DISTINCT FROM OLD."CapabilityEnvelopeJSON"
+       OR NEW."RecordingFileID" IS DISTINCT FROM OLD."RecordingFileID" THEN
+        RAISE EXCEPTION 'Server-managed columns CapabilityEnvelopeJSON and RecordingFileID on Conversation cannot be modified by non-System callers.'
             USING ERRCODE = '42501';
     END IF;
 
@@ -1004,7 +1031,8 @@ BEGIN
               'spCreateAIAgentChannelRateLedger', 'spUpdateAIAgentChannelRateLedger', 'spDeleteAIAgentChannelRateLedger',
               'spCreateAIAgentChannelPolicyRule', 'spUpdateAIAgentChannelPolicyRule', 'spDeleteAIAgentChannelPolicyRule',
               'spCreateAIAgentSessionBridge', 'spUpdateAIAgentSessionBridge', 'spDeleteAIAgentSessionBridge',
-              'spCreateProjectRecordLink', 'spUpdateProjectRecordLink', 'spDeleteProjectRecordLink'
+              'spCreateProjectRecordLink', 'spUpdateProjectRecordLink', 'spDeleteProjectRecordLink',
+              'spCreateAIAgentUserPolicyProject', 'spUpdateAIAgentUserPolicyProject', 'spDeleteAIAgentUserPolicyProject'
           )
           AND p.prokind IN ('f', 'p')
     LOOP
@@ -1079,3 +1107,153 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+-- ============================================================================
+-- 9. Update Deployed DB-Layer Native RLS Policy Functions (F-01 / H2, F-43)
+-- ============================================================================
+-- 9a. F-01 / H2: Remove bare self-enrollment (p_userid = current_user) from fn_rls_agentchannelparticipant_insert_check.
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(p_agentchannelid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 4f9744bc4d2c8152064338f1f1ecbb58240abff8613156223b106f85e592ebd4
+    -- Entity: MJ: Agent Channel Participants | Operation: Create | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[deafccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create; dfafccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Agent Channel Participant Create]
+    SELECT
+    COALESCE((
+        NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+        AND (
+            (
+                /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+            )
+            OR (
+                /* Role: deafccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Agent Channel Participant Create */
+                'deafccec-6a37-ef11-86d4-000d3a4e707e' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND ((p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."__mj_DeletedAt" IS NULL) AND '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'::uuid <> (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND COALESCE(current_setting('mj.is_anonymous', true), '') <> '1' AND (p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND c."__mj_DeletedAt" IS NULL) OR p_agentchannelid IN (SELECT acp."AgentChannelID" FROM "__mj"."AgentChannelParticipant" acp WHERE acp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND acp."Role" = 'Initiator'))))
+            )
+            OR (
+                /* Role: dfafccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Agent Channel Participant Create */
+                'dfafccec-6a37-ef11-86d4-000d3a4e707e' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND ((p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."__mj_DeletedAt" IS NULL) AND '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'::uuid <> (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND COALESCE(current_setting('mj.is_anonymous', true), '') <> '1' AND (p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND c."__mj_DeletedAt" IS NULL) OR p_agentchannelid IN (SELECT acp."AgentChannelID" FROM "__mj"."AgentChannelParticipant" acp WHERE acp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND acp."Role" = 'Initiator'))))
+            )
+            OR (
+                /* Role: e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Agent Channel Participant Create */
+                'e0afccec-6a37-ef11-86d4-000d3a4e707e' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND ((p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."__mj_DeletedAt" IS NULL) AND '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'::uuid <> (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND COALESCE(current_setting('mj.is_anonymous', true), '') <> '1' AND (p_agentchannelid IN (SELECT c."ID" FROM "__mj"."Conversation" c WHERE c."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND c."__mj_DeletedAt" IS NULL) OR p_agentchannelid IN (SELECT acp."AgentChannelID" FROM "__mj"."AgentChannelParticipant" acp WHERE acp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND acp."Role" = 'Initiator'))))
+            )
+        )
+    ), FALSE);
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."AgentChannelParticipant"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."AgentChannelParticipant"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."AgentChannelParticipant"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."AgentChannelParticipant"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_agentchannelparticipant_insert_check"(uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+
+-- 9b. F-43: Remove Feedback Reviewer from exempt roles in fn_rls_conversationdetailrating_select_check.
+
+CREATE OR REPLACE FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(p_conversationdetailid uuid, p_userid uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, "__mj", pg_temp
+AS $mj_rls_fn$
+    -- @mj-rls-rule-hash: 39f033913df9e3afe2fce745302360209a86e418f858ee389602652af45a6741
+    -- Entity: MJ: Conversation Detail Ratings | Operation: Read | Exempt=[d372ee5d-e56d-472c-b2e7-3d26b81548c1] | Filtered=[7f1c4e92-5a8b-4d31-9c24-e6a8f1d203b1: Feedback Reviewer: Rated Conversation Detail Ratings; 9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02: Support Compliance: Scoped Conversation Detail Ratings; e0afccec-6a37-ef11-86d4-000d3a4e707e: UI: Accessible Conversation Detail Ratings]
+    SELECT
+    COALESCE((
+        NULLIF(current_setting('mj.user_id', true), '') IS NOT NULL
+        AND (
+            (
+                /* Role: d372ee5d-e56d-472c-b2e7-3d26b81548c1 (exempt — no filter) */
+                string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',') && ARRAY['d372ee5d-e56d-472c-b2e7-3d26b81548c1']::text[]
+            )
+            OR (
+                /* Role: 7f1c4e92-5a8b-4d31-9c24-e6a8f1d203b1 | Filter: Feedback Reviewer: Rated Conversation Detail Ratings */
+                '7f1c4e92-5a8b-4d31-9c24-e6a8f1d203b1' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND (EXISTS (SELECT 1 FROM "__mj"."ConversationDetail" cd INNER JOIN "__mj"."Conversation" c ON c."ID" = cd."ConversationID" WHERE cd."ID" = p_conversationdetailid AND c."__mj_DeletedAt" IS NULL AND ((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND (c."TypeID" IS NULL OR c."TypeID" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94'))))
+            )
+            OR (
+                /* Role: 9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02 | Filter: Support Compliance: Scoped Conversation Detail Ratings */
+                '9b3e6d14-2f7c-4a85-b1d9-4c7e2a915f02' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND (EXISTS (SELECT 1 FROM "__mj"."ConversationDetail" cd INNER JOIN "__mj"."Conversation" c ON c."ID" = cd."ConversationID" WHERE cd."ID" = p_conversationdetailid AND c."__mj_DeletedAt" IS NULL AND (((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND (c."UserID" = (CASE WHEN NULLIF(current_setting('mj.support_scope_user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.support_scope_user_id', true), ''))::uuid ELSE NULL END) OR c."ID" = (CASE WHEN NULLIF(current_setting('mj.support_scope_conversation_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.support_scope_conversation_id', true), ''))::uuid ELSE NULL END))))))
+            )
+            OR (
+                /* Role: e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Accessible Conversation Detail Ratings */
+                'e0afccec-6a37-ef11-86d4-000d3a4e707e' = ANY(string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ','))
+                AND (((p_userid = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND EXISTS (SELECT 1 FROM "__mj"."ConversationDetail" cd INNER JOIN "__mj"."Conversation" c ON c."ID" = cd."ConversationID" WHERE cd."ID" = p_conversationdetailid AND c."__mj_DeletedAt" IS NULL AND (1 = 1))) OR EXISTS (SELECT 1 FROM "__mj"."ConversationDetail" cd INNER JOIN "__mj"."Conversation" c ON c."ID" = cd."ConversationID" WHERE cd."ID" = p_conversationdetailid AND c."__mj_DeletedAt" IS NULL AND ((((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND c."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR ((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND (c."TypeID" IS NULL OR c."TypeID" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c."ID" IN (SELECT CASE WHEN rp."ResourceRecordID" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp."ResourceRecordID"::uuid ELSE NULL END FROM "__mj"."ResourcePermission" rp WHERE rp."ResourceTypeID" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND rp."Status" = 'Approved' AND (rp."StartSharingAt" IS NULL OR rp."StartSharingAt" <= NOW()) AND (rp."EndSharingAt" IS NULL OR rp."EndSharingAt" > NOW()) AND ((rp."Type" = 'User' AND rp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR (rp."Type" = 'Role' AND rp."RoleID" IN (SELECT ur."RoleID" FROM "__mj"."UserRole" ur WHERE ur."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)))))) OR ((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND c."TypeID" = '09E7A069-DB29-4329-BB29-4DF8CB998D94' AND c."ID" IN (SELECT acp."AgentChannelID" FROM "__mj"."AgentChannelParticipant" acp WHERE acp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))) OR ((c."AnchorType" IS NULL OR c."LinkedEntityID" IS NULL OR c."LinkedRecordID" IS NULL) AND (c."TypeID" IS NULL OR c."TypeID" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94') AND c."ParentID" IS NULL AND c."ProjectID" IS NOT NULL AND (LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess":true%' OR LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess": true%' OR LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess":"true"%' OR LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess": "true"%' OR LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess":1%' OR LOWER(c."AdditionalData") LIKE '%"inheritfolderaccess": 1%') AND c."ProjectID" IN (SELECT p."ID" FROM "__mj"."Project" p WHERE p."OwnerUserID" IS NULL OR p."OwnerUserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) OR p."ID" IN (SELECT CASE WHEN rp."ResourceRecordID" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN rp."ResourceRecordID"::uuid ELSE NULL END FROM "__mj"."ResourcePermission" rp WHERE rp."ResourceTypeID" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp."Status" = 'Approved' AND (rp."StartSharingAt" IS NULL OR rp."StartSharingAt" <= NOW()) AND (rp."EndSharingAt" IS NULL OR rp."EndSharingAt" > NOW()) AND ((rp."Type" = 'User' AND rp."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END)) OR (rp."Type" = 'Role' AND rp."RoleID" IN (SELECT ur."RoleID" FROM "__mj"."UserRole" ur WHERE ur."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END))))))) OR (c."AnchorType" IS NOT NULL AND c."LinkedEntityID" IS NOT NULL AND c."LinkedRecordID" IS NOT NULL AND c."LinkedEntityID" IN (SELECT ep."EntityID" FROM "__mj"."EntityPermission" ep INNER JOIN "__mj"."UserRole" ur ON ur."RoleID" = ep."RoleID" WHERE ur."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND ep."CanRead" = TRUE AND (ep."Type" IS NULL OR ep."Type" <> 'Deny')) AND c."LinkedEntityID" NOT IN (SELECT epd."EntityID" FROM "__mj"."EntityPermission" epd INNER JOIN "__mj"."UserRole" urd ON urd."RoleID" = epd."RoleID" WHERE urd."UserID" = (CASE WHEN NULLIF(current_setting('mj.user_id', true), '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (NULLIF(current_setting('mj.user_id', true), ''))::uuid ELSE NULL END) AND epd."CanRead" = TRUE AND epd."Type" = 'Deny')))))))
+            )
+        )
+    ), FALSE);
+$mj_rls_fn$;
+
+REVOKE ALL ON FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) FROM PUBLIC;
+
+DO $mj_rls_owner$
+DECLARE
+    v_grantee RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass') THEN
+        EXECUTE 'GRANT USAGE ON SCHEMA "__mj" TO "mj_rls_bypass"';
+        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA "__mj" TO "mj_rls_bypass"';
+        BEGIN
+            EXECUTE 'ALTER FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) OWNER TO "mj_rls_bypass"';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                RAISE NOTICE 'Skipping ALTER FUNCTION OWNER TO mj_rls_bypass (insufficient_privilege on managed host).';
+        END;
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) TO "mj_rls_bypass"';
+    END IF;
+    -- Grant EXECUTE only to roles that already hold DML privilege on the protected table
+    -- (never PUBLIC), so unrelated database logins cannot invoke SECURITY DEFINER RLS helpers.
+    FOR v_grantee IN
+        SELECT r.rolname
+        FROM pg_catalog.pg_roles r
+        WHERE r.rolname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND (
+              has_table_privilege(r.oid, '"__mj"."ConversationDetailRating"', 'SELECT')
+              OR has_table_privilege(r.oid, '"__mj"."ConversationDetailRating"', 'INSERT')
+              OR has_table_privilege(r.oid, '"__mj"."ConversationDetailRating"', 'UPDATE')
+              OR has_table_privilege(r.oid, '"__mj"."ConversationDetailRating"', 'DELETE')
+              OR r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')
+          )
+    LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION "__mj"."fn_rls_conversationdetailrating_select_check"(uuid, uuid) TO %I', v_grantee.rolname);
+    END LOOP;
+END $mj_rls_owner$;
+

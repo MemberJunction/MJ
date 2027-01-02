@@ -24,6 +24,7 @@ import {
     EntityFieldTSType,
     EntityInfo,
     IMetadataProvider,
+    IsAnonymousPrincipal,
     LogError,
     RegisterEntitySingleRecordReadChecker,
     RunView,
@@ -40,11 +41,13 @@ import {
 import {
     CreateProtectedEntityReadHooks,
     IsProtectedHookExemptUser,
+    IsProtectedHookSystemUser,
     ProtectedRowDecision,
     QuoteSqlColumnForProvider,
     ReadProtectedRowStringField,
     ResolveProtectedHookProvider,
 } from './ProtectedEntityReadHookHelper';
+import { UserCarriesSessionRowRestrictions } from './RecordChangesReadSecurityHook';
 
 export const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
@@ -55,24 +58,28 @@ const USERS_ENTITY_NAME = 'MJ: Users';
 /** Maximum unique AgentIDs/ConversationIDs/scope keys checked per batched verification chunk. */
 const AGENT_NOTE_AGENT_VERIFY_CHUNK_SIZE = 200;
 
-/** Administrative/service roles exempt from personal-note isolation on `MJ: AI Agent Notes`. */
+/**
+ * Service roles exempt from personal-note isolation on `MJ: AI Agent Notes` (`P1-6`).
+ * Retains ONLY `'system'` (alongside System user and non-anonymous `Owner` type), matching DB RLS
+ * `UI: Accessible AI Agent Notes` — `Developer` and `Integration` roles are NOT exempt.
+ */
 const EXEMPT_AGENT_NOTE_ROLES_LOWER: ReadonlySet<string> = new Set<string>([
-    'system administrator',
-    'administrator',
-    'admin',
-    'administration',
-    'agent administrator',
-    'developer',
-    'integration',
     'system',
 ]);
 
 /**
  * True when `user` is exempt from personal-note isolation on `MJ: AI Agent Notes`:
- * System user, `Owner` user, or holder of an administrative/service role.
+ * System user, non-anonymous `Owner` user (without session row restrictions), or holder of the
+ * `System` role — matching DB RLS `UI: Accessible AI Agent Notes`.
  */
 export function IsAIAgentNoteSecurityExemptUser(user: UserInfo | null | undefined): boolean {
-    if (!user) {
+    if (!user || IsAnonymousPrincipal(user)) {
+        return false;
+    }
+    if (IsProtectedHookSystemUser(user)) {
+        return true;
+    }
+    if (UserCarriesSessionRowRestrictions(user)) {
         return false;
     }
     if (IsProtectedHookExemptUser(user, true)) {

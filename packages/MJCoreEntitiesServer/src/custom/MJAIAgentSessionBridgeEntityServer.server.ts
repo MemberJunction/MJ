@@ -6,8 +6,11 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     LogError,
     RegisterEntitySingleRecordReadChecker,
+    ResolveRLSScopeResourceID,
     RunView,
     RunViewParams,
     UserInfo,
@@ -20,6 +23,7 @@ import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDSet, UUIDsEqual } from
 import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { MarkInternalConversationSecurityQuery } from './ConversationReadSecurityHook';
 import {
     CreateProtectedEntityReadHooks,
     IsProtectedHookExemptUser,
@@ -30,6 +34,7 @@ import {
 
 export const AI_AGENT_SESSION_BRIDGES_ENTITY_NAME = 'MJ: AI Agent Session Bridges';
 const AI_AGENT_SESSIONS_ENTITY_NAME = 'MJ: AI Agent Sessions';
+const CONVERSATIONS_ENTITY_NAME = 'MJ: Conversations';
 
 /** Maximum unique AgentSessionIDs checked per batched ownership verification chunk. */
 const SESSION_BRIDGE_VERIFY_CHUNK_SIZE = 200;
@@ -47,13 +52,95 @@ function isMetadataProvider(
 }
 
 function isSystemOrOwnerUser(user: UserInfo | null | undefined): boolean {
-    if (!user) {
+    if (!user || IsAnonymousPrincipal(user)) {
         return false;
     }
     if (IsProtectedHookExemptUser(user, true)) {
         return true;
     }
-    return user.Type?.trim().toLowerCase() === 'owner';
+    return IsOwnerOrSystemUser(user);
+}
+
+function resolveAnonymousBridgeScope(user: UserInfo): { ScopeId: string | null; VisitorKey: string | null } {
+    const scopeId =
+        ResolveRLSScopeResourceID(user) ??
+        (typeof user.AnonymousVisitorID === 'string' && user.AnonymousVisitorID.trim().length > 0
+            ? user.AnonymousVisitorID.trim()
+            : null);
+    const visitorKey =
+        typeof user.ReturningVisitorContext?.VisitorKey === 'string' &&
+        user.ReturningVisitorContext.VisitorKey.trim().length > 0
+            ? user.ReturningVisitorContext.VisitorKey.trim()
+            : null;
+    return { ScopeId: scopeId, VisitorKey: visitorKey };
+}
+
+async function loadScopedAnonymousConversationIds(
+    conversationIds: readonly string[],
+    contextUser: UserInfo,
+    lookupUser: UserInfo,
+    provider: IMetadataProvider,
+    scopeId: string | null,
+    visitorKey: string | null
+): Promise<UUIDSet | null> {
+    const validConvIds = Array.from(new Set(conversationIds.filter((id) => IsValidUUID(id))));
+    const matching = new UUIDSet();
+    if (validConvIds.length === 0) {
+        return matching;
+    }
+    const batchParams: RunViewParams[] = [];
+    for (let offset = 0; offset < validConvIds.length; offset += SESSION_BRIDGE_VERIFY_CHUNK_SIZE) {
+        const chunk = validConvIds.slice(offset, offset + SESSION_BRIDGE_VERIFY_CHUNK_SIZE);
+        const queryParams: RunViewParams = {
+            EntityName: CONVERSATIONS_ENTITY_NAME,
+            ExtraFilter: `ID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            Fields: ['ID', 'UserID', 'ExternalID', 'VisitorKey'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+        };
+        MarkInternalConversationSecurityQuery(queryParams);
+        batchParams.push(queryParams);
+    }
+    const results = await RunView.FromMetadataProvider(provider).RunViews<{
+        ID?: string;
+        UserID?: string | null;
+        ExternalID?: string | null;
+        VisitorKey?: string | null;
+    }>(batchParams, lookupUser);
+    if (!Array.isArray(results) || results.length !== batchParams.length) {
+        LogError('MJAIAgentSessionBridgeEntityServer: anonymous conversation scope RunViews length mismatch; failing closed.');
+        return null;
+    }
+    for (const res of results) {
+        if (!res?.Success || !Array.isArray(res.Results)) {
+            LogError(
+                `MJAIAgentSessionBridgeEntityServer: anonymous conversation scope verification failed; failing closed: ${
+                    res?.ErrorMessage ?? 'unknown error'
+                }`
+            );
+            return null;
+        }
+        for (const conv of res.Results) {
+            if (!conv?.ID || !conv.UserID || !UUIDsEqual(conv.UserID, contextUser.ID)) {
+                continue;
+            }
+            const convExternal =
+                typeof conv.ExternalID === 'string' && conv.ExternalID.trim().length > 0
+                    ? conv.ExternalID.trim()
+                    : null;
+            const convVisitorKey =
+                typeof conv.VisitorKey === 'string' && conv.VisitorKey.trim().length > 0
+                    ? conv.VisitorKey.trim()
+                    : null;
+            const matchesExternal = Boolean(scopeId && convExternal && convExternal === scopeId);
+            const matchesVisitorKey = Boolean(visitorKey && convVisitorKey && convVisitorKey === visitorKey);
+            if (matchesExternal || matchesVisitorKey) {
+                matching.Add(conv.ID);
+            }
+        }
+    }
+    return matching;
 }
 
 async function resolveSessionLookupUser(provider: IMetadataProvider, fallbackActor: UserInfo): Promise<UserInfo> {
@@ -74,6 +161,12 @@ async function loadOwnedSessionIds(
     if (validIds.length === 0) {
         return owned;
     }
+    const isAnon = IsAnonymousPrincipal(contextUser);
+    const anonScope = isAnon ? resolveAnonymousBridgeScope(contextUser) : { ScopeId: null, VisitorKey: null };
+    if (isAnon && !anonScope.ScopeId && !anonScope.VisitorKey) {
+        return owned;
+    }
+
     const lookupUser = await resolveSessionLookupUser(provider, contextUser);
     const batchParams: RunViewParams[] = [];
     for (let offset = 0; offset < validIds.length; offset += SESSION_BRIDGE_VERIFY_CHUNK_SIZE) {
@@ -81,21 +174,23 @@ async function loadOwnedSessionIds(
         batchParams.push({
             EntityName: AI_AGENT_SESSIONS_ENTITY_NAME,
             ExtraFilter: `ID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-            Fields: ['ID', 'UserID'],
+            Fields: ['ID', 'UserID', 'ConversationID'],
             ResultType: 'simple',
             IgnoreMaxRows: true,
             SkipTotalRowCount: true,
         });
     }
     try {
-        const results = await RunView.FromMetadataProvider(provider).RunViews<{ ID?: string; UserID?: string | null }>(
-            batchParams,
-            lookupUser
-        );
+        const results = await RunView.FromMetadataProvider(provider).RunViews<{
+            ID?: string;
+            UserID?: string | null;
+            ConversationID?: string | null;
+        }>(batchParams, lookupUser);
         if (!Array.isArray(results) || results.length !== batchParams.length) {
             LogError('MJAIAgentSessionBridgeEntityServer: session ownership RunViews length mismatch; failing closed.');
             return null;
         }
+        const anonCandidates: Array<{ SessionId: string; ConversationId: string }> = [];
         for (const res of results) {
             if (!res?.Success || !Array.isArray(res.Results)) {
                 LogError(
@@ -106,8 +201,34 @@ async function loadOwnedSessionIds(
                 return null;
             }
             for (const row of res.Results) {
-                if (row?.ID && row.UserID && UUIDsEqual(row.UserID, contextUser.ID)) {
+                if (!row?.ID || !row.UserID || !UUIDsEqual(row.UserID, contextUser.ID)) {
+                    continue;
+                }
+                if (!isAnon) {
                     owned.Add(row.ID);
+                    continue;
+                }
+                const convId = typeof row.ConversationID === 'string' ? row.ConversationID.trim() : '';
+                if (convId && IsValidUUID(convId)) {
+                    anonCandidates.push({ SessionId: row.ID, ConversationId: convId });
+                }
+            }
+        }
+        if (isAnon && anonCandidates.length > 0) {
+            const matchingConvs = await loadScopedAnonymousConversationIds(
+                anonCandidates.map((c) => c.ConversationId),
+                contextUser,
+                lookupUser,
+                provider,
+                anonScope.ScopeId,
+                anonScope.VisitorKey
+            );
+            if (!matchingConvs) {
+                return null;
+            }
+            for (const candidate of anonCandidates) {
+                if (matchingConvs.Has(candidate.ConversationId)) {
+                    owned.Add(candidate.SessionId);
                 }
             }
         }
@@ -235,6 +356,24 @@ export class MJAIAgentSessionBridgeEntityServer extends MJAIAgentSessionBridgeEn
     /** Enable async validation so the cross-field coherence checks run. */
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        if (!isSystemOrOwnerUser(this.ContextCurrentUser)) {
+            if (IsSetByTransactionVariable(this, SESSION_BRIDGE_TX_VAR_GUARDED_FIELDS)) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'AgentSessionID',
+                        'Transaction variables cannot target ID or AgentSessionID on MJ: AI Agent Session Bridges.',
+                        this.AgentSessionID ?? null,
+                        ValidationErrorType.Failure
+                    )
+                );
+                result.Success = false;
+            }
+        }
+        return result;
     }
 
     public override async Load(

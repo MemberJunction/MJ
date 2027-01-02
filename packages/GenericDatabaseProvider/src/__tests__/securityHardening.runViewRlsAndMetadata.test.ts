@@ -1,19 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EntityInfo, EntityPermissionType, UserInfo, type BaseEntity, type RunViewParams } from '@memberjunction/core';
+import { GetDialect } from '@memberjunction/sql-dialect';
+import { IsBalancedSQLFragment, IsReadOnlyQuery } from '@memberjunction/sql-parser';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
 import { BuildRLSViewGraph } from '../rlsViewGraph.js';
 import { SENSITIVE_RLS_ENTITY_NAMES } from '../rlsEnforcementDriver.js';
 
 class TestRLSCacheProvider extends GenericDatabaseProvider {
     public TestEntities: EntityInfo[] = [];
+    public Platform: 'sqlserver' | 'postgresql' = 'sqlserver';
+    public ExecutedBatches: string[][] = [];
+    public FakeDatasetItems: Array<Record<string, unknown>> = [];
+
     public override get PlatformKey(): 'sqlserver' | 'postgresql' {
-        return 'sqlserver';
+        return this.Platform;
+    }
+    protected override getDialect() {
+        return GetDialect(this.Platform);
     }
     public QuoteIdentifier(name: string): string {
-        return `[${name}]`;
+        return GetDialect(this.Platform).QuoteIdentifier(name);
     }
     public QuoteSchemaAndView(schema: string, obj: string): string {
-        return `[${schema}].[${obj}]`;
+        return GetDialect(this.Platform).QuoteSchema(schema, obj);
     }
     public override get Entities(): EntityInfo[] {
         return this.TestEntities;
@@ -53,7 +62,11 @@ class TestRLSCacheProvider extends GenericDatabaseProvider {
         ).resolveDatasetItemScope(datasetName, item, undefined, contextUser);
     }
     protected override async ExecuteSQL(): Promise<Array<Record<string, unknown>>> {
-        return [];
+        return this.FakeDatasetItems;
+    }
+    public override async ExecuteSQLBatch(queries: string[]): Promise<Array<Array<Record<string, unknown>>>> {
+        this.ExecutedBatches.push(queries);
+        return queries.map(() => [{ ID: 'row-1' }]);
     }
 }
 
@@ -144,37 +157,152 @@ describe('F-06 / F-25 / F-20 / M11: GenericDatabaseProvider cache key, RLS view 
         expect(clause).toBe(`[UserID] = '${alice.ID}'`);
     });
 
-    it('M11: scopes MJ: Dashboards for standard users and hides Dashboards/Queries from scope-limited guests in MJ_Metadata', () => {
+    it('M11 / P0-3: generates unambiguous, real-schema MJ: Dashboards SQL on both SQL Server and PostgreSQL and strips all 9 query/dashboard entities for every scope-limited principal', async () => {
+        const omittedItems = [
+            { Code: 'Dashboards', Entity: 'MJ: Dashboards', EntityBaseView: 'vwDashboards' },
+            { Code: 'Queries', Entity: 'MJ: Queries', EntityBaseView: 'vwQueries' },
+            { Code: 'QuerySQLs', Entity: 'MJ: Query SQLs', EntityBaseView: 'vwQuerySQLs' },
+            { Code: 'QueryCategories', Entity: 'MJ: Query Categories', EntityBaseView: 'vwQueryCategories' },
+            { Code: 'QueryPermissions', Entity: 'MJ: Query Permissions', EntityBaseView: 'vwQueryPermissions' },
+            { Code: 'QueryFields', Entity: 'MJ: Query Fields', EntityBaseView: 'vwQueryFields' },
+            { Code: 'QueryEntities', Entity: 'MJ: Query Entities', EntityBaseView: 'vwQueryEntities' },
+            { Code: 'QueryParameters', Entity: 'MJ: Query Parameters', EntityBaseView: 'vwQueryParameters' },
+            { Code: 'QueryDependencies', Entity: 'MJ: Query Dependencies', EntityBaseView: 'vwQueryDependencies' },
+        ];
+
+        const makeScopeLimitedUsers = (): Array<[string, UserInfo]> => {
+            const anon = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Name: 'Anon', Email: 'anon@example.com', Type: 'User' });
+            anon.IsMagicLinkAnonymous = true;
+
+            const magicScoped = new UserInfo(null, { ID: alice.ID, Name: 'Scoped', Email: 'scoped@example.com', Type: 'User' });
+            magicScoped.MagicLinkScope = { ResourceID: 'res-1' };
+
+            const widgetGuest = new UserInfo(null, { ID: alice.ID, Name: 'Widget', Email: 'widget@example.com', Type: 'User' });
+            widgetGuest.WidgetGuestContext = { SessionID: 'wg-1' } as UserInfo['WidgetGuestContext'];
+
+            const apiRowFiltered = new UserInfo(null, { ID: alice.ID, Name: 'KeyRow', Email: 'keyrow@example.com', Type: 'User' });
+            apiRowFiltered.APIKeyRowFilters = [{ EntityName: 'Contacts', Filter: '1=0' }] as UserInfo['APIKeyRowFilters'];
+
+            const apiActing = new UserInfo(null, { ID: alice.ID, Name: 'KeyAct', Email: 'keyact@example.com', Type: 'User' });
+            apiActing.APIKeyActingContext = { AgentID: 'a-1' } as UserInfo['APIKeyActingContext'];
+
+            const pubAnon = new UserInfo(null, { ID: alice.ID, Name: 'PubAnon', Email: 'pub@example.com', Type: 'User' });
+            pubAnon.AuthMethod = 'PublicAnonymous';
+
+            return [
+                ['IsMagicLinkAnonymous', anon],
+                ['MagicLinkScope', magicScoped],
+                ['WidgetGuestContext', widgetGuest],
+                ['APIKeyRowFilters', apiRowFiltered],
+                ['APIKeyActingContext', apiActing],
+                ['PublicAnonymous', pubAnon],
+            ];
+        };
+
         const provider = new TestRLSCacheProvider();
-        const guest = new UserInfo(null, {
-            ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
-            Name: 'Anon',
-            Email: 'anon@example.com',
-            Type: 'User',
-        });
-        guest.IsMagicLinkAnonymous = true;
 
-        const guestDash = provider.ExposeResolveDatasetItemScope(
-            'MJ_Metadata',
-            { Code: 'Dashboards', Entity: 'MJ: Dashboards', WhereClause: '' },
-            guest
-        );
-        expect(guestDash.Filter).toBe('1=0');
+        // 1. Every scope-limited principal omits ALL 9 query/dashboard items (resolveDatasetItemScope + GetDatasetItemsByCode)
+        for (const [label, principal] of makeScopeLimitedUsers()) {
+            for (const item of omittedItems) {
+                const scoped = provider.ExposeResolveDatasetItemScope('MJ_Metadata', { ...item, WhereClause: '' }, principal);
+                expect(scoped.Filter, `${label} must omit ${item.Entity}`).toBe('1=0');
+            }
+        }
 
-        const guestQueries = provider.ExposeResolveDatasetItemScope(
+        // Verify GetDatasetItemsByCode strips all 9 items for scope-limited principals without running SQL against them
+        provider.FakeDatasetItems = [
+            ...omittedItems.map((item, idx) => ({
+                DatasetID: 'ds-meta',
+                EntityID: `ent-${idx}`,
+                Entity: item.Entity,
+                Code: item.Code,
+                WhereClause: null,
+                EntityBaseView: item.EntityBaseView,
+                EntitySchemaName: '__mj',
+                Columns: '*',
+                DateFieldToCheck: '__mj_UpdatedAt',
+            })),
+            {
+                DatasetID: 'ds-meta',
+                EntityID: 'ent-core',
+                Entity: 'MJ: Entities',
+                Code: 'Entities',
+                WhereClause: null,
+                EntityBaseView: 'vwEntities',
+                EntitySchemaName: '__mj',
+                Columns: '*',
+                DateFieldToCheck: '__mj_UpdatedAt',
+            },
+        ];
+        const apiKeyUser = makeScopeLimitedUsers()[3][1]; // APIKeyRowFilters
+        const deltaResult = await provider.GetDatasetItemsByCode(
             'MJ_Metadata',
-            { Code: 'Queries', Entity: 'MJ: Queries', WhereClause: '' },
-            guest
+            [...omittedItems.map((i) => i.Code), 'Entities'],
+            undefined,
+            apiKeyUser
         );
-        expect(guestQueries.Filter).toBe('1=0');
+        expect(deltaResult.Success).toBe(true);
+        for (const item of omittedItems) {
+            const found = deltaResult.Results.find((r) => r.Code === item.Code);
+            expect(found?.Results, `GetDatasetItemsByCode must return [] for ${item.Code}`).toEqual([]);
+        }
+        // Only the non-omitted Entities item executed SQL
+        expect(provider.ExecutedBatches).toHaveLength(1);
+        expect(provider.ExecutedBatches[0]).toHaveLength(1);
+        expect(provider.ExecutedBatches[0][0]).toContain('vwEntities');
 
-        const aliceDash = provider.ExposeResolveDatasetItemScope(
+        // 2. SQL Server & PostgreSQL dashboard filter structure: real schema, zero ambiguous bare ID, parses cleanly
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const p = new TestRLSCacheProvider();
+            p.Platform = platform;
+            const dashScope = p.ExposeResolveDatasetItemScope(
+                'MJ_Metadata',
+                { Code: 'Dashboards', Entity: 'MJ: Dashboards', EntityBaseView: 'vwDashboards', WhereClause: '' },
+                alice
+            );
+            const sql = dashScope.RowFilter;
+            expect(sql).toContain(alice.ID);
+            // Must use real DashboardPermission / DashboardCategoryPermission / DashboardCategory schema (NOT ResourcePermission / IsShared)
+            expect(sql).toContain('DashboardPermission');
+            expect(sql).toContain('DashboardCategoryPermission');
+            expect(sql).toContain('DashboardCategory');
+            expect(sql).not.toContain('ResourcePermission');
+            expect(sql).not.toContain('IsShared');
+
+            if (platform === 'sqlserver') {
+                expect(sql).toContain('[vwDashboards].[ID]');
+                expect(sql).toContain('[vwDashboards].[UserID]');
+                expect(sql).toContain('[vwDashboards].[CategoryID]');
+                expect(sql).toContain('dp.[CanRead] = 1');
+                expect(sql).toContain('dcp.[CanRead] = 1');
+                // Must never contain an unqualified bare [ID] inside EXISTS
+                expect(sql).not.toMatch(/CAST\(\[ID\]/i);
+                const dialect = GetDialect('sqlserver');
+                expect(IsBalancedSQLFragment(sql, dialect).IsBalanced).toBe(true);
+                const fullQuery = `SELECT * FROM [__mj].[vwDashboards] WHERE ${sql}`;
+                expect(IsReadOnlyQuery(fullQuery, dialect).IsReadOnly).toBe(true);
+            } else {
+                expect(sql).toContain('"vwDashboards"."ID"');
+                expect(sql).toContain('"vwDashboards"."UserID"');
+                expect(sql).toContain('"vwDashboards"."CategoryID"');
+                expect(sql).toContain('dp."CanRead" = true');
+                expect(sql).toContain('dcp."CanRead" = true');
+                expect(sql).not.toMatch(/CAST\("ID"/i);
+                const dialect = GetDialect('postgresql');
+                expect(IsBalancedSQLFragment(sql, dialect).IsBalanced).toBe(true);
+                const fullQuery = `SELECT * FROM "__mj"."vwDashboards" WHERE ${sql}`;
+                expect(IsReadOnlyQuery(fullQuery, dialect).IsReadOnly).toBe(true);
+            }
+        }
+
+        // 3. Owner user sees all dashboards unfiltered
+        const owner = new UserInfo(null, { ID: '33333333-3333-4333-8333-333333333333', Name: 'Owner', Email: 'owner@example.com', Type: 'Owner' });
+        const ownerDash = provider.ExposeResolveDatasetItemScope(
             'MJ_Metadata',
-            { Code: 'Dashboards', Entity: 'MJ: Dashboards', WhereClause: '' },
-            alice
+            { Code: 'Dashboards', Entity: 'MJ: Dashboards', EntityBaseView: 'vwDashboards', WhereClause: '' },
+            owner
         );
-        expect(aliceDash.RowFilter).toContain(alice.ID);
-        expect(aliceDash.RowFilter).toContain('ResourcePermission');
+        expect(ownerDash.RowFilter).toBe('');
     });
 
     it('F-20: includes Inbox, Calendar Availability, COS Policy/Ledger/Bridge, Conversation Skills/Compaction, Push Devices, OAuth Tokens, and Artifact sub-entities in SENSITIVE_RLS_ENTITY_NAMES', () => {

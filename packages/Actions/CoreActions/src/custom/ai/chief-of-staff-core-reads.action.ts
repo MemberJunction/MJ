@@ -1311,19 +1311,21 @@ export class FindColleagueAction extends BaseAction {
                 (u) => includeSelf || !UUIDsEqual(u.ID, contextUser.ID)
             );
 
-            // F-44: Do NOT probe other users' MJ: AI Agent User Policies as systemUser.
-            // Evaluate policy status strictly under contextUser (which honors owner-only RLS) and
-            // only disclose a colleague's AcceptsInterAgentCoordination when they explicitly opted
-            // into directory visibility (Settings.interAgentDirectoryVisible === true).
+            // P2-7 / F-44: Restore opt-in colleague discovery for regular UI users.
+            // Read colleague policies under systemUser ONLY to project the minimal opt-in directory
+            // boolean (Status === 'Active' && AllowInterAgentCoordination === true &&
+            // interAgentDirectoryVisible === true), without ever returning private policy instructions,
+            // settings, or status for non-opt-in users.
+            const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
             const colleagues = await Promise.all(
                 filteredUsers.map(async (u) => {
                     let acceptsInterAgent = false;
                     const isSelf = UUIDsEqual(u.ID, contextUser.ID);
-                    if (cosAgent && (isSelf || IsOwnerOrSystemUser(contextUser))) {
+                    if (cosAgent) {
                         const pol = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
                             cosAgent.ID,
                             u.ID,
-                            contextUser,
+                            isSelf ? contextUser : systemUser,
                             { provider: md }
                         );
                         if (pol.status === 'found' && pol.policy) {

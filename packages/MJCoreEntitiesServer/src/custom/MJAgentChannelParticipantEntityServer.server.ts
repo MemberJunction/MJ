@@ -21,7 +21,7 @@ import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { MarkInternalConversationSecurityQuery } from './ConversationReadSecurityHook';
 
 /** Fields on `MJ: Agent Channel Participants` that non-owner callers may not target with `'Use'` transaction variables. */
-const PARTICIPANT_TX_VAR_GUARDED_FIELDS = ['ID', 'AgentChannelID', 'UserID', 'Role'] as const;
+const PARTICIPANT_TX_VAR_GUARDED_FIELDS = ['ID', 'AgentChannelID', 'UserID', 'Role', 'AgentID'] as const;
 
 interface ParentConversationRow {
     readonly ID: string;
@@ -128,7 +128,7 @@ export class MJAgentChannelParticipantEntityServer extends MJAgentChannelPartici
                 result.Errors.push(
                     new ValidationErrorInfo(
                         'AgentChannelID',
-                        'Transaction variables cannot target AgentChannelID, UserID, Role, or ID on MJ: Agent Channel Participants.',
+                        'Transaction variables cannot target AgentChannelID, UserID, Role, AgentID, or ID on MJ: Agent Channel Participants.',
                         this.AgentChannelID ?? null,
                         ValidationErrorType.Failure
                     )
@@ -210,7 +210,7 @@ export class MJAgentChannelParticipantEntityServer extends MJAgentChannelPartici
             return 'Authenticated non-anonymous user context is required to manage Agent Channel participants.';
         }
         if (IsSetByTransactionVariable(this, PARTICIPANT_TX_VAR_GUARDED_FIELDS)) {
-            return 'Transaction variables cannot target AgentChannelID, UserID, Role, or ID on MJ: Agent Channel Participants.';
+            return 'Transaction variables cannot target AgentChannelID, UserID, Role, AgentID, or ID on MJ: Agent Channel Participants.';
         }
 
         const channelState = readOldOrCurrentUuidField(this, 'AgentChannelID');
@@ -387,7 +387,7 @@ export class MJAgentChannelParticipantEntityServer extends MJAgentChannelPartici
             const initiatorRes = await rv.RunView<ExistingParticipantRow>(
                 {
                     EntityName: 'MJ: Agent Channel Participants',
-                    ExtraFilter: `AgentChannelID='${safeChannelId}' AND UserID='${EscapeSQLString(actor.ID)}'`,
+                    ExtraFilter: `AgentChannelID='${safeChannelId}' AND UserID='${EscapeSQLString(actor.ID)}' AND Role = 'Initiator'`,
                     Fields: ['ID', 'Role'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,

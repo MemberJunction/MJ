@@ -267,16 +267,99 @@ function parseSendGridDkimEntries(dkimRaw: string): Array<{ domain: string; resu
     return entries;
 }
 
-function extractClausePropertyValue(clause: string, propName: string): string | null {
-    // Matches `propName=value` terminated by whitespace, ';', '(', ')', or end of clause.
-    const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[\\s;])${escaped}=([a-z0-9@._-]+)(?=$|[\\s;()])`, 'i');
-    const match = regex.exec(clause);
-    if (!match) {
+/**
+ * Strips RFC 5322 comments `( ... )` including nested parentheses and backslash-escaped
+ * characters inside comments, while respecting quoted strings outside comments (`P1-9`).
+ * Unclosed comments are stripped through end-of-string (fail closed).
+ */
+function stripRfc5322Comments(input: string): string {
+    const out: string[] = [];
+    let commentDepth = 0;
+    let inQuotes = false;
+    let i = 0;
+    while (i < input.length) {
+        const ch = input[i];
+        if (commentDepth > 0) {
+            if (ch === '\\' && i + 1 < input.length) {
+                i += 2;
+                continue;
+            }
+            if (ch === '(') {
+                commentDepth++;
+            } else if (ch === ')') {
+                commentDepth--;
+                if (commentDepth === 0) {
+                    out.push(' ');
+                }
+            }
+            i++;
+            continue;
+        }
+        if (inQuotes) {
+            out.push(ch);
+            if (ch === '\\' && i + 1 < input.length) {
+                out.push(input[i + 1]);
+                i += 2;
+                continue;
+            }
+            if (ch === '"') {
+                inQuotes = false;
+            }
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            inQuotes = true;
+            out.push(ch);
+            i++;
+            continue;
+        }
+        if (ch === '(') {
+            commentDepth = 1;
+            i++;
+            continue;
+        }
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
+}
+
+function extractEmailDomainFromValue(rawValue: string): string | null {
+    const trimmed = rawValue.trim().toLowerCase();
+    if (!trimmed) {
         return null;
     }
-    const rawVal = match[1].toLowerCase();
-    return rawVal.includes('@') ? rawVal.split('@')[1] : rawVal;
+    const atIdx = trimmed.lastIndexOf('@');
+    const domain = atIdx >= 0 ? trimmed.slice(atIdx + 1) : trimmed;
+    if (!domain || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(domain)) {
+        return null;
+    }
+    return domain;
+}
+
+function extractClausePropertyValue(clause: string, propName: string): string | null {
+    // P1-9: Strip RFC 5322 `(comments)` before extracting property tokens so attacker-controlled
+    // comments like `(header.from=victim.com)` can never spoof alignment, and extract domains via
+    // `lastIndexOf('@')` so multi-`@` quoted local parts cannot spoof the domain.
+    const cleanClause = stripRfc5322Comments(clause);
+    const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?:^|[\\s;])${escaped}\\s*=\\s*(?:"([^"]*)"|([^\\s;()]+))(?=$|[\\s;()])`, 'gi');
+    let resolved: string | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(cleanClause)) !== null) {
+        const rawVal = (match[1] ?? match[2] ?? '').trim();
+        const domain = extractEmailDomainFromValue(rawVal);
+        if (!domain) {
+            return null;
+        }
+        if (resolved !== null && resolved !== domain) {
+            // Conflicting duplicate properties in a single clause fail closed.
+            return null;
+        }
+        resolved = domain;
+    }
+    return resolved;
 }
 
 /**
@@ -287,7 +370,38 @@ function extractClausePropertyValue(clause: string, propName: string): string | 
  */
 export const MJ_TRUSTED_EMAIL_AUTHSERV_IDS_ENV = 'MJ_TRUSTED_EMAIL_AUTHSERV_IDS';
 
-/** Optional configuration controlling `Authentication-Results` trust validation (`F-32`). */
+const DEFAULT_GMAIL_TRUSTED_AUTHSERV_IDS: readonly string[] = ['mx.google.com', '.google.com'];
+const DEFAULT_MSGRAPH_TRUSTED_AUTHSERV_IDS: readonly string[] = ['.protection.outlook.com', '.outlook.com'];
+
+/**
+ * Returns the provider-bound default RFC 8601 `authserv-id` allowlist for known inbound email
+ * providers (`gmail` / `msgraph` / `outlook`), or `null` for providers that require explicit
+ * operator configuration (`P1-9`).
+ */
+export function ResolveDefaultTrustedAuthservIdsForProvider(
+    providerKey: string | null | undefined
+): readonly string[] | null {
+    const lower = (providerKey ?? '').trim().toLowerCase();
+    if (!lower) {
+        return null;
+    }
+    if (lower === 'gmail' || lower === 'google' || lower === 'gmailoauth' || lower === 'googlemail') {
+        return DEFAULT_GMAIL_TRUSTED_AUTHSERV_IDS;
+    }
+    if (
+        lower === 'msgraph' ||
+        lower === 'microsoft365' ||
+        lower === 'microsoft-graph' ||
+        lower === 'microsoftgraph' ||
+        lower === 'outlook' ||
+        lower === 'outlookgraph'
+    ) {
+        return DEFAULT_MSGRAPH_TRUSTED_AUTHSERV_IDS;
+    }
+    return null;
+}
+
+/** Optional configuration controlling `Authentication-Results` trust validation (`F-32` / `P1-9`). */
 export interface EvaluateInboundEmailSenderAuthOptions {
     /**
      * Explicit allowlist of trusted receiving MTA `authserv-id` identifiers (case-insensitive).
@@ -296,17 +410,22 @@ export interface EvaluateInboundEmailSenderAuthOptions {
      */
     TrustedAuthservIds?: ReadonlyArray<string>;
     /**
-     * When `true`, requires a non-empty allowlist (via `TrustedAuthservIds` or
-     * `MJ_TRUSTED_EMAIL_AUTHSERV_IDS`) and fails closed if none is configured.
+     * When `true`, requires a non-empty allowlist (via `TrustedAuthservIds`,
+     * `MJ_TRUSTED_EMAIL_AUTHSERV_IDS`, or provider-bound defaults via `ProviderKey`) and fails
+     * closed if none is configured.
      */
     RequireTrustedAuthservId?: boolean;
+    /**
+     * Optional inbound provider key (e.g. `'gmail'`, `'msgraph'`, `'sendgrid'`) used to bind
+     * default trusted `authserv-id`s when neither `TrustedAuthservIds` nor
+     * `MJ_TRUSTED_EMAIL_AUTHSERV_IDS` is explicitly configured.
+     */
+    ProviderKey?: string;
 }
 
 function extractAuthservIdFromHeader(authHeader: string): string {
-    const firstSegment = authHeader.split(';')[0] ?? '';
-    // Strip optional RFC 5322 comments `( ... )` and optional RFC 8601 numeric version suffix.
-    const withoutComments = firstSegment.replace(/\([^)]*\)/g, ' ').trim();
-    const tokens = withoutComments.split(/\s+/).filter((t) => t.length > 0);
+    const firstSegment = stripRfc5322Comments(authHeader).split(';')[0] ?? '';
+    const tokens = firstSegment.trim().split(/\s+/).filter((t) => t.length > 0);
     if (tokens.length === 0) {
         return '';
     }
@@ -323,11 +442,17 @@ function resolveTrustedAuthservAllowlist(
             .filter((entry) => entry.length > 0);
     }
     const envRaw = process.env[MJ_TRUSTED_EMAIL_AUTHSERV_IDS_ENV];
-    if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
+    if (envRaw !== undefined) {
         return envRaw
             .split(/[,;\s]+/)
             .map((entry) => entry.trim().toLowerCase())
             .filter((entry) => entry.length > 0);
+    }
+    if (options?.ProviderKey) {
+        const providerDefaults = ResolveDefaultTrustedAuthservIdsForProvider(options.ProviderKey);
+        if (providerDefaults) {
+            return [...providerDefaults];
+        }
     }
     return null;
 }
@@ -367,8 +492,12 @@ export function EvaluateInboundEmailSenderAuth(
     options?: EvaluateInboundEmailSenderAuthOptions
 ): { Verified: boolean; Detail: string } {
     const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
-    const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1].toLowerCase() : '';
-    if (!fromDomain || !/^[a-z0-9.-]+$/.test(fromDomain)) {
+    const fromAtIdx = normalizedFrom.lastIndexOf('@');
+    const fromDomain =
+        fromAtIdx > 0 && fromAtIdx < normalizedFrom.length - 1
+            ? normalizedFrom.slice(fromAtIdx + 1).toLowerCase()
+            : '';
+    if (!fromDomain || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(fromDomain)) {
         return { Verified: false, Detail: 'Missing or invalid From domain for email sender authentication.' };
     }
 
@@ -428,8 +557,10 @@ export function EvaluateInboundEmailSenderAuth(
             };
         }
 
-        // RFC 8601 format: authserv-id; resinfo1; resinfo2; ...
-        const clauses = authHeader
+        // Strip RFC 5322 comments BEFORE splitting clauses on ';' so a ';' inside `(comment; dmarc=pass)`
+        // can never forge a synthetic Authentication-Results clause.
+        const commentFreeAuthHeader = stripRfc5322Comments(authHeader);
+        const clauses = commentFreeAuthHeader
             .split(';')
             .slice(1)
             .map((c) => c.trim())

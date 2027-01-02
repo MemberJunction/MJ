@@ -13,7 +13,7 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import type { IncomingHttpHeaders } from 'node:http';
-import { LogError } from '@memberjunction/core';
+import { LogError, Metadata, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IsPrivateOrLoopbackIpAddress, ValidateConnectedAccountOAuthUrl } from '@memberjunction/core-entities';
 
 /** Maximum wall-clock timeout in milliseconds for outbound MCP OAuth HTTP requests. */
@@ -38,8 +38,35 @@ const MAX_STORED_PKCE_LENGTH = 128; // Matches MJOAuthAuthorizationState.CodeVer
 const SEALED_PKCE_PREFIX = 'enc1:';
 /** Sentinel written into CodeVerifier after single-use consumption so no verifier lingers in the DB. */
 export const CONSUMED_PKCE_VERIFIER_SENTINEL = '[CONSUMED]';
+/** StateParameter prefix marking flows initiated via `POST /oauth/initiate` that carry a browser-binding cookie. */
+export const MCP_OAUTH_COOKIE_BOUND_STATE_PREFIX = 'cb1.';
 /** HKDF domain separation info string for sealing MCP OAuth PKCE code verifiers. */
 const PKCE_SEALING_HKDF_INFO = 'mj-mcp-oauth-pkce-verifier-v1';
+
+/**
+ * Resolves the server-side System user for internal CRUD against System-only OAuth tables
+ * (`MJ: O Auth Authorization States`, `MJ: O Auth Tokens`, `MJ: O Auth Client Registrations`,
+ * `MJ: O Auth Auth Server Metadata Cache`). Falls back to `actingUser` ONLY when no System
+ * user source is registered (e.g. isolated unit tests).
+ *
+ * Callers MUST still enforce explicit ownership checks against `actingUser.ID` and record
+ * `actingUser.ID` as owner/audit actor — never rely on `storageUser` for ownership checks.
+ */
+export async function ResolveOAuthStorageUser(
+    provider: IMetadataProvider | undefined,
+    actingUser: UserInfo
+): Promise<UserInfo> {
+    try {
+        const md = provider ?? Metadata.Provider;
+        const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
+        if (systemUser) {
+            return systemUser;
+        }
+    } catch {
+        // Fall back to actingUser only when WellKnownUserSource is unavailable (unit tests)
+    }
+    return actingUser;
+}
 
 const LOOPBACK_HOSTS = new Set<string>(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -359,6 +386,35 @@ function isMockedGlobalFetch(): boolean {
     return typeof globalThis.fetch === 'function' && 'mock' in globalThis.fetch;
 }
 
+function normalizeRequestBody(
+    body: RequestInit['body'],
+    headers: Record<string, string>
+): Buffer | string | undefined {
+    if (body === null || body === undefined) {
+        return undefined;
+    }
+    if (typeof body === 'string') {
+        return body;
+    }
+    if (body instanceof URLSearchParams) {
+        const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+        if (!hasContentType) {
+            headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        }
+        return body.toString();
+    }
+    if (Buffer.isBuffer(body)) {
+        return body;
+    }
+    if (body instanceof Uint8Array) {
+        return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    }
+    if (body instanceof ArrayBuffer) {
+        return Buffer.from(body);
+    }
+    throw new Error('Unsupported OAuth HTTP request body type.');
+}
+
 function executePinnedNodeRequest(
     parsed: URL,
     cleanHost: string,
@@ -367,16 +423,25 @@ function executePinnedNodeRequest(
     timeoutMs: number
 ): Promise<Response> {
     const headers = normalizeRequestHeaders(init.headers);
-    const bodyString = typeof init.body === 'string' ? init.body : undefined;
+    const bodyPayload = normalizeRequestBody(init.body, headers);
     const method = (init.method ?? 'GET').toUpperCase();
     const isHttps = parsed.protocol === 'https:';
     const port = parsed.port ? Number(parsed.port) : isHttps ? HTTPS_DEFAULT_PORT : HTTP_DEFAULT_PORT;
 
     return new Promise<Response>((resolve, reject) => {
         let settled = false;
+        let activeRes: http.IncomingMessage | null = null;
+        let wallClockTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearWallClock = () => {
+            if (wallClockTimer !== null) {
+                clearTimeout(wallClockTimer);
+                wallClockTimer = null;
+            }
+        };
         const fail = (err: Error) => {
             if (!settled) {
                 settled = true;
+                clearWallClock();
                 reject(err);
             }
         };
@@ -408,6 +473,7 @@ function executePinnedNodeRequest(
         };
 
         const handleResponse = (res: http.IncomingMessage) => {
+            activeRes = res;
             const status = res.statusCode ?? 0;
             if (status >= 300 && status < 400) {
                 res.destroy();
@@ -433,6 +499,7 @@ function executePinnedNodeRequest(
                     return;
                 }
                 settled = true;
+                clearWallClock();
                 const nullBodyStatus = status === 204 || status === 205 || status === 304;
                 const bodyBuffer = Buffer.concat(chunks);
                 resolve(
@@ -450,22 +517,33 @@ function executePinnedNodeRequest(
             : http.request(requestOptions, handleResponse);
 
         const onAbort = () => {
+            activeRes?.destroy();
             req.destroy();
             fail(init.signal?.reason instanceof Error ? init.signal.reason : new Error('OAuth HTTP request aborted.'));
         };
         init.signal?.addEventListener('abort', onAbort, { once: true });
 
+        // Wall-clock timeout bounds total request + response transfer duration (mitigates slow-trickle stalls).
+        wallClockTimer = setTimeout(() => {
+            activeRes?.destroy();
+            req.destroy();
+            fail(new Error(`OAuth HTTPS request timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+        wallClockTimer.unref?.();
+
         req.setTimeout(timeoutMs, () => {
+            activeRes?.destroy();
             req.destroy();
             fail(new Error(`OAuth HTTPS request timed out after ${timeoutMs}ms.`));
         });
         req.on('error', (err) => fail(err));
         req.on('close', () => {
+            clearWallClock();
             init.signal?.removeEventListener('abort', onAbort);
         });
 
-        if (bodyString !== undefined) {
-            req.write(bodyString);
+        if (bodyPayload !== undefined) {
+            req.write(bodyPayload);
         }
         req.end();
     });
@@ -520,15 +598,29 @@ export async function SafeOAuthHttpFetch(
         }
     }
 
+    const timeoutMs = options?.TimeoutMs ?? DEFAULT_OAUTH_FETCH_TIMEOUT_MS;
     if (delegatedFetch) {
-        const response = await delegatedFetch(rawUrl, {
-            ...init,
-            redirect: 'error',
-        });
-        if (response.status >= 300 && response.status < 400) {
-            throw new Error(`OAuth HTTP redirects are blocked for security (received HTTP ${response.status}).`);
+        const timeoutController = new AbortController();
+        const wallClockTimer = setTimeout(() => {
+            timeoutController.abort(new Error(`OAuth HTTPS request timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+        wallClockTimer.unref?.();
+        const signal = init.signal
+            ? AbortSignal.any([init.signal, timeoutController.signal])
+            : timeoutController.signal;
+        try {
+            const response = await delegatedFetch(rawUrl, {
+                ...init,
+                signal,
+                redirect: 'manual',
+            });
+            if (response.status >= 300 && response.status < 400) {
+                throw new Error(`OAuth HTTP redirects are blocked for security (received HTTP ${response.status}).`);
+            }
+            return response;
+        } finally {
+            clearTimeout(wallClockTimer);
         }
-        return response;
     }
 
     return executePinnedNodeRequest(
@@ -536,6 +628,6 @@ export async function SafeOAuthHttpFetch(
         cleanHost,
         resolved,
         init,
-        options?.TimeoutMs ?? DEFAULT_OAUTH_FETCH_TIMEOUT_MS
+        timeoutMs
     );
 }

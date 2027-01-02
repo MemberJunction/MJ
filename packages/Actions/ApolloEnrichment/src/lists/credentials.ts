@@ -23,13 +23,33 @@
  * 403s on the first PATCH — so the client turns that 403 into an explanation, and
  * the message below names the requirement up front.
  */
-import { LogError, Metadata, RunView, type UserInfo } from '@memberjunction/core';
-import type { MJCompanyIntegrationEntityType, MJCredentialEntity } from '@memberjunction/core-entities';
-import { ApolloAPIKey } from '../config.js';
+import {
+    EntityPermissionType,
+    type IMetadataProvider,
+    ImpersonationEntityPolicy,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
+    LogError,
+    Metadata,
+    RunView,
+    type UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import type { MJCompanyIntegrationEntityType } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { ApolloAPIKey } from '../config.js';
 
 /** The integration name looked up on the CompanyIntegration row. */
 export const APOLLO_INTEGRATION_NAME = 'Apollo';
+
+/** Credential types strictly permitted when resolving Apollo API keys. */
+export const APOLLO_ALLOWED_CREDENTIAL_TYPES: ReadonlyArray<string> = Object.freeze([
+    'API Key',
+    'API Key with Endpoint',
+    'Apollo',
+    'Apollo API',
+]);
 
 /** The standard failure text when neither resolution path yields a key. */
 export const NO_APOLLO_KEY_MESSAGE =
@@ -86,20 +106,21 @@ export function extractApolloKey(values: string | null | undefined, credentialNa
 }
 
 /**
- * Resolve the key for this run. `companyID` is optional: without it, only the
- * environment is consulted.
- *
- * Returns null rather than throwing when nothing is configured, so an action can
- * answer with `CREDENTIALS_NOT_FOUND` instead of a stack trace. A credential that
- * exists but is malformed does throw — see {@link extractApolloKey}.
+ * Resolve the key for this run.
+ * - Requires an authenticated, non-anonymous, non-impersonated `contextUser` on ALL paths
+ *   (including the `APOLLO_API_KEY` environment fallback).
+ * - When `companyID` is explicitly provided, FAILS CLOSED on any missing/unauthorized/unlinked
+ *   integration or credential (never silently falling back to `APOLLO_API_KEY`).
+ * - Returns `null` only when `companyID` is omitted and `APOLLO_API_KEY` is unset.
  */
 export async function ResolveApolloAPIKey(
     companyID: string | null,
     contextUser: UserInfo | undefined,
+    provider?: IMetadataProvider,
 ): Promise<ResolvedApolloKey | null> {
+    const authorizedUser = assertAuthenticatedApolloCaller(contextUser);
     if (companyID) {
-        const fromCredential = await resolveFromCompany(companyID, contextUser);
-        if (fromCredential) return fromCredential;
+        return resolveFromCompany(companyID, authorizedUser, provider);
     }
     const env = ApolloAPIKey.trim();
     if (env.length > 0) {
@@ -112,91 +133,201 @@ export async function ResolveApolloAPIKey(
 export async function resolveApolloAPIKey(
     companyID: string | null,
     contextUser: UserInfo | undefined,
+    provider?: IMetadataProvider,
 ): Promise<ResolvedApolloKey | null> {
-    return ResolveApolloAPIKey(companyID, contextUser);
+    return ResolveApolloAPIKey(companyID, contextUser, provider);
 }
 
-/** Canonical 8-4-4-4-12 hex form. `CompanyID` is a uniqueidentifier, so anything else is not one. */
-const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+function isImpersonatedCaller(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return Boolean(user.ImpersonationContext) || ImpersonationEntityPolicy.Instance.IsImpersonated(user);
+}
 
-async function resolveFromCompany(companyID: string, contextUser: UserInfo | undefined): Promise<ResolvedApolloKey | null> {
-    // VALIDATE rather than escape. This value is interpolated into an ExtraFilter, and while
-    // `ValidateUserProvidedSQLClause` blocks `;`, `--`, UNION and DML, it does NOT block boolean
-    // logic: `x' OR '1'='1` passes the screen, which is enough to select a DIFFERENT TENANT'S
-    // CompanyIntegration row and therefore resolve their Apollo key. A UUID check admits nothing
-    // that could alter the clause's shape, which escaping alone does not guarantee.
-    if (!UUID_PATTERN.test(companyID)) {
-        LogError(`resolveApolloAPIKey: CompanyID '${companyID}' is not a UUID; refusing to build a filter from it.`);
+function assertAuthenticatedApolloCaller(contextUser: UserInfo | undefined): UserInfo {
+    if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || isImpersonatedCaller(contextUser)) {
+        throw new Error('Authenticated non-impersonated user context is required to resolve Apollo credentials.');
+    }
+    return contextUser;
+}
+
+function canCallerReadEntity(
+    contextUser: UserInfo,
+    entityName: string,
+    provider?: IMetadataProvider,
+): boolean | null {
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName(entityName) : undefined;
+    if (!entityInfo || typeof entityInfo.CheckPermissions !== 'function') {
         return null;
     }
+    return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+}
 
-    const rv = new RunView();
+async function resolveCompanyIntegrationQueryContext(
+    companyID: string,
+    authorizedUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<{ queryUser: UserInfo; elevatedViaCompanyRead: boolean }> {
+    const canReadCompanyIntegrations = canCallerReadEntity(authorizedUser, 'MJ: Company Integrations', provider);
+    if (canReadCompanyIntegrations !== false) {
+        return { queryUser: authorizedUser, elevatedViaCompanyRead: false };
+    }
+
+    // F-33 removed direct `MJ: Company Integrations` read from the `UI` role.
+    // Allow company-scoped Apollo lookup ONLY when caller holds `Read` permission on `MJ: Companies`
+    // and can read the requested `companyID` row under their own context.
+    const canReadCompanies = canCallerReadEntity(authorizedUser, 'MJ: Companies', provider);
+    if (canReadCompanies !== true) {
+        throw new Error("Caller does not have read permission on 'MJ: Company Integrations'.");
+    }
+
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const companyLookup = await rv.RunView<{ ID?: string }>(
+        {
+            EntityName: 'MJ: Companies',
+            ExtraFilter: `ID = '${EscapeSQLString(companyID)}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        authorizedUser,
+    );
+    if (!companyLookup.Success || !companyLookup.Results?.some((r) => UUIDsEqual(r.ID, companyID))) {
+        throw new Error(`Caller does not have read permission on 'MJ: Company Integrations' or company '${companyID}'.`);
+    }
+
+    const md = provider ?? Metadata.Provider;
+    const systemUser = md ? await WellKnownUserSource.Instance.GetSystemUser(md) : null;
+    if (!systemUser) {
+        throw new Error("Unable to resolve System user context for 'MJ: Company Integrations' lookup.");
+    }
+    return { queryUser: systemUser, elevatedViaCompanyRead: true };
+}
+
+function resolveApolloCredentialTypeName(credential: { CredentialTypeID?: string | null; CredentialType?: string | null }): string | null {
+    const types = CredentialEngine.Instance.CredentialTypes;
+    if (credential.CredentialTypeID && Array.isArray(types)) {
+        const matched = types.find((t) => UUIDsEqual(t.ID, credential.CredentialTypeID));
+        if (matched?.Name?.trim()) {
+            return matched.Name.trim();
+        }
+    }
+    return credential.CredentialType?.trim() || null;
+}
+
+function isAllowedApolloCredentialType(typeName: string): boolean {
+    const lower = typeName.trim().toLowerCase();
+    return APOLLO_ALLOWED_CREDENTIAL_TYPES.some((allowed) => allowed.toLowerCase() === lower);
+}
+
+async function resolveFromCompany(
+    companyID: string,
+    authorizedUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<ResolvedApolloKey> {
+    const trimmedCompanyID = companyID.trim();
+    // VALIDATE rather than escape. A UUID check admits nothing that could alter ExtraFilter shape.
+    if (!IsValidUUID(trimmedCompanyID)) {
+        LogError(`ResolveApolloAPIKey: CompanyID '${companyID}' is not a UUID; refusing to build a filter from it.`);
+        throw new Error(`CompanyID '${companyID}' is not a valid UUID.`);
+    }
+
+    const { queryUser, elevatedViaCompanyRead } = await resolveCompanyIntegrationQueryContext(
+        trimmedCompanyID,
+        authorizedUser,
+        provider,
+    );
+
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const result = await rv.RunView<MJCompanyIntegrationEntityType>(
         {
             EntityName: 'MJ: Company Integrations',
-            // IsActive is nullable, so an unset flag must not exclude the row —
-            // a company with one Apollo integration and a NULL IsActive is the
-            // common shape after a hand-authored insert.
-            ExtraFilter: `CompanyID = '${companyID}' AND Integration = '${APOLLO_INTEGRATION_NAME}' AND (IsActive IS NULL OR IsActive = 1)`,
+            // IsActive is nullable, so an unset flag must not exclude the row.
+            ExtraFilter: `CompanyID = '${EscapeSQLString(trimmedCompanyID)}' AND Integration = '${EscapeSQLString(APOLLO_INTEGRATION_NAME)}' AND (IsActive IS NULL OR IsActive = 1)`,
             ResultType: 'simple',
         },
-        contextUser,
+        queryUser,
     );
     if (!result.Success) {
-        LogError(`resolveApolloAPIKey: reading MJ: Company Integrations failed — ${result.ErrorMessage ?? 'unknown error'}`);
-        return null;
+        const msg = result.ErrorMessage ?? 'unknown error';
+        LogError(`ResolveApolloAPIKey: reading MJ: Company Integrations failed — ${msg}`);
+        throw new Error(`Failed to read 'MJ: Company Integrations': ${msg}`);
     }
     const row = result.Results?.[0];
-    if (!row) return null;
+    if (!row) {
+        throw new Error(`No active '${APOLLO_INTEGRATION_NAME}' integration found for company '${trimmedCompanyID}'.`);
+    }
+    if (!UUIDsEqual(row.CompanyID, trimmedCompanyID)) {
+        throw new Error(`CompanyIntegration ${row.ID} does not belong to company ${trimmedCompanyID}.`);
+    }
     if (!row.CredentialID) {
-        LogError(
-            `resolveApolloAPIKey: CompanyIntegration ${row.ID} has no CredentialID. ` +
-            `The APIKey column is not read — it is not decrypt-on-read, so a synced value comes back as ciphertext. ` +
-            `Link an MJ: Credentials record instead.`,
-        );
-        return null;
+        const msg =
+            `CompanyIntegration ${row.ID} has no CredentialID. ` +
+            `The APIKey column is not read — link an MJ: Credentials record instead.`;
+        LogError(`ResolveApolloAPIKey: ${msg}`);
+        throw new Error(msg);
     }
 
-    // Through CredentialEngine rather than GetEntityObject + Load: that path reads the row but
-    // records nothing. The engine's `logAccess` writes an `MJ: Audit Logs` row and stamps
-    // LastUsedAt, validates Values against the credential type's schema, and serves from cache
-    // instead of a load per action invocation.
-    await CredentialEngine.Instance.Config(false, contextUser);
+    const canReadCreds = canCallerReadEntity(authorizedUser, 'MJ: Credentials', provider);
+    const callerExplicitlyDeniedCredentials = !IsOwnerOrSystemUser(authorizedUser) && canReadCreds === false;
+    const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
 
-    const credential = CredentialEngine.Instance.Credentials.find(
-        (c) => c.ID.toLowerCase() === row.CredentialID!.toLowerCase(),
+    const apiKey = await resolveApolloCredentialKey(
+        row.CredentialID,
+        authorizedUser,
+        elevatedViaCompanyRead ? queryUser : authorizedUser,
+        requireCallerAuthorization,
+        provider,
     );
+    return { apiKey, source: 'credential', companyIntegrationID: row.ID };
+}
+
+async function resolveApolloCredentialKey(
+    credentialID: string,
+    contextUser: UserInfo,
+    configUser: UserInfo,
+    requireCallerAuthorization: boolean,
+    provider?: IMetadataProvider,
+): Promise<string> {
+    await CredentialEngine.Instance.Config(false, configUser, provider);
+
+    const credential = CredentialEngine.Instance.Credentials.find((c) => UUIDsEqual(c.ID, credentialID));
     if (!credential) {
-        LogError(`resolveApolloAPIKey: MJ: Credentials record ${row.CredentialID} could not be loaded.`);
-        return null;
+        const msg = `Apollo credential ${credentialID} could not be loaded.`;
+        LogError(`ResolveApolloAPIKey: ${msg}`);
+        throw new Error(msg);
     }
-    // Kept explicitly: the engine filters IsActive on its by-NAME path only, and this resolves by
-    // ID. Relying on the engine here would silently accept an inactive credential.
     if (credential.IsActive === false) {
-        LogError(`resolveApolloAPIKey: MJ: Credentials record '${credential.Name}' is inactive.`);
-        return null;
+        const msg = `Apollo credential '${credential.Name}' is inactive.`;
+        LogError(`ResolveApolloAPIKey: ${msg}`);
+        throw new Error(msg);
+    }
+    const typeName = resolveApolloCredentialTypeName(credential);
+    if (typeName && !isAllowedApolloCredentialType(typeName)) {
+        const msg = `Apollo credential '${credential.Name}' has type '${typeName}', which is not permitted for Apollo.`;
+        LogError(`ResolveApolloAPIKey: ${msg}`);
+        throw new Error(msg);
     }
 
-    let values: Record<string, string> | undefined;
-    try {
-        const resolved = await CredentialEngine.Instance.getCredential<Record<string, string>>(credential.Name, {
-            credentialId: row.CredentialID,
-            contextUser,
-            subsystem: 'Apollo',
-        });
-        values = resolved.values;
-    } catch (err) {
-        LogError(
-            `resolveApolloAPIKey: MJ: Credentials record '${credential.Name}' could not be resolved — ` +
-            `${err instanceof Error ? err.message : String(err)}`,
-        );
-        return null;
+    const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(credential.Name, {
+        credentialId: credentialID,
+        contextUser,
+        subsystem: 'Apollo',
+        expectedCredentialTypes: APOLLO_ALLOWED_CREDENTIAL_TYPES,
+        requireCallerAuthorization,
+    });
+    const values = resolved.values;
+    const ownerUserId = values?.ownerUserId;
+    if (typeof ownerUserId === 'string' && ownerUserId.trim().length > 0 && !UUIDsEqual(ownerUserId, contextUser.ID)) {
+        throw new Error(`Apollo credential '${credential.Name}' belongs to another user.`);
     }
-
     const apiKey = ExtractApolloKey(values ? JSON.stringify(values) : null, credential.Name);
     if (!apiKey) {
-        LogError(`resolveApolloAPIKey: MJ: Credentials record '${credential.Name}' contains no apiKey value.`);
-        return null;
+        const msg = `Apollo credential '${credential.Name}' contains no apiKey value.`;
+        LogError(`ResolveApolloAPIKey: ${msg}`);
+        throw new Error(msg);
     }
-    return { apiKey, source: 'credential', companyIntegrationID: row.ID };
+    return apiKey;
 }

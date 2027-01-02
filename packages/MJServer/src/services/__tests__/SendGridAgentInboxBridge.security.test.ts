@@ -90,15 +90,20 @@ function makeBridgeProvider(seed: {
         ProviderType: 'Database',
         Entities: [],
         EntityByName: () => undefined,
-        RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }, user?: UserInfo) => {
+        RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }, user?: UserInfo) => {
             const filter = params.ExtraFilter ?? '';
             if (params.EntityName === 'MJ: AI Agents') {
                 const emailMatch = /LOWER\(EmailAddress\)\s*=\s*'([^']*)'/i.exec(filter);
                 const targetEmail = emailMatch ? emailMatch[1].toLowerCase() : null;
-                const matched = seed.agents.filter(
-                    (a) => !targetEmail || (a.EmailAddress ?? '').toLowerCase() === targetEmail,
-                );
-                return { Success: true, Results: matched };
+                const statusMatch = /\bStatus\s*=\s*'([^']*)'/i.exec(filter);
+                const targetStatus = statusMatch ? statusMatch[1].toLowerCase() : null;
+                const matched = seed.agents.filter((a) => {
+                    if (targetEmail && (a.EmailAddress ?? '').toLowerCase() !== targetEmail) return false;
+                    if (targetStatus && (a.Status ?? '').toLowerCase() !== targetStatus) return false;
+                    return true;
+                });
+                const limited = typeof params.MaxRows === 'number' ? matched.slice(0, params.MaxRows) : matched;
+                return { Success: true, Results: limited };
             }
             if (params.EntityName === 'MJ: Inbox Channel Types') {
                 return { Success: true, Results: [channelType] };
@@ -337,5 +342,60 @@ describe('SendGridAgentInboxBridge security (M2 — AIAgent.EmailAddress routing
         expect(ambiguousRes.Blocked).toBe(true);
         expect(ambiguousRes.ReasonCode).toBe('AGENT_INBOX_AMBIGUOUS_ACCOUNT');
         expect(ingestSpy).not.toHaveBeenCalled();
+    });
+
+    it('P2-11: filters Status=Active in SQL BEFORE MaxRows: 2 so 2 inactive agents sharing an address cannot hide an active agent', async () => {
+        const provider = makeBridgeProvider({
+            agents: [
+                { ID: '33333333-3333-4333-8333-000000000001', OwnerUserID: ATTACKER_USER.ID, EmailAddress: AGENT_EMAIL, Status: 'Disabled' },
+                { ID: '33333333-3333-4333-8333-000000000002', OwnerUserID: ATTACKER_USER.ID, EmailAddress: AGENT_EMAIL, Status: 'Disabled' },
+                { ID: VICTIM_AGENT_ID, OwnerUserID: VICTIM_OWNER.ID, EmailAddress: AGENT_EMAIL, Status: 'Active' },
+            ],
+            accounts: [
+                {
+                    ID: VICTIM_ACCOUNT_ID,
+                    ChannelTypeID: SENDGRID_CHANNEL_TYPE_ID,
+                    OwnerUserID: VICTIM_OWNER.ID,
+                    AgentID: VICTIM_AGENT_ID,
+                    AccountScope: 'Personal',
+                    DisplayLabel: 'Active Pepper Mail',
+                    AddressOrHandle: AGENT_EMAIL,
+                    IsActive: true,
+                },
+            ],
+        });
+
+        const ingestSpy = vi.fn(
+            async (): Promise<SendGridInboundIngestResult> => ({
+                SyncResult: { MessagesIngested: 1, ThreadsCreated: 1, Errors: [] } as unknown as SendGridInboundIngestResult['SyncResult'],
+                MessageID: '99999999-0000-4000-8000-000000000002',
+                Duplicate: false,
+                TrustState: 'Untrusted',
+                SanitizerResult: {
+                    SanitizerStatus: 'Clean',
+                    SanitizedPlainText: 'Confidential board brief.',
+                    SanitizedSubject: 'Quarterly board materials',
+                    HasQuotedOrForwardedText: false,
+                    Summary: { StripsApplied: [], Flags: [], RiskScore: 0 },
+                } as unknown as SendGridInboundIngestResult['SanitizerResult'],
+                TrustRatingFact: null,
+            }),
+        );
+
+        const channelProvider: Pick<SendGridInboxChannelProvider, 'IngestInboundEmail' | 'Capabilities'> = {
+            Capabilities: { CachePolicy: 'NoCache' } as SendGridInboxChannelProvider['Capabilities'],
+            IngestInboundEmail: ingestSpy,
+        };
+
+        const result = await BridgeInboundSendGridEmailToAgentInbox(makeInboundMessage(), provider, SYSTEM_USER, {
+            ChannelProvider: channelProvider,
+            HmacSecret: 'test-hmac-secret-1234567890',
+            ResolveOwnerUser: (id) => (id === VICTIM_OWNER.ID ? VICTIM_OWNER : ATTACKER_USER),
+        });
+
+        expect(result.Matched).toBe(true);
+        expect(result.Blocked).toBe(false);
+        expect(result.OwnerUser?.ID).toBe(VICTIM_OWNER.ID);
+        expect(ingestSpy).toHaveBeenCalledTimes(1);
     });
 });

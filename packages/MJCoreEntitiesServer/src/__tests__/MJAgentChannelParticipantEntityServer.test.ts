@@ -301,7 +301,7 @@ describe('MJAgentChannelParticipantEntityServer (F-01 / H2)', () => {
         });
         expect(await anonAttempt.entity.Save()).toBe(false);
 
-        for (const fieldName of ['AgentChannelID', 'UserID', 'Role', 'ID']) {
+        for (const fieldName of ['AgentChannelID', 'UserID', 'Role', 'AgentID', 'ID']) {
             const { entity } = buildParticipantEntity({
                 provider,
                 actor: aliceOwner,
@@ -317,6 +317,47 @@ describe('MJAgentChannelParticipantEntityServer (F-01 / H2)', () => {
             expect(await entity.Save()).toBe(false);
         }
         expect(superSave).not.toHaveBeenCalled();
+    });
+
+    it('P2-6: initiator lookup filters Role = Initiator in SQL so dual-row participants are never masked by MaxRows: 1', async () => {
+        const { superSave } = setupSystemMocks();
+        const participantFilters: string[] = [];
+        const dualRowProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                if (params.EntityName === 'MJ: Conversations') {
+                    return { Success: true, Results: [{ ID: CHANNEL_ACTIVE_ID, UserID: ALICE_OWNER_ID, __mj_DeletedAt: null }] };
+                }
+                if (params.EntityName === 'MJ: Agent Channels') {
+                    return { Success: true, Results: [{ ID: CHANNEL_ACTIVE_ID, __mj_DeletedAt: null }] };
+                }
+                if (params.EntityName === 'MJ: Agent Channel Participants') {
+                    participantFilters.push(filter);
+                    // Simulate Bob having BOTH a 'Participant' row (returned first without Role filter) and an 'Initiator' row!
+                    const allRows = [
+                        { ID: 'p-bob-part', Role: 'Participant', AgentChannelID: CHANNEL_ACTIVE_ID, UserID: BOB_INITIATOR_ID },
+                        { ID: 'p-bob-init', Role: 'Initiator', AgentChannelID: CHANNEL_ACTIVE_ID, UserID: BOB_INITIATOR_ID },
+                    ];
+                    const filtered = filter.includes("Role = 'Initiator'")
+                        ? allRows.filter((r) => r.Role === 'Initiator')
+                        : allRows;
+                    return { Success: true, Results: filtered.slice(0, params.MaxRows ?? filtered.length) };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const { entity } = buildParticipantEntity({
+            provider: dualRowProvider,
+            actor: bobInitiator,
+            isSaved: false,
+            agentChannelId: CHANNEL_ACTIVE_ID,
+            userId: MALLORY_OUTSIDER_ID,
+        });
+        expect(await entity.Save()).toBe(true);
+        expect(superSave).toHaveBeenCalledTimes(1);
+        expect(participantFilters[0]).toContain("Role = 'Initiator'");
     });
 
     it('blocks regular participant from escalating Role or mutating AgentChannelID/UserID, while allowing own LastSeenDetailID update', async () => {

@@ -136,6 +136,7 @@ import {
     type EntityHopSecurityResult,
     type FilterNode,
     GetRecordChangeQueryRowFilter,
+    SYSTEM_USER_ID,
     WellKnownUserSource,
     type RLSEnforcementRolloutConfig,
     type RLSStampAttachment,
@@ -14169,9 +14170,111 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /** An ItemFilter that is exactly `1=0` (spacing aside): the caller wants no rows from the item. */
     private static readonly _noRowItemFilter = /^\s*1\s*=\s*0\s*$/;
 
+    /**
+     * Lower-cased `MJ_Metadata` entity names omitted for scope-limited principals
+     * (matching `MetadataDatasetMemo` / `IsMetadataScopeLimitedPrincipal`).
+     */
+    private static readonly _scopeLimitedOmittedMetadataEntities: ReadonlySet<string> = new Set<string>([
+        'mj: dashboards',
+        'mj: queries',
+        'mj: query sqls',
+        'mj: query categories',
+        'mj: query permissions',
+        'mj: query fields',
+        'mj: query entities',
+        'mj: query parameters',
+        'mj: query dependencies',
+    ]);
+
+    /** Lower-cased `MJ_Metadata` item codes omitted for scope-limited principals. */
+    private static readonly _scopeLimitedOmittedMetadataCodes: ReadonlySet<string> = new Set<string>([
+        'dashboards',
+        'queries',
+        'querysqls',
+        'querycategories',
+        'querypermissions',
+        'queryfields',
+        'queryentities',
+        'queryparameters',
+        'querydependencies',
+    ]);
+
     /** Whether a dataset ItemFilter asks for no rows at all, so the item needs no read. */
     private static isNoRowItemFilter(filter: string | undefined): boolean {
         return !!filter && GenericDatabaseProvider._noRowItemFilter.test(filter);
+    }
+
+    /**
+     * Returns `true` when `user` is a scope-limited principal whose `MJ_Metadata` payload must omit
+     * `MJ: Dashboards` and all `MJ: Queries` / `MJ: Query *` metadata items (matching
+     * `IsMetadataScopeLimitedPrincipal` in MJServer).
+     */
+    private isMetadataScopeLimitedPrincipal(user: UserInfo): boolean {
+        if (this.isSystemCaller(user)) {
+            return false;
+        }
+        const magicLinkScope = user.MagicLinkScope;
+        const hasMagicLinkScope = Boolean(magicLinkScope?.ResourceID || magicLinkScope?.ResourceType);
+        return (
+            Boolean(user.IsMagicLinkAnonymous) ||
+            hasMagicLinkScope ||
+            Boolean(user.WidgetGuestContext) ||
+            Boolean(user.APIKeyRowFilters && user.APIKeyRowFilters.length > 0) ||
+            Boolean(user.APIKeyActingContext) ||
+            user.AuthMethod === 'PublicAnonymous'
+        );
+    }
+
+    /** True when the given `MJ_Metadata` item must be emptied for scope-limited principals. */
+    private isOmittedForScopeLimitedMetadata(entityLower: string, codeLower: string): boolean {
+        if (
+            GenericDatabaseProvider._scopeLimitedOmittedMetadataEntities.has(entityLower) ||
+            GenericDatabaseProvider._scopeLimitedOmittedMetadataCodes.has(codeLower)
+        ) {
+            return true;
+        }
+        return ProviderBase.QueryMetadataItemCodes.some((c) => c.trim().toLowerCase() === codeLower);
+    }
+
+    /**
+     * Builds the dialect-neutral SQL row filter for `MJ: Dashboards` inside `MJ_Metadata` using the
+     * actual `DashboardPermission`, `DashboardCategoryPermission`, and `DashboardCategory` schema.
+     * Qualifies every outer column reference against the entity's base view so correlated subqueries
+     * never produce ambiguous column references on SQL Server or PostgreSQL.
+     */
+    private buildDashboardMetadataRowFilter(
+        item: Record<string, unknown>,
+        entity: EntityInfo | undefined,
+        contextUser: UserInfo,
+    ): string {
+        const escapedUid = EscapeSQLString(contextUser.ID);
+        const systemUserId = UserCache.Instance.GetSystemUser()?.ID ?? SYSTEM_USER_ID;
+        const escapedSysUid = EscapeSQLString(systemUserId);
+        const baseViewName = String(item['EntityBaseView'] || entity?.BaseView || 'vwDashboards');
+        const outerRef = this.Dialect.QuoteIdentifier(baseViewName);
+        const idCol = this.Dialect.QuoteIdentifier('ID');
+        const uidCol = this.Dialect.QuoteIdentifier('UserID');
+        const typeCol = this.Dialect.QuoteIdentifier('Type');
+        const catIdCol = this.Dialect.QuoteIdentifier('CategoryID');
+        const dashIdCol = this.Dialect.QuoteIdentifier('DashboardID');
+        const dashCatIdCol = this.Dialect.QuoteIdentifier('DashboardCategoryID');
+        const canReadCol = this.Dialect.QuoteIdentifier('CanRead');
+        const trueLit = this.Dialect.BooleanLiteral(true);
+        const dpTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardPermission');
+        const dcpTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardCategoryPermission');
+        const dcTbl = this.QuoteSchemaAndView(this.MJCoreSchemaName, 'DashboardCategory');
+
+        return (
+            `(${outerRef}.${typeCol} = 'Code' ` +
+            `OR ${outerRef}.${uidCol} = '${escapedUid}' ` +
+            `OR ${outerRef}.${uidCol} = '${escapedSysUid}' ` +
+            `OR ${outerRef}.${uidCol} IS NULL ` +
+            `OR EXISTS (SELECT 1 FROM ${dpTbl} dp WHERE dp.${dashIdCol} = ${outerRef}.${idCol} AND dp.${uidCol} = '${escapedUid}' AND dp.${canReadCol} = ${trueLit}) ` +
+            `OR (${outerRef}.${catIdCol} IS NOT NULL AND (` +
+            `EXISTS (SELECT 1 FROM ${dcpTbl} dcp WHERE dcp.${dashCatIdCol} = ${outerRef}.${catIdCol} AND dcp.${uidCol} = '${escapedUid}' AND dcp.${canReadCol} = ${trueLit}) ` +
+            `OR EXISTS (SELECT 1 FROM ${dcTbl} dc WHERE dc.${idCol} = ${outerRef}.${catIdCol} AND dc.${uidCol} = '${escapedUid}')` +
+            `)))`
+        );
     }
 
     /**
@@ -14215,17 +14318,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             const entityLower = entityName.trim().toLowerCase();
-            const isScopeLimited =
-                Boolean(contextUser.IsMagicLinkAnonymous) ||
-                Boolean(contextUser.WidgetGuestContext) ||
-                Boolean(contextUser.MagicLinkScope);
+            const codeLower = code.trim().toLowerCase();
             // M11: MJ_Metadata skips generic CanRead for core schema bootstrap, but user-authored
-            // Dashboards and saved Query SQLs must never leak across principals or to scope-limited guests.
-            if (isScopeLimited && (entityLower === 'mj: dashboards' || entityLower === 'mj: queries' || entityLower === 'mj: query sqls')) {
+            // Dashboards and all 9 Query metadata entities must never leak to scope-limited principals.
+            if (this.isMetadataScopeLimitedPrincipal(contextUser) && this.isOmittedForScopeLimitedMetadata(entityLower, codeLower)) {
                 return { Filter: '1=0', RowFilter: '', Refusal: null };
             }
-            if (entityLower === 'mj: dashboards' && !this.isSystemCaller(contextUser) && contextUser.Type?.trim().toLowerCase() !== 'owner') {
-                const escapedUid = EscapeSQLString(contextUser.ID);
+            const isPrivilegedDashboardReader =
+                this.isSystemCaller(contextUser) ||
+                contextUser.Type?.trim().toLowerCase() === 'owner' ||
+                Boolean(contextUser.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system'));
+            if (entityLower === 'mj: dashboards' && !isPrivilegedDashboardReader) {
                 const entity = this.EntityByName(entityName);
                 const rlsClause = entity
                     ? entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '', undefined, this.PlatformKey)
@@ -14233,22 +14336,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (rlsClause) {
                     return { Filter: filter, RowFilter: rlsClause, Refusal: null };
                 }
-                const uidCol = this.QuoteIdentifier('UserID');
-                const idCol = this.QuoteIdentifier('ID');
-                const typeCol = this.QuoteIdentifier('Type');
-                const rpTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('ResourcePermission')}`;
-                const rtTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('ResourceType')}`;
-                const urTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('UserRole')}`;
-                const dashboardOwnerOrGranted =
-                    `(${typeCol} = 'Code' OR ${uidCol} = '${escapedUid}' OR ${uidCol} IS NULL OR EXISTS (` +
-                    `SELECT 1 FROM ${rpTbl} rp INNER JOIN ${rtTbl} rt ON rt.${idCol} = rp.${this.QuoteIdentifier('ResourceTypeID')} ` +
-                    `WHERE rt.${this.QuoteIdentifier('Name')} = 'Dashboards' ` +
-                    `AND LOWER(CAST(rp.${this.QuoteIdentifier('ResourceRecordID')} AS VARCHAR(450))) = LOWER(CAST(${idCol} AS VARCHAR(450))) ` +
-                    `AND rp.${this.QuoteIdentifier('Status')} = 'Approved' ` +
-                    `AND (rp.${this.QuoteIdentifier('StartSharingAt')} IS NULL OR rp.${this.QuoteIdentifier('StartSharingAt')} <= ${this.Dialect.CurrentTimestampUTC()}) ` +
-                    `AND (rp.${this.QuoteIdentifier('EndSharingAt')} IS NULL OR rp.${this.QuoteIdentifier('EndSharingAt')} >= ${this.Dialect.CurrentTimestampUTC()}) ` +
-                    `AND ((rp.${this.QuoteIdentifier('Type')} = 'User' AND rp.${uidCol} = '${escapedUid}') ` +
-                    `OR (rp.${this.QuoteIdentifier('Type')} = 'Role' AND rp.${this.QuoteIdentifier('RoleID')} IN (SELECT ${this.QuoteIdentifier('RoleID')} FROM ${urTbl} WHERE ${uidCol} = '${escapedUid}')))))`;
+                const dashboardOwnerOrGranted = this.buildDashboardMetadataRowFilter(item, entity, contextUser);
                 return { Filter: filter, RowFilter: dashboardOwnerOrGranted, Refusal: null };
             }
             return { Filter: filter, RowFilter: '', Refusal: null };
@@ -14526,11 +14614,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 });
                 continue;
             }
-            // An ItemFilter of exactly `1=0` asks for no rows, whatever the stored WhereClause or the
-            // caller's row filter add to it, so the item is answered without a read. The scoped
-            // metadata reload (ProviderBase.TryPartialMetadataReload) sends it for every item it does
-            // not reload; each used to run its own empty SELECT, one pool connection apiece.
-            if (GenericDatabaseProvider.isNoRowItemFilter(itemFilters?.find(f => f?.ItemCode === code)?.Filter)) {
+            // An ItemFilter (or scope-limited omission) of exactly `1=0` asks for no rows, whatever
+            // the stored WhereClause or the caller's row filter add to it, so the item is answered
+            // without a read. The scoped metadata reload (ProviderBase.TryPartialMetadataReload)
+            // sends it for every item it does not reload; each used to run its own empty SELECT, one
+            // pool connection apiece.
+            if (
+                GenericDatabaseProvider.isNoRowItemFilter(itemFilters?.find(f => f?.ItemCode === code)?.Filter) ||
+                GenericDatabaseProvider.isNoRowItemFilter(scope.Filter)
+            ) {
                 noRowResults.push({
                     EntityID: entityID,
                     EntityName: entityName,
@@ -14940,7 +15032,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Scope checks have already succeeded for every item. Mirror the
             // data path only for its exact empty filter, never for a substring.
             const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
-            if (GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+            if (
+                GenericDatabaseProvider.isNoRowItemFilter(filter) ||
+                GenericDatabaseProvider.isNoRowItemFilter(scopes[index].Filter)
+            ) {
                 return { ...common, query: -1 };
             }
 

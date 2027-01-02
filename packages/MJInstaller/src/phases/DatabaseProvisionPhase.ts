@@ -940,6 +940,17 @@ GO`;
       'spCreateRecordAccessGrant',
       'spUpdateRecordAccessGrant',
       'spDeleteRecordAccessGrant',
+      // F-19: Server-internal Inbox sync/reauth sprocs (revoked from cdp_UI; granted directly to runtime API user)
+      'spInboxAcquireAccountSyncLease',
+      'spInboxRenewAccountSyncLease',
+      'spInboxReleaseAccountSyncLease',
+      'spInboxAssertAccountSyncLeaseHeld',
+      'spInboxCommitAccountSyncBookkeeping',
+      'spInboxClaimReauthNotificationDelivery',
+      'spInboxAssertReauthClaimHeld',
+      'spInboxMarkReauthNotificationDelivered',
+      'spInboxResetAccountAfterReconnect',
+      'spInboxUpdateAccountSyncConfig',
     ];
     const tableSelectLines = viewOrTableSelects.map(
       (obj) =>

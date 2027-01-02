@@ -39,6 +39,7 @@ import type { MemoryWriteManager, MemoryWriteRequest, MemoryWriteResult } from '
 import { CarryForwardToolFamily, type CarryForwardToolStepOutput } from '../../tool-result-format';
 import type { AgentRunContext } from '../AgentRunContext';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
+import { IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type {
     ActionResultSummary,
@@ -211,6 +212,21 @@ export class AgentTurnToolsAndFinishIfHelper {
                 },
             });
 
+            if (IsElevatedOrAnonymousGuestRun(params)) {
+                const refusal: MemoryWriteResult = {
+                    disposition: 'rejected-untrusted',
+                    reason: 'Durable memory writes are disabled for anonymous or widget guest sessions',
+                    durationMs: 0,
+                    request: write,
+                };
+                await ctx.Hooks.FinalizeStepEntity(writeStep, false, refusal.reason, {
+                    disposition: refusal.disposition,
+                    reason: refusal.reason,
+                    durationMs: 0,
+                });
+                results.push(refusal);
+                continue;
+            }
             if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
                 await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
             }
@@ -280,6 +296,12 @@ export class AgentTurnToolsAndFinishIfHelper {
         }
         if (effectiveAllowMemoryWrite !== true) {
             return { Reason: 'AllowMemoryWrite=false', Told: 'this agent does not have durable memory writes enabled' };
+        }
+        if (IsElevatedOrAnonymousGuestRun(params)) {
+            return {
+                Reason: 'elevated or anonymous guest run',
+                Told: 'durable memory writes are disabled for anonymous or widget guest sessions',
+            };
         }
         if (ctx.Hooks.RunAudienceAddsReader(params)) {
             return { Reason: 'shared conversation', Told: 'memory writes are not available in a shared conversation' };

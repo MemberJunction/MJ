@@ -12,7 +12,7 @@ import { StatusUpdateOwnerID, StatusUpdateOwnerKey } from '../generic/PushStatus
 import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
-import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
+import { AssertNotImpersonationSession, GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { InstallRemoteOperationServerGovernance } from '../operations/RemoteOperationServerGovernance.js';
 import { LoadSynthesizeArtifactFromSourcesOperation } from '../operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import { LoadArtifactComplianceAuditOperation } from '../operations/ArtifactComplianceAuditHelper.js';
@@ -113,6 +113,12 @@ export function RemoteOperationProgressFilter({
         return false;
     }
     const subscriberUser = context?.userPayload?.userRecord as UserInfo | undefined;
+    if (
+        GetImpersonationSession(context?.userPayload) !== null ||
+        GetImpersonationSession(subscriberUser) !== null
+    ) {
+        return false;
+    }
     const subscriberKey = StatusUpdateOwnerKey(subscriberUser);
     if (!subscriberKey || !payload.OwnerKey) {
         return false; // fail closed — missing principal key on either side never delivers
@@ -246,6 +252,7 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
      * `ExecuteRemoteOperation` with the same id in `progressChannelId`. The server publishes one event per
      * `RemoteOpProgress` the operation emits; filtered by `channelId` so concurrent calls never interleave.
      */
+    @RefuseImpersonationSessions()
     @Subscription(() => RemoteOperationProgressNotification, {
         topics: REMOTE_OP_PROGRESS_TOPIC,
         filter: RemoteOperationProgressFilter,

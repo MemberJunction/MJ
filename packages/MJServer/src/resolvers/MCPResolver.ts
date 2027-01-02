@@ -636,8 +636,8 @@ export class MCPResolver extends ResolverBase {
             // Publish initial progress
             this.publishProgress(pubSub, sessionId, user.ID, ConnectionID, 'connecting', 'Connecting to MCP server...');
 
-            // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            // Connect if not already connected (per-user for OAuth2 / user-delegated connections)
+            const isConnected = manager.isConnected(ConnectionID, user);
             if (!isConnected) {
                 LogStatus(`MCPResolver: Connecting to MCP server for connection ${ConnectionID}`);
                 try {
@@ -663,7 +663,7 @@ export class MCPResolver extends ResolverBase {
             }
 
             // Get connection info for the result
-            const connectionInfo = manager.getConnectionInfo(ConnectionID);
+            const connectionInfo = manager.getConnectionInfo(ConnectionID, user);
             const serverName = connectionInfo?.serverName || 'Unknown Server';
             const connectionName = connectionInfo?.connectionName || 'Unknown Connection';
 
@@ -770,8 +770,8 @@ export class MCPResolver extends ResolverBase {
             await manager.initialize(user, { publicUrl });
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 2 complete - Manager initialized (${Date.now() - startTime}ms)`, verboseOnly: true });
 
-            // Connect if not already connected
-            const isConnected = manager.isConnected(ConnectionID);
+            // Connect if not already connected (per-user for OAuth2 / user-delegated connections)
+            const isConnected = manager.isConnected(ConnectionID, user);
             LogStatusEx({ message: `MCPResolver: [${ToolName}] Step 3 - Connection status: ${isConnected ? 'already connected' : 'needs connection'}`, verboseOnly: true });
             if (!isConnected) {
                 LogStatus(`MCPResolver: [${ToolName}] Connecting to MCP server for connection ${ConnectionID}...`);
@@ -1418,25 +1418,23 @@ export class MCPResolver extends ResolverBase {
                 // Ignore unparseable config entry
             }
         }
-        const explorerUrl = process.env['MJ_EXPLORER_URL']?.trim();
-        if (explorerUrl) {
+        const candidateUrls = [
+            configInfo?.magicLink?.explorerUrl,
+            process.env['MJ_MAGIC_LINK_EXPLORER_URL'],
+            process.env['MJ_EXPLORER_URL'],
+            process.env['MJ_EXPLORER_PUBLIC_URL'],
+            publicUrl,
+        ];
+        for (const candidate of candidateUrls) {
+            const trimmed = candidate?.trim();
+            if (!trimmed) continue;
             try {
-                const parsed = new URL(explorerUrl);
+                const parsed = new URL(trimmed);
                 if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
                     origins.add(parsed.origin);
                 }
             } catch {
-                // Ignore unparseable MJ_EXPLORER_URL
-            }
-        }
-        if (publicUrl) {
-            try {
-                const parsed = new URL(publicUrl);
-                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                    origins.add(parsed.origin);
-                }
-            } catch {
-                // Ignore unparseable publicUrl
+                // Ignore unparseable URL entry
             }
         }
         const isLocalDev =

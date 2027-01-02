@@ -45,7 +45,7 @@ async function resolveChildLookupUser(provider: IMetadataProvider, fallbackActor
     );
 }
 
-async function verifyCallerCanReadArtifactVersion(
+export async function VerifyCallerCanReadArtifactVersion(
     provider: IMetadataProvider,
     actor: UserInfo,
     artifactVersionId: string
@@ -75,6 +75,16 @@ async function verifyCallerCanReadArtifactVersion(
     const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, artifactId, actor);
     if (!perms?.CanRead) {
         return 'Permission denied: you do not have read access to the referenced artifact.';
+    }
+    const canReadVersion = await ArtifactPermissionEngine.Instance.CanReadArtifactVersion(
+        provider,
+        artifactId,
+        artifactVersionId,
+        actor,
+        perms
+    );
+    if (!canReadVersion) {
+        return 'Permission denied: you do not have read access to the referenced artifact version.';
     }
     return null;
 }
@@ -148,7 +158,7 @@ export class MJConversationDetailArtifactEntityServer extends MJConversationDeta
 
                 if (versionChanged) {
                     try {
-                        const refusal = await verifyCallerCanReadArtifactVersion(
+                        const refusal = await VerifyCallerCanReadArtifactVersion(
                             provider as IMetadataProvider,
                             actor,
                             targetVersionId

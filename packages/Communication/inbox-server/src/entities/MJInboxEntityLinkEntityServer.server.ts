@@ -12,7 +12,7 @@ import {
   ValidationErrorType,
   type ValidationResult,
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   MJInboxEntityLinkEntity,
   type MJInboxMessageEntity,
@@ -205,15 +205,59 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
       }
     }
 
-    if (!this.TargetEntityID || !this.TargetRecordID) {
+    if (!this.TargetEntityID || !this.TargetRecordID?.trim()) {
       return this.failField('TargetRecordID', opaqueError);
     }
-    const targetEntity = provider.Entities.find((e) => UUIDsEqual(e.ID, this.TargetEntityID));
+    const targetEntity =
+      (typeof provider.EntityByID === 'function' ? provider.EntityByID(this.TargetEntityID) : undefined) ??
+      provider.Entities.find((e) => UUIDsEqual(e.ID, this.TargetEntityID));
     if (!targetEntity || !targetEntity.GetUserPermisions(actor).CanRead) {
       return this.failField('TargetEntityID', opaqueError);
     }
-    const targetKey = CompositeKey.FromURLSegment(targetEntity, this.TargetRecordID);
-    if (targetKey.KeyValuePairs.length === 0) {
+    if (!Array.isArray(targetEntity.PrimaryKeys) || targetEntity.PrimaryKeys.length === 0) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    // P1-8: Parse and verify TargetRecordID strictly 1:1 against targetEntity.PrimaryKeys
+    // inside try/catch so malformed segments or arbitrary non-PK columns fail closed.
+    let targetKey: CompositeKey;
+    try {
+      targetKey = CompositeKey.FromURLSegment(targetEntity, this.TargetRecordID.trim());
+    } catch {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    if (!targetKey.HasValue || targetKey.KeyValuePairs.length !== targetEntity.PrimaryKeys.length) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    const pkByLowerName = new Map(
+      targetEntity.PrimaryKeys.map((pk) => [pk.Name.trim().toLowerCase(), pk] as const),
+    );
+    const seenPkNames = new Set<string>();
+    for (const kv of targetKey.KeyValuePairs) {
+      const lowerName = (kv.FieldName ?? '').trim().toLowerCase();
+      const pkInfo = lowerName ? pkByLowerName.get(lowerName) : undefined;
+      if (!pkInfo || seenPkNames.has(lowerName)) {
+        return this.failField('TargetRecordID', opaqueError);
+      }
+      if (kv.Value === null || kv.Value === undefined) {
+        return this.failField('TargetRecordID', opaqueError);
+      }
+      const strVal = String(kv.Value).trim();
+      if (strVal.length === 0) {
+        return this.failField('TargetRecordID', opaqueError);
+      }
+      const sqlType = (pkInfo.Type ?? '').trim().toLowerCase();
+      if ((sqlType === 'uniqueidentifier' || sqlType === 'uuid') && !IsValidUUID(strVal)) {
+        return this.failField('TargetRecordID', opaqueError);
+      }
+      seenPkNames.add(lowerName);
+    }
+    if (seenPkNames.size !== pkByLowerName.size) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    let whereClause: string;
+    try {
+      whereClause = targetKey.ToWhereClause();
+    } catch {
       return this.failField('TargetRecordID', opaqueError);
     }
     const pkFields = targetEntity.PrimaryKeys.map((pk) => pk.Name);
@@ -221,7 +265,7 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
       {
         EntityName: targetEntity.Name,
         Fields: pkFields,
-        ExtraFilter: targetKey.ToWhereClause(),
+        ExtraFilter: whereClause,
         MaxRows: 1,
         BypassCache: true,
         ResultType: 'simple',

@@ -1,7 +1,14 @@
 import { ActionParam } from '@memberjunction/actions-base';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseAccountingAction } from '../../base/base-accounting-action';
-import { IsAnonymousPrincipal, LogError, UserInfo } from '@memberjunction/core';
+import {
+    EntityPermissionType,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
+    LogError,
+    Metadata,
+    UserInfo,
+} from '@memberjunction/core';
 import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialEngine, ResolvedCredential } from '@memberjunction/credentials';
 import { BaseAction } from '@memberjunction/actions';
@@ -87,7 +94,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         if (!contextUser) {
             throw new Error('Context user is required for Business Central API calls');
         }
-        if (!contextUser.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+        if (!contextUser.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonatedCaller(contextUser)) {
             throw new Error('Authenticated non-impersonated context user is required for Business Central API calls');
         }
 
@@ -203,7 +210,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     ): Promise<BusinessCentralConnection> {
         const configuration = ParseJSONObject(integration.Configuration, `Configuration of CompanyIntegration ${integration.ID}`);
         const credentialValues = integration.CredentialID
-            ? await this.loadCredentialValues(integration.CredentialID, integration.ID, contextUser)
+            ? await this.loadCredentialValues(integration.CredentialID, integration.ID, contextUser, integration.CompanyID)
             : {};
         const config = ResolveBusinessCentralConnectorConfig(integration, configuration, credentialValues);
 
@@ -238,17 +245,32 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     protected async loadCredentialValues(
         credentialId: string,
         companyIntegrationId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        companyId?: string
     ): Promise<JSONObject> {
-        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || this.isImpersonatedCaller(contextUser)) {
             throw new Error('Authenticated non-impersonated context user is required to load Business Central credentials.');
         }
-        this.assertCallerCanReadCompanyIntegrations(contextUser);
+        const { queryUser, elevatedViaCompanyRead } = await this.resolveCompanyIntegrationReadContext(
+            companyId ?? '',
+            contextUser
+        );
+
+        const md = this.requestProvider ?? Metadata.Provider;
+        const credEntity = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Credentials') : undefined;
+        const callerExplicitlyDeniedCredentials =
+            !IsOwnerOrSystemUser(contextUser) &&
+            Boolean(
+                credEntity &&
+                typeof credEntity.CheckPermissions === 'function' &&
+                !credEntity.CheckPermissions(contextUser, EntityPermissionType.Read, false)
+            );
+        const requireCallerAuthorization = !elevatedViaCompanyRead && !callerExplicitlyDeniedCredentials;
 
         // Through CredentialEngine (#4928), so the read writes its access-audit row and LastUsedAt like
         // every other credential consumer, instead of a bare entity Load.
         const engine = CredentialEngine.Instance;
-        await engine.Config(false, contextUser, this.requestProvider);
+        await engine.Config(false, elevatedViaCompanyRead ? queryUser : contextUser, this.requestProvider);
         let resolved: ResolvedCredential;
         try {
             resolved = await engine.GetCredential('', {
@@ -256,7 +278,7 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
                 contextUser,
                 subsystem: BC_CREDENTIAL_SUBSYSTEM,
                 expectedCredentialTypes: BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
-                requireCallerAuthorization: true,
+                requireCallerAuthorization,
             });
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);

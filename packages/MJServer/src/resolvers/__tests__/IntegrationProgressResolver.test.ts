@@ -181,22 +181,35 @@ describe('MatchesIntegrationSubscription', () => {
         expect(MatchesIntegrationSubscription(n, { runID: 'run-2' }, ctx)).toBe(false);
     });
 
-    it('filters by companyIntegrationID (including multi-connector CompanyIntegrationIDs array)', () => {
-        const n: IntegrationProgressTopicPayload = {
+    it('filters by companyIntegrationID and requires every connector in CompanyIntegrationIDs to match', () => {
+        const singleConnector: IntegrationProgressTopicPayload = {
+            ...baseNotification(),
+            CompanyIntegrationIDs: ['ci-1'],
+        };
+        const multiConnector: IntegrationProgressTopicPayload = {
             ...baseNotification(),
             CompanyIntegrationIDs: ['ci-1', 'ci-extra'],
         };
         const ctx = makeSubContext(ALICE_USER);
-        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-1' }, ctx)).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-extra' }, ctx)).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-2' }, ctx)).toBe(false);
+        expect(MatchesIntegrationSubscription(singleConnector, { companyIntegrationID: 'ci-1' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(singleConnector, { companyIntegrationID: 'ci-2' }, ctx)).toBe(false);
+        expect(MatchesIntegrationSubscription(multiConnector, { companyIntegrationID: 'ci-1' }, ctx)).toBe(false);
+        expect(MatchesIntegrationSubscription(multiConnector, { companyIntegrationID: 'ci-extra' }, ctx)).toBe(false);
     });
 
-    it('filters by topic for an authorized user', () => {
-        const n = baseNotification({ Topic: 'Sync' });
-        const ctx = makeSubContext(ALICE_USER);
-        expect(MatchesIntegrationSubscription(n, { topic: 'Sync' }, ctx)).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { topic: 'RSU' }, ctx)).toBe(false);
+    it('filters by topic (requiring Owner/System for unscoped events, or matching OwnerUserID for non-owners)', () => {
+        const unowned = baseNotification({ Topic: 'Sync' });
+        const ownedByAlice: IntegrationProgressTopicPayload = {
+            ...baseNotification({ Topic: 'Sync' }),
+            OwnerUserID: ALICE_ID,
+        };
+        const aliceCtx = makeSubContext(ALICE_USER);
+        const ownerCtx = makeSubContext(OWNER_USER);
+        expect(MatchesIntegrationSubscription(unowned, { topic: 'Sync' }, aliceCtx)).toBe(false);
+        expect(MatchesIntegrationSubscription(ownedByAlice, { topic: 'Sync' }, aliceCtx)).toBe(true);
+        expect(MatchesIntegrationSubscription(ownedByAlice, { topic: 'RSU' }, aliceCtx)).toBe(false);
+        expect(MatchesIntegrationSubscription(unowned, { topic: 'Sync' }, ownerCtx)).toBe(true);
+        expect(MatchesIntegrationSubscription(unowned, { topic: 'RSU' }, ownerCtx)).toBe(false);
     });
 
     it('requires all supplied filters to match', () => {

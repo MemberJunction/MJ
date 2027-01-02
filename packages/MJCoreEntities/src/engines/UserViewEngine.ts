@@ -35,8 +35,9 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     // Private storage for view data
     private _views: MJUserViewEntityExtended[] = [];
 
-    // Track the user ID for filtering purposes
+    // Track the user context for per-user filtering without mutating cached entities
     private _contextUserId: string | null = null;
+    private _configuredUser: UserInfo | null = null;
 
     /**
      * Configures the engine by loading all User Views from the database.
@@ -48,11 +49,13 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
      */
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
         const md = provider ?? this.ProviderToUse;
-        const userId = contextUser?.ID || md.CurrentUser?.ID;
+        const resolvedUser = contextUser ?? md.CurrentUser ?? null;
+        const userId = resolvedUser?.ID;
 
         console.debug(`[UserViewEngine] Config() called: loaded=${this.Loaded}, forceRefresh=${forceRefresh}, viewCount=${this._views?.length ?? 0}`);
 
-        // Store the context user ID for filtering
+        // Store the context user and ID for filtering
+        this._configuredUser = resolvedUser;
         this._contextUserId = userId || null;
 
         const configs: Partial<BaseEnginePropertyConfig>[] = [
@@ -112,16 +115,16 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     /**
      * Get a view by its name for the specified user (M10): prefers the caller's own view first,
      * then shared/granted views the caller is authorized to read — never returning another user's
-     * private view.
+     * private view. Fails closed (`undefined`) when `user` is omitted.
      */
     public GetViewByNameForUser(viewName: string, user?: UserInfo): MJUserViewEntityExtended | undefined {
+        if (!user) {
+            return undefined;
+        }
         const targetLower = viewName.toLowerCase();
         const matches = this.AllViews.filter(v => v.Name.toLowerCase() === targetLower);
         if (matches.length === 0) {
             return undefined;
-        }
-        if (!user) {
-            return matches[0];
         }
         const ownMatch = matches.find(v => UUIDsEqual(v.UserID, user.ID));
         if (ownMatch) {
@@ -133,10 +136,11 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     /**
      * Evaluates whether `user` may view the given cached `MJUserViewEntityExtended` without
      * mutating the shared engine entity's cached permission flags (M10).
+     * Fails closed (`false`) when `user` is omitted.
      */
     public CanUserAccessView(view: MJUserViewEntityExtended, user?: UserInfo): boolean {
         if (!user) {
-            return true;
+            return false;
         }
         if (user.Type?.trim().toLowerCase() === 'owner' || user.UserRoles?.some(r => r.Role?.trim().toLowerCase() === 'system')) {
             return true;
@@ -212,27 +216,28 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     }
 
     /**
-     * Get all views accessible to the current user for a specific entity
-     * (includes owned views and shared views)
+     * Get all views accessible to the specified (or current) user for a specific entity
+     * (includes owned views, shared views, and resource-permission granted views).
+     * Evaluates stateless {@link MJUserViewEntityExtended.CanUserView} per user so shared
+     * engine instances never leak stateful cached flags across users. Fails closed (`[]`)
+     * when no user context is available.
+     *
      * @param entityId - The entity ID to filter by
+     * @param contextUser - Optional explicit user context (required on multi-user servers)
      * @returns Array of accessible views for the entity
      */
-    public GetAccessibleViewsForEntity(entityId: string): MJUserViewEntityExtended[] {
-        if (!this._contextUserId) {
-            // No user context - return all views for entity
-            return this.GetViewsForEntity(entityId);
+    public GetAccessibleViewsForEntity(entityId: string, contextUser?: UserInfo): MJUserViewEntityExtended[] {
+        const user = this.resolveEffectiveUser(contextUser);
+        if (!user) {
+            return [];
         }
 
         return this.AllViews
-            .filter(v =>
-                UUIDsEqual(v.EntityID, entityId) &&
-                (UUIDsEqual(v.UserID, this._contextUserId) || v.IsShared)
-            )
-            .filter(v => v.UserCanView) // Respect permission checks
+            .filter(v => UUIDsEqual(v.EntityID, entityId) && v.CanUserView(user))
             .sort((a, b) => {
                 // Sort: owned first, then by name
-                const aOwned = UUIDsEqual(a.UserID, this._contextUserId);
-                const bOwned = UUIDsEqual(b.UserID, this._contextUserId);
+                const aOwned = UUIDsEqual(a.UserID, user.ID);
+                const bOwned = UUIDsEqual(b.UserID, user.ID);
                 if (aOwned && !bOwned) return -1;
                 if (!aOwned && bOwned) return 1;
                 return a.Name.localeCompare(b.Name);
@@ -256,19 +261,40 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     }
 
     /**
-     * Get shared views for a specific entity (not owned by current user)
+     * Get shared views for a specific entity (not owned by the specified/current user).
+     * Uses stateless {@link MJUserViewEntityExtended.CanUserView} and fails closed without a user.
+     *
      * @param entityId - The entity ID to filter by
+     * @param contextUser - Optional explicit user context
      * @returns Array of shared views for the entity
      */
-    public GetSharedViewsForEntity(entityId: string): MJUserViewEntityExtended[] {
+    public GetSharedViewsForEntity(entityId: string, contextUser?: UserInfo): MJUserViewEntityExtended[] {
+        const user = this.resolveEffectiveUser(contextUser);
+        if (!user) {
+            return [];
+        }
         return this.AllViews
             .filter(v =>
                 UUIDsEqual(v.EntityID, entityId) &&
                 v.IsShared &&
-                !UUIDsEqual(v.UserID, this._contextUserId)
+                !UUIDsEqual(v.UserID, user.ID) &&
+                v.CanUserView(user)
             )
-            .filter(v => v.UserCanView)
             .sort((a, b) => a.Name.localeCompare(b.Name));
+    }
+
+    private resolveEffectiveUser(contextUser?: UserInfo): UserInfo | null {
+        if (contextUser) {
+            return contextUser;
+        }
+        if (this._configuredUser) {
+            return this._configuredUser;
+        }
+        try {
+            return this.ProviderToUse?.CurrentUser ?? null;
+        } catch {
+            return null;
+        }
     }
 
     /**

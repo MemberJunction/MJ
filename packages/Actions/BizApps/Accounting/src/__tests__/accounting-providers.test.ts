@@ -39,8 +39,20 @@ vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
   Metadata: vi.fn(),
   EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+  ImpersonationEntityPolicy: {
+    Instance: {
+      IsImpersonated: () => false,
+    },
+  },
   IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
     !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+  IsOwnerOrSystemUser: (u: { ID?: string; Type?: string; IsOwner?: boolean } | null | undefined) =>
+    Boolean(u && (u.IsOwner === true || u.Type?.toLowerCase() === 'owner' || u.ID === 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')),
+  WellKnownUserSource: {
+    Instance: {
+      GetSystemUser: vi.fn().mockResolvedValue(null),
+    },
+  },
   LogStatus: vi.fn(),
   LogError: vi.fn(),
   RunView: vi.fn().mockImplementation(() => ({
