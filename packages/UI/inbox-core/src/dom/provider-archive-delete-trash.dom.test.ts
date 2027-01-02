@@ -436,6 +436,7 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
       Data: makeWorkspaceData([], teamsAccounts, CHANNEL_TYPES),
     });
     wsNoTrash.Mount(hostNoTrash);
+    hostNoTrash.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     expect(hostNoTrash.querySelector('[data-testid="inbox-view-trash"]')).toBeNull();
     wsNoTrash.Destroy();
 
@@ -447,6 +448,7 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
       Data: makeWorkspaceData([], ACCOUNTS, CHANNEL_TYPES),
     });
     wsWithTrash.Mount(hostWithTrash);
+    hostWithTrash.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     const trashViewBtn = hostWithTrash.querySelector('[data-testid="inbox-view-trash"]');
     expect(trashViewBtn).not.toBeNull();
     expect(trashViewBtn?.textContent).toContain('Deleted');
@@ -515,7 +517,8 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
     });
     ws.Mount(host);
 
-    // Click Deleted in the left rail -> aggregates both Outlook and Gmail deleted threads
+    // Expand More and click Deleted in the left rail -> aggregates both Outlook and Gmail deleted threads
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-trash"]')!.click();
     expect(host.querySelector('[data-testid="inbox-thread-row-thr-del-outlook"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="inbox-thread-row-thr-del-gmail"]')).not.toBeNull();
@@ -586,6 +589,7 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
     });
     ws.Mount(host);
 
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-trash"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-permanent-delete"]')!.click();
 

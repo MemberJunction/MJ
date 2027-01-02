@@ -60,7 +60,6 @@ import {
   ResolveRailViewBadge,
   GetLatestRealInboxMessage,
   INBOX_VIEW_LABELS,
-  INBOX_VIEW_ORDER,
   PartitionNeedsYouThreads,
   ResolveAdjacentThreadID,
   ResolveThreadAttachmentCount,
@@ -70,6 +69,24 @@ import {
   type InboxStreamFilterState,
   type InboxViewCounts,
 } from '../engines/stream-state.engine.js';
+import {
+  AreLeftRailExpandedStatesEqual,
+  CountDistinctSelectedOutlookFolders,
+  FormatLeftRailSettingsTooltip,
+  GroupLeftRailAccounts,
+  INBOX_CUSTOM_VIEW_ICON,
+  INBOX_PRIMARY_VIEW_ORDER,
+  INBOX_PROJECT_DEFAULT_ICON,
+  INBOX_SECONDARY_VIEW_ORDER,
+  INBOX_VIEW_ICONS,
+  InboxAccountPolicyReconciler,
+  IsLeftRailChannelItemSelected,
+  IsLeftRailNodeExpanded,
+  ToggleLeftRailNode,
+  ToggleOutlookIncludedFolders,
+  type InboxLeftRailAccountGroup,
+  type InboxLeftRailChannelItem,
+} from '../engines/left-rail.engine.js';
 import {
   AfterAttachToRecordEventArgs,
   AfterBulkThreadActionEventArgs,
@@ -116,6 +133,8 @@ import {
   type InboxAttachmentModel,
   type InboxNavMode,
   NormalizeInboxLayoutPrefs,
+  NormalizeLeftRailExpandedState,
+  type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
   type InboxAttachSubmission,
   type InboxConfirmSenderCandidateRequest,
@@ -201,15 +220,18 @@ import {
   type InboxContextMenuItem,
 } from './context-menu.controller.js';
 import {
+  AttachLazyAvatarPhoto,
   ClearEl,
   CreateBtn,
   CreateEl,
   CreateInboxIconButton,
   CreateVendorChannelIcon,
+  ExtractInitials,
   FormatFriendlySidebarChannelName,
   InboxDomListenerBag,
   InboxIdsEqual,
   IsEditableDomTarget,
+  ResolveAvatarToneIndex,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import { InboxPaneSplitters } from './pane-splitter.js';
@@ -621,6 +643,21 @@ export class MJInboxWorkspaceController {
   private topbarStructuralKey: string | null = null;
   private syncAllBtnEl: HTMLButtonElement | null = null;
   private syncAllIconEl: HTMLElement | null = null;
+  private railSettingsBtn: HTMLButtonElement | null = null;
+  private isRailSettingsMenuOpen = false;
+  private readonly inlineFoldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
+  private readonly inlineFoldersLoadingIds = new Set<string>();
+  private readonly inlineFoldersSavingIds = new Set<string>();
+  private readonly inlineFoldersErrorByAccountId = new Map<string, string>();
+  private readonly inlineFolderLoadSeqByAccountId = new Map<string, number>();
+  private readonly inlineFolderPolicyRevByAccountId = new Map<string, number>();
+  private readonly inlineFolderPolicyWritesInFlight = new Map<string, number>();
+  private readonly accountPolicyReconciler = new InboxAccountPolicyReconciler();
+  private pendingLeftRailFocusRestore: {
+    TestId: string;
+    FallbackTestId?: string;
+    AccountKey?: string;
+  } | null = null;
   private showSchedulingTab: boolean | undefined = undefined;
   private schedulingActive = false;
   private controlledScheduling = false;
@@ -840,6 +877,24 @@ export class MJInboxWorkspaceController {
     if (this.isBulkActionPending && (prevAccountSig !== nextAccountSig || nextData.Threads.length === 0)) {
       this.bulkOpGeneration++;
       this.isBulkActionPending = false;
+    }
+    const prevFoldersByAcct = new Map<string, string>();
+    for (const prevAcct of this.data.Accounts) {
+      prevFoldersByAcct.set(
+        prevAcct.ID.trim().toLowerCase(),
+        JSON.stringify(prevAcct.IncludedFolders ?? []),
+      );
+    }
+    for (const nextAcct of nextData.Accounts) {
+      const acctKey = nextAcct.ID.trim().toLowerCase();
+      const prevSig = prevFoldersByAcct.get(acctKey);
+      const nextSig = JSON.stringify(nextAcct.IncludedFolders ?? []);
+      if (prevSig !== undefined && prevSig !== nextSig) {
+        this.inlineFolderPolicyRevByAccountId.set(
+          acctKey,
+          (this.inlineFolderPolicyRevByAccountId.get(acctKey) ?? 0) + 1,
+        );
+      }
     }
     this.data = this.cloneData(nextData);
     if (prevActiveAccountSig !== nextActiveAccountSig) {
@@ -1061,6 +1116,7 @@ export class MJInboxWorkspaceController {
     const nextId = (userId ?? '').trim().toLowerCase();
     this.currentUserID = userId;
     if (prevId !== nextId) {
+      this.clearInlineFolderState();
       this.scrubCalendarSessionState({
         ClearRenderedState: true,
         ResetLoadedFlag: true,
@@ -1220,6 +1276,8 @@ export class MJInboxWorkspaceController {
         if (next.NavMode !== previous.NavMode) {
           this.renderTopbar(doc);
           this.renderLeftRail(doc);
+        } else if (!AreLeftRailExpandedStatesEqual(next.LeftRailExpanded, previous.LeftRailExpanded)) {
+          this.renderLeftRail(doc);
         }
         if (next.ListCollapsed !== previous.ListCollapsed) this.renderCollapsedListStrip(doc);
         this.applyLayoutStyles();
@@ -1345,6 +1403,7 @@ export class MJInboxWorkspaceController {
     ChannelTypeID?: string | null;
     AccountID?: string | null;
     SelectedThreadID?: string | null;
+    PreserveUserView?: boolean;
   }): void {
     const rawNextView = state.View ?? this.streamState.ActiveView;
     const rawNextChannel =
@@ -1392,7 +1451,8 @@ export class MJInboxWorkspaceController {
       state.ChannelTypeID !== undefined &&
       !InboxIdsEqual(state.ChannelTypeID, this.streamState.ChannelTypeID);
     const requestedThreadOutsideCustomView = Boolean(
-      state.SelectedThreadID &&
+      !state.PreserveUserView &&
+        state.SelectedThreadID &&
         this.streamState.ActiveUserViewID &&
         !this.data.Threads.some((t) => InboxIdsEqual(t.ID, state.SelectedThreadID)),
     );
@@ -1406,6 +1466,22 @@ export class MJInboxWorkspaceController {
     const isNotifChannel =
       IsNotificationsChannelID(nextChannel) &&
       (state.ChannelTypeID !== undefined || !clearCustomView);
+    const targetAccount = nextAccount
+      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, nextAccount)) ?? null)
+      : null;
+    const isCompatibleAccountChannelPair = Boolean(
+      targetAccount &&
+        !IsAgentOwnedAccount(targetAccount) &&
+        nextChannel &&
+        !IsNotificationsChannelID(nextChannel) &&
+        InboxIdsEqual(targetAccount.ChannelTypeID, nextChannel),
+    );
+    const shouldClearStaleAccountForChannelChange = Boolean(
+      state.ChannelTypeID !== undefined &&
+        state.AccountID === undefined &&
+        nextAccount &&
+        (!nextChannel || (targetAccount && !InboxIdsEqual(targetAccount.ChannelTypeID, nextChannel))),
+    );
     this.streamState = {
       ...this.streamState,
       ActiveView: nextView,
@@ -1416,8 +1492,9 @@ export class MJInboxWorkspaceController {
             ...(viewChanged || isNotifChannel ? { HasAttachmentsOnly: false } : {}),
           }
         : {}),
-      ChannelTypeID: clearCustomView && !isNotifChannel ? null : nextChannel,
-      AccountID: isNotifChannel ? null : nextAccount,
+      ChannelTypeID:
+        clearCustomView && !isNotifChannel && !isCompatibleAccountChannelPair ? null : nextChannel,
+      AccountID: isNotifChannel || shouldClearStaleAccountForChannelChange ? null : nextAccount,
       SelectedThreadID: nextThread,
     };
     this.clearHiddenChannelFilterIfNeeded();
@@ -1669,6 +1746,9 @@ export class MJInboxWorkspaceController {
     this.topbarSchedulingModeBtn = null;
     this.topbarSettingsBtn = null;
     this.isSettingsMenuOpen = false;
+    this.railSettingsBtn = null;
+    this.isRailSettingsMenuOpen = false;
+    this.clearInlineFolderState();
     this.topbarRightEl = null;
     this.topbarStructuralKey = null;
     this.railListeners.Clear();
@@ -1825,12 +1905,36 @@ export class MJInboxWorkspaceController {
   }
 
   private clearHiddenChannelFilterIfNeeded(): boolean {
-    const activeChannelId = this.streamState.ChannelTypeID;
-    if (!activeChannelId || this.data.IsLoading) {
+    if (this.data.IsLoading) {
       return false;
     }
+    let cleared = false;
+    const activeAccountId = this.streamState.AccountID;
+    if (activeAccountId) {
+      const matchedAccount = this.data.Accounts.find((a) => InboxIdsEqual(a.ID, activeAccountId));
+      if (matchedAccount && !matchedAccount.IsActive) {
+        const remainingActiveForChannel = this.streamState.ChannelTypeID
+          ? this.data.Accounts.some(
+              (a) =>
+                a.IsActive &&
+                !IsAgentOwnedAccount(a) &&
+                InboxIdsEqual(a.ChannelTypeID, this.streamState.ChannelTypeID),
+            )
+          : false;
+        this.streamState = {
+          ...this.streamState,
+          AccountID: null,
+          ChannelTypeID: remainingActiveForChannel ? this.streamState.ChannelTypeID : null,
+        };
+        cleared = true;
+      }
+    }
+    const activeChannelId = this.streamState.ChannelTypeID;
+    if (!activeChannelId) {
+      return cleared;
+    }
     if (IsNotificationsChannelID(activeChannelId) && this.hasNotificationsChannel()) {
-      return false;
+      return cleared;
     }
     const accountsForChannel = this.data.Accounts.filter((a) =>
       InboxIdsEqual(a.ChannelTypeID, activeChannelId),
@@ -1840,10 +1944,10 @@ export class MJInboxWorkspaceController {
     const channelMeta = this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, activeChannelId));
     const isChannelInactive = Boolean(channelMeta && !channelMeta.IsActive);
     if (hasHiddenAccountsOnly || isChannelInactive) {
-      this.streamState = { ...this.streamState, ChannelTypeID: null };
+      this.streamState = { ...this.streamState, ChannelTypeID: null, AccountID: null };
       return true;
     }
-    return false;
+    return cleared;
   }
 
   private getActiveAccountThreads(): InboxThreadModel[] {
@@ -2674,7 +2778,7 @@ export class MJInboxWorkspaceController {
         this.changeLayout({ Density: next });
       },
       OnClearChannelFilter: () => {
-        this.streamState = { ...this.streamState, ChannelTypeID: null };
+        this.streamState = { ...this.streamState, ChannelTypeID: null, AccountID: null };
         this.persistStreamPrefs({ ChannelTypeID: null });
         this.ensureValidSelection();
         this.syncView(true);
@@ -2701,7 +2805,7 @@ export class MJInboxWorkspaceController {
         }
         this.explicitDeepLinkThreadID = null;
         this.pinnedReadThreadIDInUnreadView = null;
-        this.streamState = { ...this.streamState, ChannelTypeID: thread.ChannelTypeID };
+        this.streamState = { ...this.streamState, ChannelTypeID: thread.ChannelTypeID, AccountID: null };
         this.persistStreamPrefs({ ChannelTypeID: thread.ChannelTypeID });
         this.ensureValidSelection();
         this.syncView(true);
@@ -3248,6 +3352,7 @@ export class MJInboxWorkspaceController {
           ...this.streamState,
           ActiveView: nextView,
           ChannelTypeID: null,
+          AccountID: null,
           SelectedThreadID: threadID,
         };
         this.streamState = loaded
@@ -3844,32 +3949,47 @@ export class MJInboxWorkspaceController {
       ch.Category,
       FormatFriendlySidebarChannelName(ch, this.data.Accounts),
     ]);
-    const accounts = this.data.Accounts.map((a) => [
-      a.ID.trim().toLowerCase(),
-      a.ChannelTypeID.trim().toLowerCase(),
-      a.DisplayLabel,
-      a.AddressOrHandle,
-      a.HealthStatus,
-      a.IsActive,
-      a.DriverClass,
-      a.GroupLabel ?? '',
-      a.IncludedFolders ?? [],
-      a.AgentID ?? '',
-      a.AgentName ?? '',
-    ]);
+    const authoritativeUnreadByAccount = new Map<string, number>();
+    if (this.data.ViewCounts?.AccountUnreadCounts) {
+      for (const [acctKey, count] of Object.entries(this.data.ViewCounts.AccountUnreadCounts)) {
+        const normalizedKey = acctKey.trim().toLowerCase();
+        if (normalizedKey && typeof count === 'number' && Number.isFinite(count)) {
+          authoritativeUnreadByAccount.set(normalizedKey, Math.max(0, Math.floor(count)));
+        }
+      }
+    }
     const unreadByAccount = new Map<string, number>();
     for (const t of this.data.Threads) {
-      if (!t.IsRead && t.Status !== 'Archived') {
+      if (!t.IsRead && t.Status !== 'Archived' && t.Status !== 'Trash') {
         const key = t.AccountID.trim().toLowerCase();
         unreadByAccount.set(key, (unreadByAccount.get(key) ?? 0) + 1);
       }
     }
-    const agentAccountCounts = GetAgentOwnedAccounts(this.data.Accounts)
-      .filter((a) => a.IsActive)
-      .map((a) => {
-        const key = a.ID.trim().toLowerCase();
-        return [key, unreadByAccount.get(key) ?? 0];
-      });
+    const accounts = this.data.Accounts.map((a) => {
+      const key = a.ID.trim().toLowerCase();
+      const loadedFolders = this.inlineFoldersByAccountId.get(key);
+      const effectiveUnread = authoritativeUnreadByAccount.has(key)
+        ? authoritativeUnreadByAccount.get(key)!
+        : (unreadByAccount.get(key) ?? 0);
+      return [
+        key,
+        a.ChannelTypeID.trim().toLowerCase(),
+        a.DisplayLabel,
+        a.AddressOrHandle,
+        a.HealthStatus,
+        a.IsActive,
+        a.DriverClass,
+        a.GroupLabel ?? '',
+        a.IncludedFolders ?? [],
+        a.AgentID ?? '',
+        a.AgentName ?? '',
+        effectiveUnread,
+        this.inlineFoldersLoadingIds.has(key),
+        this.inlineFoldersSavingIds.has(key),
+        this.inlineFoldersErrorByAccountId.get(key) ?? '',
+        loadedFolders ? loadedFolders.map((f) => [f.ID, f.Name, f.DisplayName, f.UnreadCount ?? 0]) : null,
+      ];
+    });
     const userViews = (this.data.UserViews ?? []).map((v) => [
       v.ID.trim().toLowerCase(),
       v.Name,
@@ -3890,6 +4010,7 @@ export class MJInboxWorkspaceController {
     });
     return JSON.stringify([
       navMode,
+      NormalizeLeftRailExpandedState(this.layoutPrefs.LeftRailExpanded),
       this.streamState.ActiveView,
       (this.streamState.ActiveUserViewID ?? '').trim().toLowerCase(),
       (this.streamState.ProjectID ?? '').trim().toLowerCase(),
@@ -3898,8 +4019,8 @@ export class MJInboxWorkspaceController {
       userViews,
       (this.streamState.ChannelTypeID ?? '').trim().toLowerCase(),
       (this.streamState.AccountID ?? '').trim().toLowerCase(),
-      agentAccountCounts,
       this.streamState.UnreadOnly,
+      Boolean(this.callbacks.OnConnectAccountRequested),
       Boolean(this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount),
       Boolean(this.callbacks.OnUpdateAccountSyncPolicy),
       Boolean(this.callbacks.OnListAccountFolders),
@@ -3915,6 +4036,7 @@ export class MJInboxWorkspaceController {
       counts.Archive,
       counts.Sent,
       counts.Attachments,
+      counts.Trash ?? 0,
       Boolean(this.data.ShowConnectAccountsBanner),
       this.data.Rules.length,
       channels,
@@ -3948,12 +4070,24 @@ export class MJInboxWorkspaceController {
       return;
     }
     this.lastLeftRailFingerprint = nextFingerprint;
+    if (this.isRailSettingsMenuOpen) {
+      this.contextMenuCtrl?.Close(false);
+    }
     const prevRailScroll = this.leftRailHostEl.querySelector<HTMLElement>('.mj-inbox-rail-scroll');
     const prevRailScrollTop = prevRailScroll ? prevRailScroll.scrollTop : 0;
+    const activeEl = doc.activeElement as HTMLElement | null;
+    const focusInsideRail = Boolean(activeEl && this.leftRailHostEl.contains(activeEl));
+    const savedFocusTestId = focusInsideRail ? (activeEl?.dataset?.['testid'] ?? null) : null;
+    if (activeEl && activeEl !== doc.body && !focusInsideRail) {
+      // User intentionally moved focus outside the rail — never steal focus back.
+      this.pendingLeftRailFocusRestore = null;
+    }
+
     this.clearSlimFlyoutCloseTimer();
     this.railListeners.Clear();
     this.syncAllBtnEl = null;
     this.syncAllIconEl = null;
+    this.railSettingsBtn = null;
     ClearEl(this.leftRailHostEl);
 
     if (this.layoutPrefs.NavMode === 'hidden') return;
@@ -3966,237 +4100,479 @@ export class MJInboxWorkspaceController {
     rail.setAttribute('aria-label', 'Inbox navigation');
     rail.style.width = `${this.layoutPrefs.NavWidth}px`;
 
-    const railHead = CreateEl(doc, 'div', 'mj-inbox-rail-head');
-    railHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Views'));
-    if (this.callbacks.OnSaveUserView || (this.data.UserViews && this.data.UserViews.length > 0)) {
-      const advBtn = CreateInboxIconButton(
-        doc,
-        'fa-solid fa-sliders',
-        'Manage Custom Views',
-        'inbox-views-advanced-btn',
-      );
-      this.railListeners.Add(advBtn, 'click', () => this.OpenAdvancedViewsModal());
-      railHead.appendChild(advBtn);
-    }
-    if (this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount) {
-      const isBusy = this.isSyncingAccounts || Boolean(this.data.IsRefreshing);
-      const syncAllBtn = CreateInboxIconButton(
-        doc,
-        isBusy ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
-        isBusy ? 'Syncing active accounts…' : 'Sync all active accounts',
-        'inbox-sync-all-btn',
-      );
-      syncAllBtn.disabled = isBusy || !this.data.Accounts.some((a) => a.IsActive);
-      this.railListeners.Add(syncAllBtn, 'click', () => {
-        void this.handleSyncAllAccounts();
-      });
-      this.syncAllBtnEl = syncAllBtn;
-      this.syncAllIconEl = syncAllBtn.querySelector('i');
-      railHead.appendChild(syncAllBtn);
-    }
-    railHead.append(
-      this.navModeButton(doc, 'slim', 'fa-solid fa-angles-left', 'Use slim navigation', 'inbox-slim-nav-btn'),
-      this.navModeButton(doc, 'hidden', 'fa-solid fa-xmark', 'Hide navigation', 'inbox-collapse-nav-btn'),
-    );
-    rail.appendChild(railHead);
+    const viewsExpanded = this.isRailNodeExpanded('views');
+    rail.appendChild(this.buildLeftRailHead(doc, viewsExpanded));
 
     const scroll = CreateEl(doc, 'div', 'mj-inbox-rail-scroll');
-    scroll.appendChild(this.buildViews(doc));
-
-    // Dedicated Agent Inboxes section (excluded from Combined View unless explicitly selected)
-    const activeAgentAccounts = GetAgentOwnedAccounts(this.data.Accounts).filter((a) => a.IsActive);
-    if (activeAgentAccounts.length > 0) {
-      scroll.appendChild(this.buildAgentInboxesSection(doc, activeAgentAccounts));
+    if (viewsExpanded) {
+      scroll.appendChild(this.buildViews(doc));
     }
 
-    // Cross-App Projects filter section in left rail
+    // Collapsible PROJECTS section directly beneath VIEWS
     const accessibleProjects = this.data.Projects ?? [];
     if (accessibleProjects.length > 0) {
       scroll.appendChild(this.buildProjectsFilterSection(doc, accessibleProjects));
     }
 
-    // Connected Channels (First-Party & workspace multi-source channels) — omit empty/inactive groups
+    // Dedicated collapsible Agent Inboxes section (excluded from Combined View unless selected)
+    const activeAgentAccounts = GetAgentOwnedAccounts(this.data.Accounts).filter((a) => a.IsActive);
+    if (activeAgentAccounts.length > 0) {
+      scroll.appendChild(this.buildAgentInboxesSection(doc, activeAgentAccounts));
+    }
+
+    // CHANNELS section pinned near the bottom (margin-top: auto) above the compact footer
     const primaryChannels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.Category !== 'OpenApp' && c.IsActive),
       false,
     );
-    if (primaryChannels.length > 0) {
-      scroll.appendChild(this.buildChannelSection(doc, 'Accounts & Channels', primaryChannels));
-    }
-
-    // Downstream OpenApp Plugins
     const openApps = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter((c) => c.Category === 'OpenApp' && c.IsActive),
       true,
     );
-    if (openApps.length > 0) {
-      scroll.appendChild(this.buildChannelSection(doc, 'OpenApp Plugins', openApps));
+    const pendingFolderLoads: InboxAccountModel[] = [];
+    const channelsSection = this.buildChannelsSection(doc, primaryChannels, openApps, pendingFolderLoads);
+    if (channelsSection) {
+      scroll.appendChild(channelsSection);
     }
 
     rail.appendChild(scroll);
+    rail.appendChild(this.buildLeftRailFooter(doc));
+    this.leftRailHostEl.appendChild(rail);
+    if (prevRailScrollTop > 0) {
+      scroll.scrollTop = prevRailScrollTop;
+    }
+    this.restoreLeftRailFocus(savedFocusTestId);
+    if (pendingFolderLoads.length > 0) {
+      queueMicrotask(() => {
+        if (this.isDestroyed) return;
+        for (const acct of pendingFolderLoads) {
+          void this.loadInlineRailFolders(acct);
+        }
+      });
+    }
+  }
 
-    // Rail Footer
+  private isFocusableRailControl(el: HTMLElement | null): el is HTMLElement {
+    if (!el) return false;
+    if ('disabled' in el && Boolean((el as HTMLButtonElement | HTMLInputElement).disabled)) {
+      return false;
+    }
+    return true;
+  }
+
+  private restoreLeftRailFocus(savedFocusTestId: string | null): void {
+    if (!this.leftRailHostEl) return;
+    const pending = this.pendingLeftRailFocusRestore;
+    const primaryTestId = savedFocusTestId ?? pending?.TestId ?? null;
+    if (!primaryTestId) return;
+
+    const queryByTestId = (id: string): HTMLElement | null =>
+      this.leftRailHostEl?.querySelector<HTMLElement>(
+        `[data-testid="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`,
+      ) ?? null;
+
+    const target = queryByTestId(primaryTestId);
+    if (this.isFocusableRailControl(target)) {
+      target.focus({ preventScroll: true });
+      if (pending && pending.TestId === primaryTestId) {
+        this.pendingLeftRailFocusRestore = null;
+      }
+      return;
+    }
+
+    if (pending) {
+      const stillSaving = Boolean(
+        pending.AccountKey && this.inlineFoldersSavingIds.has(pending.AccountKey),
+      );
+      if (stillSaving) {
+        // Keep pending focus identity alive until the async mutation finishes and re-enables the control.
+        return;
+      }
+      const fallback = pending.FallbackTestId ? queryByTestId(pending.FallbackTestId) : null;
+      if (this.isFocusableRailControl(fallback)) {
+        fallback.focus({ preventScroll: true });
+      }
+      this.pendingLeftRailFocusRestore = null;
+    }
+  }
+
+  private buildLeftRailHead(doc: Document, viewsExpanded: boolean): HTMLElement {
+    const railHead = CreateEl(doc, 'div', 'mj-inbox-rail-head');
+    const viewsToggle = this.buildSectionToggleButton(
+      doc,
+      'Views',
+      'views',
+      viewsExpanded,
+      'inbox-rail-toggle-section-views',
+    );
+    const collapseBtn = this.navModeButton(
+      doc,
+      'slim',
+      'fa-solid fa-angles-left',
+      'Collapse navigation',
+      'inbox-slim-nav-btn',
+    );
+    railHead.append(viewsToggle, collapseBtn);
+    return railHead;
+  }
+
+  private buildSectionToggleButton(
+    doc: Document,
+    label: string,
+    nodeKey: string,
+    expanded: boolean,
+    testId: string,
+  ): HTMLButtonElement {
+    const toggleBtn = CreateBtn(doc, 'mj-inbox-rail-section-toggle', '', testId);
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
+    const chevron = CreateEl(doc, 'i', 'fa-solid fa-chevron-down mj-inbox-rail-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggleBtn.append(chevron, CreateEl(doc, 'span', 'mj-inbox-rail-label', label));
+    this.railListeners.Add(toggleBtn, 'click', () => this.toggleLeftRailNode(nodeKey));
+    return toggleBtn;
+  }
+
+  private buildLeftRailFooter(doc: Document): HTMLElement {
     const footer = CreateEl(doc, 'div', 'mj-inbox-rail-footer');
-
-    const activeAccountCount = this.data.Accounts.filter((a) => a.IsActive).length;
-    const accountsBtn = CreateBtn(doc, 'mj-inbox-rail-footer-btn', '', 'inbox-open-accounts-btn');
-    accountsBtn.append(
-      CreateEl(doc, 'span', undefined, 'Accounts & Plugins'),
-      CreateEl(doc, 'span', 'mj-inbox-pill', `${activeAccountCount} active`),
-    );
-    this.railListeners.Add(accountsBtn, 'click', () => this.OpenChannelRegistry());
-
-    const rulesBtn = CreateBtn(doc, 'mj-inbox-rail-footer-btn', '', 'inbox-open-rules-btn');
-    rulesBtn.append(
-      CreateEl(doc, 'span', undefined, 'Rules & Governance'),
-      CreateEl(doc, 'span', 'mj-inbox-pill', `${this.data.Rules.length} rules`),
-    );
-    this.railListeners.Add(rulesBtn, 'click', () => this.OpenRulesModal());
+    footer.dataset['testid'] = 'inbox-rail-footer';
 
     if (this.callbacks.OnConnectAccountRequested) {
-      const connectBtn = CreateBtn(doc, 'mj-inbox-rail-footer-btn mj-inbox-rail-connect-btn', '', 'inbox-rail-connect-account-btn');
+      const connectBtn = CreateBtn(
+        doc,
+        'mj-inbox-rail-connect-btn',
+        '',
+        'inbox-rail-connect-account-btn',
+      );
       if (!this.data.ShowConnectAccountsBanner) {
         connectBtn.setAttribute('data-mj-tour-anchor', 'comm.inbox-connect-accounts');
       }
       const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
       plusIcon.setAttribute('aria-hidden', 'true');
-      const labelSpan = CreateEl(doc, 'span', 'mj-inbox-rail-connect-label');
-      labelSpan.append(plusIcon, doc.createTextNode('Connect Account'));
-      connectBtn.appendChild(labelSpan);
+      connectBtn.append(plusIcon, CreateEl(doc, 'span', undefined, 'Connect'));
       this.railListeners.Add(connectBtn, 'click', () => {
         this.callbacks.OnConnectAccountRequested?.();
       });
       footer.appendChild(connectBtn);
     }
 
-    footer.append(accountsBtn, rulesBtn);
-    rail.appendChild(footer);
-    this.leftRailHostEl.appendChild(rail);
-    if (prevRailScrollTop > 0) {
-      scroll.scrollTop = prevRailScrollTop;
-    }
+    const activeAccountCount = this.data.Accounts.filter(
+      (a) => a.IsActive && a.AccountScope !== 'NativeVirtual',
+    ).length;
+    const tooltip = FormatLeftRailSettingsTooltip(activeAccountCount, this.data.Rules.length);
+    const settingsBtn = CreateInboxIconButton(
+      doc,
+      'fa-solid fa-gear',
+      tooltip,
+      'inbox-rail-settings-btn',
+    );
+    settingsBtn.classList.add('mj-inbox-rail-settings-btn');
+    settingsBtn.setAttribute('aria-haspopup', 'menu');
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    settingsBtn.dataset['skipAutoMarkRead'] = 'true';
+    this.railSettingsBtn = settingsBtn;
+    this.railListeners.Add(settingsBtn, 'click', () => this.toggleRailSettingsMenu(settingsBtn));
+    footer.appendChild(settingsBtn);
+
+    return footer;
   }
 
-  private buildViews(doc: Document): HTMLElement {
+  private toggleRailSettingsMenu(triggerBtn: HTMLButtonElement): void {
+    if (!this.contextMenuCtrl) return;
+    if (this.isRailSettingsMenuOpen && this.contextMenuCtrl.GetIsOpen()) {
+      this.contextMenuCtrl.Close(true);
+      return;
+    }
+    const rect = triggerBtn.getBoundingClientRect();
+    const win = triggerBtn.ownerDocument.defaultView;
+    const anchorRight = rect.right > 0 ? rect.right : 240;
+    const anchorBottom = rect.top > 0 ? rect.top - 6 : (win?.innerHeight || 800) - 52;
+    const activeAccountCount = this.data.Accounts.filter(
+      (a) => a.IsActive && a.AccountScope !== 'NativeVirtual',
+    ).length;
+    const items: InboxContextMenuItem[] = [
+      {
+        Kind: 'action',
+        ID: 'accounts',
+        Label: 'Accounts & Plugins',
+        IconClass: 'fa-solid fa-plug',
+        BadgeText: `${activeAccountCount} active`,
+        TestId: 'inbox-open-accounts-btn',
+        OnSelect: () => this.OpenChannelRegistry(),
+      },
+      {
+        Kind: 'action',
+        ID: 'rules',
+        Label: 'Rules & Governance',
+        IconClass: 'fa-solid fa-sliders',
+        BadgeText: `${this.data.Rules.length} ${this.data.Rules.length === 1 ? 'rule' : 'rules'}`,
+        TestId: 'inbox-open-rules-btn',
+        OnSelect: () => this.OpenRulesModal(),
+      },
+      { Kind: 'separator', ID: 'rail-settings-sep' },
+      {
+        Kind: 'action',
+        ID: 'preferences',
+        Label: 'Display & Preferences',
+        IconClass: 'fa-solid fa-gear',
+        TestId: 'inbox-rail-settings-preferences',
+        OnSelect: () => this.OpenSettings('display'),
+      },
+    ];
+    if (this.callbacks.OnSaveUserView || (this.data.UserViews && this.data.UserViews.length > 0)) {
+      items.push({
+        Kind: 'action',
+        ID: 'custom-views',
+        Label: 'Manage Custom Views',
+        IconClass: 'fa-solid fa-filter',
+        TestId: 'inbox-rail-settings-custom-views',
+        OnSelect: () => this.OpenAdvancedViewsModal(),
+      });
+    }
+    this.isRailSettingsMenuOpen = true;
+    triggerBtn.setAttribute('aria-expanded', 'true');
+    this.contextMenuCtrl.Open({
+      X: anchorRight,
+      Y: anchorBottom,
+      AlignRightToX: true,
+      AlignBottomToY: true,
+      AnchorTriggerEl: triggerBtn,
+      AriaLabel: 'Accounts, rules, and settings',
+      TestId: 'inbox-rail-settings-menu',
+      ReturnFocusEl: triggerBtn,
+      OnClose: () => {
+        this.isRailSettingsMenuOpen = false;
+        this.railSettingsBtn?.setAttribute('aria-expanded', 'false');
+      },
+      Items: items,
+    });
+  }
+
+  private isRailNodeExpanded(nodeKey: string): boolean {
+    return IsLeftRailNodeExpanded(this.layoutPrefs.LeftRailExpanded, nodeKey);
+  }
+
+  private toggleLeftRailNode(nodeKey: string): void {
+    const nextExpanded = ToggleLeftRailNode(this.layoutPrefs.LeftRailExpanded, nodeKey);
+    this.changeLayout({ LeftRailExpanded: nextExpanded });
+  }
+
+  private renderLeftRailIfMounted(): void {
+    if (this.isDestroyed || !this.container || !this.rootEl) return;
+    this.renderLeftRail(this.container.ownerDocument);
+  }
+
+  private clearInlineFolderState(): void {
+    for (const key of this.inlineFolderLoadSeqByAccountId.keys()) {
+      this.inlineFolderLoadSeqByAccountId.set(
+        key,
+        (this.inlineFolderLoadSeqByAccountId.get(key) ?? 0) + 1,
+      );
+    }
+    this.inlineFoldersByAccountId.clear();
+    this.inlineFoldersLoadingIds.clear();
+    this.inlineFoldersSavingIds.clear();
+    this.inlineFoldersErrorByAccountId.clear();
+    this.inlineFolderPolicyRevByAccountId.clear();
+    this.inlineFolderPolicyWritesInFlight.clear();
+    this.accountPolicyReconciler.Clear();
+    this.pendingLeftRailFocusRestore = null;
+  }
+
+  private buildViews(doc: Document, options?: { ForceExpandAll?: boolean }): HTMLElement {
     const counts = this.getEffectiveViewCounts();
     const hasTrashCapableAccount = HasTrashCapableAccount(this.data.Accounts, this.data.ChannelTypes);
+    const viewsWrap = CreateEl(doc, 'div', 'mj-inbox-rail-views-body');
+    viewsWrap.dataset['testid'] = 'inbox-rail-views-section';
 
-    // Views section
-    const viewsWrap = CreateEl(doc, 'div');
-    const viewsList = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
-    for (const viewKey of INBOX_VIEW_ORDER) {
-      if (viewKey === 'trash' && !hasTrashCapableAccount) {
-        continue;
-      }
-      const li = CreateEl(doc, 'li');
-      const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
-      const activeCustomId = this.streamState.ActiveUserViewID ?? null;
-      const matchingStdView = (this.data.UserViews ?? []).find(
-        (v) => v.IsStandard && v.StandardViewKey === viewKey,
-      );
-      const isActiveStandard =
-        (viewKey === 'trash'
-          ? this.streamState.ActiveView === 'trash'
-          : !this.streamState.ChannelTypeID &&
-            !this.streamState.AccountID &&
-            ((activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID)) ||
-              (!activeCustomId && this.streamState.ActiveView === viewKey)));
-      if (isActiveStandard) {
-        btn.setAttribute('aria-current', 'page');
-      }
-      const badge = ResolveRailViewBadge(viewKey, counts);
-      if (badge.Title) {
-        btn.title = badge.Title;
-      }
-      if (viewKey === 'trash') {
-        const nameWrap = CreateEl(doc, 'span', 'mj-inbox-rail-item-name mj-inbox-rail-item-name--with-icon');
-        const trashIcon = CreateEl(doc, 'i', 'fa-regular fa-trash-can mj-inbox-rail-view-icon');
-        trashIcon.setAttribute('aria-hidden', 'true');
-        nameWrap.append(trashIcon, doc.createTextNode(INBOX_VIEW_LABELS[viewKey]));
-        btn.appendChild(nameWrap);
-      } else {
-        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
-      }
-      if (badge.BadgeCount !== null) {
-        const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(badge.BadgeCount));
-        if (badge.Emphasize) {
-          countEl.dataset['emphasis'] = 'unread';
-        }
-        btn.appendChild(countEl);
-      }
-      this.railListeners.Add(btn, 'click', () => {
-        this.hasUserChangedView = true;
-        this.pendingSelectedThreadID = null;
-        const nextUserViewId = matchingStdView?.ID ?? null;
-        let nextChannelId: string | null = null;
-        let nextAccountId: string | null = null;
-        if (viewKey === 'trash' && (this.streamState.ChannelTypeID || this.streamState.AccountID)) {
-          const keepsFilter =
-            GetTrashCapableAccounts(this.data.Accounts, this.data.ChannelTypes, {
-              AccountID: this.streamState.AccountID,
-              ChannelTypeID: this.streamState.ChannelTypeID,
-            }).length > 0;
-          if (keepsFilter) {
-            nextChannelId = this.streamState.ChannelTypeID;
-            nextAccountId = this.streamState.AccountID;
-          }
-        }
-        this.streamState = {
-          ...this.streamState,
-          ActiveView: viewKey,
-          ActiveUserViewID: nextUserViewId,
-          ActiveUserViewIsCustom: false,
-          ChannelTypeID: nextChannelId,
-          AccountID: nextAccountId,
-          HasAttachmentsOnly: false,
-        };
-        this.persistStreamPrefs({
-          ActiveView: viewKey,
-          ActiveUserViewID: nextUserViewId,
-          ChannelTypeID: nextChannelId,
-          HasAttachmentsOnly: false,
-        });
-        if (matchingStdView) {
-          void this.callbacks.OnSelectUserView?.(matchingStdView);
-        } else {
-          void this.callbacks.OnSelectUserView?.(null);
-        }
-        this.ensureValidSelection();
-        this.syncView(true);
-      });
-      li.appendChild(btn);
-      viewsList.appendChild(li);
+    const primaryList = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
+    for (const viewKey of INBOX_PRIMARY_VIEW_ORDER) {
+      primaryList.appendChild(this.buildViewItemRow(doc, viewKey, counts));
     }
-    viewsWrap.appendChild(viewsList);
+    viewsWrap.appendChild(primaryList);
 
-    // Custom MJ: User Views rendered in the same calm native Inbox thread list & reading pane
+    const secondaryViews = INBOX_SECONDARY_VIEW_ORDER.filter(
+      (viewKey) => viewKey !== 'trash' || hasTrashCapableAccount,
+    );
     const customViews = (this.data.UserViews ?? []).filter((v) => v.IsCustom);
-    if (customViews.length > 0) {
-      const customHead = CreateEl(doc, 'div', 'mj-inbox-views-custom-head');
-      customHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Custom Views'));
-      viewsWrap.appendChild(customHead);
+    const moreExpanded = options?.ForceExpandAll ? true : this.isRailNodeExpanded('moreViews');
 
-      const customList = CreateEl(doc, 'ul', 'mj-inbox-rail-list mj-inbox-views-custom-list');
-      for (const view of customViews) {
-        const li = CreateEl(doc, 'li');
-        const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-custom-view-${view.ID}`);
-        if (!this.streamState.ChannelTypeID && InboxIdsEqual(this.streamState.ActiveUserViewID, view.ID)) {
-          btn.setAttribute('aria-current', 'page');
-        }
-        btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', view.Name));
-        if (view.SmartFilterEnabled) {
-          const badge = CreateEl(doc, 'span', 'mj-inbox-pill', 'Smart');
-          btn.appendChild(badge);
-        }
-        this.railListeners.Add(btn, 'click', () => this.selectUserView(view));
-        li.appendChild(btn);
-        customList.appendChild(li);
+    if (!options?.ForceExpandAll) {
+      const moreToggle = CreateBtn(
+        doc,
+        'mj-inbox-rail-item mj-inbox-rail-more-toggle',
+        '',
+        'inbox-views-more-toggle',
+      );
+      moreToggle.setAttribute('aria-expanded', String(moreExpanded));
+      const hasActiveHiddenSecondary =
+        !moreExpanded &&
+        (secondaryViews.some((v) => this.isStandardViewActive(v)) ||
+          customViews.some(
+            (cv) =>
+              !this.streamState.ChannelTypeID &&
+              InboxIdsEqual(this.streamState.ActiveUserViewID, cv.ID),
+          ));
+      if (hasActiveHiddenSecondary) {
+        moreToggle.dataset['hasActiveChild'] = 'true';
       }
-      viewsWrap.appendChild(customList);
+      const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+      const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+      iconSlot.setAttribute('aria-hidden', 'true');
+      const chev = CreateEl(
+        doc,
+        'i',
+        moreExpanded ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down',
+      );
+      iconSlot.appendChild(chev);
+      left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', moreExpanded ? 'Less' : 'More'));
+      moreToggle.appendChild(left);
+      if (hasActiveHiddenSecondary) {
+        moreToggle.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-more-dot'));
+      }
+      this.railListeners.Add(moreToggle, 'click', () => this.toggleLeftRailNode('moreViews'));
+      viewsWrap.appendChild(moreToggle);
+    }
+
+    if (moreExpanded) {
+      const secondaryList = CreateEl(doc, 'ul', 'mj-inbox-rail-list mj-inbox-rail-more-list');
+      secondaryList.dataset['testid'] = 'inbox-views-more-list';
+      for (const viewKey of secondaryViews) {
+        secondaryList.appendChild(this.buildViewItemRow(doc, viewKey, counts));
+      }
+      for (const view of customViews) {
+        secondaryList.appendChild(this.buildCustomViewItemRow(doc, view));
+      }
+      if (this.callbacks.OnSaveUserView || (this.data.UserViews && this.data.UserViews.length > 0)) {
+        const manageLi = CreateEl(doc, 'li');
+        const manageBtn = CreateBtn(
+          doc,
+          'mj-inbox-rail-item mj-inbox-rail-manage-views-btn',
+          '',
+          'inbox-views-advanced-btn',
+        );
+        const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+        const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+        iconSlot.setAttribute('aria-hidden', 'true');
+        iconSlot.appendChild(CreateEl(doc, 'i', 'fa-solid fa-sliders'));
+        left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', 'Manage Views'));
+        manageBtn.appendChild(left);
+        this.railListeners.Add(manageBtn, 'click', () => this.OpenAdvancedViewsModal());
+        manageLi.appendChild(manageBtn);
+        secondaryList.appendChild(manageLi);
+      }
+      viewsWrap.appendChild(secondaryList);
     }
 
     return viewsWrap;
+  }
 
+  private isStandardViewActive(viewKey: InboxViewKey): boolean {
+    const activeCustomId = this.streamState.ActiveUserViewID ?? null;
+    const matchingStdView = (this.data.UserViews ?? []).find(
+      (v) => v.IsStandard && v.StandardViewKey === viewKey,
+    );
+    return viewKey === 'trash'
+      ? this.streamState.ActiveView === 'trash'
+      : !this.streamState.ChannelTypeID &&
+          !this.streamState.AccountID &&
+          ((Boolean(activeCustomId && matchingStdView && InboxIdsEqual(activeCustomId, matchingStdView.ID))) ||
+            (!activeCustomId && this.streamState.ActiveView === viewKey));
+  }
+
+  private buildViewItemRow(
+    doc: Document,
+    viewKey: InboxViewKey,
+    counts: InboxViewCounts,
+  ): HTMLLIElement {
+    const li = CreateEl(doc, 'li');
+    const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
+    const matchingStdView = (this.data.UserViews ?? []).find(
+      (v) => v.IsStandard && v.StandardViewKey === viewKey,
+    );
+    if (this.isStandardViewActive(viewKey)) {
+      btn.setAttribute('aria-current', 'page');
+    }
+    const badge = ResolveRailViewBadge(viewKey, counts);
+    if (badge.Title) {
+      btn.title = badge.Title;
+    }
+
+    const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+    const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+    iconSlot.setAttribute('aria-hidden', 'true');
+    const icon = CreateEl(doc, 'i', `${INBOX_VIEW_ICONS[viewKey]} mj-inbox-rail-view-icon`);
+    iconSlot.appendChild(icon);
+    left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]));
+    btn.appendChild(left);
+
+    if (badge.BadgeCount !== null) {
+      const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(badge.BadgeCount));
+      if (badge.Emphasize) {
+        countEl.dataset['emphasis'] = 'unread';
+      }
+      btn.appendChild(countEl);
+    }
+
+    this.railListeners.Add(btn, 'click', () => this.activateStandardView(viewKey, matchingStdView));
+    li.appendChild(btn);
+    return li;
+  }
+
+  private activateStandardView(viewKey: InboxViewKey, matchingStdView?: InboxUserViewModel): void {
+    this.hasUserChangedView = true;
+    this.pendingSelectedThreadID = null;
+    const nextUserViewId = matchingStdView?.ID ?? null;
+    let nextChannelId: string | null = null;
+    let nextAccountId: string | null = null;
+    if (viewKey === 'trash' && (this.streamState.ChannelTypeID || this.streamState.AccountID)) {
+      const keepsFilter =
+        GetTrashCapableAccounts(this.data.Accounts, this.data.ChannelTypes, {
+          AccountID: this.streamState.AccountID,
+          ChannelTypeID: this.streamState.ChannelTypeID,
+        }).length > 0;
+      if (keepsFilter) {
+        nextChannelId = this.streamState.ChannelTypeID;
+        nextAccountId = this.streamState.AccountID;
+      }
+    }
+    this.streamState = {
+      ...this.streamState,
+      ActiveView: viewKey,
+      ActiveUserViewID: nextUserViewId,
+      ActiveUserViewIsCustom: false,
+      ChannelTypeID: nextChannelId,
+      AccountID: nextAccountId,
+      HasAttachmentsOnly: false,
+    };
+    this.persistStreamPrefs({
+      ActiveView: viewKey,
+      ActiveUserViewID: nextUserViewId,
+      ChannelTypeID: nextChannelId,
+      HasAttachmentsOnly: false,
+    });
+    void this.callbacks.OnSelectUserView?.(matchingStdView ?? null);
+    this.ensureValidSelection();
+    this.syncView(true);
+  }
+
+  private buildCustomViewItemRow(doc: Document, view: InboxUserViewModel): HTMLLIElement {
+    const li = CreateEl(doc, 'li');
+    const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-custom-view-${view.ID}`);
+    if (!this.streamState.ChannelTypeID && InboxIdsEqual(this.streamState.ActiveUserViewID, view.ID)) {
+      btn.setAttribute('aria-current', 'page');
+    }
+    const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+    const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+    iconSlot.setAttribute('aria-hidden', 'true');
+    iconSlot.appendChild(CreateEl(doc, 'i', `${INBOX_CUSTOM_VIEW_ICON} mj-inbox-rail-view-icon`));
+    left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', view.Name));
+    btn.appendChild(left);
+    if (view.SmartFilterEnabled) {
+      btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', 'Smart'));
+    }
+    this.railListeners.Add(btn, 'click', () => this.selectUserView(view));
+    li.appendChild(btn);
+    return li;
   }
 
   private selectUserView(view: InboxUserViewModel): void {
@@ -4493,7 +4869,7 @@ export class MJInboxWorkspaceController {
       });
       icons.appendChild(button);
     };
-    add('views', 'list', 'Views', this.buildViews(doc));
+    add('views', 'list', 'Views', this.buildViews(doc, { ForceExpandAll: true }));
     const channels = this.getVisibleLeftRailChannels(
       this.data.ChannelTypes.filter(channel => channel.IsActive),
       false,
@@ -4950,6 +5326,16 @@ export class MJInboxWorkspaceController {
     if (!this.callbacks.OnUpdateAccountSyncPolicy) {
       return { Success: false, AccountID: request.AccountID, ErrorMessage: 'Not supported.' };
     }
+    const acctKey = request.AccountID.trim().toLowerCase();
+    const policyTicket = this.accountPolicyReconciler.BeginWrite(request);
+    this.inlineFolderPolicyRevByAccountId.set(
+      acctKey,
+      (this.inlineFolderPolicyRevByAccountId.get(acctKey) ?? 0) + 1,
+    );
+    this.inlineFolderPolicyWritesInFlight.set(
+      acctKey,
+      (this.inlineFolderPolicyWritesInFlight.get(acctKey) ?? 0) + 1,
+    );
     let res: InboxUpdateAccountSyncPolicyResult;
     try {
       res = await this.callbacks.OnUpdateAccountSyncPolicy(request);
@@ -4959,25 +5345,24 @@ export class MJInboxWorkspaceController {
         AccountID: request.AccountID,
         ErrorMessage: error instanceof Error ? error.message : 'Unable to update account.',
       };
+    } finally {
+      this.accountPolicyReconciler.FinishWrite(policyTicket);
+      const remaining = (this.inlineFolderPolicyWritesInFlight.get(acctKey) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.inlineFolderPolicyWritesInFlight.delete(acctKey);
+      } else {
+        this.inlineFolderPolicyWritesInFlight.set(acctKey, remaining);
+      }
     }
     if (this.isDestroyed) return res;
     if (res.Success) {
-      const accounts = this.data.Accounts.map(account =>
+      this.inlineFolderPolicyRevByAccountId.set(
+        acctKey,
+        (this.inlineFolderPolicyRevByAccountId.get(acctKey) ?? 0) + 1,
+      );
+      const accounts = this.data.Accounts.map((account) =>
         InboxIdsEqual(account.ID, request.AccountID)
-          ? {
-              ...account,
-              IsActive: res.IsActive ?? request.IsActive ?? account.IsActive,
-              IncludedFolders: res.IncludedFolders ?? request.IncludedFolders ?? account.IncludedFolders,
-              SyncTagsToSource:
-                res.SyncTagsToSource ?? request.SyncTagsToSource ?? account.SyncTagsToSource,
-              WriteCorrelationIdToSource:
-                res.WriteCorrelationIdToSource ??
-                request.WriteCorrelationIdToSource ??
-                account.WriteCorrelationIdToSource,
-              SyncLookbackDays:
-                res.SyncLookbackDays ?? request.SyncLookbackDays ?? account.SyncLookbackDays,
-              MaxSyncLookbackDays: res.MaxSyncLookbackDays ?? account.MaxSyncLookbackDays,
-            }
+          ? this.accountPolicyReconciler.ApplyResponse(account, request, res, policyTicket)
           : account,
       );
       const prevActiveAccountSig = this.data.Accounts
@@ -5323,7 +5708,22 @@ export class MJInboxWorkspaceController {
   ): HTMLElement {
     const section = CreateEl(doc, 'div', 'mj-inbox-projects-rail-section');
     section.dataset['testid'] = 'inbox-rail-projects-section';
-    section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Projects'));
+    const expanded = this.isRailNodeExpanded('projects');
+    const head = CreateEl(doc, 'div', 'mj-inbox-rail-section-head');
+    head.appendChild(
+      this.buildSectionToggleButton(
+        doc,
+        'Projects',
+        'projects',
+        expanded,
+        'inbox-rail-toggle-section-projects',
+      ),
+    );
+    section.appendChild(head);
+    if (!expanded) {
+      return section;
+    }
+
     const list = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
     for (const proj of projects.slice(0, 12)) {
       const li = CreateEl(doc, 'li');
@@ -5341,9 +5741,11 @@ export class MJInboxWorkspaceController {
       btn.title = isSelected ? `Clear filter: ${proj.Name}` : `Filter threads by project: ${proj.Name}`;
 
       const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
-      const icon = CreateEl(doc, 'i', proj.Icon || 'fa-solid fa-layer-group');
-      icon.setAttribute('aria-hidden', 'true');
-      left.append(icon, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', proj.Name));
+      const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+      iconSlot.setAttribute('aria-hidden', 'true');
+      const icon = CreateEl(doc, 'i', `${proj.Icon || INBOX_PROJECT_DEFAULT_ICON} mj-inbox-rail-view-icon`);
+      iconSlot.appendChild(icon);
+      left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', proj.Name));
       btn.appendChild(left);
 
       const linkedCount = this.data.Threads.filter((t) =>
@@ -5374,7 +5776,21 @@ export class MJInboxWorkspaceController {
   ): HTMLElement {
     const section = CreateEl(doc, 'div', 'mj-inbox-agent-rail-section');
     section.dataset['testid'] = 'inbox-agent-inboxes-section';
-    section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Agent Inboxes'));
+    const expanded = this.isRailNodeExpanded('agentInboxes');
+    const head = CreateEl(doc, 'div', 'mj-inbox-rail-section-head');
+    head.appendChild(
+      this.buildSectionToggleButton(
+        doc,
+        'Agent Inboxes',
+        'agentInboxes',
+        expanded,
+        'inbox-rail-toggle-section-agentInboxes',
+      ),
+    );
+    section.appendChild(head);
+    if (!expanded) {
+      return section;
+    }
     const list = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
     for (const account of agentAccounts) {
       const li = CreateEl(doc, 'li');
@@ -5538,6 +5954,558 @@ export class MJInboxWorkspaceController {
       CreateEl(doc, 'p', 'mj-inbox-notification-fallback-body', selectedThread.Snippet),
     );
     host.appendChild(card);
+  }
+
+  private buildChannelsSection(
+    doc: Document,
+    primaryChannels: ReadonlyArray<InboxChannelTypeModel>,
+    openApps: ReadonlyArray<InboxChannelTypeModel>,
+    pendingFolderLoads: InboxAccountModel[],
+  ): HTMLElement | null {
+    const notificationsChannel = primaryChannels.find((ch) => IsNotificationsChannel(ch)) ?? null;
+    const accountGroups = GroupLeftRailAccounts(
+      this.data.Accounts,
+      this.data.ChannelTypes,
+      this.data.Threads,
+      this.data.ViewCounts?.AccountUnreadCounts ?? null,
+    );
+    const unassignedOpenApps = openApps.filter(
+      (ch) =>
+        !this.data.Accounts.some(
+          (a) => !IsAgentOwnedAccount(a) && InboxIdsEqual(a.ChannelTypeID, ch.ID),
+        ),
+    );
+    const hasSyncAction = Boolean(this.callbacks.OnSyncAllAccounts || this.callbacks.OnSyncAccount);
+    if (!notificationsChannel && accountGroups.length === 0 && unassignedOpenApps.length === 0 && !hasSyncAction) {
+      return null;
+    }
+
+    const section = CreateEl(doc, 'div', 'mj-inbox-rail-channels-section');
+    section.dataset['testid'] = 'inbox-rail-channels-section';
+    const expanded = this.isRailNodeExpanded('channels');
+    const head = CreateEl(doc, 'div', 'mj-inbox-rail-section-head');
+    head.appendChild(
+      this.buildSectionToggleButton(
+        doc,
+        'Channels',
+        'channels',
+        expanded,
+        'inbox-rail-toggle-section-channels',
+      ),
+    );
+    if (hasSyncAction) {
+      const isBusy = this.isSyncingAccounts || Boolean(this.data.IsRefreshing);
+      const syncBtn = CreateInboxIconButton(
+        doc,
+        isBusy ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        isBusy ? 'Syncing active accounts…' : 'Sync all active accounts',
+        'inbox-sync-all-btn',
+      );
+      syncBtn.classList.add('mj-inbox-rail-sync-btn');
+      syncBtn.disabled = isBusy || !this.data.Accounts.some((a) => a.IsActive);
+      this.railListeners.Add(syncBtn, 'click', () => {
+        void this.handleSyncAllAccounts();
+      });
+      this.syncAllBtnEl = syncBtn;
+      this.syncAllIconEl = syncBtn.querySelector('i');
+      head.appendChild(syncBtn);
+    }
+    section.appendChild(head);
+    if (!expanded) {
+      return section;
+    }
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-rail-channels-body');
+    if (notificationsChannel) {
+      body.appendChild(this.buildNotificationsChannelRow(doc, notificationsChannel));
+    }
+    for (const group of accountGroups) {
+      body.appendChild(this.buildAccountGroupNode(doc, group, pendingFolderLoads));
+    }
+    if (unassignedOpenApps.length > 0) {
+      const openAppList = CreateEl(doc, 'ul', 'mj-inbox-rail-list mj-inbox-rail-openapps-list');
+      for (const ch of unassignedOpenApps) {
+        openAppList.appendChild(this.buildUnassignedOpenAppRow(doc, ch));
+      }
+      body.appendChild(openAppList);
+    }
+    section.appendChild(body);
+    return section;
+  }
+
+  private buildNotificationsChannelRow(
+    doc: Document,
+    channel: InboxChannelTypeModel,
+  ): HTMLButtonElement {
+    const counts = this.getEffectiveViewCounts();
+    const isSelected = InboxIdsEqual(this.streamState.ChannelTypeID, channel.ID);
+    const btn = CreateBtn(
+      doc,
+      'mj-inbox-rail-item mj-inbox-rail-notif-row',
+      '',
+      'inbox-channel-notifications',
+    );
+    btn.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) {
+      btn.setAttribute('aria-current', 'page');
+    }
+    const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+    const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-view-icon-slot');
+    iconSlot.setAttribute('aria-hidden', 'true');
+    iconSlot.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(channel), 15));
+    left.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', 'Notifications'));
+    btn.appendChild(left);
+
+    const unreadCount = Math.max(0, counts.NotificationsUnread ?? 0);
+    if (unreadCount > 0) {
+      const countEl = CreateEl(doc, 'span', 'mj-inbox-rail-count', String(unreadCount));
+      countEl.dataset['emphasis'] = 'unread';
+      countEl.dataset['testid'] = 'inbox-channel-notifications-unread-badge';
+      btn.appendChild(countEl);
+    }
+    this.railListeners.Add(btn, 'click', () => {
+      this.hasUserChangedView = true;
+      this.pendingSelectedThreadID = null;
+      const nextChannelId = isSelected ? null : channel.ID;
+      this.streamState = {
+        ...this.streamState,
+        ...(nextChannelId
+          ? { ActiveView: 'inbox', ActiveUserViewID: null, ActiveUserViewIsCustom: false, HasAttachmentsOnly: false }
+          : {}),
+        ChannelTypeID: nextChannelId,
+        AccountID: null,
+      };
+      this.persistStreamPrefs({
+        ...(nextChannelId ? { ActiveView: 'inbox', ActiveUserViewID: null, HasAttachmentsOnly: false } : {}),
+        ChannelTypeID: nextChannelId,
+      });
+      this.ensureValidSelection();
+      this.syncView(true);
+    });
+    return btn;
+  }
+
+  private buildAccountGroupNode(
+    doc: Document,
+    group: InboxLeftRailAccountGroup,
+    pendingFolderLoads: InboxAccountModel[],
+  ): HTMLElement {
+    const groupEl = CreateEl(doc, 'div', 'mj-inbox-rail-account-group');
+    groupEl.dataset['testid'] = `inbox-rail-account-group-${group.IdentityKey}`;
+    const expanded = this.isRailNodeExpanded(group.NodeKey);
+
+    const headerBtn = CreateBtn(
+      doc,
+      'mj-inbox-rail-account-header',
+      '',
+      `inbox-rail-toggle-account-${group.IdentityKey}`,
+    );
+    headerBtn.setAttribute('aria-expanded', String(expanded));
+    headerBtn.title = group.SecondaryLabel
+      ? `${group.SecondaryLabel} — ${group.DisplayLabel}`
+      : group.DisplayLabel;
+
+    const chevron = CreateEl(doc, 'i', 'fa-solid fa-chevron-down mj-inbox-rail-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+
+    const avatar = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-rail-account-avatar',
+      ExtractInitials(group.InitialsSource),
+    );
+    avatar.dataset['tone'] = String(ResolveAvatarToneIndex(group.IdentityKey));
+    avatar.setAttribute('aria-hidden', 'true');
+    if (group.AvatarLookupAccountID && group.AvatarLookupEmail && this.callbacks.OnResolveParticipantAvatar) {
+      AttachLazyAvatarPhoto(
+        avatar,
+        group.AvatarLookupAccountID,
+        group.AvatarLookupEmail,
+        this.callbacks.OnResolveParticipantAvatar,
+        group.SecondaryLabel || group.DisplayLabel,
+      );
+    }
+
+    const label = CreateEl(doc, 'span', 'mj-inbox-rail-account-label', group.DisplayLabel);
+    headerBtn.append(chevron, avatar, label);
+
+    if (!expanded && group.TotalUnreadCount > 0) {
+      headerBtn.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-count', String(group.TotalUnreadCount)));
+    }
+    this.railListeners.Add(headerBtn, 'click', () => this.toggleLeftRailNode(group.NodeKey));
+    groupEl.appendChild(headerBtn);
+
+    if (expanded) {
+      const childrenList = CreateEl(doc, 'ul', 'mj-inbox-rail-account-children');
+      childrenList.dataset['testid'] = `inbox-rail-account-children-${group.IdentityKey}`;
+      for (const item of group.Channels) {
+        childrenList.appendChild(this.buildIndentedChannelRow(doc, item, pendingFolderLoads));
+      }
+      groupEl.appendChild(childrenList);
+    }
+
+    return groupEl;
+  }
+
+  private buildIndentedChannelRow(
+    doc: Document,
+    item: InboxLeftRailChannelItem,
+    pendingFolderLoads: InboxAccountModel[],
+  ): HTMLLIElement {
+    const li = CreateEl(doc, 'li', 'mj-inbox-rail-channel-branch');
+    const isMuted = !item.Account.IsActive;
+    const isSelected =
+      !isMuted &&
+      IsLeftRailChannelItemSelected(item, this.streamState.ChannelTypeID, this.streamState.AccountID);
+    const friendlyName = FormatFriendlySidebarChannelName(item.ChannelType, [item.Account]);
+    const foldersExpanded = item.IsOutlook && !isMuted && this.isRailNodeExpanded(item.FoldersNodeKey);
+
+    const row = CreateEl(doc, 'div', 'mj-inbox-rail-channel-row');
+    row.dataset['active'] = String(item.Account.IsActive);
+    row.dataset['muted'] = String(isMuted);
+    row.dataset['selected'] = String(isSelected);
+    row.dataset['testid'] = `inbox-rail-channel-row-${item.Account.ID}`;
+
+    const channelTestId = item.IsFirstForChannelType
+      ? `inbox-channel-${item.ChannelType.ID}`
+      : `inbox-channel-${item.ChannelType.ID}-${item.Account.ID}`;
+    const mainBtn = CreateBtn(doc, 'mj-inbox-rail-channel-btn', '', channelTestId);
+    mainBtn.dataset['accountId'] = item.Account.ID;
+    mainBtn.dataset['channelId'] = item.ChannelType.ID;
+    mainBtn.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) {
+      mainBtn.setAttribute('aria-current', 'page');
+    }
+    mainBtn.disabled = isMuted;
+    mainBtn.title = isMuted
+      ? `${friendlyName} is hidden — click the eye icon to show`
+      : friendlyName;
+
+    const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-channel-icon');
+    iconSlot.setAttribute('aria-hidden', 'true');
+    iconSlot.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(item.ChannelType), 15));
+    mainBtn.append(iconSlot, CreateEl(doc, 'span', 'mj-inbox-rail-item-name', friendlyName));
+    this.railListeners.Add(mainBtn, 'click', () => this.selectLeftRailChannel(item, isSelected));
+    row.appendChild(mainBtn);
+
+    const meta = CreateEl(doc, 'div', 'mj-inbox-rail-channel-meta');
+
+    if (item.IsOutlook && !isMuted) {
+      const folderPill = CreateBtn(
+        doc,
+        'mj-inbox-rail-folder-pill',
+        '',
+        `inbox-rail-folders-${item.Account.ID}`,
+      );
+      folderPill.setAttribute('aria-expanded', String(foldersExpanded));
+      const folderListSummary = item.IncludedFolders.join(', ');
+      folderPill.title = `${item.FolderCount} Outlook ${item.FolderCount === 1 ? 'folder' : 'folders'} (${folderListSummary})`;
+      folderPill.setAttribute(
+        'aria-label',
+        `${foldersExpanded ? 'Collapse' : 'Expand'} Outlook folders (${item.FolderCount} selected)`,
+      );
+      const pillChevron = CreateEl(
+        doc,
+        'i',
+        foldersExpanded ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right',
+      );
+      pillChevron.setAttribute('aria-hidden', 'true');
+      folderPill.append(CreateEl(doc, 'span', undefined, String(item.FolderCount)), pillChevron);
+      this.railListeners.Add(folderPill, 'click', () => {
+        const willExpand = !this.isRailNodeExpanded(item.FoldersNodeKey);
+        this.toggleLeftRailNode(item.FoldersNodeKey);
+        if (willExpand) {
+          void this.loadInlineRailFolders(item.Account);
+        }
+      });
+      meta.appendChild(folderPill);
+    }
+
+    if (this.callbacks.OnUpdateAccountSyncPolicy) {
+      const muteTestId = `inbox-rail-toggle-${item.Account.ID}`;
+      const muteBtn = CreateInboxIconButton(
+        doc,
+        isMuted ? 'fa-regular fa-eye-slash' : 'fa-regular fa-eye',
+        `${isMuted ? 'Show' : 'Hide'} ${friendlyName}`,
+        muteTestId,
+      );
+      muteBtn.classList.add('mj-inbox-rail-mute-btn');
+      muteBtn.dataset['muted'] = String(isMuted);
+      muteBtn.setAttribute('aria-pressed', String(item.Account.IsActive));
+      this.railListeners.Add(muteBtn, 'click', () => {
+        if (doc.activeElement === muteBtn) {
+          this.pendingLeftRailFocusRestore = {
+            TestId: muteTestId,
+            FallbackTestId: channelTestId,
+          };
+        }
+        muteBtn.disabled = true;
+        void this.handleUpdateAccountSyncPolicy({
+          AccountID: item.Account.ID,
+          IsActive: !item.Account.IsActive,
+        }).finally(() => {
+          muteBtn.disabled = false;
+        });
+      });
+      meta.appendChild(muteBtn);
+    }
+
+    const pip = CreateEl(doc, 'span', 'mj-inbox-health-pip');
+    pip.dataset['health'] = item.Account.HealthStatus;
+    pip.dataset['muted'] = String(isMuted);
+    pip.title = isMuted ? 'Hidden from Inbox' : `Status: ${item.Account.HealthStatus}`;
+    meta.appendChild(pip);
+
+    if (item.UnreadCount > 0) {
+      meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-count', String(item.UnreadCount)));
+    }
+
+    row.appendChild(meta);
+    li.appendChild(row);
+
+    if (foldersExpanded) {
+      li.appendChild(this.buildInlineOutlookFolderTree(doc, item, pendingFolderLoads));
+    }
+    return li;
+  }
+
+  private selectLeftRailChannel(item: InboxLeftRailChannelItem, isCurrentlySelected: boolean): void {
+    if (!item.Account.IsActive) return;
+    this.hasUserChangedView = true;
+    this.pendingSelectedThreadID = null;
+    const nextChannelId = isCurrentlySelected ? null : item.ChannelType.ID;
+    const nextAccountId =
+      isCurrentlySelected || item.IsUniqueChannelType ? null : item.Account.ID;
+    this.streamState = {
+      ...this.streamState,
+      ChannelTypeID: nextChannelId,
+      AccountID: nextAccountId,
+    };
+    this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
+    this.ensureValidSelection();
+    this.syncView(true);
+  }
+
+  private buildInlineOutlookFolderTree(
+    doc: Document,
+    item: InboxLeftRailChannelItem,
+    pendingFolderLoads: InboxAccountModel[],
+  ): HTMLElement {
+    const tree = CreateEl(doc, 'div', 'mj-inbox-rail-folder-tree');
+    tree.dataset['testid'] = `inbox-rail-folder-tree-${item.Account.ID}`;
+    const acctKey = item.Account.ID.trim().toLowerCase();
+    const isLoading = this.inlineFoldersLoadingIds.has(acctKey);
+    const isSaving = this.inlineFoldersSavingIds.has(acctKey);
+    const errorMsg = this.inlineFoldersErrorByAccountId.get(acctKey) ?? null;
+    const cachedFolders = this.inlineFoldersByAccountId.get(acctKey);
+
+    if (
+      !cachedFolders &&
+      !isLoading &&
+      !errorMsg &&
+      this.callbacks.OnListAccountFolders
+    ) {
+      // Schedule missing folder fetch after renderLeftRail finishes appending the rail (no re-entrant render).
+      pendingFolderLoads.push(item.Account);
+    }
+
+    if (isLoading && !cachedFolders) {
+      const loadingRow = CreateEl(doc, 'div', 'mj-inbox-rail-folder-status');
+      const spinner = CreateEl(doc, 'i', 'fa-solid fa-spinner fa-spin');
+      spinner.setAttribute('aria-hidden', 'true');
+      loadingRow.append(spinner, CreateEl(doc, 'span', undefined, 'Loading folders…'));
+      tree.appendChild(loadingRow);
+      return tree;
+    }
+
+    if (errorMsg && !cachedFolders) {
+      const errRow = CreateEl(doc, 'div', 'mj-inbox-rail-folder-status mj-inbox-rail-folder-status--error');
+      errRow.appendChild(CreateEl(doc, 'span', undefined, errorMsg));
+      if (this.callbacks.OnListAccountFolders) {
+        const retryBtn = CreateBtn(doc, 'mj-inbox-link-btn', 'Retry', `inbox-rail-folders-retry-${item.Account.ID}`);
+        this.railListeners.Add(retryBtn, 'click', () => {
+          void this.loadInlineRailFolders(item.Account);
+        });
+        errRow.appendChild(retryBtn);
+      }
+      tree.appendChild(errRow);
+      return tree;
+    }
+
+    const folders: InboxAccountFolderModel[] =
+      cachedFolders && cachedFolders.length > 0
+        ? cachedFolders
+        : item.IncludedFolders.map((name) => ({
+            ID: name.toLowerCase(),
+            Name: name,
+            DisplayName: name,
+            IsSystemFolder: name.toLowerCase() === 'inbox',
+          }));
+    const selectedSet = new Set(item.IncludedFolders.map((f) => f.trim().toLowerCase()));
+    const distinctSelectedCount = CountDistinctSelectedOutlookFolders(item.IncludedFolders, folders);
+    const canEdit = Boolean(this.callbacks.OnUpdateAccountSyncPolicy);
+
+    for (const folder of folders) {
+      const isChecked =
+        selectedSet.has(folder.Name.trim().toLowerCase()) ||
+        selectedSet.has(folder.ID.trim().toLowerCase());
+      const isLastSelected = isChecked && distinctSelectedCount <= 1;
+      const label = CreateEl(doc, 'label', 'mj-inbox-rail-folder-item');
+      const checkbox = doc.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'mj-inbox-rail-folder-checkbox';
+      checkbox.dataset['testid'] = `inbox-folder-checkbox-${item.Account.ID}-${folder.Name}`;
+      checkbox.checked = isChecked;
+      checkbox.disabled = !canEdit || isSaving || isLastSelected;
+      if (isLastSelected) {
+        label.title = 'At least one folder must remain synced';
+      }
+      this.railListeners.Add(checkbox, 'change', () => {
+        void this.handleToggleInlineRailFolder(item.Account, folders, folder, checkbox.checked);
+      });
+      label.append(
+        checkbox,
+        CreateEl(doc, 'span', 'mj-inbox-rail-folder-name', folder.DisplayName || folder.Name),
+      );
+      if (typeof folder.UnreadCount === 'number' && folder.UnreadCount > 0) {
+        label.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-count', String(folder.UnreadCount)));
+      }
+      tree.appendChild(label);
+    }
+
+    return tree;
+  }
+
+  private async loadInlineRailFolders(account: InboxAccountModel): Promise<void> {
+    if (!this.callbacks.OnListAccountFolders || this.isDestroyed) return;
+    const key = account.ID.trim().toLowerCase();
+    if (this.inlineFoldersLoadingIds.has(key)) return;
+
+    const seq = (this.inlineFolderLoadSeqByAccountId.get(key) ?? 0) + 1;
+    const policyRevAtStart = this.inlineFolderPolicyRevByAccountId.get(key) ?? 0;
+    this.inlineFolderLoadSeqByAccountId.set(key, seq);
+    this.inlineFoldersLoadingIds.add(key);
+    this.inlineFoldersErrorByAccountId.delete(key);
+    this.renderLeftRailIfMounted();
+
+    try {
+      const res = await this.callbacks.OnListAccountFolders(account.ID);
+      if (this.isDestroyed || this.inlineFolderLoadSeqByAccountId.get(key) !== seq) return;
+      if (res.Success) {
+        this.inlineFoldersByAccountId.set(key, res.Folders);
+        const policyUnchanged =
+          (this.inlineFolderPolicyRevByAccountId.get(key) ?? 0) === policyRevAtStart &&
+          (this.inlineFolderPolicyWritesInFlight.get(key) ?? 0) === 0;
+        if (policyUnchanged && Array.isArray(res.IncludedFolders) && res.IncludedFolders.length > 0) {
+          this.data = {
+            ...this.data,
+            Accounts: this.data.Accounts.map((a) =>
+              InboxIdsEqual(a.ID, account.ID) ? { ...a, IncludedFolders: [...res.IncludedFolders] } : a,
+            ),
+          };
+        }
+      } else {
+        this.inlineFoldersErrorByAccountId.set(key, res.ErrorMessage ?? 'Could not load folders.');
+      }
+    } catch (error) {
+      if (this.isDestroyed || this.inlineFolderLoadSeqByAccountId.get(key) !== seq) return;
+      this.inlineFoldersErrorByAccountId.set(
+        key,
+        error instanceof Error ? error.message : 'Could not load folders.',
+      );
+    } finally {
+      if (this.inlineFolderLoadSeqByAccountId.get(key) === seq) {
+        this.inlineFoldersLoadingIds.delete(key);
+        this.renderLeftRailIfMounted();
+      }
+    }
+  }
+
+  private async handleToggleInlineRailFolder(
+    account: InboxAccountModel,
+    folders: ReadonlyArray<InboxAccountFolderModel>,
+    targetFolder: InboxAccountFolderModel,
+    checked: boolean,
+  ): Promise<void> {
+    if (!this.callbacks.OnUpdateAccountSyncPolicy || this.isDestroyed) return;
+    const key = account.ID.trim().toLowerCase();
+    if (this.inlineFoldersSavingIds.has(key)) return;
+
+    const currentIncluded = account.IncludedFolders?.length ? account.IncludedFolders : ['Inbox'];
+    const nextIncluded = ToggleOutlookIncludedFolders(
+      currentIncluded,
+      folders,
+      targetFolder,
+      checked,
+    );
+    if (nextIncluded.length === 0) {
+      this.renderLeftRailIfMounted();
+      return;
+    }
+
+    const activeEl = this.container?.ownerDocument?.activeElement as HTMLElement | null;
+    if (activeEl && this.leftRailHostEl?.contains(activeEl) && activeEl.dataset?.['testid']) {
+      this.pendingLeftRailFocusRestore = {
+        TestId: activeEl.dataset['testid'],
+        FallbackTestId: `inbox-rail-folders-${account.ID}`,
+        AccountKey: key,
+      };
+    }
+
+    this.inlineFoldersSavingIds.add(key);
+    this.renderLeftRailIfMounted();
+    try {
+      const res = await this.handleUpdateAccountSyncPolicy({
+        AccountID: account.ID,
+        IncludedFolders: nextIncluded,
+        ResetCursor: true,
+      });
+      if (!res.Success && res.ErrorMessage) {
+        this.pushToast(res.ErrorMessage, 'error');
+      }
+    } finally {
+      this.inlineFoldersSavingIds.delete(key);
+      this.renderLeftRailIfMounted();
+    }
+  }
+
+  private buildUnassignedOpenAppRow(
+    doc: Document,
+    channel: InboxChannelTypeModel,
+  ): HTMLLIElement {
+    const li = CreateEl(doc, 'li');
+    const isSelected = InboxIdsEqual(this.streamState.ChannelTypeID, channel.ID);
+    const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-channel-${channel.ID}`);
+    btn.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) {
+      btn.setAttribute('aria-current', 'page');
+    }
+    const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
+    const iconSlot = CreateEl(doc, 'span', 'mj-inbox-rail-channel-icon');
+    iconSlot.setAttribute('aria-hidden', 'true');
+    iconSlot.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(channel), 15));
+    left.append(
+      iconSlot,
+      CreateEl(doc, 'span', 'mj-inbox-rail-item-name', FormatFriendlySidebarChannelName(channel, this.data.Accounts)),
+    );
+    const pip = CreateEl(doc, 'span', 'mj-inbox-health-pip');
+    pip.dataset['health'] = 'Healthy';
+    btn.append(left, pip);
+    this.railListeners.Add(btn, 'click', () => {
+      this.hasUserChangedView = true;
+      this.pendingSelectedThreadID = null;
+      const nextChannelId = isSelected ? null : channel.ID;
+      this.streamState = {
+        ...this.streamState,
+        ChannelTypeID: nextChannelId,
+        AccountID: null,
+      };
+      this.persistStreamPrefs({ ChannelTypeID: nextChannelId });
+      this.ensureValidSelection();
+      this.syncView(true);
+    });
+    li.appendChild(btn);
+    return li;
   }
 
   private buildChannelSection(

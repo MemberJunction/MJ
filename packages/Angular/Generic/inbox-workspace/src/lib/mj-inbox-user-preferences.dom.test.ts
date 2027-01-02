@@ -8,6 +8,7 @@ import {
   SerializeInboxUserSettings,
   type InboxUserSettings,
 } from '@memberjunction/inbox-core';
+import { InboxEngine } from './inbox-engine';
 import { MJInboxConnectedWorkspaceComponent } from './mj-inbox-connected-workspace.component';
 
 function flushMicrotasks(): Promise<void> {
@@ -1867,6 +1868,980 @@ describe('MJInboxConnectedWorkspaceComponent per-user preferences reload persist
       nConfigSpy.mockRestore();
       nGetSpy.mockRestore();
       nDebouncedSpy.mockRestore();
+    }
+  });
+
+  it('persists every left-rail hierarchy node (views, moreViews, projects, channels, account group, Outlook folders) via UserInfoEngine across reloads without touching localStorage', async () => {
+    const localSetSpy = vi.spyOn(Storage.prototype, 'setItem');
+    const provider = createReloadTestProvider();
+    const origRoute = provider.RouteOperation;
+    provider.RouteOperation = vi.fn(async (key: string, input?: Record<string, unknown>) => {
+      if (key === 'Inbox.ListAccountFolders') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            FoldersJSON: JSON.stringify([
+              { ID: 'fld-inbox', Name: 'Inbox', DisplayName: 'Inbox', UnreadCount: 1, IsSystemFolder: true },
+              { ID: 'fld-vip', Name: 'VIP', DisplayName: 'VIP', UnreadCount: 0 },
+            ]),
+            IncludedFoldersJSON: JSON.stringify(['Inbox']),
+          },
+        };
+      }
+      return origRoute(key, input);
+    }) as typeof provider.RouteOperation;
+
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    const dbStore = new Map<string, string>();
+    const pendingStore = new Map<string, string>();
+    const getSpy = vi.spyOn(engine, 'GetSetting').mockImplementation((k) => pendingStore.get(k) ?? dbStore.get(k));
+    const debouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation((k, v) => {
+      pendingStore.set(k, v);
+    });
+    const flushSpy = vi.spyOn(engine, 'FlushPendingSettings').mockImplementation(async () => {
+      for (const [k, v] of pendingStore.entries()) dbStore.set(k, v);
+      pendingStore.clear();
+    });
+    const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+    const loadedUserSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockReturnValue(provider.CurrentUser.ID);
+
+    const outlookId = '22222222-2222-2222-2222-222222222222';
+
+    try {
+      // Session 1: verify defaults, then toggle every node in the hierarchy
+      const first = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      first.componentInstance.Provider = provider;
+      first.componentInstance.ExplicitQueryParams = {
+        View: false,
+        Channel: false,
+        Thread: false,
+        Scheduling: false,
+      };
+      try {
+        first.detectChanges();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        first.componentInstance.WorkspaceData = {
+          ...first.componentInstance.WorkspaceData,
+          Projects: [{ ID: 'proj-alpha', Name: 'Alpha' }],
+        };
+        first.detectChanges();
+
+        expect(debouncedSpy).not.toHaveBeenCalled();
+
+        const el = first.nativeElement as HTMLElement;
+        // Defaults: views=true, moreViews=false, projects=true, channels=true, account=true, folders=false
+        expect(el.querySelector('[data-testid="inbox-rail-toggle-section-views"]')?.getAttribute('aria-expanded')).toBe('true');
+        expect(el.querySelector('[data-testid="inbox-views-more-toggle"]')?.getAttribute('aria-expanded')).toBe('false');
+        expect(el.querySelector('[data-testid="inbox-rail-toggle-section-projects"]')?.getAttribute('aria-expanded')).toBe('true');
+        expect(el.querySelector('[data-testid="inbox-rail-toggle-section-channels"]')?.getAttribute('aria-expanded')).toBe('true');
+        expect(el.querySelector('[data-testid="inbox-rail-toggle-account-user@acme.internal"]')?.getAttribute('aria-expanded')).toBe('true');
+        expect(el.querySelector(`[data-testid="inbox-rail-folders-${outlookId}"]`)?.getAttribute('aria-expanded')).toBe('false');
+
+        // Toggle every node in the hierarchy
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-section-projects"]')!.click();
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-rail-folders-${outlookId}"]`)!.click();
+        await flushMicrotasks();
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-account-user@acme.internal"]')!.click();
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-section-channels"]')!.click();
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-section-views"]')!.click();
+      } finally {
+        first.destroy();
+      }
+
+      const savedRaw = dbStore.get(INBOX_USER_SETTINGS_KEY);
+      expect(savedRaw).toBeTruthy();
+      const saved = ParseInboxUserSettings(savedRaw);
+      expect(saved.Layout.LeftRailExpanded).toEqual({
+        'account:user@acme.internal': false,
+        channels: false,
+        [`folders:${outlookId}`]: true,
+        moreViews: true,
+        projects: false,
+        views: false,
+      });
+
+      // Session 2: fresh reload restores every single hierarchy node state
+      debouncedSpy.mockClear();
+      const second = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      second.componentInstance.Provider = provider;
+      second.componentInstance.ExplicitQueryParams = {
+        View: false,
+        Channel: false,
+        Thread: false,
+        Scheduling: false,
+      };
+      try {
+        second.detectChanges();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        second.componentInstance.WorkspaceData = {
+          ...second.componentInstance.WorkspaceData,
+          Projects: [{ ID: 'proj-alpha', Name: 'Alpha' }],
+        };
+        second.detectChanges();
+
+        expect(debouncedSpy).not.toHaveBeenCalled();
+
+        const el2 = second.nativeElement as HTMLElement;
+        expect(el2.querySelector('[data-testid="inbox-rail-toggle-section-views"]')?.getAttribute('aria-expanded')).toBe('false');
+        expect(el2.querySelector('[data-testid="inbox-rail-toggle-section-projects"]')?.getAttribute('aria-expanded')).toBe('false');
+        expect(el2.querySelector('[data-testid="inbox-rail-toggle-section-channels"]')?.getAttribute('aria-expanded')).toBe('false');
+
+        // Re-expanding views reveals More already expanded (persisted!)
+        el2.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-section-views"]')!.click();
+        expect(el2.querySelector('[data-testid="inbox-views-more-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
+        expect(el2.querySelector('[data-testid="inbox-view-sent"]')).not.toBeNull();
+
+        // Re-expanding channels shows account still collapsed; re-expanding account reveals Outlook folders already expanded!
+        el2.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-section-channels"]')!.click();
+        expect(el2.querySelector('[data-testid="inbox-rail-toggle-account-user@acme.internal"]')?.getAttribute('aria-expanded')).toBe('false');
+        el2.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-toggle-account-user@acme.internal"]')!.click();
+        await flushMicrotasks();
+        expect(el2.querySelector(`[data-testid="inbox-rail-folders-${outlookId}"]`)?.getAttribute('aria-expanded')).toBe('true');
+        expect(el2.querySelector(`[data-testid="inbox-rail-folder-tree-${outlookId}"]`)).not.toBeNull();
+        expect(localSetSpy).not.toHaveBeenCalled();
+      } finally {
+        second.destroy();
+      }
+    } finally {
+      localSetSpy.mockRestore();
+      getSpy.mockRestore();
+      debouncedSpy.mockRestore();
+      flushSpy.mockRestore();
+      loadedSpy.mockRestore();
+      loadedUserSpy.mockRestore();
+    }
+  });
+
+  it('persists cold-hydration left-rail expansion clicks for first-time users with an empty settings store', async () => {
+    const provider = createReloadTestProvider();
+    Object.assign(provider, {
+      CurrentUser: { ...provider.CurrentUser, ID: 'u-prefs-cold-empty-1' },
+    });
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    let isLoaded = false;
+    let loadedUserId: string | null = null;
+    let releaseConfig!: () => void;
+    const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockImplementation(() => isLoaded);
+    const loadedUserSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockImplementation(() => loadedUserId);
+    const configSpy = vi.spyOn(engine, 'Config').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseConfig = () => {
+            isLoaded = true;
+            loadedUserId = provider.CurrentUser.ID;
+            resolve();
+          };
+        }),
+    );
+    const getSpy = vi.spyOn(engine, 'GetSetting').mockReturnValue(undefined);
+    const debouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation(() => {});
+
+    try {
+      const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixture.componentInstance.Provider = provider;
+      try {
+        fixture.detectChanges();
+        // Click "More" while UserInfoEngine.Config() is still pending and settings store is empty
+        (fixture.nativeElement as HTMLElement)
+          .querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!
+          .click();
+        expect(debouncedSpy).not.toHaveBeenCalled();
+
+        // Complete cold hydration with NO saved settings row -> buffered delta MUST persist!
+        releaseConfig();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(debouncedSpy).toHaveBeenCalled();
+        const savedCall = debouncedSpy.mock.calls.find(([key]) => key === INBOX_USER_SETTINGS_KEY);
+        expect(savedCall).toBeDefined();
+        expect(ParseInboxUserSettings(savedCall![1]).Layout.LeftRailExpanded).toEqual({
+          moreViews: true,
+        });
+      } finally {
+        fixture.destroy();
+      }
+    } finally {
+      loadedSpy.mockRestore();
+      loadedUserSpy.mockRestore();
+      configSpy.mockRestore();
+      getSpy.mockRestore();
+      debouncedSpy.mockRestore();
+    }
+  });
+
+  it('preserves multi-account channel selection on Angular [InitialAccountID] round-trip, threads AccountID through custom UserView queries, and keeps authoritative AccountUnreadCounts across view switches', async () => {
+    const provider = createReloadTestProvider();
+    Object.assign(provider, {
+      CurrentUser: { ...provider.CurrentUser, ID: 'u-prefs-multi-acct-1' },
+    });
+    const outlookChId = '11111111-1111-1111-1111-111111111111';
+    const acct1Id = '22222222-2222-2222-2222-222222222222';
+    const acct2Id = '33333333-3333-3333-3333-333333333333';
+    const customViewId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const userViewCalls: Array<Record<string, unknown>> = [];
+
+    const origRoute = provider.RouteOperation.bind(provider);
+    provider.RouteOperation = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === 'Inbox.ListChannels') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ChannelTypesJSON: JSON.stringify([
+              {
+                ID: outlookChId,
+                Name: 'Outlook',
+                DisplayName: 'Outlook',
+                DriverClass: 'OutlookGraph',
+                Category: 'Email',
+                IsActive: true,
+              },
+            ]),
+            AccountsJSON: JSON.stringify([
+              {
+                ID: acct1Id,
+                ChannelTypeID: outlookChId,
+                DisplayLabel: 'Work Outlook',
+                AddressOrHandle: 'alex.mercer@work.example',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+              {
+                ID: acct2Id,
+                ChannelTypeID: outlookChId,
+                DisplayLabel: 'Board Outlook',
+                AddressOrHandle: 'alex.mercer@board.example',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListUserViews') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ViewsJSON: JSON.stringify([
+              {
+                ID: customViewId,
+                Name: 'VIP Board',
+                Description: 'Board items',
+                IsStandard: false,
+                IsCustom: true,
+                SmartFilterEnabled: false,
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreadsByUserView') {
+        userViewCalls.push(input);
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify([
+              {
+                ID: 'th-board-1',
+                AccountID: acct2Id,
+                ChannelTypeID: outlookChId,
+                Subject: 'Board agenda',
+                Snippet: 'Q2 board review',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: false,
+                LastActivityAt: '2026-06-01T12:00:00.000Z',
+                MessageCount: 1,
+              },
+            ]),
+            ThreadSummariesJSON: JSON.stringify([]),
+            TotalCount: 1,
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        const res = await origRoute(key, input);
+        return {
+          ...res,
+          Output: {
+            ...(res.Output as Record<string, unknown>),
+            ViewCountsJSON: JSON.stringify({
+              Inbox: 12,
+              InboxUnread: 9,
+              NeedsReply: 2,
+              Starred: 1,
+              Snoozed: 0,
+              Archive: 5,
+              Sent: 3,
+              Attachments: 1,
+              Trash: 0,
+              AccountUnreadCounts: {
+                [acct1Id]: 4,
+                [acct2Id]: 5,
+              },
+            }),
+          },
+        };
+      }
+      return origRoute(key, input);
+    }) as typeof provider.RouteOperation;
+
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+    const loadedUserSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockReturnValue(provider.CurrentUser.ID);
+    const getSpy = vi.spyOn(engine, 'GetSetting').mockReturnValue(undefined);
+    const debouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation(() => {});
+
+    try {
+      const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixture.componentInstance.Provider = provider;
+      // Simulate parent InboxDashboardResourceComponent binding emitted state back into Initial* inputs
+      const sub = fixture.componentInstance.ViewStateChanged.subscribe((args) => {
+        fixture.componentInstance.InitialView = args.View;
+        fixture.componentInstance.InitialChannelID = args.ChannelID;
+        fixture.componentInstance.InitialAccountID = args.AccountID ?? null;
+        fixture.componentInstance.InitialThreadID = args.SelectedThreadID;
+      });
+      try {
+        fixture.detectChanges();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        const el = fixture.nativeElement as HTMLElement;
+        // Authoritative AccountUnreadCounts show 4 and 5 regardless of loaded Threads slice
+        expect(
+          el.querySelector(`[data-testid="inbox-rail-channel-row-${acct1Id}"] .mj-inbox-rail-count`)?.textContent?.trim(),
+        ).toBe('4');
+        expect(
+          el.querySelector(`[data-testid="inbox-rail-channel-row-${acct2Id}"] .mj-inbox-rail-count`)?.textContent?.trim(),
+        ).toBe('5');
+
+        // 1. Click second Outlook account -> parent binds [InitialAccountID] back -> stays selected!
+        const acct2Btn = el.querySelector<HTMLButtonElement>(
+          `[data-testid="inbox-channel-${outlookChId}-${acct2Id}"]`,
+        )!;
+        acct2Btn.click();
+        fixture.detectChanges();
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.InitialChannelID).toBe(outlookChId);
+        expect(fixture.componentInstance.InitialAccountID).toBe(acct2Id);
+        expect(
+          el
+            .querySelector<HTMLButtonElement>(`[data-testid="inbox-channel-${outlookChId}-${acct2Id}"]`)
+            ?.getAttribute('aria-pressed'),
+        ).toBe('true');
+
+        // 2. Open custom UserView, then select second Outlook account -> ListThreadsByUserView receives AccountID!
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-custom-view-${customViewId}"]`)!.click();
+        await flushMicrotasks();
+        userViewCalls.length = 0;
+
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-channel-${outlookChId}-${acct2Id}"]`)!.click();
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(userViewCalls.length).toBeGreaterThanOrEqual(1);
+        expect(userViewCalls.at(-1)).toEqual(
+          expect.objectContaining({
+            UserViewID: customViewId,
+            ChannelTypeID: outlookChId,
+            AccountID: acct2Id,
+          }),
+        );
+
+        // 3. Authoritative per-account unread counts remain intact after switching views
+        expect(
+          el.querySelector(`[data-testid="inbox-rail-channel-row-${acct1Id}"] .mj-inbox-rail-count`)?.textContent?.trim(),
+        ).toBe('4');
+      } finally {
+        sub.unsubscribe();
+        fixture.destroy();
+      }
+    } finally {
+      loadedSpy.mockRestore();
+      loadedUserSpy.mockRestore();
+      getSpy.mockRestore();
+      debouncedSpy.mockRestore();
+    }
+  });
+
+  it('keeps AccountID across custom-view thread recovery, refreshes AccountUnreadCounts during account-scoped refresh, reconciles concurrent policy writes, and rolls back unread badges on failed MarkUnread', async () => {
+    const provider = createReloadTestProvider();
+    Object.assign(provider, {
+      CurrentUser: { ...provider.CurrentUser, ID: 'u-prefs-r2-edge-cases' },
+    });
+    const outlookChId = '11111111-1111-1111-1111-111111111111';
+    const acct1Id = '22222222-2222-2222-2222-222222222222';
+    const acct2Id = '33333333-3333-3333-3333-333333333333';
+    const customViewId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    const thRead1 = '55555555-5555-4555-8555-555555555551';
+    const thBoard1 = '66666666-6666-4666-8666-666666666661';
+    const thBoard2 = '66666666-6666-4666-8666-666666666662';
+
+    let acct2UnreadCount = 5;
+    let customViewThreads = [
+      {
+        ID: thBoard1,
+        AccountID: acct2Id,
+        ChannelTypeID: outlookChId,
+        Subject: 'Board agenda 1',
+        Snippet: 'Initial board thread',
+        Status: 'Open',
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: false,
+        LastMessageAt: '2026-06-01T12:00:00.000Z',
+        MessageCount: 1,
+      },
+    ];
+    let markReadBehavior: 'false' | 'throw' | 'deferred-false' = 'false';
+    let resolveDeferredMarkRead: ((res: RemoteOpResult<unknown>) => void) | null = null;
+    let deferNextGetThread = false;
+    let rejectDeferredGetThread: ((err: Error) => void) | null = null;
+    let resolveDeferredGetThread: ((res: RemoteOpResult<unknown>) => void) | null = null;
+    let excludeThRead1FromList = false;
+    const pendingPolicyOps: Array<{
+      Input: Record<string, unknown>;
+      Resolve: (res: RemoteOpResult<unknown>) => void;
+    }> = [];
+
+    const origRoute = provider.RouteOperation.bind(provider);
+    provider.RouteOperation = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === 'Inbox.ListChannels') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ChannelTypesJSON: JSON.stringify([
+              {
+                ID: outlookChId,
+                Name: 'Outlook',
+                DisplayName: 'Outlook',
+                DriverClass: 'OutlookGraph',
+                Category: 'Email',
+                IsActive: true,
+              },
+            ]),
+            AccountsJSON: JSON.stringify([
+              {
+                ID: acct1Id,
+                ChannelTypeID: outlookChId,
+                DisplayLabel: 'Work Outlook',
+                AddressOrHandle: 'alex.mercer@work.example',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+                IncludedFoldersJSON: JSON.stringify(['Inbox']),
+              },
+              {
+                ID: acct2Id,
+                ChannelTypeID: outlookChId,
+                DisplayLabel: 'Board Outlook',
+                AddressOrHandle: 'alex.mercer@board.example',
+                HealthStatus: 'Healthy',
+                IsActive: true,
+                IncludedFoldersJSON: JSON.stringify(['Inbox']),
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListUserViews') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ViewsJSON: JSON.stringify([
+              {
+                ID: customViewId,
+                Name: 'VIP Board',
+                Description: 'Board items',
+                IsStandard: false,
+                IsCustom: true,
+                SmartFilterEnabled: false,
+              },
+            ]),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreadsByUserView') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify(customViewThreads),
+            ThreadSummariesJSON: JSON.stringify([]),
+            TotalCount: customViewThreads.length,
+          },
+        };
+      }
+      if (key === 'Inbox.GetViewCounts') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            ViewCountsJSON: JSON.stringify({
+              Inbox: 12,
+              InboxUnread: 4 + acct2UnreadCount,
+              NeedsReply: 2,
+              Starred: 1,
+              Snoozed: 0,
+              Archive: 5,
+              Sent: 3,
+              Attachments: 1,
+              Trash: 0,
+              AccountUnreadCounts: {
+                [acct1Id]: 4,
+                [acct2Id]: acct2UnreadCount,
+              },
+            }),
+          },
+        };
+      }
+      if (key === 'Inbox.ListThreads') {
+        const acct2Rows = [
+          {
+            ID: thBoard1,
+            AccountID: acct2Id,
+            Subject: 'Board agenda 1',
+            Snippet: 'Initial board thread',
+            Status: 'Open',
+            IsRead: false,
+            UnreadCount: 1,
+            LastMessageAt: '2026-06-01T12:00:00.000Z',
+            MessageCount: 1,
+          },
+          ...(acct2UnreadCount > 5
+            ? [
+                {
+                  ID: thBoard2,
+                  AccountID: acct2Id,
+                  Subject: 'Board urgent update',
+                  Snippet: 'New unread message',
+                  Status: 'Open',
+                  IsRead: false,
+                  UnreadCount: 1,
+                  LastMessageAt: '2026-06-01T13:00:00.000Z',
+                  MessageCount: 1,
+                },
+              ]
+            : []),
+        ];
+        const rows = input?.['AccountID'] === acct2Id
+          ? acct2Rows
+          : [
+              ...(excludeThRead1FromList
+                ? []
+                : [
+                    {
+                      ID: thRead1,
+                      AccountID: acct1Id,
+                      Subject: 'Already Read Thread',
+                      Snippet: 'Read item',
+                      Status: 'Open',
+                      IsRead: true,
+                      UnreadCount: 0,
+                      LastMessageAt: '2026-06-01T11:00:00.000Z',
+                      MessageCount: 1,
+                    },
+                  ]),
+              ...acct2Rows,
+            ];
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            ThreadsJSON: JSON.stringify(rows),
+            ThreadSummariesJSON: JSON.stringify([]),
+            TotalCount: rows.length,
+            ViewCountsJSON: JSON.stringify({
+              Inbox: 12,
+              InboxUnread: 4 + acct2UnreadCount,
+              NeedsReply: 2,
+              Starred: 1,
+              Snoozed: 0,
+              Archive: 5,
+              Sent: 3,
+              Attachments: 1,
+              Trash: 0,
+              AccountUnreadCounts: {
+                [acct1Id]: 4,
+                [acct2Id]: acct2UnreadCount,
+              },
+            }),
+          },
+        };
+      }
+      if (key === 'Inbox.GetThread' && deferNextGetThread) {
+        deferNextGetThread = false;
+        return new Promise<RemoteOpResult<unknown>>((resolve, reject) => {
+          resolveDeferredGetThread = resolve;
+          rejectDeferredGetThread = reject;
+        });
+      }
+      if (key === 'Inbox.MarkRead') {
+        if (markReadBehavior === 'deferred-false') {
+          return new Promise<RemoteOpResult<unknown>>((resolve) => {
+            resolveDeferredMarkRead = resolve;
+          });
+        }
+        if (markReadBehavior === 'throw') {
+          throw new Error('Network failure');
+        }
+        return { Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' };
+      }
+      if (key === 'Inbox.UpdateAccountSyncPolicy') {
+        return new Promise<RemoteOpResult<unknown>>((resolve) => {
+          pendingPolicyOps.push({ Input: input, Resolve: resolve });
+        });
+      }
+      return origRoute(key, input);
+    }) as typeof provider.RouteOperation;
+
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    const loadedSpy = vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+    const loadedUserSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockReturnValue(provider.CurrentUser.ID);
+    const getSpy = vi.spyOn(engine, 'GetSetting').mockReturnValue(undefined);
+    const debouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation(() => {});
+
+    try {
+      const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      fixture.componentInstance.Provider = provider;
+      const emittedAccountIds: Array<string | null | undefined> = [];
+      const sub = fixture.componentInstance.ViewStateChanged.subscribe((args) => {
+        emittedAccountIds.push(args.AccountID);
+        fixture.componentInstance.InitialView = args.View;
+        fixture.componentInstance.InitialChannelID = args.ChannelID;
+        fixture.componentInstance.InitialAccountID = args.AccountID ?? null;
+        fixture.componentInstance.InitialThreadID = args.SelectedThreadID;
+      });
+      try {
+        fixture.detectChanges();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        const comp = fixture.componentInstance;
+        const el = fixture.nativeElement as HTMLElement;
+
+        // 1. Failed MarkUnread (both ok=false and thrown error) rolls back BOTH thread state AND unread badges (incl. cached counts)
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+        markReadBehavior = 'false';
+        const ok1 = await comp.WorkspaceCallbacks.OnThreadAction!(thRead1, 'MarkUnread');
+        expect(ok1).toBe(false);
+        expect(comp.WorkspaceData.Threads.find((t) => t.ID === thRead1)?.IsRead).toBe(true);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+
+        markReadBehavior = 'throw';
+        await expect(comp.WorkspaceCallbacks.OnThreadAction!(thRead1, 'MarkUnread')).rejects.toThrow('Network failure');
+        expect(comp.WorkspaceData.Threads.find((t) => t.ID === thRead1)?.IsRead).toBe(true);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+
+        // 1b. Concurrent background refresh during pending MarkRead & MarkUnread keeps optimistic badge
+        //     and rolls back cleanly to exact initial count (NEVER double-reversing 5 -> 4 -> 5 -> 6!)
+        markReadBehavior = 'deferred-false';
+        const pendingMarkRead = comp.WorkspaceCallbacks.OnThreadAction!(thBoard1, 'MarkRead');
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct2Id]).toBe(4);
+
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct2Id]).toBe(4);
+
+        resolveDeferredMarkRead!({ Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' });
+        await pendingMarkRead;
+        expect(comp.WorkspaceData.Threads.find((t) => t.ID === thBoard1)?.IsRead).toBe(false);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(5);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct2Id]).toBe(5);
+
+        // Inverse: refresh during pending MarkUnread + failed rollback restores 4 (NOT 3!)
+        const pendingMarkUnread = comp.WorkspaceCallbacks.OnThreadAction!(thRead1, 'MarkUnread');
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+        resolveDeferredMarkRead!({ Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' });
+        await pendingMarkUnread;
+        expect(comp.WorkspaceData.Threads.find((t) => t.ID === thRead1)?.IsRead).toBe(true);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+
+        // 1c. MarkRead fails DURING selected-thread hydration in refreshWorkspaceInPlace:
+        //     live AND cached badges must both end at 5 (not stale pre-hydration 4!)
+        deferNextGetThread = true;
+        resolveDeferredGetThread = null;
+        const pendingMarkReadDuringHydrate = comp.WorkspaceCallbacks.OnThreadAction!(thBoard1, 'MarkRead');
+        const refreshDuringHydrate = (
+          comp as unknown as {
+            refreshWorkspaceInPlace: (replaceCurrentPage?: boolean, forceRehydrateSelected?: boolean) => Promise<boolean>;
+          }
+        ).refreshWorkspaceInPlace(true, true);
+        await flushMicrotasks();
+        expect(resolveDeferredGetThread).not.toBeNull();
+        // Fail MarkRead BEFORE GetThread finishes
+        resolveDeferredMarkRead!({ Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' });
+        await pendingMarkReadDuringHydrate;
+        resolveDeferredGetThread!({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thRead1,
+              AccountID: acct1Id,
+              Subject: 'Already Read Thread',
+              Snippet: 'Read item',
+              Status: 'Open',
+              IsRead: true,
+              UnreadCount: 0,
+              LastMessageAt: '2026-06-01T11:00:00.000Z',
+              MessageCount: 1,
+            }),
+            MessagesJSON: '[]',
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        });
+        await refreshDuringHydrate;
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(5);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct2Id]).toBe(5);
+
+        // 1d. MarkUnread fails AFTER thread leaves the refreshed page:
+        //     rollback still reverses optimistic delta using captured pre-mutation thread (4 / 4!)
+        const pendingOffPageUnread = comp.WorkspaceCallbacks.OnThreadAction!(thRead1, 'MarkUnread');
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+        excludeThRead1FromList = true;
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        expect(comp.WorkspaceData.Threads.some((t) => t.ID === thRead1)).toBe(false);
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+        resolveDeferredMarkRead!({ Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' });
+        await pendingOffPageUnread;
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct1Id]).toBe(4);
+
+        // 1e. Successful off-page MarkUnread during deferred hydration retains badge 5/5!
+        excludeThRead1FromList = false;
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        const pendingOffPageSuccess = comp.WorkspaceCallbacks.OnThreadAction!(thRead1, 'MarkUnread');
+        excludeThRead1FromList = true;
+        deferNextGetThread = true;
+        resolveDeferredGetThread = null;
+        const refreshOffPageSuccess = (
+          comp as unknown as {
+            refreshWorkspaceInPlace: (replaceCurrentPage?: boolean, forceRehydrateSelected?: boolean) => Promise<boolean>;
+          }
+        ).refreshWorkspaceInPlace(true, true);
+        await flushMicrotasks();
+        expect(resolveDeferredGetThread).not.toBeNull();
+        resolveDeferredMarkRead!({ Success: true, ResultCode: 'SUCCESS', Output: { Success: true } });
+        await pendingOffPageSuccess;
+        resolveDeferredGetThread!({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: thBoard1,
+              AccountID: acct2Id,
+              Subject: 'Board agenda 1',
+              Snippet: 'Initial board thread',
+              Status: 'Open',
+              IsRead: false,
+              UnreadCount: 1,
+              LastMessageAt: '2026-06-01T12:00:00.000Z',
+              MessageCount: 1,
+            }),
+            MessagesJSON: '[]',
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        });
+        await refreshOffPageSuccess;
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+        expect(InboxEngine.GetCachedViewCounts(provider, null)?.AccountUnreadCounts?.[acct1Id]).toBe(5);
+
+        // Restore thRead1 back to read + clean state before 1f
+        excludeThRead1FromList = false;
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        // 1f. Failed MarkRead on selected thread + failed GetThread keeps badge 5 AND thread IsRead=false!
+        comp.ApplyNavigationState({ SelectedThreadID: thBoard1 });
+        await flushMicrotasks();
+        deferNextGetThread = true;
+        rejectDeferredGetThread = null;
+        const pendingFailSelected = comp.WorkspaceCallbacks.OnThreadAction!(thBoard1, 'MarkRead');
+        const refreshFailSelected = (
+          comp as unknown as {
+            refreshWorkspaceInPlace: (replaceCurrentPage?: boolean, forceRehydrateSelected?: boolean) => Promise<boolean>;
+          }
+        ).refreshWorkspaceInPlace(true, true);
+        await flushMicrotasks();
+        expect(rejectDeferredGetThread).not.toBeNull();
+        resolveDeferredMarkRead!({ Success: false, ResultCode: 'FAILED', ErrorMessage: 'Rejected' });
+        await pendingFailSelected;
+        rejectDeferredGetThread!(new Error('Transient hydrate error'));
+        await refreshFailSelected;
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(5);
+        expect(comp.WorkspaceData.Threads.find((t) => t.ID === thBoard1)?.IsRead).toBe(false);
+
+        // 2. Account-scoped in-place refresh updates AccountUnreadCounts badge from 5 -> 6 when a new unread message arrives
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-channel-${outlookChId}-${acct2Id}"]`)!.click();
+        fixture.detectChanges();
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(
+          el.querySelector(`[data-testid="inbox-rail-channel-row-${acct2Id}"] .mj-inbox-rail-count`)?.textContent?.trim(),
+        ).toBe('5');
+
+        acct2UnreadCount = 6;
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        fixture.detectChanges();
+        expect(comp.WorkspaceData.ViewCounts?.AccountUnreadCounts?.[acct2Id]).toBe(6);
+        expect(
+          el.querySelector(`[data-testid="inbox-rail-channel-row-${acct2Id}"] .mj-inbox-rail-count`)?.textContent?.trim(),
+        ).toBe('6');
+
+        // 3. Custom-view recovery when selected thread disappears preserves AccountID through ViewStateChanged & parent rebinding
+        el.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-custom-view-${customViewId}"]`)!.click();
+        await flushMicrotasks();
+        fixture.detectChanges();
+        el.querySelector<HTMLButtonElement>(`[data-testid="inbox-channel-${outlookChId}-${acct2Id}"]`)!.click();
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(comp.InitialAccountID).toBe(acct2Id);
+
+        // Replace thBoard1 with thBoard2 and trigger in-place refresh -> recovery emits AccountID: acct2Id
+        emittedAccountIds.length = 0;
+        customViewThreads = [
+          {
+            ID: thBoard2,
+            AccountID: acct2Id,
+            ChannelTypeID: outlookChId,
+            Subject: 'Board agenda 2',
+            Snippet: 'Replacement board thread',
+            Status: 'Open',
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: false,
+            LastMessageAt: '2026-06-01T14:00:00.000Z',
+            MessageCount: 1,
+          },
+        ];
+        await (
+          comp as unknown as { refreshWorkspaceInPlace: (replaceCurrentPage?: boolean) => Promise<boolean> }
+        ).refreshWorkspaceInPlace(true);
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(comp.InitialAccountID).toBe(acct2Id);
+        expect(emittedAccountIds.every((id) => id === acct2Id)).toBe(true);
+
+        // 4. L3A concurrent policy writes: folder save resolving AFTER mute never flips IsActive back to true
+        pendingPolicyOps.length = 0;
+        const folderPromise = comp.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+          AccountID: acct1Id,
+          IncludedFolders: ['Inbox', 'Archive'],
+          ResetCursor: true,
+        });
+        const mutePromise = comp.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+          AccountID: acct1Id,
+          IsActive: false,
+        });
+        expect(pendingPolicyOps).toHaveLength(2);
+
+        // Resolve mute first, then older folder save carrying stale IsActive: true
+        pendingPolicyOps[1]!.Resolve({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { Success: true, IsActive: false, IncludedFoldersJSON: JSON.stringify(['Inbox']) },
+        });
+        await mutePromise;
+        pendingPolicyOps[0]!.Resolve({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            IsActive: true,
+            IncludedFoldersJSON: JSON.stringify(['Inbox', 'Archive']),
+          },
+        });
+        await folderPromise;
+
+        const acct1After = comp.WorkspaceData.Accounts.find((a) => a.ID === acct1Id)!;
+        expect(acct1After.IsActive).toBe(false);
+        expect(acct1After.IncludedFolders).toEqual(['Inbox', 'Archive']);
+
+        // 4b. Reverse completion order on acct2: folder save resolves FIRST, then mute resolves SECOND
+        //     carrying stale ['Inbox'] -> IncludedFolders MUST keep ['Inbox', 'Archive'] and IsActive=false!
+        pendingPolicyOps.length = 0;
+        const folderPromise2 = comp.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+          AccountID: acct2Id,
+          IncludedFolders: ['Inbox', 'Archive'],
+          ResetCursor: true,
+        });
+        const mutePromise2 = comp.WorkspaceCallbacks.OnUpdateAccountSyncPolicy!({
+          AccountID: acct2Id,
+          IsActive: false,
+        });
+        expect(pendingPolicyOps).toHaveLength(2);
+        pendingPolicyOps[0]!.Resolve({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Success: true,
+            IsActive: true,
+            IncludedFoldersJSON: JSON.stringify(['Inbox', 'Archive']),
+          },
+        });
+        await folderPromise2;
+        pendingPolicyOps[1]!.Resolve({
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { Success: true, IsActive: false, IncludedFoldersJSON: JSON.stringify(['Inbox']) },
+        });
+        await mutePromise2;
+
+        const acct2After = comp.WorkspaceData.Accounts.find((a) => a.ID === acct2Id)!;
+        expect(acct2After.IsActive).toBe(false);
+        expect(acct2After.IncludedFolders).toEqual(['Inbox', 'Archive']);
+      } finally {
+        sub.unsubscribe();
+        fixture.destroy();
+      }
+    } finally {
+      loadedSpy.mockRestore();
+      loadedUserSpy.mockRestore();
+      getSpy.mockRestore();
+      debouncedSpy.mockRestore();
     }
   });
 });

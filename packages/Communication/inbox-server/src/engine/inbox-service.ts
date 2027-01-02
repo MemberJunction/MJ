@@ -1248,6 +1248,11 @@ export interface InboxViewCountsSummary {
   Attachments: number;
   /** Count of active threads currently in Deleted (`Status = 'Trash'`). */
   Trash: number;
+  /**
+   * Optional authoritative per-account unread open thread counts keyed by lowercase `AccountID`,
+   * computed across all active personal accounts when `IncludeAccountUnreadCounts` is requested.
+   */
+  AccountUnreadCounts?: Record<string, number>;
 }
 
 /** Per-account outcome entry returned by {@link InboxService.EmptyTrash}. */
@@ -11571,6 +11576,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Limit?: number;
       IncludeInactiveAccounts?: boolean;
       IncludeViewCounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
       /** When true, include Agent-owned accounts (`AgentID IS NOT NULL`) in combined views (default false). */
       IncludeAgentAccounts?: boolean;
       /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
@@ -11731,6 +11737,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ChannelTypeID: filters.ChannelTypeID,
         IncludeInactiveAccounts: filters.IncludeInactiveAccounts,
         IncludeAgentAccounts: filters.IncludeAgentAccounts,
+        IncludeAccountUnreadCounts: filters.IncludeAccountUnreadCounts,
         TrustedAgentID: filters.TrustedAgentID,
       });
       return { Threads: [], ThreadSummaries: [], TotalCount: 0, ViewCounts: viewCounts };
@@ -11859,6 +11866,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             ChannelTypeID: filters.ChannelTypeID,
             IncludeInactiveAccounts: filters.IncludeInactiveAccounts,
             IncludeAgentAccounts: filters.IncludeAgentAccounts,
+            IncludeAccountUnreadCounts: filters.IncludeAccountUnreadCounts,
             TrustedAgentID: filters.TrustedAgentID,
           })
         : Promise.resolve(undefined),
@@ -11892,6 +11900,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelTypeID?: string;
       IncludeInactiveAccounts?: boolean;
       IncludeAgentAccounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
       TrustedAgentID?: string | null;
     } = {},
   ): Promise<InboxViewCountsSummary> {
@@ -11906,6 +11915,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelTypeID?: string;
       IncludeInactiveAccounts?: boolean;
       IncludeAgentAccounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
       TrustedAgentID?: string | null;
     } = {},
     precomputedExclusions?: InboxDriverAccessExclusions,
@@ -12010,7 +12020,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const archivedClause = buildThreadStatusFilterClause('Archived', nowIso);
     const trashClause = buildThreadStatusFilterClause('Trash', nowIso);
 
-    const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
+    type NumericViewCountKey =
+      | 'Inbox'
+      | 'InboxUnread'
+      | 'NeedsReply'
+      | 'Starred'
+      | 'Snoozed'
+      | 'Archive'
+      | 'Sent'
+      | 'Attachments'
+      | 'Trash';
+    const viewFilters: ReadonlyArray<{ Key: NumericViewCountKey; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
       { Key: 'InboxUnread', Extra: `${openClause} AND IsRead = 0` },
       { Key: 'NeedsReply', Extra: `${openClause} AND NeedsReply = 1` },
@@ -12053,7 +12073,63 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const runShared = filters.AccountID ? sharedSet.Has(filters.AccountID) : partition.AuthorizedIDs.length > 0;
     const totals: InboxViewCountsSummary = { ...empty };
 
-    const countBatch = async (scopeClause: string, contextUser: UserInfo): Promise<void> => {
+    let accountUnreadCounts: Record<string, number> | undefined;
+    let ownAccountIdsForUnread: string[] = [];
+    let sharedAccountIdsForUnread: string[] = [];
+    let accountUnreadClauses: string[] = [];
+    if (filters.IncludeAccountUnreadCounts && !filters.TrustedAgentID) {
+      const activeBuckets = await this.loadActivePersonalAccountBuckets(provider, user, partition);
+      const acctDriverExclusions =
+        !filters.AccountID && !filters.ChannelTypeID
+          ? driverExclusions
+          : await this.resolveDriverAccessExclusions(
+              provider,
+              user,
+              partition,
+              sharedSet,
+              activeBuckets.InactiveOrAgentIds,
+              null,
+              undefined,
+              null,
+            );
+      accountUnreadCounts = {};
+      for (const id of activeBuckets.OwnAccountIDs) {
+        accountUnreadCounts[id.trim().toLowerCase()] = 0;
+      }
+      for (const id of activeBuckets.SharedAccountIDs) {
+        accountUnreadCounts[id.trim().toLowerCase()] = 0;
+      }
+      if (!acctDriverExclusions.AllCandidateAccountsExcluded) {
+        ownAccountIdsForUnread = activeBuckets.OwnAccountIDs.filter(
+          (id) => !acctDriverExclusions.ExcludedAccountIds.Has(id),
+        );
+        sharedAccountIdsForUnread = activeBuckets.SharedAccountIDs.filter(
+          (id) => !acctDriverExclusions.ExcludedAccountIds.Has(id),
+        );
+        accountUnreadClauses = acctDriverExclusions.Clauses;
+      }
+    }
+
+    const ownScopeClause = this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs);
+    const buildPerAccountUnreadSpec = (scopeClause: string, accountId: string) => ({
+      EntityName: 'MJ: Inbox Threads' as const,
+      ExtraFilter: [
+        scopeClause,
+        `DeletionState = 'Active'`,
+        ...accountUnreadClauses,
+        openClause,
+        `IsRead = 0`,
+        `AccountID = '${EscapeSQLString(accountId)}'`,
+      ].join(' AND '),
+      ResultType: 'count_only' as const,
+    });
+
+    const countBatch = async (
+      scopeClause: string,
+      contextUser: UserInfo,
+      perAccountIds: ReadonlyArray<string>,
+      useAccountAsScope: boolean,
+    ): Promise<void> => {
       const specs = viewFilters.map((vf) => ({
         EntityName: 'MJ: Inbox Threads',
         ExtraFilter: [scopeClause, ...baseClauses, vf.Extra].join(' AND '),
@@ -12077,6 +12153,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ResultType: 'count_only' as const,
         });
       }
+      const perAccountStartIdx = specs.length;
+      for (const accountId of perAccountIds) {
+        specs.push(
+          buildPerAccountUnreadSpec(
+            useAccountAsScope ? `AccountID = '${EscapeSQLString(accountId)}'` : scopeClause,
+            accountId,
+          ),
+        );
+      }
       const results = await rv.RunViews(specs, contextUser);
       for (let i = 0; i < viewFilters.length; i++) {
         const res = results[i];
@@ -12096,17 +12181,61 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           totals.Attachments += typeof attRes.TotalRowCount === 'number' ? attRes.TotalRowCount : 0;
         }
       }
+      if (accountUnreadCounts) {
+        for (let i = 0; i < perAccountIds.length; i++) {
+          const acctRes = results[perAccountStartIdx + i];
+          if (acctRes?.Success) {
+            const key = perAccountIds[i]!.trim().toLowerCase();
+            accountUnreadCounts[key] =
+              typeof acctRes.TotalRowCount === 'number' ? Math.max(0, acctRes.TotalRowCount) : 0;
+          }
+        }
+      }
     };
 
     if (runOwn) {
-      await countBatch(this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs), user);
+      await countBatch(ownScopeClause, user, ownAccountIdsForUnread, false);
+    } else if (accountUnreadCounts && ownAccountIdsForUnread.length > 0) {
+      const ownResults = await rv.RunViews(
+        ownAccountIdsForUnread.map((id) => buildPerAccountUnreadSpec(ownScopeClause, id)),
+        user,
+      );
+      for (let i = 0; i < ownAccountIdsForUnread.length; i++) {
+        const acctRes = ownResults[i];
+        if (acctRes?.Success) {
+          const key = ownAccountIdsForUnread[i]!.trim().toLowerCase();
+          accountUnreadCounts[key] =
+            typeof acctRes.TotalRowCount === 'number' ? Math.max(0, acctRes.TotalRowCount) : 0;
+        }
+      }
     }
+
     if (runShared) {
       const systemUser = await this.resolveSystemUser(provider, user);
       const sharedScope = filters.AccountID
         ? `AccountID = '${EscapeSQLString(filters.AccountID)}'`
         : `AccountID IN (${partition.AuthorizedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
-      await countBatch(sharedScope, systemUser);
+      await countBatch(sharedScope, systemUser, sharedAccountIdsForUnread, true);
+    } else if (accountUnreadCounts && sharedAccountIdsForUnread.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedResults = await rv.RunViews(
+        sharedAccountIdsForUnread.map((id) =>
+          buildPerAccountUnreadSpec(`AccountID = '${EscapeSQLString(id)}'`, id),
+        ),
+        systemUser,
+      );
+      for (let i = 0; i < sharedAccountIdsForUnread.length; i++) {
+        const acctRes = sharedResults[i];
+        if (acctRes?.Success) {
+          const key = sharedAccountIdsForUnread[i]!.trim().toLowerCase();
+          accountUnreadCounts[key] =
+            typeof acctRes.TotalRowCount === 'number' ? Math.max(0, acctRes.TotalRowCount) : 0;
+        }
+      }
+    }
+
+    if (accountUnreadCounts) {
+      totals.AccountUnreadCounts = accountUnreadCounts;
     }
 
     return totals;
@@ -12497,6 +12626,67 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
     return out;
+  }
+
+  private async loadActivePersonalAccountBuckets(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: ReadonlyArray<string>; AllIDs: ReadonlyArray<string> },
+  ): Promise<{ OwnAccountIDs: string[]; SharedAccountIDs: string[]; InactiveOrAgentIds: UUIDSet }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const allSharedSet = new UUIDSet(partition.AllIDs);
+    const ownIds: string[] = [];
+    const sharedIds: string[] = [];
+    const inactiveOrAgentIds = new UUIDSet();
+
+    const ownRes = await rv.RunView<{ ID: string; IsActive?: boolean; AgentID?: string | null }>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        Fields: ['ID', 'IsActive', 'AgentID'],
+        ExtraFilter: '',
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (ownRes.Success) {
+      for (const row of ownRes.Results) {
+        if (!row.ID) continue;
+        if (row.IsActive === false || Boolean(row.AgentID)) {
+          inactiveOrAgentIds.Add(row.ID);
+        } else if (!allSharedSet.Has(row.ID)) {
+          ownIds.push(row.ID);
+        }
+      }
+    }
+
+    if (partition.AuthorizedIDs.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedRes = await rv.RunView<{ ID: string; IsActive?: boolean; AgentID?: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID', 'IsActive', 'AgentID'],
+          ExtraFilter: `ID IN (${partition.AuthorizedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (sharedRes.Success) {
+        for (const row of sharedRes.Results) {
+          if (!row.ID) continue;
+          if (row.IsActive === false || Boolean(row.AgentID)) {
+            inactiveOrAgentIds.Add(row.ID);
+          } else {
+            sharedIds.push(row.ID);
+          }
+        }
+      }
+    }
+
+    return {
+      OwnAccountIDs: ownIds,
+      SharedAccountIDs: sharedIds,
+      InactiveOrAgentIds: inactiveOrAgentIds,
+    };
   }
 
   /**
@@ -20162,6 +20352,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       StartRow?: number;
       Limit?: number;
       IncludeViewCounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
       SyncFromProvider?: boolean;
     } = {},
   ): Promise<{
@@ -20180,6 +20371,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ? await this.GetViewCounts(provider, user, {
             AccountID: filters.AccountID,
             ChannelTypeID: filters.ChannelTypeID,
+            IncludeAccountUnreadCounts: filters.IncludeAccountUnreadCounts,
           })
         : undefined;
       return {
@@ -20213,6 +20405,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       StartRow: filters.StartRow,
       Limit: filters.Limit,
       IncludeViewCounts: filters.IncludeViewCounts,
+      IncludeAccountUnreadCounts: filters.IncludeAccountUnreadCounts,
     });
     const trashThreads = listed.Threads.filter((t) => eligibleAccountSet.Has(t.AccountID));
     const keptIds = new UUIDSet(trashThreads.map((t) => t.ID));

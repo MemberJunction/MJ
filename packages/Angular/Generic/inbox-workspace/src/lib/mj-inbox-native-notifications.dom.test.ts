@@ -1049,6 +1049,7 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
     expect(el.querySelector('[data-testid="inbox-thread-row-notif-share-1"]')).not.toBeNull();
 
     // 4. Custom MJ: User View (IsCustom = true) MUST still exclude notifications
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     const customViewBtn = el.querySelector<HTMLButtonElement>(`[data-testid="inbox-custom-view-${customVipViewId}"]`);
     expect(customViewBtn).not.toBeNull();
     customViewBtn!.click();

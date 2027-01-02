@@ -213,6 +213,7 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       const root = fixture.nativeElement as HTMLElement;
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-att"]')?.textContent?.trim()).toBe('2');
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-no-att"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
       const attNav = root.querySelector<HTMLButtonElement>('[data-testid="inbox-view-attachments"]');
       expect(attNav?.querySelector('.mj-inbox-rail-count')).toBeNull();
       expect(root.querySelector('[data-testid="inbox-view-archive"] .mj-inbox-rail-count')).toBeNull();

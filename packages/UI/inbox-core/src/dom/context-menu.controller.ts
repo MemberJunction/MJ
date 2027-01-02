@@ -74,6 +74,8 @@ export interface InboxContextMenuOpenRequest {
   Y: number;
   /** When true, aligns the menu's right edge with `X` (ideal for top-right anchor buttons). */
   AlignRightToX?: boolean;
+  /** When true, aligns the menu's bottom edge with `Y` (ideal for bottom-footer anchor buttons). */
+  AlignBottomToY?: boolean;
   /** Optional trigger element whose pointerdown/mousedown does not dismiss the menu (allows clean click-to-toggle). */
   AnchorTriggerEl?: HTMLElement | null;
   AriaLabel: string;
@@ -128,7 +130,14 @@ export class MJInboxContextMenuController {
     this.populateMenuItems(doc, menu, request.Items, false);
     this.menuEl = menu;
     this.container.appendChild(menu);
-    this.positionMenuWithinViewport(doc, menu, request.X, request.Y, Boolean(request.AlignRightToX));
+    this.positionMenuWithinViewport(
+      doc,
+      menu,
+      request.X,
+      request.Y,
+      Boolean(request.AlignRightToX),
+      Boolean(request.AlignBottomToY),
+    );
 
     const firstEnabled = this.getEnabledMenuItems(menu)[0] ?? null;
     if (firstEnabled) {
@@ -381,6 +390,7 @@ export class MJInboxContextMenuController {
     x: number,
     y: number,
     alignRightToX = false,
+    alignBottomToY = false,
   ): void {
     const win = doc.defaultView;
     const viewportW = win?.innerWidth || 1280;
@@ -390,10 +400,11 @@ export class MJInboxContextMenuController {
     const height = rect.height > 0 ? rect.height : FALLBACK_MENU_HEIGHT_PX;
 
     const desiredX = alignRightToX ? x - width : x;
+    const desiredY = alignBottomToY ? y - height : y;
     const maxLeft = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, viewportW - width - CONTEXT_MENU_VIEWPORT_MARGIN_PX);
     const maxTop = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, viewportH - height - CONTEXT_MENU_VIEWPORT_MARGIN_PX);
     const left = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(desiredX, maxLeft));
-    const top = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(y, maxTop));
+    const top = Math.max(CONTEXT_MENU_VIEWPORT_MARGIN_PX, Math.min(desiredY, maxTop));
 
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;

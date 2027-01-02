@@ -138,6 +138,8 @@ export interface InboxViewCounts {
   Sent: number;
   Attachments: number;
   Trash?: number;
+  /** Authoritative per-account unread open thread counts keyed by lowercase `AccountID`. */
+  AccountUnreadCounts?: Record<string, number>;
 }
 
 /** Resolved left-rail badge presentation for a standard Inbox view. */
@@ -153,7 +155,7 @@ export interface InboxRailViewBadge {
 /** Human-readable display labels for every Inbox view. */
 export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
   inbox: 'Inbox',
-  needsYou: 'Needs you',
+  needsYou: 'Needs You',
   notifications: 'Notifications',
   unread: 'Unread',
   needsReply: 'Needs Reply',
@@ -170,13 +172,12 @@ export const INBOX_VIEW_LABELS: Readonly<Record<InboxViewKey, string>> = {
 export const INBOX_VIEW_ORDER: ReadonlyArray<InboxViewKey> = [
   'inbox',
   'needsYou',
-  'unread',
-  'needsReply',
   'starred',
   'snoozed',
-  'archive',
+  'needsReply',
   'sent',
   'attachments',
+  'archive',
   'trash',
 ];
 
@@ -607,6 +608,27 @@ export function ApplyThreadMutationToViewCounts(
   };
   const unreadDelta =
     (isUnreadInboxThread(nextThread) ? 1 : 0) - (isUnreadInboxThread(prevThread) ? 1 : 0);
+  let nextAccountUnreadCounts: Record<string, number> | undefined = counts.AccountUnreadCounts;
+  if (counts.AccountUnreadCounts && unreadDelta !== 0) {
+    const mutatedAccountId = (nextThread?.AccountID ?? prevThread?.AccountID ?? '').trim().toLowerCase();
+    if (mutatedAccountId) {
+      const updatedMap: Record<string, number> = {};
+      let matched = false;
+      for (const [k, v] of Object.entries(counts.AccountUnreadCounts)) {
+        const lowerKey = k.trim().toLowerCase();
+        if (lowerKey === mutatedAccountId) {
+          updatedMap[lowerKey] = Math.max(0, v + unreadDelta);
+          matched = true;
+        } else {
+          updatedMap[lowerKey] = v;
+        }
+      }
+      if (!matched && unreadDelta > 0) {
+        updatedMap[mutatedAccountId] = unreadDelta;
+      }
+      nextAccountUnreadCounts = updatedMap;
+    }
+  }
   return {
     ...counts,
     Inbox: Math.max(0, counts.Inbox + delta('inbox')),
@@ -628,6 +650,7 @@ export function ApplyThreadMutationToViewCounts(
     ...(typeof counts.Trash === 'number'
       ? { Trash: Math.max(0, counts.Trash + delta('trash')) }
       : {}),
+    ...(nextAccountUnreadCounts ? { AccountUnreadCounts: nextAccountUnreadCounts } : {}),
   };
 }
 

@@ -363,6 +363,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
     ChannelTypeID?: string | null;
     AccountID?: string | null;
     SelectedThreadID?: string | null;
+    PreserveUserView?: boolean;
   }): void {
     this.controller?.ApplyNavigationState(state);
   }

@@ -5733,7 +5733,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       // 1. Splitters & collapsible panes emit OnLayoutChange
       expect(host.querySelector('[data-testid="inbox-splitter-nav"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="inbox-splitter-list"]')).not.toBeNull();
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-nav-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-slim-nav-btn"]')!.click();
+      expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavMode: 'slim', NavCollapsed: false }));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-hide-nav-btn"]')!.click();
       expect(host.querySelector('[data-testid="inbox-nav-collapsed-strip"]')).not.toBeNull();
       expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavCollapsed: true }));
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-expand-nav-btn"]')!.click();
@@ -6408,10 +6410,11 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
       expect(settingsBtn.getAttribute('aria-label')).toBe('Settings & help');
       expect(settingsBtn.getAttribute('aria-haspopup')).toBe('menu');
 
-      // 2. Inactive account and empty channel group ("ICF Demo") are hidden from left rail, visible in Accounts & Plugins
+      // 2. Inactive account and empty channel group ("ICF Demo") are hidden from left rail, visible in Accounts & Plugins via footer gear menu
       const rail = host.querySelector('.mj-inbox-rail')!;
       expect(rail.textContent).not.toContain('ICF Demo');
       expect(rail.textContent).not.toContain('ICF Executive Inbox');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-rail-settings-btn"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-accounts-btn"]')!.click();
       expect(host.querySelector('[data-testid="inbox-channel-registry-modal"]')?.textContent).toContain('ICF Executive Inbox');
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-close"]')!.click();

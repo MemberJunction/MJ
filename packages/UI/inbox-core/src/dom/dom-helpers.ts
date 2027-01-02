@@ -840,6 +840,9 @@ export function FormatFriendlySidebarChannelName(
   ) {
     return 'Email, Slack & Teams';
   }
+  if (channel.DriverClass === 'TeamsDelegatedChat') {
+    return 'Teams Chats';
+  }
   return NormalizeVendorChannelDisplayName(raw, channel.DriverClass);
 }
 
@@ -939,6 +942,9 @@ export function NormalizeVendorChannelDisplayName(
   }
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook' || lower === 'outlook mail') {
     return 'Outlook';
+  }
+  if (driverClass === 'GmailOAuth' || driverClass === 'Gmail' || lower === 'google gmail' || lower === 'gmail') {
+    return 'Gmail';
   }
   if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') {
     return 'Teams Channels';
@@ -1108,6 +1114,7 @@ export function GetChannelDeclaredActions(
 export type InboxVendorIconKind =
   | 'notifications'
   | 'outlook'
+  | 'gmail'
   | 'teams'
   | 'slack'
   | 'google-chat'
@@ -1131,6 +1138,7 @@ export function ResolveVendorIconKind(input: {
   if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
   if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
   if (dc === 'GoogleChat' || label.includes('google chat')) return 'google-chat';
+  if (dc === 'GmailOAuth' || dc === 'Gmail' || label.includes('gmail')) return 'gmail';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
   if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';
@@ -1200,6 +1208,13 @@ export function CreateVendorChannelIcon(
         svgNode(doc, 'path', { d: 'M5 4.8L9.5 8.2L14 4.8', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0.78' }),
         svgNode(doc, 'rect', { x: '1.2', y: '4.2', width: '7.6', height: '7.6', rx: '1.8', fill: 'currentColor' }),
         svgNode(doc, 'circle', { cx: '5', cy: '8', r: '2.05', stroke: 'var(--mj-inbox-bg-surface)', 'stroke-width': '1.35' }),
+      );
+      break;
+    }
+    case 'gmail': {
+      svg.append(
+        svgNode(doc, 'rect', { x: '1.8', y: '3.2', width: '12.4', height: '9.6', rx: '1.8', fill: 'currentColor', 'fill-opacity': '0.14', stroke: 'currentColor', 'stroke-width': '1.35' }),
+        svgNode(doc, 'path', { d: 'M2.6 4.6L8 8.8L13.4 4.6', stroke: 'currentColor', 'stroke-width': '1.45', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
       );
       break;
     }
