@@ -6,6 +6,7 @@ import {
   DoCheck,
   ElementRef,
   EventEmitter,
+  HostListener,
   Input,
   OnDestroy,
   OnInit,
@@ -195,6 +196,14 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   @Output() HostNavigate = new EventEmitter<LibraryHostNavigationEvent>();
   @Output() LoadComplete = new EventEmitter<void>();
 
+  // Responsive viewport & slide-over drawer state
+  public static readonly DRAWER_BREAKPOINT_PX = 960; // Viewport width at or below which the left navigation rail collapses into a slide-over drawer
+  public static readonly COMPACT_BREAKPOINT_PX = 640; // Mobile viewport width for compact single-column and stacked layouts
+  public IsDrawerViewport = false;
+  public IsCompactViewport = false;
+  public MobileNavOpen = false;
+  public SplitMobileShowList = false;
+
   // Surface state
   public SurfaceMode: LibrarySurfaceMode = 'hub';
   public HubTab: LibraryHubTab = 'overview';
@@ -298,6 +307,9 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   @ViewChild('fullCanvasViewerPanel') public FullCanvasViewerPanel?: ArtifactViewerPanelComponent;
   @ViewChild('splitViewerPanel') public SplitViewerPanel?: ArtifactViewerPanelComponent;
+  @ViewChild('mobileRailTrigger') private mobileRailTrigger?: ElementRef<HTMLButtonElement>;
+  @ViewChild('mobileDrawerCloseBtn') private mobileDrawerCloseBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('navRailEl') private navRailEl?: ElementRef<HTMLElement>;
   @ViewChildren('libraryItemCard') private cardElements?: QueryList<ElementRef<HTMLElement>>;
 
   // Frozen-only External Guest Share Link state (§6.3)
@@ -377,6 +389,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private lastWorkspaceScopeKey: string | null = null;
   private hasInitializedWorkspace = false;
   private isDestroyed = false;
+  private drawerMediaQuery: MediaQueryList | null = null;
+  private compactMediaQuery: MediaQueryList | null = null;
+  private drawerTriggerFocusEl: HTMLElement | null = null;
+  private readonly boundResponsiveMediaChange = (): void => this.syncResponsiveBreakpoints();
 
   /**
    * Builds a stable `NavigationAnchor` forwarded to `<mj-artifact-viewer-panel>` whenever
@@ -416,6 +432,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public ngOnInit(): void {
+    this.initResponsiveBreakpoints();
     this.restoreUserPreferences();
     if (this.InitialMode) {
       this.SurfaceMode = this.InitialMode;
@@ -454,6 +471,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public ngOnDestroy(): void {
     this.isDestroyed = true;
+    this.teardownResponsiveBreakpoints();
     this.reloadGeneration = this.reloadGeneration + 1;
     this.IsLoadingMore = false;
     this.IsStreamingSharedPermissions = false;
@@ -464,6 +482,204 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.observedCardElements?.clear();
     this.pendingPreviewVersionIds?.clear();
     this.RefreshViewerSubject.complete();
+  }
+
+  // ===========================================================================
+  // Responsive Breakpoints & Slide-Over Navigation Drawer
+  // ===========================================================================
+
+  public get HasOpenModal(): boolean {
+    return (
+      this.IsCreateDialogOpen ||
+      this.IsExportDriveDialogOpen ||
+      this.IsCollectionFormOpen ||
+      this.IsCollectionShareOpen ||
+      this.IsArtifactShareOpen ||
+      this.IsSaveToCollectionOpen ||
+      this.IsTransferDialogOpen ||
+      this.ShowNewProjectDialog ||
+      this.ShowLinkArtifactToProject
+    );
+  }
+
+  public get ShowRailContent(): boolean {
+    return !this.LeftRailCollapsed || this.IsDrawerViewport;
+  }
+
+  public OpenMobileNav(): void {
+    if (this.MobileNavOpen) return;
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      this.drawerTriggerFocusEl = document.activeElement;
+    } else {
+      this.drawerTriggerFocusEl = this.mobileRailTrigger?.nativeElement ?? null;
+    }
+    this.MobileNavOpen = true;
+    this.cdr.detectChanges();
+    queueMicrotask(() => {
+      if (!this.isDestroyed && this.MobileNavOpen) {
+        this.focusMobileDrawer();
+      }
+    });
+  }
+
+  public CloseMobileNav(restoreFocus = true): void {
+    if (!this.MobileNavOpen) return;
+    this.MobileNavOpen = false;
+    this.cdr.detectChanges();
+    const target = this.drawerTriggerFocusEl ?? this.mobileRailTrigger?.nativeElement ?? null;
+    this.drawerTriggerFocusEl = null;
+    if (restoreFocus && target && typeof document !== 'undefined' && document.contains(target)) {
+      target.focus();
+    }
+  }
+
+  public ToggleMobileNav(): void {
+    if (this.MobileNavOpen) {
+      this.CloseMobileNav(true);
+    } else {
+      this.OpenMobileNav();
+    }
+  }
+
+  public ShowSplitMobileList(): void {
+    this.SplitMobileShowList = true;
+    this.cdr.detectChanges();
+  }
+
+  public ShowSplitMobilePreview(): void {
+    this.SplitMobileShowList = false;
+    this.cdr.detectChanges();
+  }
+
+  public RefreshResponsiveBreakpoints(): void {
+    this.syncResponsiveBreakpoints();
+  }
+
+  @HostListener('window:resize')
+  public OnWindowResize(): void {
+    this.syncResponsiveBreakpoints();
+  }
+
+  @HostListener('document:keydown.escape', ['$event'])
+  public OnDocumentEscape(event: Event): void {
+    if (this.MobileNavOpen && !this.HasOpenModal) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.CloseMobileNav(true);
+    }
+  }
+
+  public OnDrawerKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Tab' || !this.MobileNavOpen || !this.IsDrawerViewport) {
+      return;
+    }
+    const container = this.navRailEl?.nativeElement;
+    if (!container) return;
+    const focusables = this.getDrawerFocusableElements(container);
+    if (focusables.length === 0) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey) {
+      if (active === first || active === container || !container.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  private initResponsiveBreakpoints(): void {
+    if (typeof window === 'undefined') return;
+    if (typeof window.matchMedia === 'function') {
+      this.drawerMediaQuery = window.matchMedia(
+        `(max-width: ${LibraryWorkspaceComponent.DRAWER_BREAKPOINT_PX}px)`,
+      );
+      this.compactMediaQuery = window.matchMedia(
+        `(max-width: ${LibraryWorkspaceComponent.COMPACT_BREAKPOINT_PX}px)`,
+      );
+      this.drawerMediaQuery.addEventListener?.('change', this.boundResponsiveMediaChange);
+      this.compactMediaQuery.addEventListener?.('change', this.boundResponsiveMediaChange);
+    }
+    this.syncResponsiveBreakpoints(false);
+  }
+
+  private teardownResponsiveBreakpoints(): void {
+    this.drawerMediaQuery?.removeEventListener?.('change', this.boundResponsiveMediaChange);
+    this.compactMediaQuery?.removeEventListener?.('change', this.boundResponsiveMediaChange);
+    this.drawerMediaQuery = null;
+    this.compactMediaQuery = null;
+  }
+
+  private syncResponsiveBreakpoints(detect = true): void {
+    const nextDrawer = this.evaluateViewportMaxWidth(
+      LibraryWorkspaceComponent.DRAWER_BREAKPOINT_PX,
+      this.drawerMediaQuery,
+    );
+    const nextCompact = this.evaluateViewportMaxWidth(
+      LibraryWorkspaceComponent.COMPACT_BREAKPOINT_PX,
+      this.compactMediaQuery,
+    );
+    const changed = nextDrawer !== this.IsDrawerViewport || nextCompact !== this.IsCompactViewport;
+    this.IsDrawerViewport = nextDrawer;
+    this.IsCompactViewport = nextCompact;
+    if (!nextDrawer && this.MobileNavOpen) {
+      this.MobileNavOpen = false;
+      this.drawerTriggerFocusEl = null;
+    }
+    if (!nextDrawer && this.SplitMobileShowList) {
+      this.SplitMobileShowList = false;
+    }
+    if (detect && changed && !this.isDestroyed) {
+      this.cdr.detectChanges();
+    }
+  }
+
+  private evaluateViewportMaxWidth(maxWidthPx: number, mql: MediaQueryList | null): boolean {
+    const matchesMedia = mql?.matches ?? false;
+    const matchesInnerWidth =
+      typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= maxWidthPx;
+    return matchesMedia || matchesInnerWidth;
+  }
+
+  private closeMobileNavOnSelection(): void {
+    if (this.MobileNavOpen) {
+      this.CloseMobileNav(false);
+    }
+  }
+
+  private focusMobileDrawer(): void {
+    const closeBtn = this.mobileDrawerCloseBtn?.nativeElement;
+    if (closeBtn && !closeBtn.disabled) {
+      closeBtn.focus();
+      return;
+    }
+    const container = this.navRailEl?.nativeElement;
+    if (!container) return;
+    const focusables = this.getDrawerFocusableElements(container);
+    if (focusables.length > 0) {
+      focusables[0].focus();
+    } else {
+      container.focus();
+    }
+  }
+
+  private getDrawerFocusableElements(container: HTMLElement): HTMLElement[] {
+    const selector = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+      if (el.hasAttribute('hidden') || el.hasAttribute('inert')) {
+        return false;
+      }
+      if (typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          return false;
+        }
+      }
+      return true;
+    });
   }
 
   // ===========================================================================
@@ -944,6 +1160,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public SelectNavigatorView(section: 'all' | 'collections' | 'shared' | 'shared-by-me' | 'starred'): void {
+    this.closeMobileNavOnSelection();
     this.SurfaceMode = 'navigator';
     this.NavigatorSection = section;
     this.SelectedCollectionId = null;
@@ -955,6 +1172,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public OpenCollectionById(collectionId: string): void {
+    this.closeMobileNavOnSelection();
     this.NavigatorSection = 'collection';
     this.SelectedCollectionId = collectionId;
     this.SelectedDriveId = null;
@@ -971,6 +1189,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     collectionId?: string | null,
     projectId?: string | null,
   ): void {
+    this.closeMobileNavOnSelection();
     this.IsFullCanvasOpen = false;
     if (
       scope === 'projects-all' ||
@@ -1097,6 +1316,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public OpenNewProjectDialog(): void {
+    this.closeMobileNavOnSelection();
     this.NewProjectName = '';
     this.NewProjectDescription = '';
     this.NewProjectInstructions = '';
@@ -1468,6 +1688,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   public OpenConnectedDrive(accountId: string, folderPrefix = ''): void {
+    this.closeMobileNavOnSelection();
     this.SelectedDriveId = accountId;
     this.DriveFolderPrefix = folderPrefix;
     this.SelectedCollectionId = null;
@@ -1508,6 +1729,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     },
   ): void {
     this.invalidateWorkspaceIfScopeChanged(this.getPosterScopeKey());
+    this.SplitMobileShowList = false;
     const isSameArtifact = UUIDsEqual(this.ActiveArtifactId, artifactId);
     this.ActiveArtifactId = artifactId;
     this.ActiveVersionNumber = options?.versionNumber;
@@ -1793,6 +2015,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public OpenNewCollectionModal(parent?: LibraryCollectionNode, event?: MouseEvent): void {
     event?.stopPropagation();
+    this.closeMobileNavOnSelection();
     this.EditingCollectionEntity = undefined;
     this.ParentCollectionForNew = parent?.Entity;
     this.IsCollectionFormOpen = true;
@@ -1801,6 +2024,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public OpenEditCollectionModal(node: LibraryCollectionNode, event?: MouseEvent): void {
     event?.stopPropagation();
+    this.closeMobileNavOnSelection();
     this.EditingCollectionEntity = node.Entity;
     this.ParentCollectionForNew = undefined;
     this.IsCollectionFormOpen = true;
@@ -1809,6 +2033,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public OpenShareCollectionModal(node: LibraryCollectionNode, event?: MouseEvent): void {
     event?.stopPropagation();
+    this.closeMobileNavOnSelection();
     this.SharingCollectionEntity = node.Entity;
     this.SharingCollectionPerm = this.collectionPermByColId.get(NormalizeUUID(node.Id)) ?? null;
     this.IsCollectionShareOpen = true;

@@ -94,10 +94,10 @@ type SortBy = 'name' | 'date' | 'type';
   styles: [`
     .collection-view { display: flex; flex-direction: column; height: 100%; background: var(--mj-bg-surface); }
 
-    .view-header { padding: 20px 24px; border-bottom: 1px solid var(--mj-border-default); display: flex; justify-content: space-between; align-items: center; }
-    .view-header h2 { margin: 0; font-size: 20px; flex: 1; }
+    .view-header { padding: 16px 24px; border-bottom: 1px solid var(--mj-border-default); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .view-header h2 { margin: 0; font-size: 20px; flex: 1 1 180px; min-width: 0; }
 
-    .header-actions { display: flex; align-items: center; gap: 12px; }
+    .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 
     .view-mode-toggle { display: flex; border: 1px solid var(--mj-border-default); border-radius: 4px; overflow: hidden; }
     .mode-btn { padding: 8px 12px; background: var(--mj-bg-surface); border: none; border-right: 1px solid var(--mj-border-default); cursor: pointer; color: var(--mj-text-muted); transition: all 150ms ease; }
@@ -109,11 +109,19 @@ type SortBy = 'name' | 'date' | 'type';
     .btn-add:hover { background: var(--mj-brand-primary-hover); }
 
     .view-content { flex: 1; overflow-y: auto; padding: 24px; }
-    .view-content.grid-mode { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+    .view-content.grid-mode { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 16px; }
     .view-content.list-mode { display: flex; flex-direction: column; gap: 12px; }
 
-    .artifact-viewer-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--mj-bg-overlay); display: flex; align-items: center; justify-content: center; z-index: 10000; }
-    .artifact-viewer-container { width: 90%; max-width: 1200px; height: 90vh; background: var(--mj-bg-surface); border-radius: 12px; overflow: hidden; box-shadow: var(--mj-shadow-lg); }
+    .artifact-viewer-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: var(--mj-bg-overlay); display: flex; align-items: center; justify-content: center; z-index: var(--mj-z-dialog, 1200); padding: 12px; }
+    .artifact-viewer-container { width: min(94vw, 1200px); height: 90dvh; background: var(--mj-bg-surface); border-radius: 12px; overflow: hidden; box-shadow: var(--mj-shadow-lg); }
+
+    @media (max-width: 640px) {
+      .view-header { padding: 12px 14px; }
+      .view-content { padding: 14px; }
+      .view-content.grid-mode { grid-template-columns: 1fr; gap: 12px; }
+      .artifact-viewer-overlay { padding: 0; }
+      .artifact-viewer-container { width: 100vw; height: 100dvh; border-radius: 0; }
+    }
   `]
 })
 export class CollectionViewComponent extends BaseAngularComponent implements OnInit, OnDestroy  {

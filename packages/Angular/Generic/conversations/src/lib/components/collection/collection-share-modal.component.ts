@@ -24,8 +24,8 @@ interface PermissionDisplay extends CollectionPermission {
                 [Title]="'Share: ' + collection.Name"
                 [Width]="600"
                 [Height]="500"
-                [MinWidth]="400"
-                [MinHeight]="400"
+                [MinWidth]="320"
+                [MinHeight]="360"
                 [Visible]="true"
                 (Close)="onCancel()"
             >

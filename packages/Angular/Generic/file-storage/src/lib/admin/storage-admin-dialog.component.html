@@ -1,8 +1,7 @@
 <mj-dialog
   [Visible]="Visible"
   Title="Manage File Storage"
-  [Width]="880"
-  [MinWidth]="600"
+  Width="min(94vw, 880px)"
   (Close)="OnDialogClose()">
 
   <div class="mj-storage-admin-container">
@@ -252,7 +251,7 @@
   <mj-dialog
     [Visible]="IsEditingAccount"
     [Title]="EditingAccount ? 'Edit Storage Account: ' + EditingAccount.Name : 'Add Storage Account'"
-    [Width]="640"
+    Width="min(94vw, 640px)"
     (Close)="CancelEditAccount()">
 
     <div class="mj-account-editor-form">
@@ -393,7 +392,7 @@
   <mj-dialog
     [Visible]="!!AccountToDelete"
     Title="Delete Storage Account"
-    [Width]="460"
+    Width="min(94vw, 460px)"
     (Close)="CancelDeleteAccount()">
 
     <div class="mj-delete-confirm-body">

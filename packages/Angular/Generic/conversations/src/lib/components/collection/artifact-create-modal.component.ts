@@ -18,8 +18,7 @@ import { UUIDsEqual } from '@memberjunction/global';
       <mj-dialog
         Title="Create Artifact"
         (Close)="onCancel()"
-        [Width]="600"
-        [MinWidth]="400"
+        Width="min(94vw, 560px)"
         [Visible]="true">
         <div class="artifact-form">
           <div class="form-group">
@@ -95,7 +94,18 @@ import { UUIDsEqual } from '@memberjunction/global';
     `,
   styles: [`
     .artifact-form {
-      padding: 20px 0;
+      padding: 12px 0;
+      max-height: 70vh;
+      overflow-y: auto;
+    }
+
+    @media (max-width: 640px) {
+      .artifact-form {
+        padding: 4px 0;
+      }
+      .form-group {
+        margin-bottom: 14px;
+      }
     }
 
     .form-group {

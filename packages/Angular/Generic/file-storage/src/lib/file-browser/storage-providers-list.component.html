@@ -113,8 +113,8 @@
   }
 </div>
 
-<!-- Storage Administration Dialog -->
-@if (isManageDialogOpen) {
+<!-- Storage Administration Dialog (inline only when not delegated to host) -->
+@if (isManageDialogOpen && !ExternalAdminDialog) {
   <mj-storage-admin-dialog
     [Visible]="isManageDialogOpen"
     [ActiveTab]="adminDialogTab"
