@@ -261,6 +261,7 @@ import {
   ParseSlackThreadProviderId,
   ParseTeamsThreadProviderId,
 } from '../registries/local-json-multisource-helpers.js';
+import { ParseTeamsChannelThreadProviderId } from '../registries/teams-channels-provider.js';
 import {
   CollectResolverParticipants,
   DeterministicT0Resolver,
@@ -1268,8 +1269,10 @@ export interface InboxThreadSummary {
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Full provider-metadata-driven capabilities for this thread (zero hardcoded vendor UI branches). */
   Capabilities?: InboxChannelCapabilities;
-  /** Optional channel/chat icon URL provided by Graph/provider metadata. */
+  /** Optional channel/chat icon URL provided by Graph/provider metadata (https:// or raster data URL). */
   ChannelIconUrl?: string | null;
+  /** Canonical alias for custom thread/channel/group-chat avatar icon URL when assigned in the source provider. */
+  ThreadAvatarUrl?: string | null;
   /** Structured parent Team / Workspace / Space name for channel-threaded conversations. */
   ContainerName?: string | null;
   /** Structured sub-container / channel / room name (without leading `#`). */
@@ -1718,6 +1721,113 @@ export const PARTICIPANT_AVATAR_CACHE_TTL_MS = 30 * 60 * 1000; // balances Graph
 /** Graph v1.0 base URL for delegated user photo lookups. */
 const GRAPH_AVATAR_BASE_URL = 'https://graph.microsoft.com/v1.0';
 
+/** Maximum downloaded Teams team/chat icon size in bytes (256 KB — accommodates full /photo/$value fallback when /photos/48x48/$value is unavailable). */
+const MAX_THREAD_ICON_BYTES = 256 * 1024; // protects server memory while allowing full Teams logos when 48x48 thumbnail isn't exposed
+
+/** Maximum safe raster data URL length permitted for thread/channel icon metadata. */
+const MAX_THREAD_ICON_DATA_URL_LENGTH = Math.ceil((MAX_THREAD_ICON_BYTES * 4) / 3) + 64; // matches MAX_THREAD_ICON_BYTES base64 expansion plus MIME prefix
+
+/** Fail-soft HTTP timeout in milliseconds for Microsoft Graph team/chat photo lookups. */
+const THREAD_ICON_FETCH_TIMEOUT_MS = 3_000; // prevents slow Graph photo calls from delaying single-thread GetThread responses
+
+/** Overall non-blocking page budget in milliseconds for cold-cache Teams icon resolution during ListThreads. */
+const LIST_THREADS_ICON_BUDGET_MS = 400; // keeps ListThreads snappy on cold cache while in-flight fetches continue warming the cache
+
+/** Short negative-cache backoff TTL (30 seconds) for transient 5xx/network Graph photo errors to prevent retry storms. */
+const TRANSIENT_THREAD_ICON_BACKOFF_MS = 30_000; // avoids hammering Graph on repeated list refreshes during transient outages
+
+/** Default negative-cache backoff TTL (60 seconds) when Graph returns HTTP 429 without a valid Retry-After header. */
+const DEFAULT_THREAD_ICON_RETRY_AFTER_MS = 60_000; // respects Microsoft Graph throttling when Retry-After is omitted
+
+/** Minimum negative-cache backoff TTL (15 seconds) applied to Graph HTTP 429 responses. */
+const MIN_THREAD_ICON_RETRY_AFTER_MS = 15_000; // prevents tight retry loops on small Retry-After values
+
+/** Maximum negative-cache backoff TTL (5 minutes) applied to Graph HTTP 429 responses. */
+const MAX_THREAD_ICON_RETRY_AFTER_MS = 5 * 60 * 1000; // caps throttle backoff so icons recover promptly once throttling clears
+
+/** Bounded parallel Graph photo fetches executed per thread-summary page. */
+const THREAD_ICON_BATCH_CONCURRENCY = 4; // avoids Graph throttling while hydrating distinct Teams logos quickly
+
+/** Strict single-segment allowlist preventing path traversal or query injection in Graph icon URLs. */
+const SAFE_TEAMS_ICON_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
+
+/** Raster data URL allowlist for inline channel/chat icon images. */
+const SAFE_THREAD_ICON_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validate a thread/channel icon URL: accepts strictly safe `https://` URLs or bounded raster
+ * `data:image/*;base64,...` data URLs, rejecting all other schemes (`javascript:`, `http:`, SVG).
+ */
+export function ValidateSafeThreadIconUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= MAX_THREAD_ICON_DATA_URL_LENGTH && SAFE_THREAD_ICON_DATA_URL_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return ValidateSafeHttpsUrl(trimmed) ?? null;
+}
+
+function isSafeTeamsIconSegment(raw: string | null | undefined): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\')
+  ) {
+    return false;
+  }
+  return SAFE_TEAMS_ICON_SEGMENT_RE.test(trimmed);
+}
+
+interface TeamsIconLookupTarget {
+  Kind: 'team' | 'chat';
+  TargetID: string;
+}
+
+function extractTeamsIconLookupFromMetadata(
+  providerThreadId: string | null | undefined,
+  driverClass: string | null | undefined,
+  metadataObjects: ReadonlyArray<Record<string, unknown>>,
+): TeamsIconLookupTarget | null {
+  let teamId: string | null = null;
+  let chatId: string | null = null;
+  let chatType: string | null = null;
+  for (const metaObj of metadataObjects) {
+    if (!teamId && typeof metaObj['teamsTeamId'] === 'string' && isSafeTeamsIconSegment(metaObj['teamsTeamId'])) {
+      teamId = metaObj['teamsTeamId'].trim();
+    }
+    if (!chatId && typeof metaObj['teamsChatId'] === 'string' && isSafeTeamsIconSegment(metaObj['teamsChatId'])) {
+      chatId = metaObj['teamsChatId'].trim();
+    }
+    if (!chatType && typeof metaObj['chatType'] === 'string' && metaObj['chatType'].trim()) {
+      chatType = metaObj['chatType'].trim().toLowerCase();
+    }
+  }
+  if (!teamId) {
+    const parsedChannel = ParseTeamsChannelThreadProviderId(providerThreadId);
+    if (parsedChannel?.TeamID && isSafeTeamsIconSegment(parsedChannel.TeamID)) {
+      teamId = parsedChannel.TeamID;
+    }
+  }
+  if (teamId && (!driverClass || driverClass === 'TeamsDelegatedChannels')) {
+    return { Kind: 'team', TargetID: teamId };
+  }
+  // Only attempt custom chat photo resolution on Teams Group Chats (never 1:1 DMs, which show the peer avatar).
+  if (chatType === 'group' && (!driverClass || driverClass === 'TeamsDelegatedChat')) {
+    const rawThread = (providerThreadId ?? '').trim();
+    const fallbackChatId = rawThread.startsWith('teams-') ? rawThread.slice('teams-'.length).trim() : '';
+    const effectiveChatId = chatId || (isSafeTeamsIconSegment(fallbackChatId) ? fallbackChatId : '');
+    if (effectiveChatId) {
+      return { Kind: 'chat', TargetID: effectiveChatId };
+    }
+  }
+  return null;
+}
+
 /** `MJ: User Settings` key storing optional personal-account plain-English AI Triage Steering. */
 export const INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
 
@@ -1802,7 +1912,13 @@ export class InboxParticipantAvatarCache {
     return { Hit: true, DataUrl: found.DataUrl };
   }
 
-  public Set(accountID: string, userIdentifier: string, dataUrl: string | null, nowMs = Date.now()): void {
+  public Set(
+    accountID: string,
+    userIdentifier: string,
+    dataUrl: string | null,
+    nowMs = Date.now(),
+    ttlOverrideMs?: number,
+  ): void {
     const key = this.buildKey(accountID, userIdentifier);
     if (this.entries.has(key)) {
       this.entries.delete(key);
@@ -1812,7 +1928,11 @@ export class InboxParticipantAvatarCache {
         this.entries.delete(oldestKey);
       }
     }
-    this.entries.set(key, { DataUrl: dataUrl, ExpiresAtMs: nowMs + this.ttlMs });
+    const effectiveTtlMs =
+      typeof ttlOverrideMs === 'number' && Number.isFinite(ttlOverrideMs) && ttlOverrideMs > 0
+        ? ttlOverrideMs
+        : this.ttlMs;
+    this.entries.set(key, { DataUrl: dataUrl, ExpiresAtMs: nowMs + effectiveTtlMs });
   }
 
   public get Size(): number {
@@ -2134,6 +2254,11 @@ export function ApplyMessageReactionToggle(
 export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private readonly avatarCache = new InboxParticipantAvatarCache();
   private readonly avatarInFlight = new Map<
+    string,
+    Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }>
+  >();
+  private readonly threadIconCache = new InboxParticipantAvatarCache();
+  private readonly threadIconInFlight = new Map<
     string,
     Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }>
   >();
@@ -2737,6 +2862,234 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     this.avatarInFlight.set(inFlightKey, fetchPromise);
     return fetchPromise;
+  }
+
+  /**
+   * Fetch and cache a Teams Team photo (`GET /teams/{teamId}/photo/$value`) or Teams Group Chat photo
+   * (`GET /chats/{chatId}/photo/$value`), returning a validated raster `data:image/*;base64,...` URL
+   * or failing soft cleanly to `null` when no custom icon is assigned or permissions are absent.
+   * Strictly partitioned per `(userId, accountId, targetKey)` with positive + negative caching and
+   * in-flight request deduplication.
+   */
+  public async GetTeamsThreadIcon(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: { AccountID: string; TeamID?: string | null; ChatID?: string | null },
+  ): Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }> {
+    const accountId = input.AccountID?.trim() ?? '';
+    const rawTeamId = input.TeamID?.trim() ?? '';
+    const rawChatId = input.ChatID?.trim() ?? '';
+    const hasTeam = Boolean(rawTeamId && isSafeTeamsIconSegment(rawTeamId));
+    const hasChat = Boolean(!hasTeam && rawChatId && isSafeTeamsIconSegment(rawChatId));
+    if (!accountId || (!hasTeam && !hasChat)) {
+      return { Success: true, DataUrl: null };
+    }
+
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account || !account.IsActive || !account.UserConnectedAccountID) {
+      return { Success: true, DataUrl: null };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return { Success: true, DataUrl: null };
+    }
+    if (
+      (hasTeam && channelType.DriverClass !== 'TeamsDelegatedChannels') ||
+      (hasChat && channelType.DriverClass !== 'TeamsDelegatedChat')
+    ) {
+      return { Success: true, DataUrl: null };
+    }
+
+    const targetKey = hasTeam ? `team:${rawTeamId.toLowerCase()}` : `chat:${rawChatId.toLowerCase()}`;
+    const userScopedAccountKey = UserScopedCacheKey(user.ID, account.ID);
+    const cached = this.threadIconCache.Get(userScopedAccountKey, targetKey);
+    if (cached.Hit) {
+      return { Success: true, DataUrl: cached.DataUrl, Cached: true };
+    }
+
+    const inFlightKey = `${userScopedAccountKey}::${targetKey}`;
+    const existingInFlight = this.threadIconInFlight.get(inFlightKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const thumbnailPhotoUrl = hasTeam
+      ? `${GRAPH_AVATAR_BASE_URL}/teams/${encodeURIComponent(rawTeamId)}/photos/48x48/$value`
+      : `${GRAPH_AVATAR_BASE_URL}/chats/${encodeURIComponent(rawChatId)}/photos/48x48/$value`;
+    const fullPhotoUrl = hasTeam
+      ? `${GRAPH_AVATAR_BASE_URL}/teams/${encodeURIComponent(rawTeamId)}/photo/$value`
+      : `${GRAPH_AVATAR_BASE_URL}/chats/${encodeURIComponent(rawChatId)}/photo/$value`;
+
+    const fetchPromise = this.fetchAndCacheTeamsThreadIcon(
+      provider,
+      user,
+      account.UserConnectedAccountID,
+      userScopedAccountKey,
+      targetKey,
+      thumbnailPhotoUrl,
+      fullPhotoUrl,
+    ).finally(() => {
+      this.threadIconInFlight.delete(inFlightKey);
+    });
+
+    this.threadIconInFlight.set(inFlightKey, fetchPromise);
+    return fetchPromise;
+  }
+
+  private parseRetryAfterBackoffMs(retryAfterHeader: string | null): number {
+    if (!retryAfterHeader?.trim()) return DEFAULT_THREAD_ICON_RETRY_AFTER_MS;
+    const raw = retryAfterHeader.trim();
+    const numericSeconds = Number(raw);
+    if (Number.isFinite(numericSeconds) && numericSeconds >= 0) {
+      return Math.min(
+        MAX_THREAD_ICON_RETRY_AFTER_MS,
+        Math.max(MIN_THREAD_ICON_RETRY_AFTER_MS, Math.round(numericSeconds * 1000)),
+      );
+    }
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+      const deltaMs = dateMs - Date.now();
+      return Math.min(
+        MAX_THREAD_ICON_RETRY_AFTER_MS,
+        Math.max(MIN_THREAD_ICON_RETRY_AFTER_MS, deltaMs),
+      );
+    }
+    return DEFAULT_THREAD_ICON_RETRY_AFTER_MS;
+  }
+
+  private async readBoundedResponseBytes(
+    res: Response,
+    maxBytes: number,
+  ): Promise<Uint8Array | null> {
+    const rawContentLength = res.headers.get('content-length');
+    if (rawContentLength) {
+      const parsedLen = Number(rawContentLength);
+      if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+        await res.body?.cancel().catch(() => undefined);
+        return null;
+      }
+    }
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > maxBytes) return null;
+      return new Uint8Array(buf);
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (total === 0) return null;
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  private async fetchAndCacheTeamsThreadIcon(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    connectedAccountId: string,
+    userScopedAccountKey: string,
+    targetKey: string,
+    thumbnailPhotoUrl: string,
+    fullPhotoUrl: string,
+  ): Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }> {
+    try {
+      const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+      const token = await tokenResolver.ResolveTokenForCommunicationProvider(
+        'Microsoft Graph',
+        user,
+        provider,
+        {
+          ConnectedAccountID: connectedAccountId,
+          SkipMailboxScopeCheck: true,
+        },
+      );
+      if (!token || !UUIDsEqual(token.ConnectedAccountID, connectedAccountId)) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      const accessToken = token.AccessToken?.trim();
+      if (!accessToken) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      // Request compact 48x48 thumbnail (~1-3 KB) first; fall back to /photo/$value on 400/404/405/501
+      // because Graph may reject sized /photos/{size} segments on /teams or /chats with 400/405/501.
+      let res = await fetch(thumbnailPhotoUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(THREAD_ICON_FETCH_TIMEOUT_MS),
+      });
+      if (res.status === 400 || res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel().catch(() => undefined);
+        res = await fetch(fullPhotoUrl, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(THREAD_ICON_FETCH_TIMEOUT_MS),
+        });
+      }
+      if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      if (res.status === 429) {
+        const retryBackoffMs = this.parseRetryAfterBackoffMs(res.headers.get('retry-after'));
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), retryBackoffMs);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const contentType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+      if (contentType && !/^image\/(jpeg|jpg|png|gif|webp|avif)$/i.test(contentType)) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const bytes = await this.readBoundedResponseBytes(res, MAX_THREAD_ICON_BYTES);
+      if (!bytes) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      const sniffedMime = SniffSafeRasterImageMime(bytes) ?? (contentType || null);
+      if (!sniffedMime || !/^image\/(jpeg|jpg|png|gif|webp|avif)$/i.test(sniffedMime)) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const dataUrl = `data:${sniffedMime};base64,${Buffer.from(bytes).toString('base64')}`;
+      this.threadIconCache.Set(userScopedAccountKey, targetKey, dataUrl);
+      return { Success: true, DataUrl: dataUrl, Cached: false };
+    } catch {
+      // Fail soft cleanly with short transient backoff so repeated refreshes don't cause retry storms.
+      this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+      return { Success: true, DataUrl: null, Cached: false };
+    }
   }
 
   /**
@@ -12543,6 +12896,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ReactionCapabilities?: InboxReactionCapabilities;
     AudienceRecipients?: InboxRecipient[] | null;
     FrontDoorContext?: InboxDeterministicFrontDoorContext | null;
+    ChannelIconUrl?: string | null;
+    ThreadAvatarUrl?: string | null;
     ErrorCode?: string;
     ErrorMessage?: string;
     BindingDenial?: InboxAgentBindingDenial;
@@ -12955,6 +13310,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ? this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, resolvedChannelKind)
       : { ...UNSUPPORTED_REACTION_CAPABILITIES };
 
+    const resolvedThreadIconUrl = await this.resolveThreadIconForMessages(
+      provider,
+      user,
+      rawThread.AccountID,
+      rawThread.ProviderThreadID,
+      channelType?.DriverClass ?? null,
+      rawMessages,
+    );
+
     return {
       Thread: thread,
       Messages: messages,
@@ -12965,7 +13329,52 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ReactionCapabilities: reactionCapabilities,
       AudienceRecipients: audienceRecipients,
       FrontDoorContext: frontDoorContext,
+      ...(resolvedThreadIconUrl
+        ? { ChannelIconUrl: resolvedThreadIconUrl, ThreadAvatarUrl: resolvedThreadIconUrl }
+        : {}),
     };
+  }
+
+  private async resolveThreadIconForMessages(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string | null | undefined,
+    providerThreadId: string | null | undefined,
+    driverClass: string | null | undefined,
+    messages: ReadonlyArray<{ MetadataJSON?: string | null }>,
+  ): Promise<string | null> {
+    const metadataObjects: Record<string, unknown>[] = [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const rawMeta = messages[i]?.MetadataJSON;
+      if (!rawMeta) continue;
+      try {
+        const parsed: unknown = JSON.parse(rawMeta);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = parsed as Record<string, unknown>;
+          metadataObjects.push(obj);
+          const rawIcon =
+            typeof obj['channelIconUrl'] === 'string'
+              ? obj['channelIconUrl']
+              : typeof obj['chatIconUrl'] === 'string'
+                ? obj['chatIconUrl']
+                : typeof obj['threadAvatarUrl'] === 'string'
+                  ? obj['threadAvatarUrl']
+                  : null;
+          const safeIcon = ValidateSafeThreadIconUrl(rawIcon);
+          if (safeIcon) return safeIcon;
+        }
+      } catch {
+        // ignore malformed metadata JSON
+      }
+    }
+    if (!accountId?.trim()) return null;
+    const lookup = extractTeamsIconLookupFromMetadata(providerThreadId, driverClass, metadataObjects);
+    if (!lookup) return null;
+    const res = await this.GetTeamsThreadIcon(provider, user, {
+      AccountID: accountId,
+      ...(lookup.Kind === 'team' ? { TeamID: lookup.TargetID } : { ChatID: lookup.TargetID }),
+    });
+    return ValidateSafeThreadIconUrl(res.DataUrl);
   }
 
   /**
@@ -25585,8 +25994,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                   ? metaObj['channelIconUrl']
                   : typeof metaObj['chatIconUrl'] === 'string'
                     ? metaObj['chatIconUrl']
-                    : null;
-                const safeIcon = ValidateSafeHttpsUrl(rawIcon);
+                    : typeof metaObj['threadAvatarUrl'] === 'string'
+                      ? metaObj['threadAvatarUrl']
+                      : null;
+                const safeIcon = ValidateSafeThreadIconUrl(rawIcon);
                 if (safeIcon) channelIconUrl = safeIcon;
               }
             }
@@ -25781,7 +26192,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
         ...(providerCapabilities ? { Capabilities: providerCapabilities } : {}),
-        ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl } : {}),
+        ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl, ThreadAvatarUrl: channelIconUrl } : {}),
         ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerName
           ? { ContainerName: containerName }
           : {}),
@@ -25803,6 +26214,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           : {}),
       };
     });
+
+    await this.enrichThreadSummariesWithTeamsIcons(
+      provider,
+      user,
+      threads,
+      summaries,
+      messagesByThread,
+      provenanceByAccount,
+    );
+
     const projectedThreads = await Promise.all(
       threads.map(async (thread) => {
         const provenance = provenanceByAccount.Get(thread.AccountID);
@@ -25820,6 +26241,109 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }),
     );
     return { Threads: projectedThreads, ThreadSummaries: summaries };
+  }
+
+  /**
+   * Batch-resolve Teams Channel (`GET /teams/{teamId}/photo/$value`) and Teams Group Chat
+   * (`GET /chats/{chatId}/photo/$value`) icons for summaries that did not already carry a
+   * persisted icon URL in message metadata. Deduplicates identical `(AccountID, Kind, TargetID)`
+   * requests per page, bounds concurrency, and fails soft cleanly to `null`.
+   */
+  private async enrichThreadSummariesWithTeamsIcons(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: ReadonlyArray<MJInboxThreadEntity>,
+    summaries: InboxThreadSummary[],
+    messagesByThread: UUIDMap<Array<{ MetadataJSON?: string | null }>>,
+    provenanceByAccount: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<void> {
+    interface PendingIconJob {
+      Key: string;
+      AccountID: string;
+      Target: TeamsIconLookupTarget;
+      SummaryIndices: number[];
+    }
+    const jobsByKey = new Map<string, PendingIconJob>();
+
+    for (let i = 0; i < threads.length; i++) {
+      const thread = threads[i];
+      const summary = summaries[i];
+      if (!thread || !summary || summary.ChannelIconUrl || summary.ThreadAvatarUrl) continue;
+      const provenance = provenanceByAccount.Get(thread.AccountID);
+      const driverClass = provenance?.ChannelDriverClass ?? summary.ChannelDriverClass ?? null;
+      if (driverClass !== 'TeamsDelegatedChannels' && driverClass !== 'TeamsDelegatedChat') continue;
+
+      const msgs = messagesByThread.Get(thread.ID) ?? [];
+      const metadataObjects: Record<string, unknown>[] = [];
+      for (let mIdx = msgs.length - 1; mIdx >= 0; mIdx--) {
+        const rawMeta = msgs[mIdx]?.MetadataJSON;
+        if (!rawMeta) continue;
+        try {
+          const parsed: unknown = JSON.parse(rawMeta);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            metadataObjects.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // ignore malformed metadata JSON
+        }
+      }
+
+      const target = extractTeamsIconLookupFromMetadata(
+        thread.ProviderThreadID,
+        driverClass,
+        metadataObjects,
+      );
+      if (!target) continue;
+
+      const key = `${thread.AccountID.trim().toLowerCase()}::${target.Kind}:${target.TargetID.toLowerCase()}`;
+      const existing = jobsByKey.get(key);
+      if (existing) {
+        existing.SummaryIndices.push(i);
+      } else {
+        jobsByKey.set(key, {
+          Key: key,
+          AccountID: thread.AccountID,
+          Target: target,
+          SummaryIndices: [i],
+        });
+      }
+    }
+
+    const jobs = [...jobsByKey.values()];
+    if (jobs.length === 0) return;
+
+    // Bound cold-cache Graph icon lookups to LIST_THREADS_ICON_BUDGET_MS so ListThreads stays fast;
+    // any in-flight fetches that finish after the budget still populate threadIconCache for subsequent loads.
+    let budgetExpired = false;
+    let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+    const workPromise = RunWithBoundedConcurrency(jobs, THREAD_ICON_BATCH_CONCURRENCY, async (job) => {
+      const res = await this.GetTeamsThreadIcon(provider, user, {
+        AccountID: job.AccountID,
+        ...(job.Target.Kind === 'team' ? { TeamID: job.Target.TargetID } : { ChatID: job.Target.TargetID }),
+      });
+      if (budgetExpired) return;
+      const safeIcon = ValidateSafeThreadIconUrl(res.DataUrl);
+      if (!safeIcon) return;
+      for (const idx of job.SummaryIndices) {
+        const summary = summaries[idx];
+        if (summary && !summary.ChannelIconUrl) {
+          summary.ChannelIconUrl = safeIcon;
+          summary.ThreadAvatarUrl = safeIcon;
+        }
+      }
+    });
+    const budgetPromise = new Promise<void>((resolve) => {
+      budgetTimer = setTimeout(() => {
+        budgetExpired = true;
+        resolve();
+      }, LIST_THREADS_ICON_BUDGET_MS);
+    });
+    await Promise.race([workPromise, budgetPromise]);
+    if (budgetTimer !== null) {
+      clearTimeout(budgetTimer);
+    }
+    // Suppress unhandled rejection if workPromise settles after budget expiry.
+    void workPromise.catch(() => undefined);
   }
 
   private async loadAccountChannelProvenanceMap(

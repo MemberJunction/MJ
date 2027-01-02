@@ -154,6 +154,7 @@ import {
   IsDocumentDarkTheme,
   IsEditableDomTarget,
   ResolveAvatarToneIndex,
+  ResolveSafeThreadIconUrl,
   ResolveVendorIconKind,
   SanitizeEmailHtml,
   SplitPlainTextBodySegments,
@@ -2119,6 +2120,7 @@ export class MJInboxThreadDetailController {
     breadcrumb.dataset['testid'] = 'inbox-channel-breadcrumb';
     breadcrumb.dataset['vendor'] = vendorKind;
 
+    const customChannelIconUrl = ResolveSafeThreadIconUrl(thread);
     breadcrumb.appendChild(CreateVendorChannelIcon(doc, vendorKind, 14));
 
     if (channelCtx.ContainerName) {
@@ -2177,9 +2179,19 @@ export class MJInboxThreadDetailController {
     topBar.append(breadcrumb, actions);
     header.appendChild(topBar);
 
-    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + inline status/tag chips
+    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + custom channel logo + inline status/tag chips
     const titleRow = CreateEl(doc, 'div', 'mj-inbox-channel-header-title-row');
     const titleGroup = CreateEl(doc, 'div', 'mj-inbox-reader-header-title-group');
+    if (customChannelIconUrl) {
+      const headerChannelAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+        CurrentUserAddresses: [this.options.CurrentUserAddress, this.options.AccountAddress].filter(
+          (a): a is string => Boolean(a && a.trim()),
+        ),
+        ChannelTypes: this.options.ChannelTypes,
+        Size: 'header',
+      });
+      titleGroup.appendChild(headerChannelAvatar);
+    }
     const cleanTitleText =
       channelCtx.CleanSubject ||
       channelCtx.ChannelHashtagLabel ||

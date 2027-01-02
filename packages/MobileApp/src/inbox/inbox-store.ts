@@ -669,7 +669,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
     }
 
-    /** Persists Confirm/Dismiss feedback on an `MJ: Inbox Entity Links` row via `Inbox.SubmitLinkFeedback`. */
+    /** Persists Confirm/Dismiss feedback on all merged `MJ: Inbox Entity Links` rows via `Inbox.SubmitLinkFeedback`. */
     public async SubmitEntityLinkFeedback(
         threadKey: string,
         link: InboxLinkedEntity,
@@ -678,13 +678,25 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         contextUser?: UserInfo,
     ): Promise<boolean> {
         const cleanKey = threadKey.trim();
-        if (!cleanKey || !link.LinkID) return false;
+        const targetLinkIds =
+            link.LinkIDs && link.LinkIDs.length > 0
+                ? link.LinkIDs
+                : link.LinkID
+                  ? [link.LinkID]
+                  : [];
+        if (!cleanKey || targetLinkIds.length === 0) return false;
         const targetThread = findThreadByKey(this.snapshot.State.Threads, cleanKey);
-        const prevLink = targetThread?.LinkedEntities.find(
-            (l) => l.EntityName === link.EntityName && l.RecordID === link.RecordID,
-        );
-        const prevConfirmed = prevLink?.Confirmed;
-        const prevDismissed = prevLink?.Dismissed;
+        const targetEntityLower = link.EntityName.trim().toLowerCase();
+        const targetRecordLower = link.RecordID.trim().toLowerCase();
+        const priorStatesByIdx = new Map<number, { Confirmed?: boolean; Dismissed?: boolean }>();
+        (targetThread?.LinkedEntities ?? []).forEach((l, idx) => {
+            if (
+                l.EntityName.trim().toLowerCase() === targetEntityLower &&
+                l.RecordID.trim().toLowerCase() === targetRecordLower
+            ) {
+                priorStatesByIdx.set(idx, { Confirmed: l.Confirmed, Dismissed: l.Dismissed });
+            }
+        });
 
         const optimistic = UpdateInboxEntityLinkStatus(
             this.snapshot.State,
@@ -698,35 +710,64 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         }
 
         const gen = this.storeGen;
-        try {
-            await SubmitUnifiedInboxLinkFeedbackInMJ(link.LinkID, action, provider, contextUser);
-            return true;
-        } catch (err) {
-            if (this.storeGen === gen) {
-                const message =
-                    err instanceof Error && err.message.trim()
-                        ? err.message.trim()
-                        : 'Could not save connected record feedback.';
-                // Reconcile ONLY the single affected link against CURRENT state so concurrent archive/PendingUndo/star changes are preserved!
-                const current = this.snapshot.State;
-                const patchedThreads = current.Threads.map((t) => {
-                    if (!UUIDsEqual(t.ThreadKey, cleanKey)) return t;
-                    return {
-                        ...t,
-                        LinkedEntities: t.LinkedEntities.map((l) =>
-                            l.EntityName === link.EntityName && l.RecordID === link.RecordID
-                                ? { ...l, Confirmed: prevConfirmed, Dismissed: prevDismissed }
-                                : l,
-                        ),
-                    };
-                });
-                this.syncActiveCacheAndPublish({
-                    ...this.snapshot,
-                    State: { ...current, Threads: patchedThreads, LastError: message },
-                });
+        const settled = await Promise.allSettled(
+            targetLinkIds.map((linkId) =>
+                SubmitUnifiedInboxLinkFeedbackInMJ(linkId, action, provider, contextUser),
+            ),
+        );
+        const failedIds: string[] = [];
+        let firstErrorMessage: string | null = null;
+        settled.forEach((outcome, i) => {
+            if (outcome.status === 'rejected') {
+                const id = targetLinkIds[i];
+                if (id) failedIds.push(id);
+                if (!firstErrorMessage) {
+                    const err = outcome.reason;
+                    firstErrorMessage =
+                        err instanceof Error && err.message.trim()
+                            ? err.message.trim()
+                            : 'Could not save connected record feedback.';
+                }
             }
-            return false;
+        });
+        if (failedIds.length === 0) {
+            return true;
         }
+        if (this.storeGen === gen) {
+            // Reconcile ONLY the affected link against CURRENT state, keeping only the failed LinkIDs for retry.
+            const current = this.snapshot.State;
+            const patchedThreads = current.Threads.map((t) => {
+                if (!UUIDsEqual(t.ThreadKey, cleanKey)) return t;
+                return {
+                    ...t,
+                    LinkedEntities: t.LinkedEntities.map((l, idx) => {
+                        if (
+                            l.EntityName.trim().toLowerCase() !== targetEntityLower ||
+                            l.RecordID.trim().toLowerCase() !== targetRecordLower
+                        ) {
+                            return l;
+                        }
+                        const prior = priorStatesByIdx.get(idx);
+                        return {
+                            ...l,
+                            LinkID: failedIds[0] ?? l.LinkID,
+                            LinkIDs: failedIds,
+                            Confirmed: prior?.Confirmed,
+                            Dismissed: prior?.Dismissed,
+                        };
+                    }),
+                };
+            });
+            this.syncActiveCacheAndPublish({
+                ...this.snapshot,
+                State: {
+                    ...current,
+                    Threads: patchedThreads,
+                    LastError: firstErrorMessage ?? 'Could not save connected record feedback.',
+                },
+            });
+        }
+        return false;
     }
 
     public async MarkThreadRead(
