@@ -89,6 +89,7 @@ import {
 import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
@@ -105,6 +106,7 @@ import {
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
   TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
@@ -1302,11 +1304,13 @@ const EMOJI_TO_TEAMS_REACTION_TYPE: Readonly<Record<string, string>> = {
 /** Map a Microsoft Graph Teams `reactionType` token (or raw emoji) to a display emoji. */
 export function MapTeamsReactionTypeToEmoji(reactionType: string): string {
   const trimmed = reactionType.trim();
+  if (!trimmed) return '👍';
   const mapped = TEAMS_REACTION_TYPE_TO_EMOJI[trimmed.toLowerCase()];
-  return mapped ?? (trimmed || '👍');
+  if (mapped) return mapped;
+  return NormalizeReactionEmoji(trimmed) || trimmed;
 }
 
-/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` string. */
+/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` bucket key. */
 export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): string {
   const trimmed = reactionTypeOrEmoji.trim();
   if (!trimmed) return 'like';
@@ -1316,7 +1320,11 @@ export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): stri
   if (lower in TEAMS_REACTION_TYPE_TO_EMOJI) {
     return lower === 'celebrate' ? '🎉' : lower;
   }
-  return trimmed;
+  const normalizedEmoji = NormalizeReactionEmoji(trimmed);
+  if (normalizedEmoji && normalizedEmoji in EMOJI_TO_TEAMS_REACTION_TYPE) {
+    return EMOJI_TO_TEAMS_REACTION_TYPE[normalizedEmoji]!;
+  }
+  return normalizedEmoji || trimmed;
 }
 
 /**
@@ -8704,7 +8712,7 @@ export function ParseTeamsGraphReactions(
     const rawType = (r.reactionType ?? '').trim();
     if (!rawType) continue;
     const normalizedType = NormalizeReactionTypeForTeams(rawType);
-    const key = normalizedType.toLowerCase();
+    const key = normalizedType.replace(/\uFE0F/g, '').toLowerCase();
     const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
     let bucket = buckets.get(key);
     if (!bucket) {
@@ -9761,7 +9769,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsReactions: true,
     ReactionCapabilities: {
       Supported: true,
-      AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      RequireUnicodeEmoji: true,
+      QuickReactions: [...TEAMS_QUICK_REACTIONS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
@@ -9773,7 +9784,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }
@@ -12128,6 +12142,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (chatId.startsWith('teams-')) chatId = chatId.slice('teams-'.length);
     let teamsTeamId = '';
     let teamsChannelId = '';
+    let teamsRootMsgId = '';
     let teamsMsgId = input.ProviderMessageID.trim();
     const msgPrefix = `teams-${chatId}-`;
     if (chatId && teamsMsgId.startsWith(msgPrefix)) {
@@ -12139,11 +12154,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           teamsChatId?: string;
           teamsTeamId?: string;
           teamsChannelId?: string;
+          teamsRootMessageId?: string;
           teamsMessageId?: string;
         };
         if (meta.teamsChatId?.trim()) chatId = meta.teamsChatId.trim();
         if (meta.teamsTeamId?.trim()) teamsTeamId = meta.teamsTeamId.trim();
         if (meta.teamsChannelId?.trim()) teamsChannelId = meta.teamsChannelId.trim();
+        if (meta.teamsRootMessageId?.trim()) teamsRootMsgId = meta.teamsRootMessageId.trim();
         if (meta.teamsMessageId?.trim()) teamsMsgId = meta.teamsMessageId.trim();
       } catch {
         // use parsed IDs
@@ -12162,9 +12179,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const endpoint = action === 'remove' ? 'unsetReaction' : 'setReaction';
     // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... or /teams/.../channels/... and requires a Unicode emoji reactionType.
     const reactionType = validation.CanonicalEmoji;
-    const url = isChannelMessage
-      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
-      : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const isChannelReply = isChannelMessage && Boolean(teamsRootMsgId) && teamsRootMsgId !== teamsMsgId;
+    const url = isChannelReply
+      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsRootMsgId)}/replies/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+      : isChannelMessage
+        ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+        : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -12311,6 +12331,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ReactionCapabilities: {
       Supported: true,
       AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
@@ -12325,6 +12347,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
@@ -14678,13 +14702,18 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }

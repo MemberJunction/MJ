@@ -156,6 +156,19 @@ export function ResolveChannelCapabilities(
             : Array.isArray(caps?.ReactionPalette) && caps.ReactionPalette.length > 0
               ? [...reactionPalette]
               : null,
+        ...(normalizedReactionCaps?.SupportsFullUnicodeReactions !== undefined
+          ? { SupportsFullUnicodeReactions: normalizedReactionCaps.SupportsFullUnicodeReactions }
+          : {}),
+        ...(normalizedReactionCaps?.RequireUnicodeEmoji !== undefined
+          ? { RequireUnicodeEmoji: normalizedReactionCaps.RequireUnicodeEmoji }
+          : {}),
+        ...(normalizedReactionCaps?.QuickReactions && normalizedReactionCaps.QuickReactions.length > 0
+          ? { QuickReactions: normalizedReactionCaps.QuickReactions }
+          : normalizedReactionCaps?.AllowedEmojis === null &&
+              Array.isArray(caps?.ReactionPalette) &&
+              caps.ReactionPalette.length > 0
+            ? { QuickReactions: [...reactionPalette] }
+            : {}),
         SupportsRemove: normalizedReactionCaps?.SupportsRemove ?? true,
         ...(normalizedReactionCaps?.MaxPerMessagePerUser !== undefined
           ? { MaxPerMessagePerUser: normalizedReactionCaps.MaxPerMessagePerUser }

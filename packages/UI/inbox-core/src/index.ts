@@ -28,6 +28,7 @@ export * from './engines/message-format.engine.js';
 export * from './engines/email-dark-mode.engine.js';
 export * from './engines/email-quote.engine.js';
 export * from './engines/email-html.engine.js';
+export * from './engines/emoji-catalog.engine.js';
 export * from './engines/reactions.engine.js';
 export * from './engines/meeting-invite.engine.js';
 export * from './engines/chat-stream.engine.js';

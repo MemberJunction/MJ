@@ -58,10 +58,24 @@ export interface InboxReactionCapabilities {
   Supported: boolean;
   /**
    * When non-null, restricts the UI reaction picker and server-side validator to this exact
-   * ordered set of provider-supported emojis (e.g. M365 Outlook Email's 6 reactions).
-   * When null and Supported=true, any standard emoji is allowed.
+   * ordered set of provider-supported emojis (e.g. a restricted provider's allowlist).
+   * When null and Supported=true, any standard Unicode emoji is allowed.
    */
   AllowedEmojis: ReadonlyArray<string> | null;
+  /**
+   * Explicit indicator that the provider accepts full Unicode emoji reactions (`AllowedEmojis === null`).
+   */
+  SupportsFullUnicodeReactions?: boolean;
+  /**
+   * When true, validates that added reactions normalize to an actual Unicode emoji (rejecting
+   * arbitrary ASCII text or unknown `:shortcodes:` before calling providers like Microsoft Graph).
+   */
+  RequireUnicodeEmoji?: boolean;
+  /**
+   * Ordered quick-reaction emojis surfaced in the hover bar for one-click access while full
+   * Unicode reactions remain available via the `+` emoji picker (e.g. Teams' 6 quick emojis).
+   */
+  QuickReactions?: ReadonlyArray<string>;
   /** Whether a user can toggle/remove their own reaction after adding it. */
   SupportsRemove?: boolean;
   /** Optional provider hint for display/tooltips (e.g. max distinct reactions per message per user). */
@@ -621,6 +635,8 @@ export interface InboxWorkspaceLayoutPrefs {
   SchedulingOpen?: boolean;
   /** Active Scheduling & Booking sub-view (`'team' | 'booking'`, default `'team'`). */
   SchedulingSubView?: InboxSchedulingSubViewMode;
+  /** Recently used reaction emojis persisted per user via `UserInfoEngine` (MRU order, default `[]`). */
+  RecentReactionEmojis?: string[];
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -793,6 +809,10 @@ export function NormalizeInboxLayoutPrefs(
   const schedulingSubView: InboxSchedulingSubViewMode = isSchedulingSubViewMode(rawSchedulingSubView)
     ? rawSchedulingSubView
     : previous?.SchedulingSubView ?? 'team';
+  const rawRecentEmojis = raw?.RecentReactionEmojis ?? raw?.recentReactionEmojis;
+  const recentReactionEmojis = Array.isArray(rawRecentEmojis)
+    ? normalizeRecentReactionEmojiList(rawRecentEmojis)
+    : [...(previous?.RecentReactionEmojis ?? [])];
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -835,7 +855,27 @@ export function NormalizeInboxLayoutPrefs(
     HiddenCalendarSourceIDs: hiddenCalendarSourceIDs,
     SchedulingOpen: schedulingOpen,
     SchedulingSubView: schedulingSubView,
+    RecentReactionEmojis: recentReactionEmojis,
   };
+}
+
+/** Maximum number of recently used reaction emojis stored per user in `Inbox/UserSettings` (matches `DEFAULT_MAX_RECENT_EMOJIS`). */
+const MAX_PERSISTED_RECENT_REACTION_EMOJIS = 16; // matches DEFAULT_MAX_RECENT_EMOJIS (2 compact 8-column rows in UserInfoEngine)
+
+function normalizeRecentReactionEmojiList(raw: ReadonlyArray<unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.length > 32) continue;
+    const key = trimmed.replace(/\uFE0F/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= MAX_PERSISTED_RECENT_REACTION_EMOJIS) break;
+  }
+  return out;
 }
 
 function isInboxViewKey(value: unknown): value is InboxViewKey {
@@ -965,6 +1005,9 @@ export interface InboxUserSettings {
   };
   Privacy: {
     TrustedImageSenders: string[];
+  };
+  Reactions?: {
+    RecentEmojis: string[];
   };
 }
 
@@ -1325,6 +1368,13 @@ export function ParseInboxUserSettings(
         if (privacy && Array.isArray(privacy['TrustedImageSenders'])) {
           base.Privacy.TrustedImageSenders = normalizeTrustedSenderList(privacy['TrustedImageSenders']);
         }
+        const reactions = asPlainObject(parsed['Reactions']);
+        if (reactions && Array.isArray(reactions['RecentEmojis'])) {
+          const normalizedRecents = normalizeRecentReactionEmojiList(reactions['RecentEmojis']);
+          if (normalizedRecents.length > 0) {
+            base.Reactions = { RecentEmojis: normalizedRecents };
+          }
+        }
         return base;
       }
     } catch {
@@ -1399,6 +1449,7 @@ export function InboxUserSettingsToLayoutPrefs(
     AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
     AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
+    RecentReactionEmojis: [...(settings.Reactions?.RecentEmojis ?? [])],
   });
 }
 
@@ -1407,11 +1458,12 @@ export function ApplyLayoutPrefsToInboxUserSettings(
   current: InboxUserSettings,
   prefs: InboxWorkspaceLayoutPrefs,
 ): InboxUserSettings {
+  const { Reactions: currentReactions, ...baseCurrent } = current;
   const showMyDay = prefs.ShowMyDayRail ?? current.Calendar?.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false;
   const calendarViewMode =
     prefs.CalendarViewMode ?? current.Calendar?.ViewMode ?? current.Layout.CalendarViewMode ?? 'week';
   return {
-    ...current,
+    ...baseCurrent,
     Version: 1,
     Layout: {
       RailMode: prefs.NavMode,
@@ -1476,6 +1528,13 @@ export function ApplyLayoutPrefsToInboxUserSettings(
           ? normalizeTrustedSenderList(prefs.TrustedImageSenders)
           : [...current.Privacy.TrustedImageSenders],
     },
+    ...(() => {
+      const nextRecents =
+        prefs.RecentReactionEmojis !== undefined
+          ? normalizeRecentReactionEmojiList(prefs.RecentReactionEmojis)
+          : normalizeRecentReactionEmojiList(currentReactions?.RecentEmojis ?? []);
+      return nextRecents.length > 0 ? { Reactions: { RecentEmojis: nextRecents } } : {};
+    })(),
   };
 }
 
