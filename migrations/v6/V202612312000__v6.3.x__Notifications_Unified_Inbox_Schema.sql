@@ -126,14 +126,18 @@ DECLARE @dropSql NVARCHAR(MAX);
 WITH [Chain] AS (
     SELECT d.[referencing_id] AS [ObjectID], 1 AS [Depth]
     FROM sys.sql_expression_dependencies d
-    WHERE d.[referenced_id] = @assetTable
+    WHERE d.[referenced_class] = 1 -- objects and columns only
+      AND d.[referencing_class] = 1
+      AND d.[referenced_id] = @assetTable
       AND d.[referenced_minor_id] = COLUMNPROPERTY(@assetTable, N'FileID', 'ColumnId')
       AND d.[is_schema_bound_reference] = 1
     UNION ALL
     SELECT d.[referencing_id], c.[Depth] + 1
     FROM [Chain] c
     INNER JOIN sys.sql_expression_dependencies d
-        ON d.[referenced_id] = c.[ObjectID]
+        ON d.[referenced_class] = 1
+       AND d.[referencing_class] = 1
+       AND d.[referenced_id] = c.[ObjectID]
        AND d.[referencing_id] <> c.[ObjectID]
        AND d.[is_schema_bound_reference] = 1
 )
