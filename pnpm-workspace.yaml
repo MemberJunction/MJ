@@ -71,6 +71,8 @@ minimumReleaseAgeExclude:
   - baseline-browser-mapping@2.11.0
   # Renovate security update: axios@1.22.0
   - axios@1.22.0
+  # Renovate security update: browserslist@4.28.7
+  - browserslist@4.28.7
 
 packages:
   - 'packages/*'
