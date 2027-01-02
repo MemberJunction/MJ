@@ -21,6 +21,7 @@
 import { BaseEntity, CompositeKey, RunView } from '@memberjunction/core';
 import type { DatabaseProviderBase, UserInfo } from '@memberjunction/core';
 import {
+    MJAIAgentEntity,
     MJAIAgentRequestEntity,
     MJAIAgentUserPolicyEntity,
     MJAgentChannelEntity,
@@ -61,6 +62,7 @@ interface ChiefOfStaffFixture {
     CreatedSuggestionIds: string[];
     CreatedChannelIds: string[];
     CreatedLogIds: string[];
+    CreatedTempAgentIds: string[];
 }
 
 let fixture: ChiefOfStaffFixture | null = null;
@@ -132,33 +134,45 @@ async function setPolicyEmail(ctx: IntegrationCheckContext, mode: MJAIAgentUserP
     Assert(await policy.Save(), `saving the bundle policy failed: ${policy.LatestResult?.CompleteMessage}`);
 }
 
-function resolveEffectiveRecipientAgentId(baseAgentId: string, targetUser: UserInfo): string {
+interface ResolvedRecipientAgentTarget {
+    AgentID: string;
+    RequiredTemplateToOnboard: (typeof AIEngine.Instance.Agents)[number] | null;
+}
+
+function resolveEffectiveRecipientAgent(baseAgentId: string, targetUser: UserInfo): ResolvedRecipientAgentTarget {
     const baseAgent = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, baseAgentId));
     const isConcretePersonalLeaf =
         Boolean(baseAgent?.BaseAgentID) && (baseAgent?.InstantiationMode ?? 'None') === 'None';
     if (isConcretePersonalLeaf && baseAgent) {
-        return baseAgent.ID;
+        return { AgentID: baseAgent.ID, RequiredTemplateToOnboard: null };
     }
     if (typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function') {
         const primary = AIEngine.Instance.ResolvePrimaryUserAgentInstance(baseAgentId, targetUser.ID);
         if (primary) {
-            return primary.ID;
+            return { AgentID: primary.ID, RequiredTemplateToOnboard: null };
         }
     }
     if (typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
         const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(baseAgentId, targetUser);
         if (nearestTemplate) {
-            return nearestTemplate.ID;
+            return {
+                AgentID: nearestTemplate.ID,
+                RequiredTemplateToOnboard: nearestTemplate.InstantiationMode === 'Required' ? nearestTemplate : null,
+            };
         }
     }
-    return baseAgentId;
+    return {
+        AgentID: baseAgentId,
+        RequiredTemplateToOnboard: baseAgent?.InstantiationMode === 'Required' ? baseAgent : null,
+    };
 }
 
 /**
  * Ensures `targetUser` has an active, unrestricted inter-agent coordination policy for their
  * effective Chief of Staff agent (matching `OpenAgentChannelAction` and `SendInterAgentRequestAction`
- * recipient resolution), runs `fn`, and strictly restores or deletes the policy afterward without
- * suppressing teardown failures.
+ * recipient resolution, including onboarding a temporary personal instance when the resolved
+ * template has `InstantiationMode === 'Required'`), runs `fn`, and strictly restores or deletes
+ * every temporary fixture row afterward without suppressing teardown failures or falsy rejections.
  */
 async function withActiveRecipientInterAgentPolicy(
     ctx: IntegrationCheckContext,
@@ -166,27 +180,19 @@ async function withActiveRecipientInterAgentPolicy(
     checkId: string,
     fn: (recipientAgentId: string) => Promise<void>,
 ): Promise<void> {
-    const recipientAgentId = resolveEffectiveRecipientAgentId(fx().AgentID, targetUser);
+    const resolved = resolveEffectiveRecipientAgent(fx().AgentID, targetUser);
+    let recipientAgentId = resolved.AgentID;
+    let createdTempAgentId: string | null = null;
+
     const clearRecipientCaches = (): void => {
         AgentUserPolicyEngine.Instance.ClearCache(recipientAgentId, targetUser.ID);
+        if (!UUIDsEqual(recipientAgentId, resolved.AgentID)) {
+            AgentUserPolicyEngine.Instance.ClearCache(resolved.AgentID, targetUser.ID);
+        }
         if (!UUIDsEqual(recipientAgentId, fx().AgentID)) {
             AgentUserPolicyEngine.Instance.ClearCache(fx().AgentID, targetUser.ID);
         }
     };
-
-    const existingRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentUserPolicyEntity>(
-        {
-            EntityName: 'MJ: AI Agent User Policies',
-            ExtraFilter: `AgentID='${EscapeSQLString(recipientAgentId)}' AND UserID='${EscapeSQLString(targetUser.ID)}'`,
-            ResultType: 'entity_object',
-            BypassCache: true,
-        },
-        ctx.User,
-    );
-    Assert(
-        existingRes.Success,
-        `${checkId}: querying recipient policy for agent '${recipientAgentId}' failed: ${existingRes.ErrorMessage ?? ''}`,
-    );
 
     let createdPolId: string | null = null;
     let priorSnapshot: {
@@ -197,45 +203,82 @@ async function withActiveRecipientInterAgentPolicy(
         Settings: string | null;
     } | null = null;
 
-    if (existingRes.Results.length > 0) {
-        const pol = existingRes.Results[0];
-        priorSnapshot = {
-            ID: pol.ID,
-            Status: pol.Status,
-            CoordinationMode: pol.CoordinationMode,
-            AllowInterAgentCoordination: pol.AllowInterAgentCoordination,
-            Settings: pol.Settings,
-        };
-        pol.Status = 'Active';
-        pol.CoordinationMode = 'Autonomous';
-        pol.AllowInterAgentCoordination = true;
-        pol.Settings = null;
-        Assert(
-            await pol.Save(),
-            `${checkId}: activating existing recipient policy failed: ${pol.LatestResult?.CompleteMessage ?? ''}`,
-        );
-    } else {
-        const pol = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
-        pol.NewRecord();
-        pol.AgentID = recipientAgentId;
-        pol.UserID = targetUser.ID;
-        pol.Status = 'Active';
-        pol.CoordinationMode = 'Autonomous';
-        pol.AllowInterAgentCoordination = true;
-        Assert(
-            await pol.Save(),
-            `${checkId}: creating temporary recipient policy failed: ${pol.LatestResult?.CompleteMessage ?? ''}`,
-        );
-        createdPolId = pol.ID;
-    }
+    let hasBodyError = false;
+    let bodyError: unknown;
+    let hasCleanupError = false;
+    let cleanupError: unknown;
 
-    clearRecipientCaches();
-
-    let bodyError: unknown = null;
-    let cleanupError: unknown = null;
     try {
+        if (resolved.RequiredTemplateToOnboard) {
+            const template = resolved.RequiredTemplateToOnboard;
+            const tempAgent = await prov(ctx).GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+            tempAgent.NewRecord();
+            tempAgent.Name = `${template.Name ?? CHIEF_OF_STAFF} (${checkId} ${Date.now()})`;
+            tempAgent.Description = `Temporary ${checkId} personal instance ${TAG}`;
+            tempAgent.TypeID = template.TypeID;
+            tempAgent.BaseAgentID = template.ID;
+            tempAgent.OwnerUserID = targetUser.ID;
+            tempAgent.InstantiationMode = 'None';
+            tempAgent.Status = 'Active';
+            Assert(
+                await tempAgent.Save(),
+                `${checkId}: onboarding temporary personal agent instance for '${template.Name}' failed: ${tempAgent.LatestResult?.CompleteMessage ?? ''}`,
+            );
+            createdTempAgentId = tempAgent.ID;
+            recipientAgentId = tempAgent.ID;
+            await AIEngine.Instance.Config(true, ctx.User);
+        }
+
+        const existingRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentUserPolicyEntity>(
+            {
+                EntityName: 'MJ: AI Agent User Policies',
+                ExtraFilter: `AgentID='${EscapeSQLString(recipientAgentId)}' AND UserID='${EscapeSQLString(targetUser.ID)}'`,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            ctx.User,
+        );
+        Assert(
+            existingRes.Success,
+            `${checkId}: querying recipient policy for agent '${recipientAgentId}' failed: ${existingRes.ErrorMessage ?? ''}`,
+        );
+
+        if (existingRes.Results.length > 0) {
+            const pol = existingRes.Results[0];
+            priorSnapshot = {
+                ID: pol.ID,
+                Status: pol.Status,
+                CoordinationMode: pol.CoordinationMode,
+                AllowInterAgentCoordination: pol.AllowInterAgentCoordination,
+                Settings: pol.Settings,
+            };
+            pol.Status = 'Active';
+            pol.CoordinationMode = 'Autonomous';
+            pol.AllowInterAgentCoordination = true;
+            pol.Settings = null;
+            Assert(
+                await pol.Save(),
+                `${checkId}: activating existing recipient policy failed: ${pol.LatestResult?.CompleteMessage ?? ''}`,
+            );
+        } else {
+            const pol = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
+            pol.NewRecord();
+            pol.AgentID = recipientAgentId;
+            pol.UserID = targetUser.ID;
+            pol.Status = 'Active';
+            pol.CoordinationMode = 'Autonomous';
+            pol.AllowInterAgentCoordination = true;
+            Assert(
+                await pol.Save(),
+                `${checkId}: creating temporary recipient policy failed: ${pol.LatestResult?.CompleteMessage ?? ''}`,
+            );
+            createdPolId = pol.ID;
+        }
+
+        clearRecipientCaches();
         await fn(recipientAgentId);
     } catch (err: unknown) {
+        hasBodyError = true;
         bodyError = err;
     } finally {
         try {
@@ -262,23 +305,39 @@ async function withActiveRecipientInterAgentPolicy(
                     `${checkId}: failed restoring existing recipient policy '${priorSnapshot.ID}': ${e.LatestResult?.CompleteMessage ?? ''}`,
                 );
             }
+            if (createdTempAgentId) {
+                // Disable immediately so subsequent checks never resolve this temporary instance,
+                // then defer hard DELETE to bundle Teardown after referencing requests/channels/routines are removed.
+                const agentEntity = await prov(ctx).GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+                const loaded = await agentEntity.InnerLoad(CompositeKey.FromID(createdTempAgentId)); // first-pk-ok: MJ: AI Agents single PK ID
+                Assert(loaded, `${checkId}: failed reloading temporary personal agent '${createdTempAgentId}' for cleanup`);
+                agentEntity.Status = 'Disabled';
+                const disabled = await agentEntity.Save();
+                Assert(
+                    disabled,
+                    `${checkId}: failed disabling temporary personal agent '${createdTempAgentId}': ${agentEntity.LatestResult?.CompleteMessage ?? ''}`,
+                );
+                fx().CreatedTempAgentIds.push(createdTempAgentId);
+                await AIEngine.Instance.Config(true, ctx.User);
+            }
         } catch (err: unknown) {
+            hasCleanupError = true;
             cleanupError = err;
         } finally {
             clearRecipientCaches();
         }
     }
 
-    if (bodyError && cleanupError) {
+    if (hasBodyError && hasCleanupError) {
         throw new AggregateError(
             [bodyError, cleanupError],
             `${checkId}: check failed AND recipient policy cleanup failed`,
         );
     }
-    if (bodyError) {
+    if (hasBodyError) {
         throw bodyError;
     }
-    if (cleanupError) {
+    if (hasCleanupError) {
         throw cleanupError;
     }
 }
@@ -601,6 +660,7 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
             // P0-4: Open Agent Channel requires target colleagues to have an active policy accepting inter-agent channels
             await withActiveRecipientInterAgentPolicy(ctx, other, 'COS11', async () => {
                 const openRes = await runAction(ctx, 'Open Agent Channel', ctx.User, [
+                    input('AgentID', fx().AgentID),
                     input('Topic', `COS11 Channel ${TAG}`),
                     input('TargetUserIDs', other.ID),
                     input('InitialMessage', 'Opening coordination check from IT157.'),
@@ -698,6 +758,7 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
             await withActiveRecipientInterAgentPolicy(ctx, other, 'COS13', async (recipientAgentId) => {
                 // Step 1: User A sends inter-agent coordination request to User B
                 const sendRes = await runAction(ctx, 'Send Inter-Agent Request', ctx.User, [
+                    input('AgentID', fx().AgentID),
                     input('TargetUserID', other.ID),
                     input('Subject', `COS13 Sync ${SUBJECT_TAG}`),
                     input('Message', 'Please confirm Q4 launch milestone status.'),
@@ -942,7 +1003,13 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
 
         const calc = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Calculate Expression' && a.Status === 'Active');
         Assert(!!calc, "need the core 'Calculate Expression' action (Active) for the routine fixture");
-        const agent = AIEngine.Instance.Agents.find((a) => (a.Name ?? '').trim().toLowerCase() === CHIEF_OF_STAFF.toLowerCase());
+        const agent =
+            AIEngine.Instance.Agents.find(
+                (a) => (a.Name ?? '').trim().toLowerCase() === CHIEF_OF_STAFF.toLowerCase() && !a.BaseAgentID && !a.ParentID,
+            ) ??
+            AIEngine.Instance.Agents.find(
+                (a) => (a.Name ?? '').trim().toLowerCase() === CHIEF_OF_STAFF.toLowerCase(),
+            );
         Assert(!!agent, "need the 'Chief of Staff' agent in the instance");
 
         const policy = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', user);
@@ -976,6 +1043,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
             CreatedSuggestionIds: [],
             CreatedChannelIds: [],
             CreatedLogIds: [],
+            CreatedTempAgentIds: [],
         };
     },
     Teardown: async (ctx: IntegrationCheckContext) => {
@@ -1043,6 +1111,12 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
         if (f.PolicyCreatedByBundle && f.PolicyID) {
             await del('MJ: AI Agent User Policies', f.PolicyID);
             AgentUserPolicyEngine.Instance.ClearCache(f.AgentID, user.ID);
+        }
+        if (f.CreatedTempAgentIds.length > 0) {
+            for (const id of f.CreatedTempAgentIds) await del('MJ: AI Agents', id);
+            try {
+                await AIEngine.Instance.Config(true, user);
+            } catch { /* best-effort cleanup */ }
         }
         fixture = null;
     }
