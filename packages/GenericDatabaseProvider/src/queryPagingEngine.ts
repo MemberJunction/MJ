@@ -1,4 +1,4 @@
-import { DatabasePlatform } from '@memberjunction/core';
+import { DatabasePlatform, RunQueryOrderBy } from '@memberjunction/core';
 import { AnalyzeTopLevelOrderBy, IsReadOnlyQuery, LexSQL, ReplaceSelectList } from '@memberjunction/sql-parser';
 import type { OwnRowCap, SQLLexToken } from '@memberjunction/sql-parser';
 import { GetDialect, SQLServerDialect, type SQLDialect } from '@memberjunction/sql-dialect';
@@ -86,10 +86,18 @@ export class QueryPagingEngine {
     /**
      * Produces paged DataSQL and CountSQL from resolved query SQL.
      *
+     * When `orderBy` is non-empty, DataSQL wraps the statement as a single derived table
+     * (`SELECT * FROM (...) AS __mj_sorted ORDER BY ...`) with both the requested sort and the
+     * paging clause applied on the outer query. Wrapping avoids SQL Server `Msg 209` ambiguous
+     * column errors on JOIN queries that expose shared column names (`ID`, `Name`, etc.), while
+     * keeping inner row caps (`TOP`, `LIMIT`, `OFFSET … FETCH`) and their inner `ORDER BY` intact.
+     * `CountSQL` is unaffected because sorting never alters total row count.
+     *
      * @param resolvedSQL  The fully-resolved SQL (after composition + Nunjucks)
      * @param startRow     0-based row offset
      * @param maxRows      Maximum rows to return (page size)
      * @param platform     Target database platform
+     * @param orderBy      Optional pre-validated structured SQL sort columns
      * @returns DataSQL for paged results and CountSQL for total row count
      */
     static WrapWithPaging(
@@ -97,6 +105,7 @@ export class QueryPagingEngine {
         startRow: number,
         maxRows: number,
         platform: DatabasePlatform,
+        orderBy?: ReadonlyArray<RunQueryOrderBy>,
     ): PagingWrappedSQL {
         const cleanedSQL = QueryPagingEngine.stripTrailingSemicolons(resolvedSQL);
         const dialect = QueryPagingEngine.getDialect(platform);
@@ -108,10 +117,65 @@ export class QueryPagingEngine {
             );
         }
 
-        const dataSQL = QueryPagingEngine.buildDataSQL(shape, startRow, maxRows, dialect);
+        const hasOrderBy = orderBy != null && orderBy.length > 0;
+        const dataSQL = hasOrderBy
+            ? QueryPagingEngine.buildOrderedSQL(shape, orderBy, { StartRow: startRow, MaxRows: maxRows }, dialect)
+            : QueryPagingEngine.buildDataSQL(shape, startRow, maxRows, dialect);
         const countSQL = QueryPagingEngine.buildCountSQL(shape, dialect);
 
         return { DataSQL: dataSQL, CountSQL: countSQL, Offset: startRow, PageSize: maxRows };
+    }
+
+    /**
+     * Validates that `resolvedSQL` is eligible for `OrderBy` wrapping (e.g. rejects `FOR JSON` / `FOR XML`
+     * document-returning statements before output-column validation runs).
+     */
+    static AssertOrderBySupported(resolvedSQL: string, platform: DatabasePlatform): void {
+        const cleanedSQL = QueryPagingEngine.stripTrailingSemicolons(resolvedSQL);
+        const dialect = QueryPagingEngine.getDialect(platform);
+        const shape = ReadPagingLayout(cleanedSQL, dialect);
+        if (shape.ReturnsDocument) {
+            throw new Error(
+                `QueryPagingEngine: this query ends in FOR ${shape.ReturnsDocument.toUpperCase()}, so it returns a document ` +
+                'rather than rows and cannot be sorted with OrderBy. Run it without OrderBy.'
+            );
+        }
+    }
+
+    /**
+     * Wraps resolved query SQL with an outer `ORDER BY` over a derived table.
+     *
+     * - Empty / omitted `orderBy` returns the statement (minus trailing semicolons) unchanged.
+     * - Leading CTEs (`WITH [RECURSIVE] ...`) stay outside the derived table; trailing query hints
+     *   (`OPTION (...)`) and row locks (`FOR UPDATE` / `FOR SHARE`) stay last.
+     * - Uncapped statements have their top-level `ORDER BY` stripped from the inner body (eliminating
+     *   SQL Server `Msg 1033` and redundant inner sorts).
+     * - Capped statements (`TOP`, `LIMIT`, `OFFSET … FETCH`) keep their inner cap and its `ORDER BY`
+     *   intact so the outer `ORDER BY` re-sorts the exact capped subset.
+     * - Statements ending in `FOR JSON` / `FOR XML` are refused.
+     *
+     * Callers MUST validate every `Field` against the statement's described output columns and FLS
+     * policy before calling this method; identifiers are quoted with the target dialect's
+     * {@link SQLDialect.QuoteIdentifier}.
+     */
+    static WrapWithOrderBy(
+        resolvedSQL: string,
+        orderBy: ReadonlyArray<RunQueryOrderBy> | undefined,
+        platform: DatabasePlatform,
+    ): string {
+        const cleanedSQL = QueryPagingEngine.stripTrailingSemicolons(resolvedSQL);
+        if (!orderBy || orderBy.length === 0) {
+            return cleanedSQL;
+        }
+        const dialect = QueryPagingEngine.getDialect(platform);
+        const shape = ReadPagingLayout(cleanedSQL, dialect);
+        if (shape.ReturnsDocument) {
+            throw new Error(
+                `QueryPagingEngine: this query ends in FOR ${shape.ReturnsDocument.toUpperCase()}, so it returns a document ` +
+                'rather than rows and cannot be sorted with OrderBy. Run it without OrderBy.'
+            );
+        }
+        return QueryPagingEngine.buildOrderedSQL(shape, orderBy, null, dialect);
     }
 
     /**
@@ -250,7 +314,7 @@ export class QueryPagingEngine {
             return { Inner: statement.substring(shape.MainStart, shape.TailStart).trim(), OuterOrderBy: '' };
         }
         const body = statement.substring(shape.MainStart, orderBy.Start).trim();
-        const outerOrderBy = OuterOrderByText(shape)
+        const outerOrderBy = OuterOrderByText(shape, dialect)
             ?? QueryPagingEngine.unqualifyColumnReferences(statement.substring(orderBy.Start, orderBy.End).trim(), dialect);
         const ownClauseCap = statement.substring(orderBy.End, shape.TailStart).trim();
         const inner = ownClauseCap
@@ -422,6 +486,61 @@ export class QueryPagingEngine {
         return `${prefix}${page}${QueryPagingEngine.tail(shape)}`;
     }
 
+    /**
+     * Wraps a statement in a single derived table (`__mj_sorted`) with caller-requested `ORDER BY`
+     * and optional outer paging. Uniform derived-table wrapping avoids SQL Server `Msg 209`
+     * (ambiguous column name across JOINs), `Msg 145` (`SELECT DISTINCT`), and `Msg 8120`
+     * (`GROUP BY`), and keeps inner row caps (`TOP`, `LIMIT`, `OFFSET … FETCH`) intact.
+     */
+    private static buildOrderedSQL(
+        shape: PagingLayout,
+        orderBy: ReadonlyArray<RunQueryOrderBy>,
+        paging: { StartRow: number; MaxRows: number } | null,
+        dialect: SQLDialect,
+    ): string {
+        const orderClauses = orderBy.map(item => {
+            const field = typeof item?.Field === 'string' ? item.Field.trim() : '';
+            if (!field) {
+                throw new Error('QueryPagingEngine: OrderBy entry must specify a non-empty Field name.');
+            }
+            if (item.Direction !== 'ASC' && item.Direction !== 'DESC') {
+                throw new Error(
+                    `QueryPagingEngine: OrderBy Direction for '${field}' must be 'ASC' or 'DESC', received '${String(item.Direction)}'.`
+                );
+            }
+            return `${dialect.QuoteIdentifier(field)} ${item.Direction}`;
+        });
+
+        const statement = shape.Statement;
+        const prefix = statement.substring(0, shape.MainStart);
+        const prefixSep = prefix.length > 0 && !/\s$/.test(prefix) ? '\n' : '';
+        const tail = QueryPagingEngine.tail(shape);
+
+        let inner: string;
+        if (shape.OwnCaps.length === 0 && !shape.IsDistinctOn) {
+            // Uncapped (and not PostgreSQL DISTINCT ON, whose ORDER BY selects which row wins per key):
+            // strip top-level ORDER BY to avoid SQL Server Msg 1033 and redundant inner sort.
+            const innerEnd = shape.OrderBy ? shape.OrderBy.Start : shape.TailStart;
+            inner = statement.substring(shape.MainStart, innerEnd).trim();
+        } else if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
+            // Set operation with its own ORDER BY + OFFSET/FETCH or LIMIT: wrap the set operation
+            // inside an inner derived table (`_mj_set`) so the cap applies to the combined set rather
+            // than the final branch alone.
+            inner = QueryPagingEngine.derivedTableParts(shape, dialect).Inner;
+        } else if (shape.IsSetOperation && shape.OwnCaps.every(c => c.Form === 'top')) {
+            // Set operation with branch TOPs only: strip trailing set-op ORDER BY (Msg 1033).
+            const innerEnd = shape.OrderBy ? shape.OrderBy.Start : shape.TailStart;
+            inner = statement.substring(shape.MainStart, innerEnd).trim();
+        } else {
+            // Capped (TOP, LIMIT, OFFSET…FETCH, etc.) or DISTINCT ON: preserve cap / DISTINCT ON + its ORDER BY inside.
+            inner = statement.substring(shape.MainStart, shape.TailStart).trim();
+        }
+
+        const alias = dialect.QuoteIdentifier('__mj_sorted');
+        const limitSuffix = paging ? `\n${dialect.LimitClause(paging.MaxRows, paging.StartRow).suffix}` : '';
+        return `${prefix}${prefixSep}SELECT * FROM (\n${inner}\n) AS ${alias}\nORDER BY ${orderClauses.join(', ')}${limitSuffix}${tail}`;
+    }
+
     /** A statement that returns no rows, for a page that starts past the query's own cap. */
     private static emptyResultSQL(dialect: SQLDialect): string {
         return `SELECT NULL AS ${dialect.QuoteIdentifier('__mj_empty')} WHERE 1 = 0`;
@@ -474,8 +593,21 @@ export class QueryPagingEngine {
      */
     private static countBody(shape: PagingLayout, dialect: SQLDialect): string {
         const statement = shape.Statement;
-        if (QueryPagingEngine.hasBranchTopAndOwnClauseCap(shape)) {
-            return QueryPagingEngine.derivedTableParts(shape, dialect).Inner;
+        if (QueryPagingEngine.hasSetOperationOwnClauseCap(shape)) {
+            const orderBy = shape.OrderBy!;
+            const body = statement.substring(shape.MainStart, orderBy.Start).trim();
+            const ownClauseCap = statement.substring(orderBy.End, shape.TailStart).trim();
+            if (dialect.PagingRequiresOrderBy) {
+                // On SQL Server, OFFSET … FETCH has no WITH TIES so the count does not depend on order,
+                // and using the neutral paging ORDER BY (`ORDER BY (SELECT NULL)`) avoids scoping issues
+                // when the UNION's ORDER BY references pre-alias source columns.
+                return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}\nORDER BY ${dialect.DefaultPagingOrderBy}\n${ownClauseCap}`;
+            }
+            // On PostgreSQL, a trailing cap may be `FETCH FIRST N ROWS WITH TIES`, which requires the
+            // written ORDER BY and whose row count depends on it; PostgreSQL UNION ORDER BY already
+            // references output column names directly.
+            const writtenOrderBy = OuterOrderByText(shape, dialect) ?? statement.substring(orderBy.Start, orderBy.End).trim();
+            return `SELECT * FROM (\n${body}\n) AS ${dialect.QuoteIdentifier('_mj_set')}\n${writtenOrderBy}\n${ownClauseCap}`;
         }
         const capped = shape.OwnCaps.length > 0;
         const keepsOrderBy = capped && !(shape.IsSetOperation && shape.OwnCaps.every(c => c.Form === 'top'));
@@ -488,10 +620,9 @@ export class QueryPagingEngine {
         return body;
     }
 
-    /** Whether a set operation ordered by its own ORDER BY caps both its branches (`TOP`) and itself (`OFFSET` / `LIMIT`). */
-    private static hasBranchTopAndOwnClauseCap(shape: PagingLayout): boolean {
+    /** Whether a set operation ordered by its own ORDER BY has a trailing `OFFSET … FETCH` / `LIMIT` clause cap. */
+    private static hasSetOperationOwnClauseCap(shape: PagingLayout): boolean {
         return shape.IsSetOperation && shape.OrderBy !== null
-            && shape.OwnCaps.some(c => c.Form === 'top')
             && shape.OwnCaps.some(c => c.Form === 'clause');
     }
 

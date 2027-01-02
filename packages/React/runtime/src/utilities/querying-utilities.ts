@@ -657,6 +657,7 @@ export function CreateInRealmQueryingTransport(
           Parameters: params.parameters,
           MaxRows: params.maxRows,
           StartRow: params.startRow,
+          ...(params.orderBy && params.orderBy.length > 0 ? { OrderBy: params.orderBy } : {}),
           CacheLocal: params.cacheLocal,
         },
         currentUser,

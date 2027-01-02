@@ -211,6 +211,16 @@ const CLIENT_CONTRACTS: Record<string, {
             'cacheStatus'
         ]
     },
+    RunQueryOrderByInput: {
+        description: 'Structured SQL-level sort column entry for RunQuery / ExecuteAdhocQuery',
+        serverFile: 'packages/MJServer/src/resolvers/QueryResolver.ts',
+        clientFile: 'graphQLDataProvider.ts',
+        clientLocation: 'RunQueryByID / RunQueryByName / InternalRunQueries / RunAdhocQuery',
+        fields: [
+            'Field',
+            'Direction'
+        ]
+    },
     RunQueryInput: {
         description: 'Batched RunQueries execution (one entry per query in the batch)',
         serverFile: 'packages/MJServer/src/resolvers/QueryResolver.ts',
@@ -224,6 +234,7 @@ const CLIENT_CONTRACTS: Record<string, {
             'Parameters',
             'MaxRows',
             'StartRow',
+            'OrderBy',
             'ForceAuditLog',
             'AuditLogDescription',
             'Enrichment'

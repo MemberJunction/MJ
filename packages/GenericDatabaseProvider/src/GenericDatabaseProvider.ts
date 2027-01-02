@@ -65,6 +65,8 @@ import {
     RunViewDatabaseStatus,
     RunViewsWithCacheCheckResponse,
     RunViewWithCacheCheckResult,
+    RunQueryOrderBy,
+    NormalizeRunQueryOrderBy,
     RunQueryParams,
     RunQueryResult,
     RunQueryWithCacheCheckParams,
@@ -9696,6 +9698,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
 
+                // If caller supplied OrderBy on a cache-check item that could otherwise return 'current'
+                // without running the query, validate OrderBy against the rendered statement's described
+                // output columns + FLS policy here so invalid or FLS-denied OrderBy never shortcuts to 'current'.
+                if (item.params.OrderBy?.length) {
+                    try {
+                        GenericDatabaseProvider.assertOrderByShape(item.params.OrderBy);
+                        if (!query.ExternalDataSourceID) {
+                            const renderedForOrderCheck = this.processQueryParameters(
+                                query,
+                                item.params.Parameters,
+                                user,
+                                { ServerParameters: item.params.ServerParameters, TimeZone: item.params.TimeZone },
+                            );
+                            const label = GenericDatabaseProvider.RequestedQueryLabel(item.params);
+                            const authForOrderCheck = this.ValidateRenderedQueryForExecution(
+                                query,
+                                renderedForOrderCheck.finalSQL,
+                                user,
+                                label,
+                            );
+                            const colFilter = authForOrderCheck.NeedsColumnFiltering
+                                ? await this.queryColumnFilter(query, renderedForOrderCheck.finalSQL, label, user)
+                                : null;
+                            await this.validateAndResolveQueryOrderBy(
+                                item.params.OrderBy,
+                                renderedForOrderCheck.finalSQL,
+                                colFilter,
+                                label,
+                                user,
+                            );
+                        }
+                    } catch (orderErr) {
+                        errorResults.push({
+                            queryIndex: i,
+                            queryId: query.ID,
+                            status: 'error',
+                            errorMessage: orderErr instanceof Error ? orderErr.message : String(orderErr),
+                        });
+                        continue;
+                    }
+                }
+
                 itemsNeedingCacheCheck.push({ index: i, item, query });
             }
 
@@ -11224,6 +11268,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         isPostgres?: boolean;
         /** The snapshot's column types, column name → SQL type (`varchar(50)`, `datetime2(7)`). Names match ignoring case. */
         columnTypes?: Record<string, string>;
+        /** Optional validated caller sort order; emitted ahead of the surrogate tie-breaker column. */
+        orderBy?: ReadonlyArray<RunQueryOrderBy>;
     }): { sql: string; parameters: unknown[] } | null {
         const { outputColumns, schemaName, viewName, spec } = opts;
         if (!outputColumns || outputColumns.length === 0) return null;
@@ -11242,14 +11288,32 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const q = (name: string) => dialect.Writer.QuoteIdentifier(name);
         const cols = outputColumns.map(c => q(c)).join(', ');
-        // Deterministic page order. A materialized read carries no user ORDER BY (an ordered source query falls
-        // back to live), so without an explicit order the paging engine would append `ORDER BY (SELECT NULL)` and
-        // successive pages could skip or duplicate rows whenever the execution plan differs between calls. The
-        // snapshot's stable surrogate row-id — exposed by the wrapper view and unchanged between refreshes — gives
-        // a total, refresh-stable order; it need not appear in the SELECT list to be an ORDER BY target, and
-        // buildDataSQL detects this ORDER BY and pages against it instead of the dialect default.
-        const orderBy = q(GenericDatabaseProvider.MATERIALIZED_SURROGATE_ORDER_COLUMN);
-        const sql = `SELECT ${cols} FROM ${q(schemaName)}.${q(viewName)} WHERE ${predicates.join(' AND ')} ORDER BY ${orderBy}`;
+        // Deterministic page order. The snapshot's stable surrogate row-id — exposed by the wrapper view and
+        // unchanged between refreshes — gives a total, refresh-stable order; it need not appear in the SELECT
+        // list to be an ORDER BY target, and buildDataSQL detects this ORDER BY and pages against it instead
+        // of the dialect default. When the caller supplied a validated OrderBy, emit it ahead of the surrogate
+        // tie-breaker directly on the single-view query (no JOIN ambiguity).
+        let orderByClause = q(GenericDatabaseProvider.MATERIALIZED_SURROGATE_ORDER_COLUMN);
+        if (opts.orderBy && opts.orderBy.length > 0) {
+            const outputColMap = new Map<string, string>();
+            for (const col of outputColumns) {
+                outputColMap.set(col.toLowerCase(), col);
+            }
+            const clauses: string[] = [];
+            for (const item of opts.orderBy) {
+                if (!item || typeof item.Field !== 'string' || (item.Direction !== 'ASC' && item.Direction !== 'DESC')) {
+                    return null;
+                }
+                const matchedCol = outputColMap.get(item.Field.trim().toLowerCase());
+                if (!matchedCol) {
+                    return null;
+                }
+                clauses.push(`${q(matchedCol)} ${item.Direction}`);
+            }
+            clauses.push(q(GenericDatabaseProvider.MATERIALIZED_SURROGATE_ORDER_COLUMN));
+            orderByClause = clauses.join(', ');
+        }
+        const sql = `SELECT ${cols} FROM ${q(schemaName)}.${q(viewName)} WHERE ${predicates.join(' AND ')} ORDER BY ${orderByClause}`;
         return { sql, parameters: binder.Parameters };
     }
 
@@ -11459,6 +11523,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         contextValues?: Record<string, string>,
         renderedSQL?: string,
+        validatedOrderBy?: ReadonlyArray<RunQueryOrderBy>,
     ): Promise<{ sql: string; parameters: unknown[] } | null> {
         if (!IsMaterializedDataSource(params.DataSource)) return null; // not opted in → live
         // A snapshot is shared by every caller and was built without this caller's Context (user, date), so a
@@ -11570,6 +11635,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             paramTypes,
             dialect: this.Dialect,
             columnTypes,
+            orderBy: validatedOrderBy,
         });
     }
 
@@ -11656,8 +11722,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
             }
             const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, effectiveContextUser) : null;
+            // Validate OrderBy against the statement's described output columns and FLS policy
+            // BEFORE cache lookup or materialized redirect so both Live and Materialized paths
+            // enforce identical output-column and FLS rules (external data sources validate and
+            // sort inside runExternalQueryWithCache because remote SQL cannot be described locally).
+            const validatedOrderBy = !query.ExternalDataSourceID
+                ? await this.validateAndResolveQueryOrderBy(
+                      params.OrderBy,
+                      finalSQL,
+                      columnFilter,
+                      requestedLabel,
+                      effectiveContextUser,
+                  )
+                : undefined;
             const cacheSlot = this.isQueryResultCacheEnabled
-                ? this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, effectiveContextUser)
+                ? this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, effectiveContextUser, validatedOrderBy)
                 : null;
             // Finding 471: whenever a saved query touches MJ: Record Changes for a non-exempt caller,
             // NEVER use SQL-level paging (whose raw COUNT(*) leaks dropped rows on other pages even
@@ -11670,7 +11749,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // RowFilterBroad materialization, serve from the materialized table with the row-filter params
             // injected as BOUND predicates. On ANY uncertainty tryBuildMaterializedQueryPlan returns null and
             // we fall through to the live execution below — a materialized read can never diverge from live.
-            const matPlan = await this.tryBuildMaterializedQueryPlan(query, params, effectiveContextUser, resolved.renderResult.ContextValues, finalSQL);
+            const matPlan = await this.tryBuildMaterializedQueryPlan(
+                query,
+                params,
+                effectiveContextUser,
+                resolved.renderResult.ContextValues,
+                finalSQL,
+                validatedOrderBy,
+            );
             if (matPlan) {
                 // Use a LOCAL for the materialized SQL — never overwrite `finalSQL` (which stays the
                 // live-rendered SQL), so a fallback below runs the live path unchanged.
@@ -11785,11 +11871,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             let totalRowCount: number;
             let executionTime: number;
             let fullResult: Record<string, unknown>[] | undefined;
+            let renderedSQLForResult = finalSQL;
 
             if (useSQLPaging) {
-                // The paging wrapper may order by output position (`ORDER BY 1` on PostgreSQL); a page ordered
-                // by a column the caller is denied would reveal how its values rank, so such a run is refused.
-                if (columnFilter && columnFilter.Columns.length > 0 && columnFilter.Withheld.has(columnFilter.Columns[0].Name)) {
+                // The paging wrapper may order by output position (`ORDER BY 1` on PostgreSQL) when no explicit
+                // validated OrderBy is supplied; a page ordered by a column the caller is denied would reveal
+                // how its values rank, so such a run is refused.
+                if (!validatedOrderBy?.length && columnFilter && columnFilter.Columns.length > 0 && columnFilter.Withheld.has(columnFilter.Columns[0].Name)) {
                     throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
                 }
                 // Check paged cache before executing SQL
@@ -11810,7 +11898,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     QueryPagingEngine.ResolveStartRow(params.StartRow),
                     params.MaxRows!,
                     this.PlatformKey as DatabasePlatform,
+                    validatedOrderBy,
                 );
+                if (validatedOrderBy?.length) {
+                    renderedSQLForResult = paging.DataSQL;
+                }
 
                 // Execute data + count queries in parallel
                 const start = Date.now();
@@ -11863,9 +11955,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
                 // Finding 506 / D38: bound non-exempt MJ: Record Changes full-memory loads by fetching limit + 1
                 // rows and refusing (never truncating) when the result exceeds the configured ceiling.
+                const sortedSQL = validatedOrderBy?.length
+                    ? QueryPagingEngine.WrapWithOrderBy(finalSQL, validatedOrderBy, this.PlatformKey as DatabasePlatform)
+                    : finalSQL;
+                if (validatedOrderBy?.length) {
+                    renderedSQLForResult = sortedSQL;
+                }
                 const ceiling = Math.min(rcMaxRows ?? Infinity, limits.QueryRows(undefined, contextUser, true));
                 // One extra row distinguishes an exact fit from an incomplete result.
-                const fullExecSQL = Number.isFinite(ceiling) ? QueryPagingEngine.WrapWithMaxRows(finalSQL, ceiling + 1, this.PlatformKey as DatabasePlatform) : finalSQL;
+                const fullExecSQL = Number.isFinite(ceiling)
+                    ? QueryPagingEngine.WrapWithMaxRows(sortedSQL, ceiling + 1, this.PlatformKey as DatabasePlatform)
+                    : sortedSQL;
                 const timing = await this.executeQueryWithTiming(fullExecSQL, effectiveContextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
@@ -11902,7 +12002,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // Handle audit logging (fire-and-forget)
-            this.auditQueryExecution(query, params, finalSQL, paginatedResult.length, totalRowCount, executionTime, effectiveContextUser);
+            this.auditQueryExecution(query, params, renderedSQLForResult, paginatedResult.length, totalRowCount, executionTime, effectiveContextUser);
 
             return {
                 Success: true,
@@ -11918,7 +12018,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ExecutionTime: executionTime,
                 ErrorMessage: '',
                 AppliedParameters: appliedParameters,
-                RenderedSQL: finalSQL,
+                RenderedSQL: renderedSQLForResult,
                 CacheHit: false
             };
         } catch (e) {
@@ -11947,6 +12047,151 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Shared cached wrapper around {@link DescribeStatement} backed by {@link describedStatementMemo}.
+     * Used by both FLS column filtering and `OrderBy` output-column validation so a query that needs
+     * both describes the rendered statement at most once.
+     */
+    private async describeRenderedStatement(
+        renderedSQL: string,
+        user?: UserInfo,
+    ): Promise<
+        | { Success: true; Key: string; Columns: readonly DescribedColumn[] }
+        | { Success: false; Key: string; Diagnostics: readonly string[] }
+    > {
+        const key = StatementMemo.KeyOf(renderedSQL, this.Dialect.Key);
+        const cached = GenericDatabaseProvider.describedStatementMemo.Get(key);
+        if (cached) {
+            return { Success: true, Key: key, Columns: cached };
+        }
+        const described = await this.DescribeStatement(renderedSQL, user);
+        if (!described.Success) {
+            return { Success: false, Key: key, Diagnostics: described.Diagnostics };
+        }
+        GenericDatabaseProvider.describedStatementMemo.Set(key, described.Columns);
+        return { Success: true, Key: key, Columns: described.Columns };
+    }
+
+    /**
+     * Validates structural shape of caller-supplied `OrderBy` entries before any DB call or cache lookup.
+     */
+    private static assertOrderByShape(orderBy: ReadonlyArray<RunQueryOrderBy>): RunQueryOrderBy[] {
+        if (!Array.isArray(orderBy)) {
+            throw MarkClientSafeRefusal(new Error('OrderBy must be an array of { Field, Direction } entries.'));
+        }
+        return orderBy.map(item => {
+            const field = typeof item?.Field === 'string' ? item.Field.trim() : '';
+            if (!field) {
+                throw MarkClientSafeRefusal(new Error('OrderBy entry must specify a non-empty Field name.'));
+            }
+            if (item.Direction !== 'ASC' && item.Direction !== 'DESC') {
+                throw MarkClientSafeRefusal(new Error(
+                    `OrderBy Direction for '${field}' must be 'ASC' or 'DESC', received '${String(item.Direction)}'.`,
+                ));
+            }
+            return { Field: field, Direction: item.Direction };
+        });
+    }
+
+    /**
+     * SECURITY — validates every requested `OrderBy` field against the query's described output
+     * columns and field-level security withholdings, returning canonical output column names (matching
+     * the target database's exact casing, critical for PostgreSQL `AutoQuoteIdentifiers`).
+     *
+     * Uniform refusal: missing columns and FLS-withheld columns produce the EXACT same error message
+     * (never listing valid columns and never distinguishing "denied" vs "missing") to prevent an
+     * existence or ranking side-channel oracle on withheld columns.
+     */
+    private async validateAndResolveQueryOrderBy(
+        orderBy: ReadonlyArray<RunQueryOrderBy> | undefined,
+        renderedSQL: string,
+        columnFilter: QueryColumnFilter | null,
+        requestedLabel: string,
+        contextUser?: UserInfo,
+    ): Promise<RunQueryOrderBy[] | undefined> {
+        if (!orderBy || orderBy.length === 0) {
+            return undefined;
+        }
+        const normalized = GenericDatabaseProvider.assertOrderByShape(orderBy);
+        try {
+            QueryPagingEngine.AssertOrderBySupported(renderedSQL, this.PlatformKey as DatabasePlatform);
+        } catch (err) {
+            throw err instanceof Error ? MarkClientSafeRefusal(err) : err;
+        }
+
+        let columns: readonly DescribedColumn[];
+        if (columnFilter) {
+            columns = columnFilter.Columns;
+        } else {
+            const described = await this.describeRenderedStatement(renderedSQL, contextUser);
+            if (!described.Success) {
+                LogStatusEx({
+                    message: `RunQuery: OrderBy refused on '${requestedLabel}' because statement columns could not be described (${described.Diagnostics.join('; ')}).`,
+                    verboseOnly: true,
+                });
+                throw MarkClientSafeRefusal(new Error(
+                    `OrderBy cannot be applied to '${requestedLabel}' because its output columns could not be described.`,
+                ));
+            }
+            columns = described.Columns;
+        }
+
+        // Derived-table hygiene (SQL Server Msg 8155 unnamed column / Msg 8156 duplicate column name).
+        // Never name specific columns in this error so FLS-withheld column names cannot leak.
+        const seenLower = new Set<string>();
+        for (const col of columns) {
+            const trimmedName = (col.Name ?? '').trim();
+            if (!trimmedName) {
+                throw MarkClientSafeRefusal(new Error(
+                    'OrderBy cannot be applied because the query contains an unnamed output column. Alias all selected expressions to support OrderBy.',
+                ));
+            }
+            const lower = trimmedName.toLowerCase();
+            if (seenLower.has(lower)) {
+                throw MarkClientSafeRefusal(new Error(
+                    'OrderBy cannot be applied because the query returns duplicate output column names. Alias duplicate columns uniquely to support OrderBy.',
+                ));
+            }
+            seenLower.add(lower);
+        }
+
+        const withheld = columnFilter?.Withheld ?? new Set<string>();
+        const withheldLower = new Set<string>(Array.from(withheld, name => name.toLowerCase()));
+        const visibleByExact = new Map<string, string>();
+        const visibleByLower = new Map<string, string>();
+        for (const col of columns) {
+            if (withheld.has(col.Name)) {
+                continue;
+            }
+            visibleByExact.set(col.Name, col.Name);
+            visibleByLower.set(col.Name.toLowerCase(), col.Name);
+        }
+
+        const resolved: RunQueryOrderBy[] = [];
+        const seenResolvedLower = new Set<string>();
+        for (const item of normalized) {
+            const matched = visibleByExact.get(item.Field) ?? visibleByLower.get(item.Field.toLowerCase());
+            if (!matched) {
+                if (withheldLower.has(item.Field.toLowerCase())) {
+                    LogStatusEx({
+                        message: `RunQuery: OrderBy field '${item.Field}' on '${requestedLabel}' denied by field-level security.`,
+                        verboseOnly: true,
+                    });
+                }
+                // Intentionally identical error for missing and FLS-withheld columns (zero oracle).
+                throw MarkClientSafeRefusal(new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`));
+            }
+            // SQL Server rejects duplicate columns in the same ORDER BY list ("specified more than once");
+            // keep the first resolved entry after validating every requested field.
+            const key = matched.toLowerCase();
+            if (!seenResolvedLower.has(key)) {
+                seenResolvedLower.add(key);
+                resolved.push({ Field: matched, Direction: item.Direction });
+            }
+        }
+        return resolved;
+    }
+
+    /**
      * SECURITY — the output columns of `renderedSQL` that `user` must not receive
      * ({@link WithheldColumnNames}), from the statement's description, kept per statement and dialect.
      *
@@ -11958,16 +12203,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!user) {
             throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
-        const key = StatementMemo.KeyOf(renderedSQL, this.Dialect.Key);
-        let columns = GenericDatabaseProvider.describedStatementMemo.Get(key);
-        if (!columns) {
-            const described = await this.DescribeStatement(renderedSQL, user);
-            if (!described.Success) {
-                LogStatusEx({ message: `RunQuery: query '${query.Name}' refused for user '${user.Email}': its columns could not be described for field-level security (${described.Diagnostics.join('; ')}).`, verboseOnly: true });
-                throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
-            }
-            columns = described.Columns;
-            GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
+        const described = await this.describeRenderedStatement(renderedSQL, user);
+        if (!described.Success) {
+            LogStatusEx({ message: `RunQuery: query '${query.Name}' refused for user '${user.Email}': its columns could not be described for field-level security (${described.Diagnostics.join('; ')}).`, verboseOnly: true });
+            throw MarkClientSafeRefusal(new Error(this.queryRunRefusalMessage(requestedLabel)));
         }
         const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true });
         if (read === null) {
@@ -11975,7 +12214,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             throw new Error(this.queryRunRefusalMessage(requestedLabel));
         }
         const readEntities = [...read, ...this.declaredQueryEntities(query)];
-        return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
+        return { Key: described.Key, Columns: described.Columns, Withheld: WithheldColumnNames(described.Columns, this.Entities, readEntities, user) };
     }
 
     /** The catalog entities `query`'s `QueryEntities` rows name. */
@@ -12064,6 +12303,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
         const maxRows = limits.QueryRows(undefined, contextUser);
+        const hasOrderBy = (params.OrderBy?.length ?? 0) > 0;
         const rendered = GenericDatabaseProvider.renderReadQuery(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
@@ -12071,14 +12311,36 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
             Entities: this.Entities,
             SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
-            ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } }
+            ...(usePaging && !hasOrderBy
+                ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } }
                 // One extra row lets the caller distinguish overflow from a complete read.
-                : Number.isFinite(maxRows) ? { MaxRows: maxRows + 1 } : {}),
+                : !usePaging && !hasOrderBy && Number.isFinite(maxRows)
+                    ? { MaxRows: maxRows + 1 }
+                    : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
+        const validatedOrderBy = hasOrderBy
+            ? await this.validateAndResolveQueryOrderBy(
+                  params.OrderBy,
+                  rendered.Trace.AfterTemplates,
+                  null,
+                  'Ad-Hoc Query',
+                  contextUser,
+              )
+            : undefined;
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
-            const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
+            let execSQL = validatedOrderBy?.length
+                ? QueryPagingEngine.WrapWithOrderBy(
+                      rendered.Trace.AfterTemplates,
+                      validatedOrderBy,
+                      this.PlatformKey as DatabasePlatform,
+                  )
+                : rendered.FinalSQL;
+            if (validatedOrderBy?.length && Number.isFinite(maxRows)) {
+                execSQL = QueryPagingEngine.WrapWithMaxRows(execSQL, maxRows + 1, this.PlatformKey as DatabasePlatform);
+            }
+            const { result, executionTime } = await this.executeQueryWithTiming(execSQL, contextUser, undefined, options);
             limits.AssertRows(result.length, maxRows, 'query_rows');
             const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
                 syntheticAdhocQuery,
@@ -12090,10 +12352,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const { paginatedResult, totalRowCount } = this.applyQueryPagination(filteredResult, params);
             return { rows: paginatedResult, totalRowCount, executionTime };
         }
+        const paging = validatedOrderBy?.length
+            ? QueryPagingEngine.WrapWithPaging(
+                  rendered.Trace.AfterTemplates,
+                  startRow,
+                  params.MaxRows!,
+                  this.PlatformKey as DatabasePlatform,
+                  validatedOrderBy,
+              )
+            : rendered.PagingResult;
+        const dataSQL = paging ? paging.DataSQL : rendered.FinalSQL;
+        const countSQL = paging ? paging.CountSQL : null;
         const start = Date.now();
         const [dataResult, total] = await Promise.all([
-            this.ExecuteSQL<Record<string, unknown>>(rendered.FinalSQL, undefined, options, contextUser),
-            this.countAdhocRows(rendered.PagingResult?.CountSQL ?? null, options, contextUser),
+            this.ExecuteSQL<Record<string, unknown>>(dataSQL, undefined, options, contextUser),
+            this.countAdhocRows(countSQL, options, contextUser),
         ]);
         const rows = await this.filterRecordChangeQueryRowsIfNeeded(
             syntheticAdhocQuery,
@@ -12274,6 +12547,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextValues?: Record<string, string>,
     ): Promise<RunQueryResult> {
         const externalDataSourceID = query.ExternalDataSourceID!;
+        const validatedExternalOrderBy = params.OrderBy?.length
+            ? GenericDatabaseProvider.assertOrderByShape(params.OrderBy)
+            : undefined;
+        const normalizedExternalOrderBy = NormalizeRunQueryOrderBy(validatedExternalOrderBy);
         const ttlSeconds = await router.GetCacheTTLSeconds(externalDataSourceID, contextUser, this);
         // A result that read Context.Now depends on the instant it ran and is never reused.
         const cacheable = !params.SQL && ttlSeconds > 0 && LocalCacheManager.Instance.IsInitialized && !(contextValues && 'Now' in contextValues);
@@ -12281,11 +12558,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         let fingerprint: string | undefined;
         let definition: QueryDefinitionSignature | undefined;
         if (cacheable) {
-            // MaxRows/StartRow shape the result set, and the data source ID disambiguates slots.
+            // MaxRows/StartRow/OrderBy shape the result set, and the data source ID disambiguates slots.
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
                 __startRow: params.StartRow ?? 0,
+                ...(normalizedExternalOrderBy ? { __orderBy: normalizedExternalOrderBy } : {}),
                 __eds: externalDataSourceID,
                 // What the server set shapes the result too, so one user's slot never answers another's.
                 ...this.serverSetFingerprintSegment(params, contextValues),
@@ -12332,11 +12610,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const limits = GetOrCreateReadLimits();
         limits.AssertRows(checked.Results.length, limits.QueryRows(undefined, contextUser, true), 'view_rows');
-        // The external router returns the FULL result set (drivers don't apply Query paging), so honor
-        // StartRow/MaxRows here in-memory — otherwise every "page" returned the entire set (StartRow was
-        // silently ignored). The fingerprint already varies by __startRow/__maxRows, so we cache the
-        // per-page slice; TotalRowCount carries the full count.
-        const { paginatedResult, totalRowCount } = this.applyQueryPagination(checked.Results as Record<string, unknown>[], params);
+        // The external router returns the FULL result set (drivers don't apply Query paging or OrderBy),
+        // so honor OrderBy and StartRow/MaxRows here in-memory. The fingerprint already varies by
+        // __orderBy/__startRow/__maxRows, so we cache the per-page slice; TotalRowCount carries the full count.
+        const rawRows = checked.Results as Record<string, unknown>[];
+        const sortedRows = validatedExternalOrderBy?.length
+            ? GenericDatabaseProvider.sortExternalQueryRows(rawRows, query, validatedExternalOrderBy)
+            : rawRows;
+        const { paginatedResult, totalRowCount } = this.applyQueryPagination(sortedRows, params);
 
         if (cacheable && fingerprint) {
             // Fire-and-forget store with the data source's TTL (ms).
@@ -12487,6 +12768,303 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    private static readonly CANONICAL_NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    private static readonly NUMERIC_SQL_TYPE_RE = /\b(?:int|bigint|smallint|tinyint|numeric|decimal|money|smallmoney|float|real|double|number)\b/i;
+    private static readonly TEXT_SQL_TYPE_RE = /\b(?:character(?:\s+varying)?|char|varchar|nchar|nvarchar|text|ntext|uniqueidentifier|uuid|xml)\b/i;
+    private static readonly DATE_SQL_TYPE_RE = /\b(?:date|datetime|datetime2|datetimeoffset|smalldatetime|timestamp)\b/i;
+
+    /**
+     * Validates and sorts external-data-source rows in memory because remote drivers cannot be
+     * described by the local database. Validates requested fields against declared `QueryFields`
+     * (when present) or returned row keys (case-insensitive), deduplicates repeated fields, sorts
+     * nulls last regardless of direction, and chooses one comparison mode (`'numeric' | 'date' | 'text'`)
+     * per column up front so mixed text columns never produce non-transitive pairwise comparisons.
+     */
+    private static sortExternalQueryRows(
+        rows: Record<string, unknown>[],
+        query: MJQueryEntityExtended,
+        orderBy: ReadonlyArray<RunQueryOrderBy>,
+    ): Record<string, unknown>[] {
+        const declaredFields = (query.QueryFields ?? []).filter(f => Boolean(f?.Name));
+        const sampleKeys = rows.length > 0 ? Object.keys(rows[0]) : [];
+        const knownLower = new Map<string, string>();
+        const sqlTypeByLower = new Map<string, string>();
+        for (const f of declaredFields) {
+            const lower = f.Name.toLowerCase();
+            knownLower.set(lower, f.Name);
+            if (f.SQLBaseType) {
+                sqlTypeByLower.set(lower, f.SQLBaseType);
+            }
+        }
+        for (const k of sampleKeys) {
+            knownLower.set(k.toLowerCase(), k);
+        }
+
+        const resolvedSort: Array<{ Field: string; Direction: 'ASC' | 'DESC'; Mode: 'numeric' | 'date' | 'text' }> = [];
+        const seenLower = new Set<string>();
+        for (const item of orderBy) {
+            const lower = item.Field.toLowerCase();
+            let matched = item.Field;
+            if (knownLower.size > 0) {
+                const candidate = knownLower.get(lower);
+                if (!candidate) {
+                    throw new Error(`OrderBy field '${item.Field}' is not a valid output column for this query.`);
+                }
+                matched = candidate;
+            }
+            const resolvedLower = matched.toLowerCase();
+            if (!seenLower.has(resolvedLower)) {
+                seenLower.add(resolvedLower);
+                const sqlType = sqlTypeByLower.get(resolvedLower);
+                resolvedSort.push({
+                    Field: matched,
+                    Direction: item.Direction,
+                    Mode: GenericDatabaseProvider.resolveExternalSortMode(rows, matched, sqlType),
+                });
+            }
+        }
+
+        if (rows.length <= 1) {
+            return rows;
+        }
+        return [...rows].sort((a, b) => {
+            for (const spec of resolvedSort) {
+                const av = a[spec.Field];
+                const bv = b[spec.Field];
+                const aNull = av === null || av === undefined;
+                const bNull = bv === null || bv === undefined;
+                if (aNull && bNull) continue;
+                // Nulls always sort last regardless of ASC / DESC direction.
+                if (aNull) return 1;
+                if (bNull) return -1;
+                const cmp = GenericDatabaseProvider.compareNonNullSortValues(av, bv, spec.Mode);
+                if (cmp !== 0) {
+                    return spec.Direction === 'DESC' ? -cmp : cmp;
+                }
+            }
+            return 0;
+        });
+    }
+
+    /**
+     * Resolves a single total-order comparison mode for a column before sorting:
+     * - declared numeric SQL type -> `'numeric'`
+     * - declared text SQL type (including PostgreSQL `character varying` / `character`) -> `'text'`
+     * - declared date/timestamp SQL type -> `'date'`
+     * - otherwise -> `'numeric'` ONLY when every non-null value in the column is numeric (number,
+     *   bigint, or canonical numeric string), `'date'` when every non-null value is a `Date`, else `'text'`.
+     */
+    private static resolveExternalSortMode(
+        rows: Record<string, unknown>[],
+        field: string,
+        declaredSqlType?: string,
+    ): 'numeric' | 'date' | 'text' {
+        if (declaredSqlType) {
+            if (GenericDatabaseProvider.NUMERIC_SQL_TYPE_RE.test(declaredSqlType)) return 'numeric';
+            if (GenericDatabaseProvider.TEXT_SQL_TYPE_RE.test(declaredSqlType)) return 'text';
+            if (GenericDatabaseProvider.DATE_SQL_TYPE_RE.test(declaredSqlType)) return 'date';
+        }
+
+        let hasNonNull = false;
+        let allNumeric = true;
+        let allDates = true;
+        let hasRealDate = false;
+        for (const row of rows) {
+            const v = row[field];
+            if (v === null || v === undefined) continue;
+            hasNonNull = true;
+            if (allNumeric) {
+                const isNum =
+                    typeof v === 'number' ||
+                    typeof v === 'bigint' ||
+                    (typeof v === 'string' && GenericDatabaseProvider.isNumericSortLiteral(v.trim()));
+                if (!isNum) allNumeric = false;
+            }
+            if (allDates) {
+                if (v instanceof Date) {
+                    hasRealDate = true;
+                } else if (!GenericDatabaseProvider.isInfinityDateValue(v)) {
+                    allDates = false;
+                }
+            }
+            if (!allNumeric && !allDates) {
+                return 'text';
+            }
+        }
+        if (hasNonNull && allDates && hasRealDate) return 'date';
+        if (hasNonNull && allNumeric) return 'numeric';
+        return 'text';
+    }
+
+    private static isNumericSortLiteral(trimmed: string): boolean {
+        return GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(trimmed) || /^(?:[+-]?infinity|nan)$/i.test(trimmed);
+    }
+
+    private static isInfinityDateValue(v: unknown): boolean {
+        return v === Number.POSITIVE_INFINITY ||
+            v === Number.NEGATIVE_INFINITY ||
+            (typeof v === 'string' && /^[+-]?infinity$/i.test(v.trim()));
+    }
+
+    /**
+     * Classifies a value into a strict total-order numeric rank matching PostgreSQL float8/numeric
+     * semantics: `-Infinity` (rank -1) < finite number (rank 0) < `+Infinity` (rank 1) < `NaN` (rank 2)
+     * < non-numeric fallback (rank 3).
+     */
+    private static classifyNumericSortValue(v: unknown): { Rank: number; Decimal?: string } {
+        if (typeof v === 'number') {
+            if (Number.isNaN(v)) return { Rank: 2 };
+            if (v === Number.NEGATIVE_INFINITY) return { Rank: -1 };
+            if (v === Number.POSITIVE_INFINITY) return { Rank: 1 };
+            return { Rank: 0, Decimal: String(v) };
+        }
+        if (typeof v === 'bigint') {
+            return { Rank: 0, Decimal: v.toString() };
+        }
+        if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (/^nan$/i.test(trimmed)) return { Rank: 2 };
+            if (/^-infinity$/i.test(trimmed)) return { Rank: -1 };
+            if (/^\+?infinity$/i.test(trimmed)) return { Rank: 1 };
+            if (GenericDatabaseProvider.CANONICAL_NUMERIC_LITERAL_RE.test(trimmed)) {
+                return { Rank: 0, Decimal: trimmed };
+            }
+        }
+        return { Rank: 3 };
+    }
+
+    /**
+     * Classifies a value into a strict total-order date rank matching PostgreSQL date/timestamp
+     * semantics: `-infinity` (-Infinity) < finite epoch ms < `+infinity` (+Infinity) < unparseable.
+     */
+    private static classifyDateSortValue(v: unknown): { Rank: number; TimeMs: number } {
+        if (v instanceof Date) {
+            const t = v.getTime();
+            return Number.isNaN(t) ? { Rank: 2, TimeMs: 0 } : { Rank: 0, TimeMs: t };
+        }
+        if (v === Number.NEGATIVE_INFINITY) return { Rank: -1, TimeMs: 0 };
+        if (v === Number.POSITIVE_INFINITY) return { Rank: 1, TimeMs: 0 };
+        if (typeof v === 'string') {
+            const trimmed = v.trim();
+            if (/^-infinity$/i.test(trimmed)) return { Rank: -1, TimeMs: 0 };
+            if (/^\+?infinity$/i.test(trimmed)) return { Rank: 1, TimeMs: 0 };
+            const parsed = Date.parse(trimmed);
+            if (!Number.isNaN(parsed)) {
+                return { Rank: 0, TimeMs: parsed };
+            }
+        }
+        return { Rank: 2, TimeMs: 0 };
+    }
+
+    private static compareNonNullSortValues(a: unknown, b: unknown, mode: 'numeric' | 'date' | 'text'): number {
+        if (mode === 'numeric') {
+            const ca = GenericDatabaseProvider.classifyNumericSortValue(a);
+            const cb = GenericDatabaseProvider.classifyNumericSortValue(b);
+            if (ca.Rank !== cb.Rank) {
+                return ca.Rank - cb.Rank;
+            }
+            if (ca.Rank === 0) {
+                if (typeof a === 'number' && typeof b === 'number') {
+                    return a < b ? -1 : a > b ? 1 : 0;
+                }
+                if (typeof a === 'bigint' && typeof b === 'bigint') {
+                    return a < b ? -1 : a > b ? 1 : 0;
+                }
+                return GenericDatabaseProvider.compareExactDecimalStrings(ca.Decimal!, cb.Decimal!);
+            }
+            if (ca.Rank !== 3) {
+                return 0;
+            }
+        }
+
+        if (mode === 'date') {
+            const ca = GenericDatabaseProvider.classifyDateSortValue(a);
+            const cb = GenericDatabaseProvider.classifyDateSortValue(b);
+            if (ca.Rank !== cb.Rank) {
+                return ca.Rank - cb.Rank;
+            }
+            if (ca.Rank === 0) {
+                return ca.TimeMs < cb.TimeMs ? -1 : ca.TimeMs > cb.TimeMs ? 1 : 0;
+            }
+            if (ca.Rank !== 2) {
+                return 0;
+            }
+        }
+
+        if (typeof a === 'boolean' && typeof b === 'boolean') {
+            return a === b ? 0 : a ? 1 : -1;
+        }
+        return String(a).localeCompare(String(b));
+    }
+
+    /**
+     * Exact arbitrary-precision comparator for canonical numeric strings (e.g. PostgreSQL `numeric`
+     * / `bigint` or Snowflake `NUMBER`) so large integers and fixed-scale decimals sort numerically
+     * without IEEE-754 precision loss.
+     */
+    private static compareExactDecimalStrings(aRaw: string, bRaw: string): number {
+        if (/[eE]/.test(aRaw) || /[eE]/.test(bRaw)) {
+            const an = Number(aRaw);
+            const bn = Number(bRaw);
+            if (Number.isFinite(an) && Number.isFinite(bn)) {
+                return an < bn ? -1 : an > bn ? 1 : 0;
+            }
+        }
+
+        const parseParts = (raw: string): { neg: boolean; intPart: string; fracPart: string } => {
+            let neg = false;
+            let body = raw;
+            if (body.startsWith('-')) {
+                neg = true;
+                body = body.slice(1);
+            } else if (body.startsWith('+')) {
+                body = body.slice(1);
+            }
+            const dotIdx = body.indexOf('.');
+            const intRaw = dotIdx >= 0 ? body.slice(0, dotIdx) : body;
+            const fracRaw = dotIdx >= 0 ? body.slice(dotIdx + 1) : '';
+            let intStart = 0;
+            while (intStart < intRaw.length && intRaw[intStart] === '0') {
+                intStart++;
+            }
+            const intPart = intStart < intRaw.length ? intRaw.slice(intStart) : '0';
+            let fracEnd = fracRaw.length;
+            while (fracEnd > 0 && fracRaw[fracEnd - 1] === '0') {
+                fracEnd--;
+            }
+            const fracPart = fracEnd > 0 ? fracRaw.slice(0, fracEnd) : '';
+            if (intPart === '0' && fracPart === '') {
+                neg = false;
+            }
+            return { neg, intPart, fracPart };
+        };
+
+        const a = parseParts(aRaw);
+        const b = parseParts(bRaw);
+        if (a.neg !== b.neg) {
+            return a.neg ? -1 : 1;
+        }
+
+        let magCmp = 0;
+        if (a.intPart.length !== b.intPart.length) {
+            magCmp = a.intPart.length < b.intPart.length ? -1 : 1;
+        } else if (a.intPart !== b.intPart) {
+            magCmp = a.intPart < b.intPart ? -1 : 1;
+        } else {
+            const maxFrac = Math.max(a.fracPart.length, b.fracPart.length);
+            for (let i = 0; i < maxFrac; i++) {
+                const ac = a.fracPart[i] ?? '0';
+                const bc = b.fracPart[i] ?? '0';
+                if (ac !== bc) {
+                    magCmp = ac < bc ? -1 : 1;
+                    break;
+                }
+            }
+        }
+
+        return a.neg ? -magCmp : magCmp;
+    }
+
     /**
      * Where a server-side result cache keeps this run's rows: one slot per rendered statement and
      * dialect, and, when the caller is denied a field the statement's projection star reads, per
@@ -12496,7 +13074,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * no separate part of the key. Computed lazily on first `Key` / `PageKey()` read so inactive
      * cache paths pay zero SQL-parsing or catalog work.
      */
-    private queryResultCacheSlot(query: MJQueryEntityExtended, renderedSQL: string, needsColumnFiltering: boolean, contextUser?: UserInfo): QueryResultCacheSlot {
+    private queryResultCacheSlot(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        needsColumnFiltering: boolean,
+        contextUser?: UserInfo,
+        orderBy?: ReadonlyArray<RunQueryOrderBy>,
+    ): QueryResultCacheSlot {
         let computedKey: string | undefined;
         const computeKey = (): string => {
             if (computedKey === undefined) {
@@ -12505,7 +13089,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const rlsSegment = this.queryResultNeedsRLSScopeSegment(query, renderedSQL, user)
                     ? `|rls:${LocalCacheManager.Instance.HashSecuritySegment(ComputeRunQueryRLSScopeKey(user))}`
                     : '';
-                computedKey = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}${rlsSegment}`;
+                const orderSegment = orderBy && orderBy.length > 0
+                    ? `|ord:${orderBy.map(o => `${o.Field}:${o.Direction}`).join(',')}`
+                    : '';
+                computedKey = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}${rlsSegment}${orderSegment}`;
             }
             return computedKey;
         };
@@ -12750,6 +13337,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 CategoryPath: query.CategoryPath,
                 Description: params.AuditLogDescription,
                 Parameters: params.Parameters,
+                ...(params.OrderBy?.length ? { OrderBy: params.OrderBy } : {}),
                 RowCount: rowCount,
                 TotalRowCount: totalRowCount,
                 ExecutionTime: executionTime,

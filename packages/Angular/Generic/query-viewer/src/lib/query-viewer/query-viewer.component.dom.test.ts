@@ -19,6 +19,7 @@ import {
   type BeforeViewTypeSwitchEventArgs,
   type DataViewerDataRequest,
   DataViewerRowEventArgs,
+  DataViewerUniversalSortEventArgs,
   type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
 import { GetQueryDisplayStateKey, GetQueryViewTypeIdKey } from './query-display-state.helper';
@@ -95,6 +96,7 @@ class DataViewerStub {
   @Input() ReadOnly = true;
   @Input() Loading = false;
   @Input() TotalRowCount = 0;
+  @Input() ServerSorted = false;
   @Input() ShowToolbar = true;
   @Input() ShowViewSwitcher = true;
   @Input() ShowSearchBar = true;
@@ -115,6 +117,7 @@ class DataViewerStub {
   @Output() DrilldownNavigateRequested = new EventEmitter<unknown>();
   @Output() ConfigureDrilldownRequested = new EventEmitter<unknown>();
   @Output() SelectionChange = new EventEmitter<string[]>();
+  @Output() AfterUniversalSortChange = new EventEmitter<unknown>();
   @Output() DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() RefreshRequested = new EventEmitter<void>();
 
@@ -1062,5 +1065,273 @@ describe('QueryViewerComponent (DOM)', () => {
     comp.CloseDisplayConfigDrawer();
     f.detectChanges();
     expect(query(f, '[data-testid="qv-display-config-drawer"]')).toBeNull();
+  });
+
+  it('reloads page 1 with SQL OrderBy on sort change and Clear Sort without duplicate queries (MJ#8310)', async () => {
+    const runQuerySpy = vi.fn().mockResolvedValue({
+      Success: true,
+      QueryID: 'q1',
+      QueryName: 'Q1',
+      Results: [{ ID: '1', Name: 'Zed' }],
+      RowCount: 1,
+      TotalRowCount: 50,
+      ExecutionTime: 5,
+      ErrorMessage: '',
+    });
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      RunQuery: runQuerySpy,
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: true,
+    });
+    const comp = f.componentInstance;
+    comp.CurrentPageNumber = 2;
+    expect(comp.IsServerSorted).toBe(true);
+
+    // Header click emits AfterUniversalSortChange followed by DataRequest with the same Sort -> single RunQuery
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, [{ field: 'Name', direction: 'desc' }]));
+    comp.OnDataViewerDataRequest({ Sort: [{ field: 'Name', direction: 'desc' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(1);
+    expect(runQuerySpy.mock.calls[0][0]).toMatchObject({
+      QueryID: 'q1',
+      MaxRows: 100,
+      StartRow: 0,
+      OrderBy: [{ Field: 'Name', Direction: 'DESC' }],
+    });
+
+    // Clear Sort pill emits AfterUniversalSortChange([]) without DataRequest -> reloads page 1 with no OrderBy
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, []));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+    expect(runQuerySpy.mock.calls[1][0].StartRow).toBe(0);
+  });
+
+  it('recovers automatically when a saved sort is refused by the server, clearing the sort and retrying once unsorted', async () => {
+    const runQuerySpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'OrderBy cannot be applied because the query returns duplicate output column names.',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '1', Name: 'Alpha' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+      PersistState: true,
+    });
+    const comp = f.componentInstance;
+    const notifSpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: notifSpy,
+    } as unknown as MJNotificationService);
+    const persistSpy = vi
+      .spyOn(comp as unknown as { persistDisplayState: (...args: unknown[]) => Promise<boolean> }, 'persistDisplayState')
+      .mockResolvedValue(true);
+
+    vi.useFakeTimers();
+    try {
+      comp.ActiveDisplayConfig = {
+        universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+        viewTypeConfigs: [],
+      };
+      // Simulate a header click having scheduled a debounced persist of the refused sort 400ms later
+      const priv = comp as unknown as {
+        persistDebounceTimer: ReturnType<typeof setTimeout> | null;
+        persistDisplayState: (...args: unknown[]) => Promise<boolean>;
+      };
+      priv.persistDebounceTimer = setTimeout(() => {
+        void priv.persistDisplayState('Grid', {
+          universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+          viewTypeConfigs: [],
+        }, false);
+      }, 400);
+
+      await comp.RunQuery({}, 1);
+      f.detectChanges();
+
+      expect(runQuerySpy).toHaveBeenCalledTimes(2);
+      expect(runQuerySpy.mock.calls[0][0].OrderBy).toEqual([{ Field: 'Name', Direction: 'ASC' }]);
+      expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+      expect(comp.HasRun).toBe(true);
+      expect(comp.QueryData).toEqual([{ ID: '1', Name: 'Alpha' }]);
+      expect(comp.ActiveDisplayConfig?.universalSettings?.sort).toEqual([]);
+      expect(comp.LastError).toBeNull();
+      // User warning notification was emitted
+      expect(notifSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/Saved sort could not be applied/i),
+        'warning',
+        expect.any(Number),
+      );
+      // Cleared sort was persisted immediately AND pending debounce timer was cancelled so it never writes the refused sort back
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(persistSpy).toHaveBeenCalledWith(
+        'Grid',
+        expect.objectContaining({ universalSettings: expect.objectContaining({ sort: [] }) }),
+        false,
+      );
+      vi.advanceTimersByTime(500);
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an outdated OrderBy refusal retry response when a newer RunQuery supersedes it', async () => {
+    let resolveStaleRetry!: (value: unknown) => void;
+    const staleRetryPromise = new Promise(resolve => {
+      resolveStaleRetry = resolve;
+    });
+
+    const runQuerySpy = vi
+      .fn()
+      // Run 1 attempt 1: refused OrderBy
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'OrderBy cannot be applied to this query.',
+      })
+      // Run 1 retry (slow)
+      .mockReturnValueOnce(staleRetryPromise)
+      // Run 2 (newer run started while Run 1 retry is still in flight)
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '99', Name: 'Fresh Winner' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+    });
+    const comp = f.componentInstance;
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: vi.fn(),
+    } as unknown as MJNotificationService);
+    comp.ActiveDisplayConfig = {
+      universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+      viewTypeConfigs: [],
+    };
+
+    const run1Promise = comp.RunQuery({}, 1);
+    // Let run 1 hit the refusal and launch the slow retry
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+
+    // Start run 2 before run 1's retry finishes
+    await comp.RunQuery({}, 2);
+    expect(comp.QueryData).toEqual([{ ID: '99', Name: 'Fresh Winner' }]);
+
+    // Now resolve run 1's stale retry — must be discarded
+    resolveStaleRetry({
+      Success: true,
+      Results: [{ ID: '1', Name: 'Stale Retry' }],
+      TotalRowCount: 1,
+      RowCount: 1,
+      ErrorMessage: '',
+    });
+    await run1Promise;
+    expect(comp.QueryData).toEqual([{ ID: '99', Name: 'Fresh Winner' }]);
+  });
+
+  it('shows the execution error banner on first-run failure and allows clearing sort to re-run', async () => {
+    const runQuerySpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: false,
+        Results: [],
+        TotalRowCount: 0,
+        RowCount: 0,
+        ErrorMessage: 'Temporary database timeout',
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: '2', Name: 'Recovered' }],
+        TotalRowCount: 1,
+        RowCount: 1,
+        ErrorMessage: '',
+      });
+    const provider = {
+      RunQuery: runQuerySpy,
+      CurrentUser: { ID: 'u1' },
+      Entities: [],
+      Queries: [],
+    } as unknown as IMetadataProvider;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Grid',
+      HasRun: false,
+    });
+    const comp = f.componentInstance;
+    comp.ActiveDisplayConfig = {
+      universalSettings: { sort: [{ field: 'Name', direction: 'desc' }] },
+      viewTypeConfigs: [],
+    };
+
+    await comp.RunQuery({}, 1);
+    f.detectChanges();
+
+    // Error banner must render even though HasRun is still false
+    expect(comp.HasRun).toBe(false);
+    expect(text(f, '.execution-error')).toContain('Temporary database timeout');
+
+    // Clearing the sort after a failed first run triggers a fresh RunQuery without OrderBy
+    comp.OnDataViewerSortChange(new DataViewerUniversalSortEventArgs(comp, []));
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges();
+
+    expect(runQuerySpy).toHaveBeenCalledTimes(2);
+    expect(runQuerySpy.mock.calls[1][0].OrderBy).toBeUndefined();
+    expect(comp.HasRun).toBe(true);
+    expect(comp.LastError).toBeNull();
   });
 });

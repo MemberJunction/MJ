@@ -500,4 +500,34 @@ describe('RunQuery CacheLocal / Redis caller isolation (#7528 §8)', () => {
         expect(res.Results).toEqual([{ OwnerID: 'unstamped', Secret: 'secret-for-none' }]);
         expect(provider.Executions).toHaveLength(1);
     });
+
+    it('partitions CacheLocal RunQuery slots by OrderBy while keeping empty OrderBy identical to omitted OrderBy (MJ#8310)', async () => {
+        const provider = new ServerIsolationTestProvider('prod-db');
+        const alice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER]);
+
+        // Unsorted and empty OrderBy share the same slot
+        const first = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, alice);
+        const emptyOrder = await provider.RunQuery({ QueryID: QUERY_ID, OrderBy: [], CacheLocal: true }, alice);
+        expect(first.CacheHit).not.toBe(true);
+        expect(emptyOrder.CacheHit).toBe(true);
+        expect(provider.Executions).toHaveLength(1);
+
+        // Distinct OrderBy clauses miss the unsorted slot and miss each other
+        const asc = await provider.RunQuery(
+            { QueryID: QUERY_ID, OrderBy: [{ Field: 'Name', Direction: 'ASC' }], CacheLocal: true },
+            alice,
+        );
+        const desc = await provider.RunQuery(
+            { QueryID: QUERY_ID, OrderBy: [{ Field: 'Name', Direction: 'DESC' }], CacheLocal: true },
+            alice,
+        );
+        const ascRepeat = await provider.RunQuery(
+            { QueryID: QUERY_ID, OrderBy: [{ Field: ' Name ', Direction: 'ASC' }], CacheLocal: true },
+            alice,
+        );
+        expect(asc.CacheHit).not.toBe(true);
+        expect(desc.CacheHit).not.toBe(true);
+        expect(ascRepeat.CacheHit).toBe(true);
+        expect(provider.Executions).toHaveLength(3);
+    });
 });

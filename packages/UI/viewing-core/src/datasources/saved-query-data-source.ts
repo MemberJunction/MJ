@@ -9,11 +9,12 @@ import {
   IRunQueryProvider,
   QueryInfo,
   RunQuery,
+  RunQueryOrderBy,
   RunQueryParams,
   RunQueryResult,
   UserInfo,
 } from '@memberjunction/core';
-import type { IDisplayConfiguration } from '@memberjunction/display-core';
+import type { IDisplayConfiguration, SortState } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '../schema/mj-dataset-schema.js';
 import { QuerySchemaAdapter } from '../schema/query-schema.adapter.js';
 import type { ViewingRecord } from '../types/view-metadata.types.js';
@@ -91,7 +92,7 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
       CanUpdate: false,
       CanDelete: false,
       SupportsPagination: true,
-      SupportsServerSort: false,
+      SupportsServerSort: true,
       SupportsServerFilter: false,
       SupportsSearch: true,
       SupportsParameters: true,
@@ -121,14 +122,17 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
     }
 
     const initialDenied = this.buildDeniedSet();
+    // Sorting is pushed to SQL via RunQueryParams.OrderBy, so sort-only requests keep server
+    // pagination intact; only SearchText or ClientFilter require an unpaged client refinement pass.
     const hasClientRefinement = HasActiveClientRefinement({
       SearchText: request?.SearchText,
       ClientFilter: request?.ClientFilter,
       Sort: request?.Sort,
+      CheckSort: false,
       DeniedFields: initialDenied,
     });
 
-    const params = this.buildRunQueryParams(request, hasClientRefinement);
+    const params = this.buildRunQueryParams(request, hasClientRefinement, initialDenied);
     const runner = this.resolveRunner();
     const result = await runner(params, this.user);
     if (!result.Success) {
@@ -249,19 +253,41 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
     return new Set((this.schema.DeniedFieldNames ?? []).map((n) => n.trim().toLowerCase()));
   }
 
+  private buildOrderBy(
+    sort: readonly SortState[] | undefined,
+    deniedFields: ReadonlySet<string>,
+  ): RunQueryOrderBy[] | undefined {
+    if (!sort || sort.length === 0) {
+      return undefined;
+    }
+    const orderBy: RunQueryOrderBy[] = [];
+    for (const s of sort) {
+      const field = typeof s?.field === 'string' ? s.field.trim() : '';
+      if (!field || deniedFields.has(field.toLowerCase())) {
+        continue;
+      }
+      const dir = s.direction === 'desc' ? 'DESC' : 'ASC';
+      orderBy.push({ Field: field, Direction: dir });
+    }
+    return orderBy.length > 0 ? orderBy : undefined;
+  }
+
   private buildRunQueryParams(
     request?: ViewingDataLoadRequest,
     omitPagination = false,
+    deniedFields: ReadonlySet<string> = this.buildDeniedSet(),
   ): RunQueryParams {
     const mergedParameters: Record<string, unknown> = {
       ...(this.defaultParameters ?? {}),
       ...(request?.Parameters ?? {}),
     };
+    const orderBy = this.buildOrderBy(request?.Sort, deniedFields);
     return {
       QueryID: this.query.ID,
       ...(Object.keys(mergedParameters).length > 0 ? { Parameters: mergedParameters } : {}),
       ...(!omitPagination && typeof request?.StartRow === 'number' ? { StartRow: request.StartRow } : {}),
       ...(!omitPagination && typeof request?.MaxRows === 'number' ? { MaxRows: request.MaxRows } : {}),
+      ...(orderBy ? { OrderBy: orderBy } : {}),
       ...(request?.ForceRefresh ? { BypassCache: true } : {}),
     };
   }

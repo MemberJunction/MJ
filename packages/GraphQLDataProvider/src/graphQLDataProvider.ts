@@ -13,7 +13,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          type EntityRecordNameCacheEntry, type EntityRecordNameFetchOutcome,
          EntityRecordNameResult, RecordDependency, GetRecordDependenciesOptions, RecordMergeRequest, RecordMergeResult,
          RunQueryResult, PotentialDuplicateRequest, PotentialDuplicateResponse, CompositeKey, EntityDeleteOptions,
-         RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
+         RunQueryParams, RunQueryOrderBy, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
          RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckResult,
          RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult,
     IsDatestampsOnlyReturnMode,
@@ -1031,13 +1031,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         // This is the internal implementation - pre/post processing is handled by ProviderBase.RunQuery()
         this.refuseServerOnlyQueryParams(params);
         if (params.SQL) {
-            return this.RunAdhocQuery(params.SQL, params.MaxRows, params.TimeoutSeconds, params.StartRow);
+            return this.RunAdhocQuery(params.SQL, params.MaxRows, params.TimeoutSeconds, params.StartRow, params.OrderBy);
         }
         else if (params.QueryID) {
-            return this.RunQueryByID(params.QueryID, params.CategoryID, params.CategoryPath, contextUser, params.Parameters, params.MaxRows, params.StartRow, params.Enrichment, params.DataSource);
+            return this.RunQueryByID(params.QueryID, params.CategoryID, params.CategoryPath, contextUser, params.Parameters, params.MaxRows, params.StartRow, params.Enrichment, params.DataSource, params.OrderBy);
         }
         else if (params.QueryName) {
-            return this.RunQueryByName(params.QueryName, params.CategoryID, params.CategoryPath, contextUser, params.Parameters, params.MaxRows, params.StartRow, params.Enrichment, params.DataSource);
+            return this.RunQueryByName(params.QueryName, params.CategoryID, params.CategoryPath, contextUser, params.Parameters, params.MaxRows, params.StartRow, params.Enrichment, params.DataSource, params.OrderBy);
         }
         else {
             throw new Error("No SQL, QueryID, or QueryName provided to RunQuery");
@@ -1058,7 +1058,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Executes an ad-hoc SQL query via the ExecuteAdhocQuery GraphQL resolver.
      * The server validates the SQL (SELECT/WITH only) and executes on a read-only connection.
      */
-    protected async RunAdhocQuery(sql: string, maxRows?: number, timeoutSeconds?: number, startRow?: number): Promise<RunQueryResult> {
+    protected async RunAdhocQuery(sql: string, maxRows?: number, timeoutSeconds?: number, startRow?: number, orderBy?: RunQueryOrderBy[]): Promise<RunQueryResult> {
         const query = gql`
             query ExecuteAdhocQuery($input: AdhocQueryInput!) {
                 ExecuteAdhocQuery(input: $input) {
@@ -1067,7 +1067,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             }
         `;
 
-        const input: { SQL: string; TimeoutSeconds?: number; MaxRows?: number; StartRow?: number } = { SQL: sql };
+        const input: { SQL: string; TimeoutSeconds?: number; MaxRows?: number; StartRow?: number; OrderBy?: RunQueryOrderBy[] } = { SQL: sql };
         if (timeoutSeconds !== undefined) {
             input.TimeoutSeconds = timeoutSeconds;
         }
@@ -1076,6 +1076,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
         if (startRow !== undefined) {
             input.StartRow = startRow;
+        }
+        if (orderBy && orderBy.length > 0) {
+            input.OrderBy = orderBy;
         }
 
         const result = await this.ExecuteGQL(query, { input });
@@ -1178,6 +1181,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             Parameters: p.Parameters,
             MaxRows: p.MaxRows,
             StartRow: p.StartRow,
+            ...(p.OrderBy && p.OrderBy.length > 0 ? { OrderBy: p.OrderBy } : {}),
             ForceAuditLog: p.ForceAuditLog,
             AuditLogDescription: p.AuditLogDescription,
             Enrichment: p.Enrichment,
@@ -1192,17 +1196,20 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         return [];
     }
 
-    public async RunQueryByID(QueryID: string, CategoryID?: string, CategoryPath?: string, contextUser?: UserInfo, Parameters?: Record<string, any>, MaxRows?: number, StartRow?: number, Enrichment?: RunQueryEnrichment, DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResult> {
+    public async RunQueryByID(QueryID: string, CategoryID?: string, CategoryPath?: string, contextUser?: UserInfo, Parameters?: Record<string, any>, MaxRows?: number, StartRow?: number, Enrichment?: RunQueryEnrichment, DataSource?: 'Live' | 'Materialized', OrderBy?: RunQueryOrderBy[]): Promise<RunQueryResult> {
+        const hasOrderBy = OrderBy != null && OrderBy.length > 0;
+        const orderByDecl = hasOrderBy ? ', $OrderBy: [RunQueryOrderByInput!]' : '';
+        const orderByArg = hasOrderBy ? ', OrderBy: $OrderBy' : '';
         const query = gql`
-            query GetQueryDataQuery($QueryID: String!, $CategoryID: String, $CategoryPath: String, $Parameters: JSONObject, $MaxRows: Int, $StartRow: Int, $Enrichment: JSONObject, $DataSource: String) {
-                GetQueryData(QueryID: $QueryID, CategoryID: $CategoryID, CategoryPath: $CategoryPath, Parameters: $Parameters, MaxRows: $MaxRows, StartRow: $StartRow, Enrichment: $Enrichment, DataSource: $DataSource) {
+            query GetQueryDataQuery($QueryID: String!, $CategoryID: String, $CategoryPath: String, $Parameters: JSONObject, $MaxRows: Int, $StartRow: Int, $Enrichment: JSONObject, $DataSource: String${orderByDecl}) {
+                GetQueryData(QueryID: $QueryID, CategoryID: $CategoryID, CategoryPath: $CategoryPath, Parameters: $Parameters, MaxRows: $MaxRows, StartRow: $StartRow, Enrichment: $Enrichment, DataSource: $DataSource${orderByArg}) {
                     ${this.QueryReturnFieldList}
                 }
             }
         `;
 
         // Build the variables object, adding optional parameters if defined.
-        const variables: { QueryID: string; CategoryID?: string; CategoryPath?: string; Parameters?: Record<string, any>; MaxRows?: number; StartRow?: number; Enrichment?: RunQueryEnrichment; DataSource?: 'Live' | 'Materialized' } = { QueryID };
+        const variables: { QueryID: string; CategoryID?: string; CategoryPath?: string; Parameters?: Record<string, any>; MaxRows?: number; StartRow?: number; Enrichment?: RunQueryEnrichment; DataSource?: 'Live' | 'Materialized'; OrderBy?: RunQueryOrderBy[] } = { QueryID };
         if (CategoryID !== undefined) {
             variables.CategoryID = CategoryID;
         }
@@ -1223,6 +1230,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
         if (DataSource !== undefined) {
             variables.DataSource = DataSource;
+        }
+        if (hasOrderBy) {
+            variables.OrderBy = OrderBy;
         }
 
         const result = await this.ExecuteGQL(query, variables);
@@ -1231,17 +1241,20 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
     }
 
-    public async RunQueryByName(QueryName: string, CategoryID?: string, CategoryPath?: string, contextUser?: UserInfo, Parameters?: Record<string, any>, MaxRows?: number, StartRow?: number, Enrichment?: RunQueryEnrichment, DataSource?: 'Live' | 'Materialized'): Promise<RunQueryResult> {
+    public async RunQueryByName(QueryName: string, CategoryID?: string, CategoryPath?: string, contextUser?: UserInfo, Parameters?: Record<string, any>, MaxRows?: number, StartRow?: number, Enrichment?: RunQueryEnrichment, DataSource?: 'Live' | 'Materialized', OrderBy?: RunQueryOrderBy[]): Promise<RunQueryResult> {
+        const hasOrderBy = OrderBy != null && OrderBy.length > 0;
+        const orderByDecl = hasOrderBy ? ', $OrderBy: [RunQueryOrderByInput!]' : '';
+        const orderByArg = hasOrderBy ? ', OrderBy: $OrderBy' : '';
         const query = gql`
-            query GetQueryDataByNameQuery($QueryName: String!, $CategoryID: String, $CategoryPath: String, $Parameters: JSONObject, $MaxRows: Int, $StartRow: Int, $Enrichment: JSONObject, $DataSource: String) {
-                GetQueryDataByName(QueryName: $QueryName, CategoryID: $CategoryID, CategoryPath: $CategoryPath, Parameters: $Parameters, MaxRows: $MaxRows, StartRow: $StartRow, Enrichment: $Enrichment, DataSource: $DataSource) {
+            query GetQueryDataByNameQuery($QueryName: String!, $CategoryID: String, $CategoryPath: String, $Parameters: JSONObject, $MaxRows: Int, $StartRow: Int, $Enrichment: JSONObject, $DataSource: String${orderByDecl}) {
+                GetQueryDataByName(QueryName: $QueryName, CategoryID: $CategoryID, CategoryPath: $CategoryPath, Parameters: $Parameters, MaxRows: $MaxRows, StartRow: $StartRow, Enrichment: $Enrichment, DataSource: $DataSource${orderByArg}) {
                     ${this.QueryReturnFieldList}
                 }
             }
         `;
 
         // Build the variables object, adding optional parameters if defined.
-        const variables: { QueryName: string; CategoryID?: string; CategoryPath?: string; Parameters?: Record<string, any>; MaxRows?: number; StartRow?: number; Enrichment?: RunQueryEnrichment; DataSource?: 'Live' | 'Materialized' } = { QueryName };
+        const variables: { QueryName: string; CategoryID?: string; CategoryPath?: string; Parameters?: Record<string, any>; MaxRows?: number; StartRow?: number; Enrichment?: RunQueryEnrichment; DataSource?: 'Live' | 'Materialized'; OrderBy?: RunQueryOrderBy[] } = { QueryName };
         if (CategoryID !== undefined) {
             variables.CategoryID = CategoryID;
         }
@@ -1262,6 +1275,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
         if (DataSource !== undefined) {
             variables.DataSource = DataSource;
+        }
+        if (hasOrderBy) {
+            variables.OrderBy = OrderBy;
         }
 
         const result = await this.ExecuteGQL(query, variables);
@@ -1429,6 +1445,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 Parameters: item.params.Parameters || null,
                 MaxRows: item.params.MaxRows ?? null,
                 StartRow: item.params.StartRow ?? null,
+                ...(item.params.OrderBy && item.params.OrderBy.length > 0 ? { OrderBy: item.params.OrderBy } : {}),
                 ForceAuditLog: item.params.ForceAuditLog || false,
                 AuditLogDescription: item.params.AuditLogDescription || null,
                 Enrichment: item.params.Enrichment || null,

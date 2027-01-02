@@ -1,4 +1,4 @@
-import { BuildQueryTemplateContext, DatabasePlatform, EntityInfo, UserInfo, QueryDependencySpec, LogStatus } from '@memberjunction/core';
+import { BuildQueryTemplateContext, DatabasePlatform, EntityInfo, UserInfo, QueryDependencySpec, LogStatus, RunQueryOrderBy } from '@memberjunction/core';
 import { MJQueryParameterEntity } from '@memberjunction/core-entities';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { QueryCompositionEngine, CompositionResult, CompositionCTEInfo } from './queryCompositionEngine.js';
@@ -131,6 +131,14 @@ export interface RenderContext {
     /** MaxRows safety limit. Mutually exclusive with {@link Paging}. */
     MaxRows?: number;
     /**
+     * Optional pre-validated SQL-level sort columns.
+     *
+     * Callers MUST validate every `Field` against the statement's described output columns and FLS
+     * policy before passing `OrderBy` here (`RenderPipeline.Run` is synchronous while statement
+     * description is asynchronous).
+     */
+    OrderBy?: RunQueryOrderBy[];
+    /**
      * Every rendered statement is held to the read-only check (one statement that starts with
      * `SELECT` or `WITH`, reads in every CTE, does not `SELECT … INTO` a table, and calls no
      * forbidden function), saved queries included. Set this where the caller, not a saved query,
@@ -216,18 +224,29 @@ export class RenderPipeline {
 
         let currentSQL = assembled.SQL;
         let rowCap: RowCapOutcome | null = null;
-        if (caps.HasMaxRows) {
-            const capResult = QueryPagingEngine.ApplyMaxRows(currentSQL, ctx.MaxRows!, ctx.Platform);
-            currentSQL = capResult.SQL;
-            rowCap = capResult.Outcome;
-            if (!rowCap.Applied) {
-                LogStatus(`RenderPipeline: MaxRows ${ctx.MaxRows} was not applied — ${rowCap.Reason}. The query runs uncapped.`);
-            }
-        }
         let pagingResult: PagingWrappedSQL | null = null;
+        const hasOrderBy = ctx.OrderBy != null && ctx.OrderBy.length > 0;
         if (caps.HasPaging) {
-            pagingResult = QueryPagingEngine.WrapWithPaging(currentSQL, ctx.Paging!.StartRow, ctx.Paging!.MaxRows, ctx.Platform);
+            pagingResult = QueryPagingEngine.WrapWithPaging(
+                currentSQL,
+                ctx.Paging!.StartRow,
+                ctx.Paging!.MaxRows,
+                ctx.Platform,
+                ctx.OrderBy,
+            );
             currentSQL = pagingResult.DataSQL;
+        } else {
+            if (hasOrderBy) {
+                currentSQL = QueryPagingEngine.WrapWithOrderBy(currentSQL, ctx.OrderBy, ctx.Platform);
+            }
+            if (caps.HasMaxRows) {
+                const capResult = QueryPagingEngine.ApplyMaxRows(currentSQL, ctx.MaxRows!, ctx.Platform);
+                currentSQL = capResult.SQL;
+                rowCap = capResult.Outcome;
+                if (!rowCap.Applied) {
+                    LogStatus(`RenderPipeline: MaxRows ${ctx.MaxRows} was not applied — ${rowCap.Reason}. The query runs uncapped.`);
+                }
+            }
         }
         return {
             FinalSQL: currentSQL,
@@ -235,7 +254,7 @@ export class RenderPipeline {
             ContextValues: context.ReadValues(),
             HasCompositions: outer.HasCompositions,
             CTEs: render.Instances.map(CTEInfoOf),
-            Trace: RenderPipeline.traceOf(assembled, pagingResult ? currentSQL : null),
+            Trace: RenderPipeline.traceOf(assembled, pagingResult || hasOrderBy ? currentSQL : null),
             PagingResult: pagingResult,
             RowCap: rowCap,
         };

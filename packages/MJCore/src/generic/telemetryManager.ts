@@ -199,6 +199,8 @@ export interface TelemetryRunQueryParams {
     CacheLocal?: boolean;
     /** Whether parameters were provided */
     HasParameters?: boolean;
+    /** Whether SQL-level OrderBy was provided */
+    HasOrderBy?: boolean;
     /** Whether result was served from cache (set after operation completes) */
     cacheHit?: boolean;
 }
