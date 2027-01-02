@@ -12,7 +12,7 @@ const state = vi.hoisted(() => {
     return {
         entityObject: undefined as unknown,
         calls: [] as Array<{ EntityName: string; ExtraFilter?: string; Fields?: string[]; ResultType?: string }>,
-        runView: (_params: { EntityName: string; ExtraFilter?: string }): { Success: boolean; Results?: unknown[] } => ({ Success: true, Results: [] }),
+        runView: (_params: RunViewParams): RunViewResult => ({ Success: true, Results: [] }),
     };
 });
 
@@ -41,7 +41,12 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadArtifact, LoadConversationArtifacts, LoadRecentArtifacts } from '@/data/services/artifacts';
+import {
+    LoadArtifact,
+    LoadArtifactVersionContent,
+    LoadConversationArtifacts,
+    LoadRecentArtifacts,
+} from '@/data/services/artifacts';
 import { ArtifactLinkQueries, BuildArtifactLinks, type ArtifactLinkRow } from '@/data/services/artifact-scope';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RunViewResult as CoreRunViewResult } from '@memberjunction/core';
@@ -801,5 +806,94 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
         };
 
         await expect(LoadRecentArtifacts(20)).rejects.toThrow(/Standalone artifacts store unavailable/i);
+    });
+
+    it('throws an explicit unavailable-version error when an explicit versionId disappears between metadata lookup and content retrieval', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'A10F0001-1CF0-4D0C-A001-000000000009',
+                    Name: 'Quarterly Forecast',
+                    Description: 'Revenue projections',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions' && params.Fields?.includes('Content')) {
+                // Version row disappeared before content fetch
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                // Metadata lookup without Content LOB column
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-race-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(
+            LoadArtifact('A10F0001-1CF0-4D0C-A001-000000000009', undefined, 'artifact', 'ver-race-1'),
+        ).rejects.toThrow(/Requested artifact version "ver-race-1" is unavailable/i);
+
+        await expect(LoadArtifactVersionContent('ver-race-1', 'artifact')).rejects.toThrow(
+            /Artifact version "ver-race-1" is unavailable/i,
+        );
+    });
+
+    it('propagates failed shared-collection artifact lookups as an error instead of returning an empty list', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Collection artifacts store unavailable',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(
+            /Collection artifacts store unavailable/i,
+        );
+
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return { Success: true, Results: [{ ArtifactVersionID: 'ver-shared-1' }] };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Artifact versions lookup denied',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(LoadRecentArtifacts(20)).rejects.toThrow(/Artifact versions lookup denied/i);
     });
 });

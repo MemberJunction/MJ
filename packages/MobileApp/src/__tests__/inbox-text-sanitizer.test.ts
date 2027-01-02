@@ -200,5 +200,67 @@ describe('inbox-text-sanitizer', () => {
                 SanitizeInboxMessageBody('<p style="display:none !important;display:block">Hidden</p>'),
             ).toBe('');
         });
+
+        it('preserves actionable HTML verification URLs when multipart plain text has no URLs', () => {
+            const url = 'https://example.org/verify?token=abc';
+            const clean = SanitizeInboxMessageBody(
+                'Confirm [cid:logo@example.org]',
+                `<a href="${url}">Confirm</a>`,
+            );
+            expect(clean).toContain('Confirm');
+            expect(clean).toContain(url);
+            expect(clean).not.toContain('cid:');
+
+            const multiLine = SanitizeInboxMessageBody(
+                'Your code is 4242. [cid:logo@example.org]',
+                `<p>Your code is 4242.</p><a href="${url}">Verify account</a>`,
+            );
+            expect(multiLine).toContain('Your code is 4242.');
+            expect(multiLine).toContain(`Verify account (${url})`);
+        });
+
+        it('preserves image-only anchor alt text and non-tracking href URL instead of empty message', () => {
+            const url = 'https://example.org/verify?token=abc';
+            expect(
+                SanitizeInboxMessageBody(
+                    '',
+                    `<a href="${url}"><img alt="Verify" src="cid:btn"></a>`,
+                ),
+            ).toBe(`Verify (${url})`);
+
+            expect(
+                SanitizeInboxMessageBody(
+                    '',
+                    `<a href="${url}"><img src="cid:btn"></a>`,
+                ),
+            ).toBe(url);
+
+            expect(
+                SanitizeInboxMessageBody(
+                    '',
+                    '<a href="https://eotrx.substackcdn.com/o/123/p.gif?token=abc"><img alt="Tracker" src="cid:px"></a>',
+                ),
+            ).toBe('');
+        });
+
+        it('strips nested hidden HTML elements inside a visible styled parent', () => {
+            expect(
+                StripHtmlToCleanPlainText(
+                    '<div style="color:black"><span style="display:none">Secret</span>Hello</div>',
+                ),
+            ).toBe('Hello');
+
+            expect(
+                StripHtmlToCleanPlainText(
+                    '<div style="color:black"><div style="display:none"><div>Deep secret</div>Still hidden</div>Hello</div>',
+                ),
+            ).toBe('Hello');
+
+            expect(
+                StripHtmlToCleanPlainText(
+                    '<div style="opacity:0.9"><span style="opacity:0">Hidden</span>Visible</div>',
+                ),
+            ).toBe('Visible');
+        });
     });
 });

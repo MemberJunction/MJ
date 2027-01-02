@@ -42,15 +42,41 @@ const BARE_URL_RE = /https?:\/\/[^\s<>)\]]+/gi;
 const TRACKING_PIXEL_OR_BEACON_URL_RE =
     /(?:^https?:\/\/[^/]*substackcdn\.com\/o\/|\/wf\/open(?:\?|$)|list-manage\.com\/track\/open(?:\.php)?(?:[?#]|$)|mailchimp\.com\/[^?\s]*\/open(?:[/?#]|$)|(?:^|\/)(?:p|pixel|open|track|tracking|beacon|spacer|blank|1x1|t|o)\.gif(?:[?#]|$)|^https?:\/\/(?:open|track|pixel|beacon)\.[^/]+\/(?:o|open|pixel|track|beacon|p\.gif)(?:[/?#]|$)|\.(?:gif|png)\?[^#\s]*(?:pixel|beacon|open_id|track_id)=)/i;
 
-/** Matches block-like HTML elements carrying an inline `style` attribute for CSS cascade evaluation. */
-const STYLED_BLOCK_TAG_RE =
-    /<(div|span|p|td)\b[^>]*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/\1>/gi;
+/** Extracts `style` attribute value from an HTML element's attribute string. */
+const STYLE_ATTR_RE = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+
+/** Matches HTML open/close tags without crossing quoted attribute values. */
+const HTML_TAG_TOKEN_RE = /<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+
+/** HTML void elements that never push onto the open-element stack. */
+const VOID_HTML_TAGS = new Set([
+    'area',
+    'base',
+    'br',
+    'col',
+    'embed',
+    'hr',
+    'img',
+    'input',
+    'link',
+    'meta',
+    'param',
+    'source',
+    'track',
+    'wbr',
+]);
 
 /** Matches HTML anchor tags so non-tracking destination URLs can be preserved in plain text. */
-const HTML_ANCHOR_RE = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+const HTML_ANCHOR_RE = /<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a>/gi;
 
 /** Extracts `href` from an anchor element's attribute string. */
 const HREF_ATTR_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+
+/** Matches `<img>` elements so image-only anchors can extract human-readable `alt` labels. */
+const IMG_TAG_RE = /<img\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+
+/** Extracts `alt` from an `<img>` element's attribute string. */
+const ALT_ATTR_RE = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 
 /** 1x1 hidden tracking tags (e.g., `<img width="1" height="1" ...>` or `<iframe width="1" height="1">`). */
 const ONE_BY_ONE_TRACKING_TAG_RE =
@@ -160,36 +186,229 @@ function isInlineStyleHidden(styleAttr: string): boolean {
     return false;
 }
 
+interface HtmlStackFrame {
+    readonly Tag: string;
+    readonly Hidden: boolean;
+    readonly Emitted: boolean;
+}
+
+function popMatchingTag(
+    stack: HtmlStackFrame[],
+    tagName: string,
+    hiddenDepth: number,
+): { readonly NextDepth: number; readonly MatchedEmitted: boolean } {
+    let matchIndex = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].Tag === tagName) {
+            matchIndex = i;
+            break;
+        }
+    }
+    if (matchIndex < 0) {
+        return { NextDepth: hiddenDepth, MatchedEmitted: hiddenDepth === 0 };
+    }
+    let nextDepth = hiddenDepth;
+    let matchedEmitted = false;
+    while (stack.length > matchIndex) {
+        const frame = stack.pop();
+        if (!frame) break;
+        if (frame.Hidden) {
+            nextDepth -= 1;
+        }
+        if (stack.length === matchIndex) {
+            matchedEmitted = frame.Emitted;
+        }
+    }
+    return { NextDepth: nextDepth, MatchedEmitted: matchedEmitted };
+}
+
+function handleOpenHtmlTag(
+    stack: HtmlStackFrame[],
+    output: string[],
+    rawTag: string,
+    tagName: string,
+    attrs: string,
+    hiddenDepth: number,
+): number {
+    let nextDepth = hiddenDepth;
+    if (tagName === 'p' && stack.length > 0 && stack[stack.length - 1].Tag === 'p') {
+        if (stack.pop()?.Hidden) {
+            nextDepth -= 1;
+        }
+    }
+    const styleMatch = STYLE_ATTR_RE.exec(attrs);
+    const styleAttr = styleMatch ? (styleMatch[1] ?? styleMatch[2] ?? '') : '';
+    const isHidden = styleAttr.length > 0 && isInlineStyleHidden(styleAttr);
+    const isVoidOrSelfClosing = VOID_HTML_TAGS.has(tagName) || attrs.trimEnd().endsWith('/');
+
+    if (nextDepth === 0) {
+        output.push(isHidden ? ' ' : rawTag);
+    }
+    if (!isVoidOrSelfClosing) {
+        const emitted = nextDepth === 0 && !isHidden;
+        stack.push({ Tag: tagName, Hidden: isHidden, Emitted: emitted });
+        if (isHidden) {
+            nextDepth += 1;
+        }
+    }
+    return nextDepth;
+}
+
 function stripHiddenHtmlBlocks(html: string): string {
-    return html.replace(
-        STYLED_BLOCK_TAG_RE,
-        (full, _tag: string, doubleQuoted: string | undefined, singleQuoted: string | undefined) => {
-            const styleAttr = doubleQuoted ?? singleQuoted ?? '';
-            return isInlineStyleHidden(styleAttr) ? ' ' : full;
-        },
-    );
+    const stack: HtmlStackFrame[] = [];
+    const output: string[] = [];
+    let hiddenDepth = 0;
+    let cursor = 0;
+
+    const tagRe = new RegExp(HTML_TAG_TOKEN_RE.source, 'gi');
+    let match = tagRe.exec(html);
+    while (match) {
+        const tagStart = match.index;
+        const tagEnd = tagStart + match[0].length;
+        if (hiddenDepth === 0 && tagStart > cursor) {
+            output.push(html.slice(cursor, tagStart));
+        }
+        cursor = tagEnd;
+
+        const isClosing = match[1] === '/';
+        const tagName = match[2].toLowerCase();
+        const attrs = match[3] ?? '';
+
+        if (isClosing) {
+            const popped = popMatchingTag(stack, tagName, hiddenDepth);
+            hiddenDepth = popped.NextDepth;
+            if (popped.MatchedEmitted) {
+                output.push(match[0]);
+            }
+        } else {
+            hiddenDepth = handleOpenHtmlTag(stack, output, match[0], tagName, attrs, hiddenDepth);
+        }
+
+        match = tagRe.exec(html);
+    }
+
+    if (hiddenDepth === 0 && cursor < html.length) {
+        output.push(html.slice(cursor));
+    }
+
+    return output.join('');
+}
+
+function extractImgAltText(html: string): string {
+    const alts: string[] = [];
+    const imgRe = new RegExp(IMG_TAG_RE.source, 'gi');
+    let match = imgRe.exec(html);
+    while (match) {
+        const altMatch = ALT_ATTR_RE.exec(match[1] ?? '');
+        const rawAlt = altMatch ? (altMatch[1] ?? altMatch[2] ?? altMatch[3] ?? '') : '';
+        const cleaned = decodeHtmlEntities(rawAlt).replace(/\s+/g, ' ').trim();
+        if (cleaned) {
+            alts.push(cleaned);
+        }
+        match = imgRe.exec(html);
+    }
+    return alts.join(' ').trim();
+}
+
+interface ParsedHtmlAnchor {
+    readonly Href: string;
+    readonly TextLabel: string;
+    readonly ImgAltLabel: string;
+    readonly HasImage: boolean;
+    readonly IsActionable: boolean;
+}
+
+function parseHtmlAnchor(attrs: string, innerHtml: string): ParsedHtmlAnchor {
+    const hrefMatch = HREF_ATTR_RE.exec(attrs);
+    const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
+    const href = decodeHtmlEntities(rawHref).trim();
+    const textLabel = decodeHtmlEntities(innerHtml.replace(/<[^>]+>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+    const hasImage = /<img\b/i.test(innerHtml);
+    const imgAltLabel = !textLabel && hasImage ? extractImgAltText(innerHtml) : '';
+    const isActionable = /^https?:\/\//i.test(href) && !isTrackingPixelOrBeaconUrl(href);
+    return {
+        Href: href,
+        TextLabel: textLabel,
+        ImgAltLabel: imgAltLabel,
+        HasImage: hasImage,
+        IsActionable: isActionable,
+    };
 }
 
 function preserveHtmlAnchorDestinations(html: string): string {
     return html.replace(HTML_ANCHOR_RE, (_full, attrs: string, innerHtml: string) => {
-        const hrefMatch = HREF_ATTR_RE.exec(attrs);
-        const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
-        const href = decodeHtmlEntities(rawHref).trim();
-        const label = decodeHtmlEntities(innerHtml.replace(/<[^>]+>/g, ' '))
-            .replace(/\s+/g, ' ')
-            .trim();
-
-        if (!/^https?:\/\//i.test(href) || isTrackingPixelOrBeaconUrl(href)) {
+        const anchor = parseHtmlAnchor(attrs, innerHtml);
+        if (!anchor.IsActionable) {
             return innerHtml;
         }
-        if (!label) {
-            return '';
+        if (anchor.TextLabel) {
+            return anchor.TextLabel.includes(anchor.Href)
+                ? innerHtml
+                : `${innerHtml} (${anchor.Href})`;
         }
-        if (label.includes(href)) {
-            return innerHtml;
+        if (anchor.ImgAltLabel) {
+            return anchor.ImgAltLabel.includes(anchor.Href)
+                ? anchor.ImgAltLabel
+                : `${anchor.ImgAltLabel} (${anchor.Href})`;
         }
-        return `${innerHtml} (${href})`;
+        return anchor.HasImage ? anchor.Href : '';
     });
+}
+
+function stripHtmlBoilerplateAndHidden(html: string): string {
+    const withoutBoilerplate = html
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<head[\s\S]*?<\/head>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ');
+    return stripHiddenHtmlBlocks(withoutBoilerplate).replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ');
+}
+
+interface ActionableHtmlLink {
+    readonly Label: string;
+    readonly Url: string;
+}
+
+function extractActionableHtmlLinks(html: string): ActionableHtmlLink[] {
+    const visibleHtml = stripHtmlBoilerplateAndHidden(html);
+    const byUrl = new Map<string, string>();
+    const anchorRe = new RegExp(HTML_ANCHOR_RE.source, 'gi');
+    let match = anchorRe.exec(visibleHtml);
+    while (match) {
+        const anchor = parseHtmlAnchor(match[1] ?? '', match[2] ?? '');
+        if (anchor.IsActionable && (anchor.TextLabel || anchor.ImgAltLabel || anchor.HasImage)) {
+            const label = anchor.TextLabel || anchor.ImgAltLabel;
+            const existing = byUrl.get(anchor.Href);
+            if (existing === undefined || (!existing && label)) {
+                byUrl.set(anchor.Href, label);
+            }
+        }
+        match = anchorRe.exec(visibleHtml);
+    }
+    return Array.from(byUrl.entries(), ([url, label]) => ({ Label: label, Url: url }));
+}
+
+function appendMissingHtmlLinks(cleanFromPlain: string, htmlCandidate: string): string {
+    if (!htmlCandidate || /https?:\/\//i.test(cleanFromPlain)) {
+        return cleanFromPlain;
+    }
+    const links = extractActionableHtmlLinks(htmlCandidate);
+    if (links.length === 0) {
+        return cleanFromPlain;
+    }
+    if (
+        links.length === 1 &&
+        links[0].Label &&
+        links[0].Label.toLowerCase() === cleanFromPlain.toLowerCase()
+    ) {
+        return `${cleanFromPlain} (${links[0].Url})`;
+    }
+    const formatted = links.map((link) =>
+        link.Label && !link.Label.includes(link.Url) ? `${link.Label} (${link.Url})` : link.Url,
+    );
+    return `${cleanFromPlain}\n${formatted.join('\n')}`;
 }
 
 /**
@@ -201,13 +420,7 @@ function preserveHtmlAnchorDestinations(html: string): string {
  */
 export function StripHtmlToCleanPlainText(html: string | null | undefined): string {
     if (!html) return '';
-    const withoutBoilerplate = html
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ');
-    const withoutHidden = stripHiddenHtmlBlocks(withoutBoilerplate)
-        .replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ');
+    const withoutHidden = stripHtmlBoilerplateAndHidden(html);
     const withAnchorUrls = preserveHtmlAnchorDestinations(withoutHidden);
     const cleaned = withAnchorUrls
         .replace(/<img\b[^>]*>/gi, ' ')
@@ -362,11 +575,12 @@ export function SanitizeInboxMessageBody(
 
     // Always sanitize plain text first (stripping only [cid:...] / tracking beacons) so
     // actionable plain-text URLs and content are never discarded in favor of HTML.
-    // Only fall back to sanitized HTML when plain text is absent or contained ONLY tracking tokens.
+    // When sanitized plain text has no URLs while HTML has actionable non-tracking links,
+    // preserve those HTML links rather than dropping verification/action URLs.
     if (plainCandidate) {
         const cleanFromPlain = formatCleanBody(plainCandidate);
         if (cleanFromPlain.length > 0) {
-            return cleanFromPlain;
+            return appendMissingHtmlLinks(cleanFromPlain, htmlCandidate);
         }
     }
 

@@ -459,7 +459,11 @@ export async function LoadArtifactVersionContent(
     if (!res.Success) {
         throw new Error(res.ErrorMessage || `Could not load content for artifact version "${trimmed}".`);
     }
-    return res.Results?.[0]?.Content ?? '';
+    const row = res.Results?.[0];
+    if (!row) {
+        throw new Error(`Artifact version "${trimmed}" is unavailable.`);
+    }
+    return row.Content ?? '';
 }
 
 /**
@@ -541,7 +545,17 @@ async function loadStandaloneArtifact(
     let active = versionItems[resolvedIdx];
 
     if (active && active.ContentMode !== 'File' && !active.ContentLoaded) {
-        const loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
+        let loadedContent: string;
+        try {
+            loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
+        } catch (err) {
+            if (requestedVersionId && err instanceof Error && /unavailable/i.test(err.message)) {
+                throw new Error(
+                    `Requested artifact version "${requestedVersionId}" is unavailable for artifact "${standalone.Name || artifactId}".`,
+                );
+            }
+            throw err;
+        }
         active = { ...active, Content: loadedContent, ContentLoaded: true };
         versionItems[resolvedIdx] = active;
     }
@@ -1173,9 +1187,14 @@ async function loadArtifactIdsInCollections(
         },
         currentUser,
     );
-    const versionIds = versionResult.Success
-        ? [...new UUIDSet((versionResult.Results ?? []).map((r) => r.ArtifactVersionID).filter(Boolean))]
-        : [];
+    if (!versionResult.Success) {
+        throw new Error(
+            versionResult.ErrorMessage || 'Could not load shared collection artifacts.',
+        );
+    }
+    const versionIds = [
+        ...new UUIDSet((versionResult.Results ?? []).map((r) => r.ArtifactVersionID).filter(Boolean)),
+    ];
     if (versionIds.length === 0) return [];
 
     const artifactResult = await rv.RunView<ArtifactVersionIdRow>(
@@ -1187,9 +1206,12 @@ async function loadArtifactIdsInCollections(
         },
         currentUser,
     );
-    return artifactResult.Success
-        ? (artifactResult.Results ?? []).map((r) => r.ArtifactID).filter(Boolean)
-        : [];
+    if (!artifactResult.Success) {
+        throw new Error(
+            artifactResult.ErrorMessage || 'Could not resolve artifact versions for shared collections.',
+        );
+    }
+    return (artifactResult.Results ?? []).map((r) => r.ArtifactID).filter(Boolean);
 }
 
 function buildResourcePermissionFilter(escapedUserId: string, currentUser: UserInfo | undefined): string {
