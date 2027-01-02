@@ -103,6 +103,9 @@ function RecordCard({ row, entityName }: { row: EntityRecordRow; entityName: str
     const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
+            testID={`explorer-record-row-${row.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`Open record ${row.title}`}
             style={styles.card}
             onPress={() => router.push({ pathname: '/explorer/record/[id]', params: { id: row.id, entity: entityName } })}
         >

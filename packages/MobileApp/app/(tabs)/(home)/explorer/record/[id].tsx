@@ -35,7 +35,7 @@ export default function RecordDetailScreen() {
                 </Pressable>
                 <View style={styles.headerCenter}>
                     <Text numberOfLines={1} style={styles.headerTitle}>{data?.title ?? 'Record'}</Text>
-                    <Text style={styles.headerSub}>{data?.entity.DisplayName ?? entity} · view only</Text>
+                    <Text style={styles.headerSub}>{data?.entity.DisplayName ?? entity}</Text>
                 </View>
                 {data ? (
                     <Pressable
@@ -69,7 +69,7 @@ export default function RecordDetailScreen() {
                         {data.fields.map((f, idx) => (
                             <View key={f.key} style={[styles.kvRow, idx === 0 && styles.kvRowFirst]}>
                                 <Text style={styles.kvK}>{f.label}</Text>
-                                <Text style={styles.kvV} numberOfLines={3}>{f.value}</Text>
+                                <Text style={styles.kvV}>{f.value}</Text>
                             </View>
                         ))}
                     </View>
@@ -82,7 +82,7 @@ export default function RecordDetailScreen() {
                         <View style={styles.askAv}>
                             <Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} />
                         </View>
-                        <Text style={styles.askText}>Ask about this {data.entity.DisplayName?.toLowerCase() ?? 'record'}</Text>
+                        <Text style={styles.askText}>Ask about this record</Text>
                     </Pressable>
                 </View>
             ) : null}

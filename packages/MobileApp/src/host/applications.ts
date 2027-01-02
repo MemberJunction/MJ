@@ -1,6 +1,8 @@
-import { Metadata, type ApplicationInfo, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type ApplicationInfo, type UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import type { MobileNavItem } from './BaseMobileResource';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
+import { ParseDashboardConfig } from '@/dashboards/dashboard-config';
+import { ResolveMobileResource, type MobileNavItem } from './BaseMobileResource';
 
 /**
  * @fileoverview Reads the applications a user can open, from the same metadata MJ Explorer reads.
@@ -124,6 +126,138 @@ export function ParseNavItems(raw: string | null | undefined): MobileNavItem[] {
     } catch {
         return [];
     }
+}
+
+/**
+ * Resolves the `BaseMobileResource` lookup key for a single nav item (`DriverClass` for `Custom`
+ * items, otherwise `ResourceType`).
+ */
+export function ResolveNavItemResourceKey(item: MobileNavItem): string | undefined {
+    const raw = item.ResourceType === 'Custom' ? item.DriverClass : item.ResourceType;
+    return raw ?? undefined;
+}
+
+/**
+ * Returns `true` when this mobile build ships a registered, available {@link BaseMobileResource}
+ * for the given nav item (never falling back to an "opens on desktop" dead end).
+ */
+export function IsNavItemMobileSupported(item: MobileNavItem): boolean {
+    return ResolveMobileResource(ResolveNavItemResourceKey(item)) !== null;
+}
+
+/**
+ * Returns only the nav items of an application that have a real mobile surface in this build.
+ */
+export function GetMobileSupportedNavItems(app: MobileApplication): MobileNavItem[] {
+    return app.NavItems.filter(IsNavItemMobileSupported);
+}
+
+/**
+ * Returns `true` when the application has at least one mobile-supported navigation surface.
+ */
+export function HasMobileSurface(app: MobileApplication): boolean {
+    return app.NavItems.some(IsNavItemMobileSupported);
+}
+
+/**
+ * Filters a list of applications to those with at least one mobile-supported surface and
+ * narrows each application's `NavItems` to its mobile-supported sections so the mobile `Apps`
+ * grid never shows frustrating desktop-only dead-end cards or tabs.
+ *
+ * When `desktopOnlyDashboardIds` is provided, generic `Dashboards` nav items pointing to
+ * desktop-only Angular `Code` dashboards (zero portable panels) are also excluded.
+ */
+export function FilterMobileSupportedApplications(
+    apps: readonly MobileApplication[],
+    desktopOnlyDashboardIds?: UUIDSet | ReadonlySet<string>,
+): MobileApplication[] {
+    const normalizedDesktopOnly = desktopOnlyDashboardIds
+        ? desktopOnlyDashboardIds instanceof UUIDSet
+            ? desktopOnlyDashboardIds
+            : new UUIDSet(desktopOnlyDashboardIds)
+        : null;
+    const supported: MobileApplication[] = [];
+    for (const app of apps) {
+        const mobileNavItems = GetMobileSupportedNavItems(app).filter((item) => {
+            if (item.ResourceType !== 'Dashboards' || !item.RecordID) return true;
+            if (!normalizedDesktopOnly) return true;
+            return !normalizedDesktopOnly.Has(item.RecordID);
+        });
+        if (mobileNavItems.length === 0) continue;
+        supported.push({
+            ...app,
+            NavItems: mobileNavItems,
+        });
+    }
+    return supported;
+}
+
+/**
+ * Resolves which dashboard `RecordID`s referenced by generic `Dashboards` nav items are
+ * desktop-only Angular `Code` dashboards (no portable config panels) so they are hidden on mobile.
+ */
+async function loadDesktopOnlyDashboardIds(
+    apps: readonly MobileApplication[],
+    contextUser?: UserInfo,
+): Promise<UUIDSet> {
+    const dashboardIds = new UUIDSet();
+    for (const app of apps) {
+        for (const item of app.NavItems) {
+            if (item.ResourceType === 'Dashboards' && item.RecordID?.trim()) {
+                dashboardIds.Add(item.RecordID.trim());
+            }
+        }
+    }
+    const desktopOnly = new UUIDSet();
+    if (dashboardIds.Size === 0) return desktopOnly;
+
+    try {
+        const md = new Metadata(); // global-provider-ok: single-provider mobile client
+        const currentUser = contextUser ?? md.CurrentUser;
+        const dashboardsEntity = md.EntityByName('MJ: Dashboards');
+        if (dashboardsEntity && currentUser && !dashboardsEntity.GetUserPermisions(currentUser).CanRead) {
+            return desktopOnly;
+        }
+        const inClause = Array.from(dashboardIds)
+            .map((id) => `'${EscapeSQLString(id)}'`)
+            .join(', ');
+        const rv = new RunView();
+        const res = await rv.RunView<{ ID: string; Type?: string | null; UIConfigDetails?: string | null }>(
+            {
+                EntityName: 'MJ: Dashboards',
+                ExtraFilter: `ID IN (${inClause})`,
+                Fields: ['ID', 'Type', 'UIConfigDetails'],
+                MaxRows: dashboardIds.Size,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!res.Success) return desktopOnly;
+        for (const row of res.Results ?? []) {
+            const isCodeDashboard = (row.Type ?? '').trim().toLowerCase() === 'code';
+            const parsed = ParseDashboardConfig(row.UIConfigDetails ?? '');
+            if (isCodeDashboard || parsed.Panels.length === 0) {
+                desktopOnly.Add(row.ID);
+            }
+        }
+    } catch {
+        // Non-fatal: keep synchronous driver filtering if dashboard metadata check fails offline.
+    }
+    return desktopOnly;
+}
+
+/**
+ * Loads the current user's applications filtered strictly to apps and nav sections that render
+ * real mobile surfaces — excluding both unregistered desktop drivers AND generic `Dashboards`
+ * nav items backed by desktop-only Angular `Code` dashboards.
+ */
+export async function LoadMobileSupportedApplications(
+    contextUser?: UserInfo,
+): Promise<MobileApplication[]> {
+    const allApps = await LoadUserApplications(contextUser);
+    const driverSupported = FilterMobileSupportedApplications(allApps);
+    const desktopOnlyDashboardIds = await loadDesktopOnlyDashboardIds(driverSupported, contextUser);
+    return FilterMobileSupportedApplications(driverSupported, desktopOnlyDashboardIds);
 }
 
 /**

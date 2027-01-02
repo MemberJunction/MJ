@@ -3,6 +3,8 @@
 // stubs so server/desktop-only modules do not inflate the Hermes .hbc entry bundle.
 
 const { getDefaultConfig } = require('expo/metro-config');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const { CreateMobileBundleDietResolver } = require('./src/config/metro-bundle-diet.cjs');
 
@@ -10,6 +12,21 @@ const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(projectRoot);
+
+// Tie Metro's persistent cache key to the bundle-diet resolver & entity transformer so
+// adding/removing kept workspace files (e.g. `@memberjunction/viewing-core` exports)
+// automatically invalidates stale Metro caches instead of serving old stubbed barrels.
+const cacheHasher = crypto.createHash('sha256');
+for (const relPath of [
+  'src/config/metro-bundle-diet.cjs',
+  'src/config/metro-entity-transformer.cjs',
+]) {
+  const fullPath = path.resolve(projectRoot, relPath);
+  if (fs.existsSync(fullPath)) {
+    cacheHasher.update(fs.readFileSync(fullPath));
+  }
+}
+config.cacheVersion = `${config.cacheVersion ?? '1'}-${cacheHasher.digest('hex').slice(0, 12)}`;
 
 const extraNodeModulesPaths = (process.env.MJ_EXTRA_NODE_MODULES_PATH || '')
   .split(path.delimiter)

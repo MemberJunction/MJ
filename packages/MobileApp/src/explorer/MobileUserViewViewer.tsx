@@ -21,6 +21,7 @@ import { router } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { ViewChart } from '@/components/charts/ViewChart';
 import {
+    BuildChartCategoryDrilldownFilter,
     LoadSavedViewExecution,
     type LoadedSavedViewExecution,
     type MobileViewDisplayMode,
@@ -59,6 +60,9 @@ export function MobileUserViewViewerBody({
     LoadingMore,
     ActiveMode,
     ShowOpenInExplorer,
+    DrilldownLabel,
+    OnClearDrilldown,
+    OnDrillDownCategory,
     OnSwitchMode,
     OnRefresh,
     OnLoadMore,
@@ -70,6 +74,9 @@ export function MobileUserViewViewerBody({
     readonly LoadingMore: boolean;
     readonly ActiveMode: MobileViewDisplayMode;
     readonly ShowOpenInExplorer?: boolean;
+    readonly DrilldownLabel?: string | null;
+    readonly OnClearDrilldown?: () => void;
+    readonly OnDrillDownCategory?: (category: string) => void;
     readonly OnSwitchMode: (mode: MobileViewDisplayMode) => void;
     readonly OnRefresh: () => void;
     readonly OnLoadMore?: () => void;
@@ -178,6 +185,25 @@ export function MobileUserViewViewerBody({
                 ) : null}
             </View>
 
+            {/* Active chart drill-down filter chip */}
+            {DrilldownLabel && OnClearDrilldown ? (
+                <View style={styles.drilldownBanner} testID="view-drilldown-filter-banner">
+                    <Text style={styles.drilldownBannerText} numberOfLines={1}>
+                        Filtered: {DrilldownLabel}
+                    </Text>
+                    <Pressable
+                        testID="view-drilldown-clear-btn"
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear chart filter"
+                        onPress={OnClearDrilldown}
+                        style={styles.drilldownClearBtn}
+                    >
+                        <Icons.X size={13} color={Colors.brand} />
+                        <Text style={styles.drilldownClearText}>Clear</Text>
+                    </Pressable>
+                </View>
+            ) : null}
+
             {/* 1-tap Open in Data Explorer CTA (shown inside Chat User View artifacts) */}
             {ShowOpenInExplorer && OnOpenInExplorer ? (
                 <Pressable
@@ -222,6 +248,7 @@ export function MobileUserViewViewerBody({
                             ShowLegend={Result.ShowLegend}
                             PrimaryAxisLabel={Result.PrimaryValueLabel}
                             SecondaryAxisLabel={Result.SecondaryValueLabel}
+                            OnDrillDownCategory={OnDrillDownCategory}
                         />
                     ) : (
                         <Text style={styles.statusMuted}>Loading chart…</Text>
@@ -338,6 +365,7 @@ export function MobileUserViewViewer({
 }: MobileUserViewViewerProps) {
     const { status } = useMJ();
     const [modeOverride, setModeOverride] = useState<MobileViewDisplayMode | undefined>(undefined);
+    const [drilldown, setDrilldown] = useState<{ Label: string; Filter: string } | null>(null);
     const [result, setResult] = useState<SavedViewExecutionResult | null>(null);
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -349,8 +377,22 @@ export function MobileUserViewViewer({
     const viewTypeOverride = Target.ViewTypeOverride;
     const titleOverride = Target.TitleOverride;
 
+    const combineFilters = useCallback(
+        (drillFilter: string | null | undefined): string | undefined => {
+            const parts = [extraFilter?.trim(), drillFilter?.trim()].filter((p): p is string => Boolean(p));
+            if (parts.length === 0) return undefined;
+            if (parts.length === 1) return parts[0];
+            return `(${parts[0]}) AND (${parts[1]})`;
+        },
+        [extraFilter],
+    );
+
     const load = useCallback(
-        async (requestedMode?: MobileViewDisplayMode, forceRefresh = false) => {
+        async (
+            requestedMode?: MobileViewDisplayMode,
+            forceRefresh = false,
+            drillFilterOverride?: string | null,
+        ) => {
             if (status !== 'ready') return;
             const epoch = ++requestEpochRef.current;
             setLoading(true);
@@ -359,7 +401,7 @@ export function MobileUserViewViewer({
                     {
                         ViewID: viewId,
                         EntityName: entityName,
-                        ExtraFilter: extraFilter,
+                        ExtraFilter: combineFilters(drillFilterOverride),
                         ViewTypeOverride: viewTypeOverride,
                         TitleOverride: titleOverride,
                     },
@@ -383,12 +425,13 @@ export function MobileUserViewViewer({
                 }
             }
         },
-        [status, viewId, entityName, extraFilter, viewTypeOverride, titleOverride, OnHeaderMetaChange],
+        [status, viewId, entityName, combineFilters, viewTypeOverride, titleOverride, OnHeaderMetaChange],
     );
 
     useEffect(() => {
         setModeOverride(undefined);
-        void load(undefined, false);
+        setDrilldown(null);
+        void load(undefined, false, null);
     }, [load]);
 
     const activeMode: MobileViewDisplayMode =
@@ -398,14 +441,35 @@ export function MobileUserViewViewer({
         (nextMode: MobileViewDisplayMode) => {
             if (nextMode === activeMode && result?.Status === 'ok') return;
             setModeOverride(nextMode);
-            void load(nextMode, false);
+            const activeDrill = nextMode === 'chart' ? null : drilldown?.Filter ?? null;
+            if (nextMode === 'chart' && drilldown) {
+                setDrilldown(null);
+            }
+            void load(nextMode, false, activeDrill);
         },
-        [activeMode, result, load],
+        [activeMode, result, load, drilldown],
     );
 
-    const handleRefresh = useCallback(() => {
-        void load(modeOverride, true);
+    const handleDrillDownCategory = useCallback(
+        (category: string) => {
+            if (!result || result.Status !== 'ok' || !result.ChartConfig) return;
+            const predicate = BuildChartCategoryDrilldownFilter(result.ChartConfig, category);
+            if (!predicate) return;
+            setDrilldown({ Label: category, Filter: predicate });
+            setModeOverride('cards');
+            void load('cards', false, predicate);
+        },
+        [result, load],
+    );
+
+    const handleClearDrilldown = useCallback(() => {
+        setDrilldown(null);
+        void load(modeOverride, false, null);
     }, [load, modeOverride]);
+
+    const handleRefresh = useCallback(() => {
+        void load(modeOverride, true, activeMode === 'chart' ? null : drilldown?.Filter ?? null);
+    }, [load, modeOverride, activeMode, drilldown]);
 
     const handleLoadMore = useCallback(async () => {
         if (
@@ -426,7 +490,7 @@ export function MobileUserViewViewer({
                 {
                     ViewID: viewId,
                     EntityName: entityName,
-                    ExtraFilter: extraFilter,
+                    ExtraFilter: combineFilters(drilldown?.Filter ?? null),
                     ViewTypeOverride: viewTypeOverride,
                     TitleOverride: titleOverride,
                 },
@@ -452,7 +516,7 @@ export function MobileUserViewViewer({
                 setLoadingMore(false);
             }
         }
-    }, [status, loading, loadingMore, result, viewId, entityName, extraFilter, viewTypeOverride, titleOverride]);
+    }, [status, loading, loadingMore, result, viewId, entityName, combineFilters, drilldown, viewTypeOverride, titleOverride]);
 
     const handleOpenRecord = useCallback(
         (targetEntityName: string, recordId: string) => {
@@ -487,6 +551,9 @@ export function MobileUserViewViewer({
             LoadingMore={loadingMore}
             ActiveMode={activeMode}
             ShowOpenInExplorer={ShowOpenInExplorer}
+            DrilldownLabel={drilldown?.Label ?? null}
+            OnClearDrilldown={handleClearDrilldown}
+            OnDrillDownCategory={handleDrillDownCategory}
             OnSwitchMode={handleSwitchMode}
             OnRefresh={handleRefresh}
             OnLoadMore={handleLoadMore}
@@ -622,6 +689,38 @@ const createStyles = (Colors: MobileColorPalette) =>
             paddingHorizontal: 16,
             borderRadius: Radius.lg,
             ...Shadow.card,
+        },
+        drilldownBanner: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            backgroundColor: Colors.brandSoft,
+            borderRadius: Radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.brand,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+        },
+        drilldownBannerText: {
+            flex: 1,
+            fontSize: 12.5,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
+        },
+        drilldownClearBtn: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+        },
+        drilldownClearText: {
+            fontSize: 11.5,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
         },
         explorerCtaText: {
             fontSize: 14,

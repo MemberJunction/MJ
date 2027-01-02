@@ -151,6 +151,44 @@ describe('Metro stub & barrel top-level import safety guard', () => {
                 expect(summary.Direct.has(sym), `Missing ${sym} in @memberjunction/livekit-room-core exports`).toBe(true);
             }
         }
+
+        const viewingCoreDir = ResolvePackageDir(MOBILE_APP_ROOT, '@memberjunction/viewing-core');
+        expect(viewingCoreDir).not.toBeNull();
+        if (viewingCoreDir) {
+            const barrelPath = join(viewingCoreDir, 'dist', 'index.js');
+            expect(existsSync(barrelPath)).toBe(true);
+            const summary = CollectEffectiveExports(barrelPath);
+            for (const sym of [
+                'BuildDateBucketSqlPredicate',
+                'ChartSeriesEngine',
+                'FieldFormatterCore',
+                'FindViewTypeConfigEntry',
+                'NormalizeBuiltInViewTypeName',
+                'ResolveViewTypeRequiredFields',
+                'ViewerQueryPlanner',
+            ]) {
+                expect(summary.Direct.has(sym), `Missing ${sym} in @memberjunction/viewing-core exports`).toBe(true);
+            }
+        }
+
+        const displayCoreDir = viewingCoreDir
+            ? ResolvePackageDir(viewingCoreDir, '@memberjunction/display-core')
+            : null;
+        expect(displayCoreDir).not.toBeNull();
+        if (displayCoreDir) {
+            const barrelPath = join(displayCoreDir, 'dist', 'index.js');
+            expect(existsSync(barrelPath)).toBe(true);
+            const summary = CollectEffectiveExports(barrelPath);
+            for (const sym of [
+                'ChartSeriesEngine',
+                'CollectDisplayConfigRequiredFields',
+                'FieldFormatterEngine',
+                'NormalizeBuiltInViewTypeName',
+                'ValidateTypedDisplayConfig',
+            ]) {
+                expect(summary.Direct.has(sym), `Missing ${sym} in @memberjunction/display-core exports`).toBe(true);
+            }
+        }
     });
 
     it('enforces brand-neutral app.json identifiers, memberjunction:// scheme across docs and Maestro flows, and current UI copy', () => {

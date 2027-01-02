@@ -408,7 +408,8 @@ export function ResolveActiveTabSlug(params: {
     }
 
     if (pathname === '/inbox' || pathname.startsWith('/inbox/')) {
-        return allowedSlugs.has('inbox') ? 'inbox' : null;
+        if (allowedSlugs.has('inbox')) return 'inbox';
+        return allowedSlugs.has('home') ? 'home' : null;
     }
 
     if (
@@ -418,8 +419,9 @@ export function ResolveActiveTabSlug(params: {
         return 'dashboards';
     }
 
-    if ((pathname === '/explorer' || pathname.startsWith('/explorer/')) && allowedSlugs.has('explorer')) {
-        return 'explorer';
+    if (pathname === '/explorer' || pathname.startsWith('/explorer/')) {
+        if (allowedSlugs.has('explorer')) return 'explorer';
+        if (allowedSlugs.has('apps')) return 'apps';
     }
 
     if (

@@ -5,7 +5,10 @@ import { useRouter } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
-import { LoadUserApplications, type MobileApplication } from '@/host/applications';
+import {
+    LoadMobileSupportedApplications,
+    type MobileApplication,
+} from '@/host/applications';
 import { useMJ } from '@/providers/mj-provider';
 
 /**
@@ -33,7 +36,7 @@ export default function AppsScreen() {
     const load = useCallback(async () => {
         try {
             setError(null);
-            setApps(await LoadUserApplications());
+            setApps(await LoadMobileSupportedApplications());
         } catch (e) {
             setError(e instanceof Error ? e.message : String(e));
         } finally {
@@ -91,6 +94,7 @@ export default function AppsScreen() {
                     apps.map((app) => (
                         <Pressable
                             key={app.ID}
+                            testID={`app-card-${app.Name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
                             style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
                             accessibilityRole="button"
                             accessibilityLabel={`Open ${app.Name}`}
@@ -134,13 +138,16 @@ function AppGlyph({ icon }: { icon: string | null }) {
     // Application tiles carry saturated DB-configured brand colors (e.g. royal blue, purple,
     // crimson) designed for high-contrast white glyphs in both light and dark modes.
     const color = '#ffffff';
-    if (name.includes('comment') || name.includes('message') || name.includes('chat')) return <Icons.Send size={18} color={color} />;
+    if (name.includes('comment') || name.includes('message') || name.includes('chat')) return <Icons.MessageSquare size={18} color={color} />;
+    if (name.includes('inbox') || name.includes('envelope') || name.includes('mail')) return <Icons.Inbox size={18} color={color} />;
+    if (name.includes('book') || name.includes('library')) return <Icons.BookOpen size={18} color={color} />;
+    if (name.includes('folder')) return <Icons.Folder size={18} color={color} />;
     if (name.includes('table') || name.includes('database') || name.includes('grid')) return <Icons.Database size={18} color={color} />;
     if (name.includes('bolt') || name.includes('gear') || name.includes('sliders')) return <Icons.Sliders size={18} color={color} />;
     if (name.includes('note') || name.includes('pen') || name.includes('edit')) return <Icons.Edit size={18} color={color} />;
     if (name.includes('star') || name.includes('home')) return <Icons.Star size={18} color={color} />;
     if (name.includes('search') || name.includes('magnifying')) return <Icons.Search size={18} color={color} />;
-    return <Icons.Database size={18} color={color} />;
+    return <Icons.Grid size={18} color={color} />;
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({

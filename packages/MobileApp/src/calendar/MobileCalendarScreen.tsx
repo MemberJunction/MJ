@@ -305,6 +305,12 @@ export function MobileCalendarScreen({
     );
 
     const workweekKeys = useMemo(() => ComputeWorkweekDateKeys(anchorDateKey), [anchorDateKey]);
+    const stripDayKeys = useMemo(() => {
+        if (workweekKeys.includes(anchorDateKey)) return workweekKeys;
+        const d = ParseCalendarDateKey(anchorDateKey);
+        const startOffset = d.getDay() === 6 ? -3 : -4; // Wed..Sun so Saturday/Sunday anchor is always visible and highlighted
+        return Array.from({ length: 5 }, (_, i) => AddCalendarDays(anchorDateKey, startOffset + i));
+    }, [workweekKeys, anchorDateKey]);
     const myDaySummary = useMemo(
         () => ComputeMyDaySummary(visibleEvents, anchorDateKey, now),
         [visibleEvents, anchorDateKey, now],
@@ -629,14 +635,14 @@ export function MobileCalendarScreen({
                     <Pressable
                         testID="calendar-new-event-btn"
                         accessibilityRole="button"
+                        accessibilityLabel="New Event"
                         onPress={() => {
                             setEventToEdit(null);
                             setCreateModalOpen(true);
                         }}
-                        style={styles.newBtn}
+                        style={styles.newIconBtn}
                     >
-                        <Icons.Plus size={14} color={Colors.inverse} />
-                        <Text style={styles.newBtnText}>New Event</Text>
+                        <Icons.Plus size={15} color={Colors.inverse} />
                     </Pressable>
                 ) : null}
                 <View style={styles.segmented} testID="calendar-view-toggle">
@@ -693,7 +699,7 @@ export function MobileCalendarScreen({
             </View>
 
             <View style={styles.weekStrip} testID="calendar-workweek-strip">
-                {workweekKeys.map((dayKey) => {
+                {stripDayKeys.map((dayKey) => {
                     const d = ParseCalendarDateKey(dayKey);
                     const selected = dayKey === anchorDateKey;
                     return (

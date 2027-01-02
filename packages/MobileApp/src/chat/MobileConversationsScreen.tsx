@@ -193,6 +193,9 @@ function ConversationRow({ conv, first }: { conv: ConversationSummary; first: bo
     const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
+            testID={`conversation-row-${conv.Id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`Open conversation ${conv.Title}`}
             onPress={() => router.push({ pathname: '/chat/[id]', params: { id: conv.Id } })}
             style={({ pressed }) => [
                 styles.row,

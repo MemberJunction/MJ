@@ -18,12 +18,14 @@ import {
 } from '@memberjunction/core';
 import {
     BuildProjectVisibilityFilter,
+    ResourcePermissionEngine,
     UserViewEngine,
     type MJUserViewEntityExtended,
     type ViewGridState,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    BuildDateBucketSqlPredicate,
     ChartSeriesEngine,
     FieldFormatterCore,
     FindViewTypeConfigEntry,
@@ -394,9 +396,12 @@ function toChartSeriesConfig(
         sortByRaw === 'category' || sortByRaw === 'value_desc' || sortByRaw === 'value_asc'
             ? sortByRaw
             : undefined;
+    const defaultMaxCategories = dateBucket ? 12 : DEFAULT_MOBILE_CHART_MAX_CATEGORIES;
     const maxCategories =
-        readCaseInsensitiveNumber(rawConfig, 'maxCategories') ?? DEFAULT_MOBILE_CHART_MAX_CATEGORIES;
-    const groupOther = readCaseInsensitiveBool(rawConfig, true, 'groupOther');
+        readCaseInsensitiveNumber(rawConfig, 'maxCategories') ?? defaultMaxCategories;
+    // Time-series date-bucketed charts should not lump remaining periods into a single "Other"
+    // mega-bucket (which distorts Y-axis scale and squashes individual period bars) unless explicitly requested.
+    const groupOther = readCaseInsensitiveBool(rawConfig, !dateBucket, 'groupOther');
     const secondarySeriesLabel = readCaseInsensitiveString(rawConfig, 'secondarySeriesLabel');
     const title = readCaseInsensitiveString(rawConfig, 'title') ?? null;
     const showDataLabels = readCaseInsensitiveBool(rawConfig, true, 'showDataLabels', 'dataLabels');
@@ -652,6 +657,79 @@ async function loadProjectsForViewIds(
  * respecting entity read permissions), enriched with `MJ: View Types` badges and linked
  * accessible `MJ: Projects` pills via batched queries (never N+1).
  */
+/**
+ * Ensures `ResourcePermissionEngine` is hydrated before evaluating `MJUserViewEntityExtended.UserCanView`
+ * so `ViewResourceTypeID` finds `'MJ: User Views'` instead of throwing when MobileApp boots without
+ * Explorer's desktop `StartupManager`.
+ */
+async function ensureResourcePermissionsLoaded(
+    forceRefresh: boolean,
+    currentUser: UserInfo | undefined,
+): Promise<boolean> {
+    try {
+        if (typeof ResourcePermissionEngine?.Instance?.Config === 'function') {
+            await ResourcePermissionEngine.Instance.Config(forceRefresh, currentUser);
+        }
+        const types = ResourcePermissionEngine?.Instance?.ResourceTypes ?? [];
+        return types.some((rt) => rt.Entity === 'MJ: User Views');
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Safely evaluates whether `currentUser` can view a saved `MJ: User Views` record.
+ * Owned views are always readable; shared views consult `view.UserCanView` once
+ * `ResourcePermissionEngine` has loaded `'MJ: User Views'`, never throwing if the
+ * resource-type catalog is restricted or absent.
+ */
+function canCurrentUserViewSavedView(
+    view: MJUserViewEntityExtended,
+    isOwned: boolean,
+    hasUserViewResourceType: boolean,
+): boolean {
+    if (isOwned) {
+        return true;
+    }
+    if (!view.IsShared) {
+        return false;
+    }
+    if (!hasUserViewResourceType) {
+        // When `MJ: Resource Types` is loaded without a matching entry or permission-constrained,
+        // avoid throwing inside `ViewResourceTypeID` getter; honor explicit boolean if non-throwing.
+        return false;
+    }
+    try {
+        return view.UserCanView !== false;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Builds a safe SQL `ExtraFilter` clause to drill down from a tapped chart category
+ * into the matching underlying entity records in Cards/Table mode.
+ */
+export function BuildChartCategoryDrilldownFilter(
+    config: ChartSeriesConfig,
+    categoryLabel: string,
+): string | null {
+    const fieldName = config.CategoryField?.trim();
+    if (!fieldName) return null;
+    const trimmedLabel = categoryLabel.trim();
+    if (trimmedLabel === 'Other') return null;
+
+    if (config.DateBucket) {
+        return BuildDateBucketSqlPredicate(fieldName, trimmedLabel, config.DateBucket);
+    }
+
+    const safeField = fieldName.replace(/\]/g, ']]');
+    if (!trimmedLabel || trimmedLabel === '(Blank)') {
+        return `[${safeField}] IS NULL`;
+    }
+    return `[${safeField}] = '${EscapeSQLString(trimmedLabel)}'`;
+}
+
 export async function LoadAccessibleViews(
     options: { ForceRefresh?: boolean; ContextUser?: UserInfo } = {},
 ): Promise<MobileSavedViewItem[]> {
@@ -660,9 +738,10 @@ export async function LoadAccessibleViews(
     const currentUserId = currentUser?.ID?.trim() ?? '';
 
     const rv = new RunView();
-    const [viewTypesById] = await Promise.all([
+    const [viewTypesById, , hasUserViewResourceType] = await Promise.all([
         loadViewTypesMap(rv, currentUser),
         UserViewEngine.Instance.Config(Boolean(options.ForceRefresh), currentUser),
+        ensureResourcePermissionsLoaded(Boolean(options.ForceRefresh), currentUser),
     ]);
 
     const allViews = UserViewEngine.Instance.AllViews ?? [];
@@ -674,7 +753,7 @@ export async function LoadAccessibleViews(
         const isOwned = Boolean(currentUserId && UUIDsEqual(view.UserID, currentUserId));
         const isShared = Boolean(view.IsShared);
         if (!isOwned && !isShared) continue;
-        if (view.UserCanView === false) continue;
+        if (!canCurrentUserViewSavedView(view, isOwned, hasUserViewResourceType)) continue;
 
         const entity = entitiesById.Get(view.EntityID);
         if (!entity || !canReadEntity(entity, currentUser)) continue;
@@ -832,7 +911,10 @@ export async function LoadSavedViewExecution(
         let viewEntity: MJUserViewEntityExtended | null = null;
         let entity: EntityInfo | null = null;
 
-        const viewTypesById = await loadViewTypesMap(rv, currentUser);
+        const [viewTypesById, hasUserViewResourceType] = await Promise.all([
+            loadViewTypesMap(rv, currentUser),
+            ensureResourcePermissionsLoaded(Boolean(options.ForceRefreshView), currentUser),
+        ]);
 
         if (target.ViewID?.trim()) {
             const viewId = target.ViewID.trim();
@@ -861,8 +943,7 @@ export async function LoadSavedViewExecution(
             // and LLM-authored User View artifact refs cannot open another user's private view.
             const currentUserId = currentUser?.ID?.trim() ?? '';
             const isOwner = Boolean(currentUserId && UUIDsEqual(viewEntity.UserID, currentUserId));
-            const isShared = Boolean(viewEntity.IsShared);
-            if (viewEntity.UserCanView === false || (!isOwner && !isShared)) {
+            if (!canCurrentUserViewSavedView(viewEntity, isOwner, hasUserViewResourceType)) {
                 return {
                     Status: 'permission-denied',
                     Message: 'You do not have permission to view this saved view.',

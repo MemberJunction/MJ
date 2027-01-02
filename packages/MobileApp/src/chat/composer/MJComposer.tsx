@@ -236,6 +236,7 @@ export function MJComposer({
                     placeholderTextColor={Colors.ink3}
                     style={styles.composerInput}
                     multiline
+                    value={Platform.OS === 'web' ? text : undefined}
                     onFocus={() => setFocused(true)}
                     onBlur={() => setFocused(false)}
                     onChangeText={(t) => {
@@ -280,11 +281,11 @@ export function MJComposer({
                     }}
                 >
                     {/*
-                      * Children rather than `value`: a TextInput that has children uses them as its
-                      * content, which is the only way to style individual runs. That is what turns
-                      * an inserted mention into a chip instead of plain text.
+                      * Native RN supports styled JSX children inside TextInput so inserted mentions
+                      * render as chips. React Native Web serializes children of <textarea> to
+                      * "[object Object]", so web binds `value={text}` above instead.
                       */}
-                    <ChipText Text={text} Mentions={inserted} />
+                    {Platform.OS === 'web' ? null : <ChipText Text={text} Mentions={inserted} />}
                 </TextInput>
                 {/*
                   * Unified bottom action rail inside the elevated composer card: skills, mentions,

@@ -22,6 +22,11 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
+    SanitizeInboxMessageBody,
+    SanitizeInboxSnippet,
+    StripHtmlToCleanPlainText,
+} from '@/inbox/inbox-text-sanitizer';
+import {
     DEFAULT_INBOX_SNOOZE_HOURS,
     DeduplicateInboxParticipants,
     NormalizeInboxChannel,
@@ -249,23 +254,7 @@ function isUnknownOperationResult<T>(res: RemoteOpResult<T>): boolean {
  * Strips HTML markup cleanly into readable plain text for messages that only carry `BodyHTML`.
  */
 export function StripHtmlToPlainText(html: string | null | undefined): string {
-    if (!html) return '';
-    return html
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<\s*br\s*\/?>/gi, '\n')
-        .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/&amp;/gi, '&')
-        .replace(/&lt;/gi, '<')
-        .replace(/&gt;/gi, '>')
-        .replace(/&quot;/gi, '"')
-        .replace(/&#39;/gi, "'")
-        .replace(/[ \t]+\n/g, '\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/[ \t]{2,}/g, ' ')
-        .trim();
+    return StripHtmlToCleanPlainText(html);
 }
 
 /**
@@ -374,7 +363,10 @@ export function MapUnifiedInboxThreadRow(
     return {
         ThreadKey: row.ID,
         Subject: row.Subject?.trim() || '(No subject)',
-        Preview: row.Snippet?.trim() || row.TriageSummary?.trim() || 'Tap to view thread',
+        Preview:
+            SanitizeInboxSnippet(row.Snippet) ||
+            SanitizeInboxSnippet(row.TriageSummary) ||
+            'Tap to view thread',
         SenderName: senderName,
         Channel: channel,
         ReceivedLabel: formatRelativeAge(row.LastMessageAt, nowMs),
@@ -416,7 +408,7 @@ export function MapUnifiedInboxMessageRow(
     const direction =
         (row.Direction ?? '').trim().toLowerCase() === 'outbound' ? 'Outbound' : 'Inbound';
     const rawTime = row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt;
-    const plainBody = row.BodyPlainText?.trim() || StripHtmlToPlainText(row.BodyHTML);
+    const plainBody = SanitizeInboxMessageBody(row.BodyPlainText, row.BodyHTML);
 
     return {
         ID: row.ID,

@@ -209,6 +209,14 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
     return {
         ...actual,
+        ResourcePermissionEngine: {
+            Instance: {
+                Config: vi.fn(async () => undefined),
+                get ResourceTypes() {
+                    return [{ ID: 'RT-USER-VIEWS', Name: 'User Views', Entity: 'MJ: User Views' }];
+                },
+            },
+        },
         UserViewEngine: {
             Instance: {
                 Config: vi.fn(async () => undefined),
@@ -245,6 +253,7 @@ vi.mock('@/providers/mj-provider', () => ({
 
 import { ViewChart } from '@/components/charts/ViewChart';
 import {
+    BuildChartCategoryDrilldownFilter,
     FilterMobileSavedViews,
     LoadAccessibleViews,
     LoadSavedViewExecution,
@@ -622,5 +631,28 @@ describe('Mobile View Viewer — L0 MJ#8653 narrow-field Chart projection & mode
         await TestRenderer.act(async () => {
             renderer.unmount();
         });
+    });
+
+    it('BuildChartCategoryDrilldownFilter builds safe date-bucket and string-equality SQL predicates', () => {
+        const monthPredicate = BuildChartCategoryDrilldownFilter(
+            { ChartType: 'combo', CategoryField: 'OrderDate', ValueField: 'TotalAmount', Op: 'sum', DateBucket: 'month' },
+            '2019-07',
+        );
+        expect(monthPredicate).toContain('OrderDate');
+        expect(monthPredicate).toContain('2019-07-01');
+        expect(monthPredicate).toContain('2019-08-01');
+
+        const regionPredicate = BuildChartCategoryDrilldownFilter(
+            { ChartType: 'bar', CategoryField: 'Region', ValueField: 'TotalAmount', Op: 'sum' },
+            "O'Brien",
+        );
+        expect(regionPredicate).toBe("[Region] = 'O''Brien'");
+
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', ValueField: 'TotalAmount', Op: 'sum' },
+                'Other',
+            ),
+        ).toBeNull();
     });
 });
