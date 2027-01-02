@@ -163,7 +163,21 @@ async function loadTestingEngine() {
     }
 }
 
-export async function runCli(argv = process.argv.slice(2)) {
+export function collectSandboxIsolationUrls(args) {
+    const absolutePageGateUrl =
+        args.pageGateUrl && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(args.pageGateUrl.trim())
+            ? args.pageGateUrl
+            : '';
+    return [
+        args.apiUrl,
+        args.explorerUrl,
+        args.mcpUrl,
+        args.a2aUrl,
+        absolutePageGateUrl,
+    ].filter(Boolean);
+}
+
+export async function runCli(argv = process.argv.slice(2), deps = {}) {
     const args = parseArgs(argv);
     if (!args.apiUrl) {
         throw new Error(
@@ -171,7 +185,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         );
     }
 
-    const engine = await loadTestingEngine();
+    const engine = deps.engine ?? (await loadTestingEngine());
 
     // Enforce fail-closed local/private-network DNS isolation whenever isolated sandbox mode
     // or defensive resource-limit probes are requested.
@@ -180,7 +194,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         args.categories.some((c) => c.toLowerCase() === 'resource-limits') ||
         args.includeProbes.includes('core-resource-limits-and-rate-limits');
     if (needsSandboxIsolation) {
-        const urlsToValidate = [args.apiUrl, args.explorerUrl].filter(Boolean);
+        const urlsToValidate = collectSandboxIsolationUrls(args);
         for (const targetUrl of urlsToValidate) {
             const check = await engine.ValidateLocalSandboxTargetAsync(targetUrl, args.allowLocalTarget);
             if (!check.Valid) {

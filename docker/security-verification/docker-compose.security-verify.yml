@@ -143,6 +143,7 @@ services:
       MJ_SECURITY_REPORT_MD: "/app/security-results/scorecard.md"
       SECURITY_VERIFY_MODE: "${SECURITY_VERIFY_MODE:-cli}"
     volumes:
+      - ../../scripts/security:/app/scripts/security:ro
       - ./results:/app/security-results
     entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
     command:

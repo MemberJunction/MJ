@@ -40,21 +40,25 @@ From the repository root:
 # 1. Copy example environment variables and set an ephemeral encryption key + passwords
 cp docker/security-verification/.env.security.example docker/security-verification/.env.security
 
-# 2. Build images (requires network at image-build time only; runtime network is air-gapped)
+# 2. Ensure generated entities/forms exist for Dockerfile.api & Dockerfile.explorer (one-time per checkout)
+#    Skip if docker/regression/.docker-generated/ is already populated.
+./docker/regression/gen-forms.sh
+
+# 3. Build images (requires network at image-build time only; runtime network is air-gapped)
 docker compose \
   --env-file docker/security-verification/.env.security \
   -f docker/security-verification/docker-compose.security-verify.yml build
 
-# 3. Run the isolated white-hat security verification suite
+# 4. Run the isolated white-hat security verification suite
 docker compose \
   --env-file docker/security-verification/.env.security \
   -f docker/security-verification/docker-compose.security-verify.yml \
   up --abort-on-container-exit --exit-code-from security-verifier
 
-# 4. Inspect SHA-256 bound reports
+# 5. Inspect SHA-256 bound reports
 cat docker/security-verification/results/scorecard.md
 
-# 5. Tear down and wipe the ephemeral database
+# 6. Tear down and wipe the ephemeral database
 docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
 ```
 
