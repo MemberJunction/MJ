@@ -2159,7 +2159,7 @@ describe('RealtimeClientSessionService — app awareness', () => {
             App: { Name: 'Knowledge Hub', Description: '' },
             ActiveNavItem: { Name: 'Analytics' },
             OtherNavItems: [],
-            User: { Name: 'Amith', Roles: [] },
+            User: { Name: 'Alex', Roles: [] },
             View: { FreeText: 'reviewing the cluster chart' },
             Capabilities: { Tools: [{ Name: 'ExportCSV', Description: 'd', InputSchema: {} }] },
         };

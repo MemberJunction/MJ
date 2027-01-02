@@ -168,8 +168,12 @@ export function ToPersistedMintSnapshot(
     if (snapshot.serverHeld) {
         return { ...routing, serverHeld: true };
     }
+    // Check the prototype chain rather than the instance property, because BaseModel's constructor
+    // installs an own-property L0 privacy-guard wrapper around RefreshClientSessionCredential on
+    // every instance even when the subclass inherits BaseRealtimeModel's default implementation.
+    const proto = Object.getPrototypeOf(model) as Partial<BaseRealtimeModel> | null;
     const refreshReadsSessionConfig =
-        model.RefreshClientSessionCredential !== BaseRealtimeModel.prototype.RefreshClientSessionCredential;
+        proto?.RefreshClientSessionCredential !== BaseRealtimeModel.prototype.RefreshClientSessionCredential;
     return {
         ...routing,
         sessionParams: snapshot.sessionParams,

@@ -261,6 +261,7 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
         AvailableScopes: [
             'https://www.googleapis.com/auth/gmail.readonly',
             'https://www.googleapis.com/auth/gmail.modify',
+            'https://mail.google.com/',
             'https://www.googleapis.com/auth/gmail.compose',
             'https://www.googleapis.com/auth/gmail.send',
             'https://www.googleapis.com/auth/calendar.readonly',
@@ -268,7 +269,10 @@ export const CONNECTED_ACCOUNT_PROVIDER_CATALOG: readonly ConnectedAccountProvid
             'https://www.googleapis.com/auth/calendar',
             'https://www.googleapis.com/auth/meetings.space.readonly',
             'https://www.googleapis.com/auth/chat.spaces.readonly',
+            'https://www.googleapis.com/auth/chat.messages',
             'https://www.googleapis.com/auth/chat.messages.readonly',
+            'https://www.googleapis.com/auth/chat.messages.create',
+            'https://www.googleapis.com/auth/chat.messages.reactions',
             'https://www.googleapis.com/auth/chat.memberships.readonly',
         ],
         CredentialNames: ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'],

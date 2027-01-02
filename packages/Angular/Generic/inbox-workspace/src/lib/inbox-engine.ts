@@ -13,6 +13,7 @@
 import type { IMetadataProvider } from '@memberjunction/core';
 import {
   ApplyThreadMutationToViewCounts,
+  type InboxPersonProfileModel,
   type InboxThreadModel,
   type InboxViewKey,
   type InboxWorkspaceViewCounts,
@@ -32,6 +33,12 @@ const MAX_CLIENT_AVATAR_CACHE_ENTRIES = 500; // caps in-memory 48x48 JPEG base64
 
 /** TTL for cached participant avatars and negative 404 misses (30 minutes). */
 const CLIENT_AVATAR_CACHE_TTL_MS = 30 * 60 * 1000; // avoids redundant Graph /photos/48x48 fetches across views
+
+/** Maximum cached person hover card profiles per user. */
+const MAX_CLIENT_PERSON_PROFILE_CACHE_ENTRIES = 200; // bounds browser memory across large multi-participant mailboxes
+
+/** TTL for cached person hover card profiles (10 minutes). */
+const CLIENT_PERSON_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000; // matches server-side person profile TTL for crisp hover UX
 
 /** Cached thread list snapshot for a single `(view, channelTypeID)` scope. */
 export interface InboxCachedViewSnapshot {
@@ -54,6 +61,11 @@ interface ClientAvatarEntry {
   ExpiresAtMs: number;
 }
 
+interface ClientPersonProfileEntry {
+  Profile: InboxPersonProfileModel | null;
+  ExpiresAtMs: number;
+}
+
 interface InboxUserCacheBucket {
   Views: Map<string, InboxCachedViewSnapshot>;
   PrefetchedPages: Map<string, InboxPrefetchedPage>;
@@ -61,6 +73,11 @@ interface InboxUserCacheBucket {
   ViewCountsByChannel: Map<string, { Counts: InboxWorkspaceViewCounts; FetchedAtMs: number }>;
   Avatars: Map<string, ClientAvatarEntry>;
   InFlightAvatars: Map<string, Promise<string | null>>;
+  PersonProfiles: Map<string, ClientPersonProfileEntry>;
+  InFlightPersonProfiles: Map<string, Promise<InboxPersonProfileModel | null>>;
+  PersonProfileGeneration: number;
+  PersonProfileBypassUntilMs: number;
+  PersonProfileBypassedKeys: Set<string>;
 }
 
 function normalizeUserId(provider: IMetadataProvider, explicitUserID?: string | null): string | null {
@@ -122,6 +139,11 @@ export class InboxEngine {
         ViewCountsByChannel: new Map(),
         Avatars: new Map(),
         InFlightAvatars: new Map(),
+        PersonProfiles: new Map(),
+        InFlightPersonProfiles: new Map(),
+        PersonProfileGeneration: 0,
+        PersonProfileBypassUntilMs: 0,
+        PersonProfileBypassedKeys: new Set(),
       };
       byUser.set(userId, bucket);
     }
@@ -387,6 +409,94 @@ export class InboxEngine {
   }
 
   /**
+   * Resolve a person hover card profile through the strictly user-scoped client cache
+   * with TTL expiration and concurrent in-flight deduplication.
+   */
+  public static async GetOrFetchPersonProfile(
+    provider: IMetadataProvider,
+    profileKey: string,
+    fetcher: (bypassServerCache: boolean) => Promise<{
+      Ok: boolean;
+      Profile: InboxPersonProfileModel | null;
+      Cacheable?: boolean;
+    }>,
+    nowMs = Date.now(),
+    explicitUserID?: string | null,
+  ): Promise<InboxPersonProfileModel | null> {
+    const clone = (p: InboxPersonProfileModel | null): InboxPersonProfileModel | null =>
+      p
+        ? {
+            ...p,
+            BusinessPhones: [...p.BusinessPhones],
+            LinkedRecords: p.LinkedRecords.map((r) => ({ ...r })),
+          }
+        : null;
+
+    const bucket = this.getOrCreateBucket(provider, explicitUserID);
+    const key = profileKey.trim().toLowerCase();
+    if (!bucket || !key) {
+      const res = await fetcher(false).catch(() => ({ Ok: false, Profile: null, Cacheable: false }));
+      return res.Ok ? clone(res.Profile) : null;
+    }
+
+    const cached = bucket.PersonProfiles.get(key);
+    if (cached) {
+      if (cached.ExpiresAtMs > nowMs) {
+        bucket.PersonProfiles.delete(key);
+        bucket.PersonProfiles.set(key, cached);
+        return clone(cached.Profile);
+      }
+      bucket.PersonProfiles.delete(key);
+    }
+
+    const existingFlight = bucket.InFlightPersonProfiles.get(key);
+    if (existingFlight) {
+      return existingFlight.then((p) => clone(p));
+    }
+
+    const generation = bucket.PersonProfileGeneration;
+    const bypassServerCache =
+      nowMs < bucket.PersonProfileBypassUntilMs && !bucket.PersonProfileBypassedKeys.has(key);
+
+    const promise = fetcher(bypassServerCache)
+      .then((res) => {
+        const currentBucket = this.getOrCreateBucket(provider, explicitUserID);
+        if (
+          res.Ok &&
+          res.Cacheable !== false &&
+          currentBucket === bucket &&
+          bucket.PersonProfileGeneration === generation
+        ) {
+          if (bypassServerCache) {
+            bucket.PersonProfileBypassedKeys.add(key);
+          }
+          if (bucket.PersonProfiles.has(key)) {
+            bucket.PersonProfiles.delete(key);
+          } else if (bucket.PersonProfiles.size >= MAX_CLIENT_PERSON_PROFILE_CACHE_ENTRIES) {
+            const oldest = bucket.PersonProfiles.keys().next().value;
+            if (oldest !== undefined) {
+              bucket.PersonProfiles.delete(oldest);
+            }
+          }
+          bucket.PersonProfiles.set(key, {
+            Profile: clone(res.Profile),
+            ExpiresAtMs: Date.now() + CLIENT_PERSON_PROFILE_CACHE_TTL_MS,
+          });
+        }
+        return res.Ok ? clone(res.Profile) : null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (bucket.InFlightPersonProfiles.get(key) === promise) {
+          bucket.InFlightPersonProfiles.delete(key);
+        }
+      });
+
+    bucket.InFlightPersonProfiles.set(key, promise);
+    return promise;
+  }
+
+  /**
    * Immediately evict cached views, prefetched pages, and counts for the active user (or all users
    * on the provider). Called on `SpaceGrantRevoked`, explicit `Refresh()`, and account toggles.
    */
@@ -407,6 +517,11 @@ export class InboxEngine {
       bucket.PrefetchedPages.clear();
       bucket.InFlightPrefetches.clear();
       bucket.ViewCountsByChannel.clear();
+      bucket.PersonProfileGeneration++;
+      bucket.PersonProfiles.clear();
+      bucket.InFlightPersonProfiles.clear();
+      bucket.PersonProfileBypassUntilMs = Date.now() + CLIENT_PERSON_PROFILE_CACHE_TTL_MS;
+      bucket.PersonProfileBypassedKeys.clear();
       if (options?.IncludeAvatars) {
         bucket.Avatars.clear();
         bucket.InFlightAvatars.clear();
@@ -414,6 +529,9 @@ export class InboxEngine {
       return;
     }
 
+    for (const bucket of byUser.values()) {
+      bucket.PersonProfileGeneration++;
+    }
     byUser.clear();
   }
 }

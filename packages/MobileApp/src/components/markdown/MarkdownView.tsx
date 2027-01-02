@@ -25,6 +25,7 @@ import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { HighlightCode } from './highlight';
 import { DecodeEntities } from './decode-entities';
+import { ParseInlineBoldFallback } from './inline-bold-fallback';
 
 /**
  * Native markdown renderer.
@@ -106,7 +107,7 @@ function renderBlock(token: Token, key: string, styles: MarkdownStyles): React.R
             const t = token as Tokens.Text;
             return (
                 <Text key={key} style={styles.paragraph}>
-                    {t.tokens ? renderInline(t.tokens, key, styles) : DecodeEntities(t.text)}
+                    {t.tokens ? renderInline(t.tokens, key, styles) : renderPlainTextWithBoldFallback(DecodeEntities(t.text), key, styles)}
                 </Text>
             );
         }
@@ -172,7 +173,7 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string, styles: Ma
                 const t = token as Tokens.Text;
                 return t.tokens
                     ? <Text key={key}>{renderInline(t.tokens, key, styles)}</Text>
-                    : DecodeEntities(t.text);
+                    : renderPlainTextWithBoldFallback(DecodeEntities(t.text), key, styles);
             }
             case 'strong':
                 return <Text key={key} style={styles.bold}>{renderInline((token as Tokens.Strong).tokens, key, styles)}</Text>;
@@ -314,6 +315,29 @@ function SvgBlock({ xml }: { xml: string }) {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function renderPlainTextWithBoldFallback(
+    text: string,
+    keyPrefix: string,
+    styles: MarkdownStyles,
+): React.ReactNode {
+    if (!text.includes('**')) {
+        return text;
+    }
+    const segments = ParseInlineBoldFallback(text);
+    if (segments.length === 1 && !segments[0].Bold) {
+        return segments[0].Text;
+    }
+    return segments.map((seg, idx) =>
+        seg.Bold ? (
+            <Text key={`${keyPrefix}-bf${idx}`} style={styles.bold}>
+                {seg.Text}
+            </Text>
+        ) : (
+            <Text key={`${keyPrefix}-bf${idx}`}>{seg.Text}</Text>
+        ),
+    );
+}
 
 function openUrl(href: string | null | undefined): void {
     if (!href) return;

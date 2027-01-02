@@ -21,11 +21,11 @@ test('the default is Shared (even with InstanceCode in Shared mode), and PerConn
     assert.equal(ResolveCatalogSource(connection(null)), 'Shared');
     assert.equal(ResolveCatalogSource(connection('{}')), 'Shared');
     assert.equal(ResolveCatalogSource(connection(null, 'ci-2', 'default', 'Shared')), 'Shared');
-    assert.equal(ResolveCatalogSource(connection(null, 'ci-2', 'bluecypress', 'Shared')), 'Shared');
-    assert.equal(ResolveCatalogSource(connection(null, 'ci-3', 'bluecypress', 'Per Instance')), 'PerConnection');
-    assert.equal(ResolveCatalogSource(connection('{}', 'ci-3', 'bluecypress', 'Per Instance')), 'PerConnection');
+    assert.equal(ResolveCatalogSource(connection(null, 'ci-2', 'northstar', 'Shared')), 'Shared');
+    assert.equal(ResolveCatalogSource(connection(null, 'ci-3', 'northstar', 'Per Instance')), 'PerConnection');
+    assert.equal(ResolveCatalogSource(connection('{}', 'ci-3', 'northstar', 'Per Instance')), 'PerConnection');
     // Explicit configuration still wins over the StorageMode default
-    assert.equal(ResolveCatalogSource(connection('{"catalogSource":"shared"}', 'ci-3', 'bluecypress', 'Per Instance')), 'Shared');
+    assert.equal(ResolveCatalogSource(connection('{"catalogSource":"shared"}', 'ci-3', 'northstar', 'Per Instance')), 'Shared');
 });
 
 test('a connection opts in through its own Configuration', () => {

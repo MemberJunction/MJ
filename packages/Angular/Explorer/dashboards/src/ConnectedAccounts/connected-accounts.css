@@ -1108,6 +1108,59 @@ mj-page-body {
     border: 1px solid var(--mj-status-info-border);
 }
 
+/* Admin Unified Inbox Channel Opt-In Toggles (semantic design tokens only) */
+.ca-admin-channels {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--mj-bg-surface-sunken);
+    border: 1px solid var(--mj-border-subtle);
+}
+
+.ca-admin-channels__header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--mj-text-secondary);
+}
+
+.ca-admin-channel-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 6px;
+    border-top: 1px solid var(--mj-border-subtle);
+}
+
+.ca-admin-channel-row__info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.ca-admin-channel-row__name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+}
+
+.ca-admin-channel-row__hint {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--mj-text-muted);
+}
+
 @media (max-width: 768px) {
     mj-page-body {
         padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));

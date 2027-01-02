@@ -32,7 +32,7 @@ function makeProject(overrides: Partial<ProjectSummaryModel> = {}): ProjectSumma
     Icon: 'fa-solid fa-rocket',
     IsArchived: false,
     OwnerUserID: 'AAAAAAAA-0000-4000-8000-000000000001',
-    OwnerName: 'Amith',
+    OwnerName: 'Alex',
     Visibility: 'Shared',
     EffectivePermission: 'Owner',
     MemberCount: 4,
@@ -80,7 +80,7 @@ describe('project-ux-core (L0 headless)', () => {
     expect(ResolveProjectIcon(null)).toBe('fa-solid fa-layer-group');
     expect(ResolveProjectIcon('fa-rocket')).toBe('fa-solid fa-rocket');
     expect(ResolveProjectIcon('fa-regular fa-star')).toBe('fa-regular fa-star');
-    expect(ComputeMemberInitials('Amith Nagarajan')).toBe('AN');
+    expect(ComputeMemberInitials('Alex Morgan')).toBe('AM');
     expect(ComputeMemberInitials('Sage')).toBe('SA');
     expect(ComputeMemberInitials('')).toBe('?');
   });

@@ -9,6 +9,7 @@
 import { Metadata, RunView, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import {
     CollectRealtimeSessionIDs,
+    MentionAutocomplete,
     MapRealtimeSessionMeta,
     REALTIME_SESSION_META_FIELDS,
     type RealtimeSessionMetaRow,
@@ -16,21 +17,28 @@ import {
 } from '@memberjunction/conversations-runtime';
 import {
     ConversationEngine,
+    type MJAIAgentEntity,
     type MJConversationEntity,
     type MJConversationDetailEntity,
     type MJConversationArtifactEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     ArtifactLinkQueries,
     BuildArtifactLinks,
     IsArtifactVisible,
     type ArtifactLinkRow,
 } from '@/data/services/artifact-scope';
+import {
+    LoadConversationDetailArtifactsMap,
+    type ConversationMessageArtifactRef,
+} from '@/data/services/artifacts';
 
 const ENTITY_CONVERSATION = 'MJ: Conversations';
 const ENTITY_CONVERSATION_DETAIL = 'MJ: Conversation Details';
 const ENTITY_CONVERSATION_ARTIFACT = 'MJ: Conversation Artifacts';
+
+type AgentDisplay = Pick<MJAIAgentEntity, 'ID' | 'Name' | 'LogoURL' | 'IconClass'>;
 
 /**
  * A conversation (`MJ: Conversations` entity) plus the message-level metadata the
@@ -45,10 +53,8 @@ export type ConversationListItem = {
     LatestAt: Date;
     /** Whether the latest agent task is still running. */
     live: boolean;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    /** Distinct agent IDs that have participated. Empty if unknown. */
-    AgentIds: string[];
-    /** Distinct agent display names (parallel to agentIds when known). */
-    AgentNames: string[];
+    /** Participating agents, most recent first. */
+    Agents: AgentDisplay[];
     /** Message count in Main, over the recent rows the list loads. */
     messageCount: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 };
@@ -128,30 +134,49 @@ export async function LoadConversations(contextUser?: UserInfo): Promise<Convers
         byConv.get(d.ConversationID)!.push(d);
     }
 
-    const lookups = await loadListLookups(rv, currentUser);
-
-    return conversations.map((conv) => buildListItem(conv, rowsOnMain(conv, byConv.get(conv.ID) ?? []), lookups.AgentNameById));
+    const agents = await loadParticipantAgents(rv, md, currentUser, allDetails);
+    return conversations.map((conv) => buildListItem(conv, rowsOnMain(conv, byConv.get(conv.ID) ?? []), agents));
 }
 
-/** The list's lookups: agent display names. */
-type ListLookups = {
-    AgentNameById: Map<string, string>;
-};
+/**
+ * Reuse the signed-in user's roster. Older threads can include agents outside today's
+ * picker, so request just those missing participants, never the whole catalog of logos.
+ */
+async function loadParticipantAgents(
+    rv: RunView,
+    md: Metadata,
+    user: UserInfo | undefined,
+    details: readonly Pick<ListDetailRow, 'AgentID'>[],
+): Promise<UUIDMap<AgentDisplay>> {
+    const agents = new UUIDMap<AgentDisplay>();
+    const missing = new UUIDSet();
+    for (const row of details) if (row.AgentID) missing.Add(row.AgentID);
+    if (!missing.Size) return agents;
 
-/** Loads the list's lookups: the AI Agents names. A failed read leaves the map empty. */
-async function loadListLookups(rv: RunView, user: UserInfo | undefined): Promise<ListLookups> {
-    const lookups: ListLookups = { AgentNameById: new Map() };
-    try {
-        const agentsResult = await rv.RunView<{ ID: string; Name: string }>(
-            { EntityName: 'MJ: AI Agents', Fields: ['ID', 'Name'], MaxRows: 500, ResultType: 'simple' },
-            user,
-        );
-        const agents = agentsResult?.Success ? (agentsResult.Results ?? []) : [];
-        for (const a of agents) lookups.AgentNameById.set(a.ID, a.Name);
-    } catch {
-        // Non-fatal — unknown agents show without names.
+    if (user && user === md.CurrentUser) {
+        for (const agent of MentionAutocomplete.Instance.getAvailableAgents()) {
+            if (missing.Delete(agent.ID)) {
+                agents.Set(agent.ID, { ID: agent.ID, Name: agent.Name, LogoURL: agent.LogoURL, IconClass: agent.IconClass });
+            }
+        }
     }
-    return lookups;
+    if (!missing.Size) return agents;
+
+    try {
+        const ids = Array.from(missing, id => `'${EscapeSQLString(id)}'`).join(',');
+        const result = await rv.RunView<AgentDisplay>({
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'Name', 'LogoURL', 'IconClass'],
+            ExtraFilter: `ID IN (${ids})`,
+            ResultType: 'simple',
+        }, user);
+        if (result.Success) {
+            for (const agent of result.Results) agents.Set(agent.ID, agent);
+        }
+    } catch {
+        // Missing avatar metadata should never block reading the conversation.
+    }
+    return agents;
 }
 
 /** The rows of a conversation in Main. */
@@ -163,7 +188,7 @@ function rowsOnMain(conv: MJConversationEntity, rows: ListDetailRow[]): ListDeta
 function buildListItem(
     conv: MJConversationEntity,
     rows: ListDetailRow[],
-    agentNameById: Map<string, string>,
+    agents: UUIDMap<AgentDisplay>,
 ): ConversationListItem {
     const details = rows.slice().sort((a, b) => {
         const ad = new Date(a.__mj_CreatedAt).getTime();
@@ -171,18 +196,15 @@ function buildListItem(
         return bd - ad; // newest first
     });
     const latest = details[0];
-    const agentIdSet = new Set<string>();
-    for (const d of details) if (d.AgentID) agentIdSet.add(d.AgentID);
-    const agentIds = Array.from(agentIdSet);
-    const agentNames = agentIds.map((id) => agentNameById.get(id) ?? 'Agent');
+    const agentIdSet = new UUIDSet();
+    for (const d of details) if (d.AgentID) agentIdSet.Add(d.AgentID);
     const updatedAt = (conv as unknown as { __mj_UpdatedAt?: Date }).__mj_UpdatedAt;
     return {
         entity: conv,
         LatestSnippet: latest?.Message ?? null,
         LatestAt: latest ? new Date(latest.__mj_CreatedAt) : (updatedAt ? new Date(updatedAt) : new Date()),
         live: details.some((d) => d.Status === 'In-Progress'),
-        AgentIds: agentIds,
-        AgentNames: agentNames,
+        Agents: Array.from(agentIdSet, ID => agents.Get(ID) ?? { ID, Name: 'Agent', LogoURL: null, IconClass: null }),
         messageCount: details.length,
     } satisfies ConversationListItem;
 }
@@ -190,6 +212,7 @@ function buildListItem(
 /** A single `MJ: Conversation Details` row paired with its resolved agent name (for AI rows). */
 export type ConversationMessage = {
     detail: MJConversationDetailEntity;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
+    Agent?: AgentDisplay;
     /** Resolved agent name if Role==='AI', else null. */
     agentName: string | null;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
 };
@@ -199,6 +222,12 @@ export type ConversationDetailLoad = {
     Conversation: MJConversationEntity;
     Messages: ConversationMessage[];
     Artifacts: MJConversationArtifactEntity[];
+    /**
+     * Modern v5+ artifacts linked to messages via `MJ: Conversation Detail Artifacts`
+     * (`Direction='Output'`) → `MJ: Artifact Versions` → `MJ: Artifacts`, keyed by
+     * `ConversationDetailID` (case-insensitive UUID map). Loaded in a batched pass (never N+1).
+     */
+    MessageArtifacts?: UUIDMap<ConversationMessageArtifactRef[]>;
     /**
      * Realtime-session rows for any voice sessions this conversation contains, keyed by
      * normalized id. Empty when there were none — or when the lookup failed, which is deliberate:
@@ -233,7 +262,7 @@ export async function LoadConversation(
 
     const scope = ConversationEngine.TrunkScope(conversationId);
     const rv = new RunView();
-    const [detailsResult, artifactsResult, agentsResult, inScopeLinks, anyPathLinks] = await rv.RunViews(
+    const [detailsResult, artifactsResult, inScopeLinks, anyPathLinks] = await rv.RunViews(
         [
             {
                 EntityName: ENTITY_CONVERSATION_DETAIL,
@@ -250,12 +279,6 @@ export async function LoadConversation(
                 MaxRows: 100,
                 ResultType: 'entity_object',
             },
-            {
-                EntityName: 'MJ: AI Agents',
-                Fields: ['ID', 'Name'],
-                MaxRows: 500,
-                ResultType: 'simple',
-            },
             ...ArtifactLinkQueries(scope),
         ],
         currentUser,
@@ -265,24 +288,30 @@ export async function LoadConversation(
         throw new Error(`Failed to load conversation details: ${detailsResult.ErrorMessage}`);
     }
 
-    const agentNameById = new Map<string, string>();
-    if (agentsResult?.Success && agentsResult.Results) {
-        for (const a of agentsResult.Results as Array<{ ID: string; Name: string }>) {
-            agentNameById.set(a.ID, a.Name);
-        }
-    }
-
     const details = (detailsResult.Results as MJConversationDetailEntity[]) ?? [];
-    const messages: ConversationMessage[] = details.map((d) => ({
-        detail: d,
-        agentName: d.AgentID ? (agentNameById.get(d.AgentID) ?? null) : null,
-    }));
+    const agents = await loadParticipantAgents(rv, md, currentUser, details);
+    const messages: ConversationMessage[] = details.map((detail) => {
+        const Agent = agents.Get(detail.AgentID);
+        return { detail, Agent, agentName: Agent?.Name ?? null };
+    });
 
     const artifacts = visibleArtifacts(artifactsResult, inScopeLinks, anyPathLinks);
 
-    const sessionMeta = await LoadRealtimeSessionMeta(details, currentUser);
+    const [sessionMeta, messageArtifacts] = await Promise.all([
+        LoadRealtimeSessionMeta(details, currentUser),
+        LoadConversationDetailArtifactsMap(
+            details.map((d) => d.ID),
+            currentUser,
+        ),
+    ]);
 
-    return { Conversation: conversation, Messages: messages, Artifacts: artifacts, SessionMeta: sessionMeta };
+    return {
+        Conversation: conversation,
+        Messages: messages,
+        Artifacts: artifacts,
+        MessageArtifacts: messageArtifacts,
+        SessionMeta: sessionMeta,
+    };
 }
 
 /**

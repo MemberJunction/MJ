@@ -286,6 +286,12 @@ function isActionSupportedByCapabilities(
     case 'Archive':
     case 'Reopen':
       return caps.SupportsArchive;
+    case 'Delete':
+      return caps.SupportsDelete;
+    case 'Restore':
+      return caps.SupportsRestoreFromTrash;
+    case 'PermanentDelete':
+      return caps.SupportsTrash || caps.SupportsDelete;
     case 'Snooze':
       return caps.SupportsSnooze;
     case 'Star':
@@ -316,6 +322,12 @@ function isThreadAlreadyInTargetState(
       return thread.Status === 'Archived';
     case 'Reopen':
       return thread.Status === 'Open';
+    case 'Delete':
+      return thread.Status === 'Trash';
+    case 'Restore':
+      return thread.Status !== 'Trash';
+    case 'PermanentDelete':
+      return false;
     case 'Star':
       return thread.IsStarred;
     case 'Unstar':
@@ -344,6 +356,12 @@ function formatBulkActionLabel(action: InboxBulkActionKind): string {
       return 'Archive';
     case 'Reopen':
       return 'Reopen';
+    case 'Delete':
+      return 'Delete';
+    case 'Restore':
+      return 'Restore to Inbox';
+    case 'PermanentDelete':
+      return 'Delete Permanently';
     case 'Snooze':
       return 'Snooze';
     case 'Star':
@@ -507,6 +525,12 @@ function formatPastTenseBulkVerb(
       return `Archived ${count} ${noun}`;
     case 'Reopen':
       return `Reopened ${count} ${noun}`;
+    case 'Delete':
+      return `Moved ${count} ${noun} to Deleted`;
+    case 'Restore':
+      return `Restored ${count} ${noun} to Inbox`;
+    case 'PermanentDelete':
+      return `Permanently deleted ${count} ${noun}`;
     case 'Snooze':
       return snoozeLabel
         ? `Snoozed ${count} ${noun} until ${snoozeLabel}`

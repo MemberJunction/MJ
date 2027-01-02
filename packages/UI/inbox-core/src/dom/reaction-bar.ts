@@ -40,6 +40,8 @@ export interface MessageReactionsBarOptions {
     action: 'add' | 'remove',
   ) => void;
   OnToggleMorePicker: (messageID: string) => void;
+  /** Optional anchored rich emoji picker opener (receives the clicked trigger button for viewport-aware positioning). */
+  OnOpenEmojiPicker?: (message: InboxMessageModel, anchorEl: HTMLElement) => void;
   OnDismissError: (messageID: string) => void;
   /** Optional hover card binder invoked for every rendered reaction pill (including read-only/disabled pills). */
   OnBindReactionPillHover?: (
@@ -81,6 +83,7 @@ export function AppendProviderQuickReactionButtons(
     ButtonClassName: string;
     OnToggleReaction: MessageReactionsBarOptions['OnToggleReaction'];
     OnToggleMorePicker: (messageID: string) => void;
+    OnOpenEmojiPicker?: (message: InboxMessageModel, anchorEl: HTMLElement) => void;
   },
 ): void {
   const { Document: doc, Message: message, Capabilities: caps, Reactions: reactions } = options;
@@ -121,28 +124,37 @@ export function AppendProviderQuickReactionButtons(
     container.appendChild(btn);
   }
 
-  // Unrestricted providers (AllowedEmojis === null, e.g. Slack / MJ Collaboration) get an expanded standard emoji popover.
-  // Restricted providers (e.g. M365 Outlook Email's 6 emojis or Teams's 6 emojis) NEVER render extra dead emojis.
-  if (caps.AllowedEmojis === null) {
+  // Providers supporting additional emojis beyond the quick bar (AllowedEmojis === null, or a wider allowlist)
+  // render a crisp "+" trigger button that opens the rich searchable Emoji Picker popover.
+  // Restricted 6-emoji providers whose entire allowlist is already in the quick bar do NOT render dead extra emojis.
+  const hasMoreEmojis =
+    caps.AllowedEmojis === null ||
+    (Array.isArray(caps.AllowedEmojis) && caps.AllowedEmojis.length > pickerEmojis.length);
+  if (hasMoreEmojis) {
     const moreWrap = CreateEl(doc, 'div', 'mj-inbox-reaction-more-wrap');
     const moreBtn = doc.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = `${options.ButtonClassName} mj-inbox-reaction-more-btn`;
-    moreBtn.title = 'More reactions';
-    moreBtn.setAttribute('aria-label', 'More reactions');
+    moreBtn.title = 'Add reaction';
+    moreBtn.setAttribute('aria-label', 'Add reaction');
     moreBtn.setAttribute('aria-expanded', String(options.IsMorePickerOpen));
-    moreBtn.setAttribute('aria-haspopup', 'true');
+    moreBtn.setAttribute('aria-haspopup', 'dialog');
     moreBtn.dataset['testid'] = `inbox-reaction-more-btn-${message.ID}`;
-    const icon = CreateEl(doc, 'i', 'fa-regular fa-face-smile');
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-plus');
     icon.setAttribute('aria-hidden', 'true');
     moreBtn.appendChild(icon);
     options.Listeners.Add(moreBtn, 'click', (evt) => {
       evt.stopPropagation();
-      options.OnToggleMorePicker(message.ID);
+      if (options.OnOpenEmojiPicker) {
+        options.OnOpenEmojiPicker(message, moreBtn);
+      } else {
+        options.OnToggleMorePicker(message.ID);
+      }
     });
     moreWrap.appendChild(moreBtn);
 
-    if (options.IsMorePickerOpen) {
+    // Fallback compact popover only when a caller has not wired the rich anchored MJInboxEmojiPickerController.
+    if (options.IsMorePickerOpen && !options.OnOpenEmojiPicker) {
       const popover = CreateEl(doc, 'div', 'mj-inbox-reaction-more-popover');
       popover.setAttribute('role', 'group');
       popover.setAttribute('aria-label', 'More emoji reactions');
@@ -271,6 +283,34 @@ export function BuildMessageReactionsBar(options: MessageReactionsBarOptions): H
       options.OnBindReactionPillHover?.(pill, pill, message, r, reactions);
     }
 
+    // Inline "+" (Add Reaction) pill rendered right after existing reaction pills (Teams/Slack pattern)
+    // whenever the user can add (or switch) a reaction on this message.
+    const hasAddableAllowedEmoji =
+      caps.AllowedEmojis === null ||
+      (Array.isArray(caps.AllowedEmojis) &&
+        caps.AllowedEmojis.some((allowed) => {
+          const existing = reactions.find((r) => ReactionEmojisEqual(r.Emoji, allowed));
+          return !existing?.ReactedByMe || canRemove;
+        }));
+    if (canReact && reactions.length > 0 && hasAddableAllowedEmoji && options.OnOpenEmojiPicker) {
+      const addPill = doc.createElement('button');
+      addPill.type = 'button';
+      addPill.className = 'mj-inbox-reaction-pill mj-inbox-reaction-add-pill';
+      addPill.title = 'Add reaction';
+      addPill.setAttribute('aria-label', 'Add reaction');
+      addPill.setAttribute('aria-haspopup', 'dialog');
+      addPill.setAttribute('aria-expanded', String(options.IsMorePickerOpen));
+      addPill.dataset['testid'] = `inbox-reaction-add-btn-${message.ID}`;
+      const addIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      addIcon.setAttribute('aria-hidden', 'true');
+      addPill.appendChild(addIcon);
+      options.Listeners.Add(addPill, 'click', (evt) => {
+        evt.stopPropagation();
+        options.OnOpenEmojiPicker?.(message, addPill);
+      });
+      bar.appendChild(addPill);
+    }
+
     if (showQuickPicker) {
       const picker = CreateEl(doc, 'div', 'mj-inbox-quick-react-picker');
       picker.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
@@ -291,6 +331,7 @@ export function BuildMessageReactionsBar(options: MessageReactionsBarOptions): H
         ButtonClassName: 'mj-inbox-quick-react-btn',
         OnToggleReaction: options.OnToggleReaction,
         OnToggleMorePicker: options.OnToggleMorePicker,
+        OnOpenEmojiPicker: options.OnOpenEmojiPicker,
       });
       bar.appendChild(picker);
     }

@@ -55,8 +55,8 @@ class StubUserPickerComponent {
 
 const TEST_USER = {
   ID: 'user-owner-1',
-  Name: 'Amith',
-  Email: 'amith@example.com',
+  Name: 'Alex',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 const TEST_ARTIFACT = {
@@ -1055,7 +1055,7 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     expect(runViewSpy.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ BypassCache: true }));
 
     // R11-H10: Switching TenantContext.TenantID on the same provider & user invalidates scope and reloads!
-    const tenantUserA = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Amith', Email: 'amith@example.com' });
+    const tenantUserA = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Alex', Email: 'alex@example.com' });
     Object.defineProperty(tenantUserA, 'TenantContext', { value: { TenantID: 'tenant-1' }, configurable: true });
     Object.defineProperty(mockProvider, 'CurrentUser', { value: tenantUserA, configurable: true, writable: true });
     f.changeDetectorRef.markForCheck();
@@ -1063,7 +1063,7 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
     await flushMicrotasks();
 
     const loadCallsBeforeTenantSwitch = permissionServiceMock.loadPermissions.mock.calls.length;
-    const tenantUserB = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Amith', Email: 'amith@example.com' });
+    const tenantUserB = new UserInfo(undefined, { ID: TEST_USER.ID, Name: 'Alex', Email: 'alex@example.com' });
     Object.defineProperty(tenantUserB, 'TenantContext', { value: { TenantID: 'tenant-2' }, configurable: true });
     Object.defineProperty(mockProvider, 'CurrentUser', { value: tenantUserB, configurable: true, writable: true });
     f.changeDetectorRef.markForCheck();
@@ -1114,7 +1114,7 @@ describe('ArtifactShareModalComponent (DOM — Guest Share Links & Setter Reload
         canShare: false,
         canEdit: false,
         sharedByUserId: TEST_USER.ID,
-        sharedByUserName: 'Amith',
+        sharedByUserName: 'Alex',
         sharedAt: new Date('2026-01-01T00:00:00.000Z'),
       },
     ];

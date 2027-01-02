@@ -670,7 +670,7 @@ SELECT '3e5ac17f-0b2c-4aca-878f-9f744f2168f4', \"ID\"
 FROM __mj.\"Role\"
 ON CONFLICT DO NOTHING;"
 ```
-If the user ID differs, look it up: `SELECT "ID" FROM __mj."User" WHERE "Email" = 'da-robot-tester@bluecypress.io';`
+If the user ID differs, look it up: `SELECT "ID" FROM __mj."User" WHERE "Email" = 'dev-user@northstar.example';`
 
 ## Step 6: Build and start MJExplorer (if not already running)
 

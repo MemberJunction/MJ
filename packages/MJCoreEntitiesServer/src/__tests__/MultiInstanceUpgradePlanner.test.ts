@@ -25,7 +25,7 @@ const BILLCOM_TABLES: LegacySharedTableInput[] = [
 ];
 
 const BILLCOM_CONNECTIONS: LegacySharedConnectionInput[] = [
-    { ID: 'aaaa0001-0000-0000-0000-000000000001', Name: 'Bill.com - Blue Cypress', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
+    { ID: 'aaaa0001-0000-0000-0000-000000000001', Name: 'Bill.com - Northstar Industrial', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
     { ID: 'aaaa0002-0000-0000-0000-000000000002', Name: 'Bill.com - Sidecar', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
     { ID: 'aaaa0003-0000-0000-0000-000000000003', Name: 'Bill.com - Sidecar', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
 ];
@@ -39,7 +39,7 @@ describe('MultiInstanceUpgradePlanner', () => {
             Connections: BILLCOM_CONNECTIONS,
             Tables: BILLCOM_TABLES,
             ExplicitCodeMap: {
-                'aaaa0001-0000-0000-0000-000000000001': 'blue_cypress',
+                'aaaa0001-0000-0000-0000-000000000001': 'northstar_west',
             },
         });
 
@@ -47,7 +47,7 @@ describe('MultiInstanceUpgradePlanner', () => {
         expect(plan.Errors).toEqual([]);
         expect(plan.SchemaName).toBe('bill_com');
         expect(plan.Connections.map(c => c.AssignedInstanceCode)).toEqual([
-            'blue_cypress',
+            'northstar_west',
             'bill_com_sidecar',
             'bill_com_sidecar_2',
         ]);
@@ -61,7 +61,7 @@ describe('MultiInstanceUpgradePlanner', () => {
         expect(backfillIdx).toBeGreaterThan(goIdx);
 
         // Phase 2: record-map backfill with IS NULL guard and COLLATE DATABASE_DEFAULT
-        expect(plan.SQL).toContain("SET t.[__mj_integration_InstanceCode] = 'blue_cypress'");
+        expect(plan.SQL).toContain("SET t.[__mj_integration_InstanceCode] = 'northstar_west'");
         expect(plan.SQL).toContain("COLLATE DATABASE_DEFAULT");
         expect(plan.SQL).toContain('WHERE t.[__mj_integration_InstanceCode] IS NULL');
 
@@ -78,7 +78,7 @@ describe('MultiInstanceUpgradePlanner', () => {
         expect(phase5Start).toBeGreaterThan(phase4Start);
         const phase4Sql = plan.SQL.slice(phase4Start, phase5Start);
         expect(phase4Sql).toContain('INNER JOIN [bill_com].[customers] AS t');
-        expect(phase4Sql).toContain("AND t.[__mj_integration_InstanceCode] = 'blue_cypress'");
+        expect(phase4Sql).toContain("AND t.[__mj_integration_InstanceCode] = 'northstar_west'");
         expect(phase4Sql).toContain("AND rm.[CompanyIntegrationID] = 'aaaa0001-0000-0000-0000-000000000001'");
         expect(phase4Sql).toContain("ON rm.[EntityID] = '11111111-1111-1111-1111-111111111111'");
         expect(phase4Sql).toContain('rm.[EntityRecordID] COLLATE DATABASE_DEFAULT =');
@@ -86,7 +86,7 @@ describe('MultiInstanceUpgradePlanner', () => {
 
         // Phase 5: stamp CompanyIntegration.InstanceCode + StorageMode
         expect(plan.SQL).toContain(
-            "SET [InstanceCode] = 'blue_cypress', [StorageMode] = 'Shared'"
+            "SET [InstanceCode] = 'northstar_west', [StorageMode] = 'Shared'"
         );
         expect(plan.SQL).toContain("WHERE [ID] = 'aaaa0001-0000-0000-0000-000000000001' AND [InstanceCode] IS NULL");
 

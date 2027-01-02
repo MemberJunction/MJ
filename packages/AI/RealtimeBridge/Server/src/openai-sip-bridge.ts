@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { RegisterClass } from '@memberjunction/global';
+import { EvaluateDirectEndpointPrivacy } from '@memberjunction/ai';
 import {
     BaseRealtimeBridge,
     BaseDetachedMediaBridge,
@@ -197,6 +198,21 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
             this.agentNumber = (config['toNumber'] ?? config['to']) as string;
 
             const acceptSession = config['session'] as BridgeConfigurationRecord | undefined;
+            const sessionTools = Array.isArray(acceptSession?.['tools']) ? (acceptSession['tools'] as Array<Record<string, unknown>>) : [];
+            const hasVendorAddOnFeatures = sessionTools.some((t) => {
+                const kind = typeof t?.['type'] === 'string' ? t['type'] : typeof t?.['name'] === 'string' ? t['name'] : '';
+                return kind === 'web_search' || kind === 'file_search' || kind === 'x_search' || kind === 'mcp';
+            });
+            await EvaluateDirectEndpointPrivacy({
+                ModelID: typeof config['modelId'] === 'string' ? config['modelId'] : undefined,
+                VendorID: typeof config['vendorId'] === 'string' ? config['vendorId'] : undefined,
+                AgentId: typeof config['agentId'] === 'string' ? config['agentId'] : null,
+                DriverClass: 'OpenAILiveRealtime',
+                CredentialSource: 'Environment',
+                HasVendorAddOnFeatures: hasVendorAddOnFeatures,
+                Subsystem: 'OpenAISipBridge.Connect',
+            });
+
             let didAccept = false;
             if (acceptSession && !this._accepted) {
                 await this._restClient.accept(sessionId, acceptSession);

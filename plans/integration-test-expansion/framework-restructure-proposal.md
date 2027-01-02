@@ -9,7 +9,7 @@ The split shipped as proposed (§3.1: framework-only `@memberjunction/testing-in
 private `@memberjunction/integration-test-suite` at `packages/TestingFramework/integration-test-suite/`),
 with four deliberate deviations:
 
-1. **Single entry path — no dev runner** (Amith's call). §3.2's proposed `npm run it <bundle>`
+1. **Single entry path — no dev runner** (Alex's call). §3.2's proposed `npm run it <bundle>`
    dev runner and the run-all move were dropped: the tsx dispatchers AND `run-all.ts` are simply
    gone. `mj test` is the only way to invoke the catalog (`npm run test:integration` =
    `MJ_INTEGRATION_TEST=1 mj test suite "Integration Tests — Deterministic"`; per-bundle loop =

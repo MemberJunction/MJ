@@ -405,7 +405,7 @@ describe('AIBridgeEngine — moderator mode (floor gate and turn-taking tools)',
             sa.Say(2000);
             expect(a.HoldsFloor).toBe(true);
 
-            (b.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: loudFrame(), SpeakerLabel: 'user-amith' });
+            (b.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: loudFrame(), SpeakerLabel: 'user-alex' });
 
             expect(flush).toHaveBeenCalled();
             expect(a.HoldsFloor).toBe(false);
@@ -423,7 +423,7 @@ describe('AIBridgeEngine — moderator mode (floor gate and turn-taking tools)',
             const sb = new FakeSession(true);
             const a = await seat('hq-a', 'Sage', sa);
             const b = await seat('hq-b', 'Demo', sb);
-            (a.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: loudFrame(), SpeakerLabel: 'user-amith' });
+            (a.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: loudFrame(), SpeakerLabel: 'user-alex' });
             sb.Say(500);
             expect(sent(b)).toBe(0);
             await stopAll(a, b);
@@ -454,7 +454,7 @@ describe('AIBridgeEngine — moderator mode (floor gate and turn-taking tools)',
             const a = await seat('qn-a', 'Sage', sa);
             const b = await seat('qn-b', 'Demo', new FakeSession(true));
             sa.Say(2000);
-            (b.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: new ArrayBuffer(960), SpeakerLabel: 'user-amith' });
+            (b.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: new ArrayBuffer(960), SpeakerLabel: 'user-alex' });
             expect(a.HoldsFloor).toBe(true);
             await stopAll(a, b);
         });

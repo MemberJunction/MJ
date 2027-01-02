@@ -2,7 +2,7 @@
 
 > **Status**: Draft v2
 > **Date**: March 11, 2026
-> **Author**: Amith + Craig (conversation), documented by Claude
+> **Author**: Alex + Craig (conversation), documented by Claude
 > **Depends On**: [Integration DDL & Schema Management](../integration-ddl-schema-management.md), [Schema Management Automation](../schema-management-automation.md), [User Defined Tables Architecture](user-defined-tables-architecture.md)
 > **Development Environment**: Docker Workbench (`docker/workbench/`)
 > **Branch**: `feature/runtime-schema-update`
@@ -1454,4 +1454,4 @@ An AI agent that helps users design and create entities through conversation:
 
 ---
 
-*This plan was documented from a conversation between Amith and Craig Adam on March 11, 2026, with architectural analysis and codebase research by Claude. Updated to incorporate the generic SchemaEngine concept and UDT integration.*
+*This plan was documented from a conversation between Alex and Craig Adam on March 11, 2026, with architectural analysis and codebase research by Claude. Updated to incorporate the generic SchemaEngine concept and UDT integration.*

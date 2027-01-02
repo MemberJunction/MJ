@@ -543,9 +543,9 @@ The prompt analyzes entity schemas (fields, types, relationships) and outputs:
 ### Environment
 - MJAPI: port 4000, connected to MJ_Workbench on sql-claude:1433
 - MJExplorer: port 4201, Angular dev server with Vite HMR
-- Authentication: Auth0 (bluecypress-dev.us.auth0.com)
+- Authentication: Auth0 (tenant.example.auth0.com)
 - Browser: Chromium (headless) via playwright-cli
-- Test user: da-robot-tester@bluecypress.io
+- Test user: dev-user@northstar.example
 
 ### Infrastructure Fix
 Added lazy-loading registry entries for new dashboard components in `lazy-feature-config.ts`:
@@ -562,10 +562,10 @@ Without these entries, the `LazyModuleRegistry` couldn't find the resource compo
 | MJAPI startup | **PASS** | Server ready at http://localhost:4000/, 8.0s startup, 348 entities loaded |
 | MJExplorer startup | **PASS** | Application bundle generated in 3.8s, dev server on port 4201 |
 | Login page renders | **PASS** | Welcome Back page with Login button |
-| Auth0 redirect | **PASS** | Redirects to bluecypress-dev.us.auth0.com |
+| Auth0 redirect | **PASS** | Redirects to tenant.example.auth0.com |
 | Auth0 authentication | **PASS** | Email + password submitted successfully |
 | Auth0 callback | **PASS** | Redirects back with auth code, workspace loads |
-| Home page renders | **PASS** | "Good afternoon, da-robot-tester@bluecypress.io", 8 app cards visible |
+| Home page renders | **PASS** | "Good afternoon, dev-user@northstar.example", 8 app cards visible |
 | AI app assignment | **PASS** | Added AI app to user via SQL, added Vectors/Duplicates/Autotagging nav items |
 | AI Monitor dashboard | **PASS** | KPIs: 3 executions, 66.7% success rate, 2.74s avg response, charts render |
 | AI Monitor time range | **PASS** | Changing to "Last 7 Days": 4 executions, 75% success rate, charts update |

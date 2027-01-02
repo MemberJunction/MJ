@@ -93,12 +93,12 @@ describe('OpenAIAudioGenerator — single-pass transcription', () => {
             model: 'whisper-1',
             audioData: audio(64),
             language: 'en',
-            prompt: 'MemberJunction, Blue Cypress',
+            prompt: 'MemberJunction, Northstar Industrial',
             temperature: 0.2,
         });
         const sent = transcribe.mock.calls[0][0];
         expect(sent.language).toBe('en');
-        expect(sent.prompt).toBe('MemberJunction, Blue Cypress');
+        expect(sent.prompt).toBe('MemberJunction, Northstar Industrial');
         expect(sent.temperature).toBe(0.2);
     });
 

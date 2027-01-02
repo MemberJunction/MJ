@@ -897,4 +897,109 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
     });
     expect(staleCreate.Success).toBe(false);
   });
+
+  it('skips calendar conflict checks on Meeting Responses and excludes self-conflict by subject + exact time window on real invites', async () => {
+    const { dir, filePath, driver } = seedLocalCalendarDir();
+    const owner = createUser(OWNER_ID, 'claire.dubois@icf-cheese.org');
+    const provider = createFakeMetadataProvider({ allowWriteback: true });
+    const getEventsSpy = vi.spyOn(driver, 'GetEvents');
+
+    const svc = new InboxCalendarService(async (_p, _u, acct, ct): Promise<ResolvedCalendarAccountHandle> => ({
+      Account: acct,
+      ChannelType: ct,
+      DriverClass: 'LocalJson',
+      ProviderName: 'Local JSON',
+      ProviderLabel: 'Outlook',
+      ColorSlot: 'brand',
+      Driver: driver,
+      Credentials: { disableEnvironmentFallback: true, mockDir: dir, FixtureFilePath: filePath },
+      Mailbox: owner.Email,
+      HealthStatus: 'Healthy',
+      RemediationHint: null,
+    }));
+
+    const origFromMd = RunView.FromMetadataProvider;
+    RunView.FromMetadataProvider = (p: IMetadataProvider) => {
+      const inner = origFromMd(p);
+      return {
+        RunView: async (params: { EntityName: string; ExtraFilter?: string }, u?: UserInfo) => {
+          if (params.EntityName === 'MJ: Inbox Messages') {
+            if (params.ExtraFilter?.includes('msg-response-accepted')) {
+              return {
+                Success: true,
+                Results: [
+                  {
+                    ID: 'msg-response-accepted',
+                    ThreadID: THREAD_ID,
+                    Subject: 'Accepted: ICF Pavilion Sign-Off & GlacierChain Sync',
+                    MetadataJSON: JSON.stringify({
+                      meetingInvite: {
+                        Title: 'ICF Pavilion Sign-Off & GlacierChain Sync',
+                        StartISO: '2026-10-15T14:00:00.000Z',
+                        EndISO: '2026-10-15T14:45:00.000Z',
+                        MeetingMessageType: 'Response',
+                        ResponseVerb: 'Accepted',
+                        Responder: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+                        MyResponseStatus: 'Organizer',
+                        CanRespond: false,
+                        Attendees: [],
+                      },
+                    }),
+                  },
+                ],
+              };
+            }
+            if (params.ExtraFilter?.includes('msg-invite-no-ids')) {
+              return {
+                Success: true,
+                Results: [
+                  {
+                    ID: 'msg-invite-no-ids',
+                    ThreadID: THREAD_ID,
+                    Subject: 'Updated invitation: ICF Pavilion Sign-Off & GlacierChain Sync',
+                    MetadataJSON: JSON.stringify({
+                      meetingInvite: {
+                        // Intentionally omit EventID and UID to verify subject + start/end self-exclusion
+                        Title: 'Updated invitation: ICF Pavilion Sign-Off & GlacierChain Sync',
+                        StartISO: '2026-10-15T14:00:00.000Z',
+                        EndISO: '2026-10-15T14:45:00.000Z',
+                        MeetingMessageType: 'Update',
+                        MyResponseStatus: 'NotResponded',
+                        CanRespond: true,
+                        Attendees: [],
+                      },
+                    }),
+                  },
+                ],
+              };
+            }
+          }
+          if (params.EntityName === 'MJ: Inbox Threads') {
+            return {
+              Success: true,
+              Results: [{ ID: THREAD_ID, OwnerUserID: owner.ID, AccountID: ACCOUNT_ID }],
+            };
+          }
+          return inner.RunView(params as never, u);
+        },
+      } as never;
+    };
+
+    try {
+      // 1. Meeting Response: returns clean no-op with zero calendar fetches and no Result
+      const respCheck = await svc.CheckInviteConflicts(provider, owner, { MessageID: 'msg-response-accepted' });
+      expect(respCheck.Success).toBe(true);
+      expect(respCheck.Result).toBeUndefined();
+      expect(respCheck.CheckedSourceCount).toBe(0);
+      expect(getEventsSpy).not.toHaveBeenCalled();
+
+      // 2. Real Update invite without EventID/UID: excludes self by normalized subject + exact start/end, still flags genuine overlap
+      const updateCheck = await svc.CheckInviteConflicts(provider, owner, { MessageID: 'msg-invite-no-ids' });
+      expect(updateCheck.Success).toBe(true);
+      expect(updateCheck.Result?.Conflicts.map((c) => c.Subject)).toEqual(['Alpine Tasting Review']);
+    } finally {
+      getEventsSpy.mockRestore();
+      RunView.FromMetadataProvider = origFromMd;
+    }
+  });
 });

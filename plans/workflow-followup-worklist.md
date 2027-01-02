@@ -96,7 +96,7 @@ Post **one** comment on PR #3692 addressed to the planner agent:
 - **#3 (v1-shape templates):** **CHECK FIRST**, then report the finding in the comment.
   Files: `workflow-drafting.template.md`, `workflow-planner.template.md`. Do they still teach flat
   `agentName`/`assignToUser`? If yes → P0. If already converted → say so.
-- **#1 (retirement migration):** confirm AN-BC/this branch owns restoring the Workflows app as the
+- **#1 (retirement migration):** confirm maintainer/this branch owns restoring the Workflows app as the
   workflow-runs surface; `V202608082330__Retire_Workflows_Application.sql` should be removed and the
   app restored as metadata. We are the collision they warned about.
 

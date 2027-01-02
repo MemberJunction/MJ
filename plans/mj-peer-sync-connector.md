@@ -4,13 +4,13 @@
 - **Status**: In Progress — design baseline approved in #6021; core + in-process implementation in PR #6502
 - **Created**: 2026-10-23
 - **Updated**: 2026-11-17
-- **Author**: Amith Nagarajan + Claude (updated by Madhav Subramaniyam per review)
+- **Author**: Alex Morgan + Claude (updated by Madhav Subramaniyam per review)
 - **Branch**: `mj-peer-sync-spec`
 - **Grounded against**: MJ `next` at `f3b54c9c7` plus the BizApps sibling repos. Every `file:line` below is a pointer into that commit, from a code survey on 2026-10-22. Line numbers will drift.
 
 ## Summary
 
-Two MemberJunction deployments should be able to keep a chosen set of entities in sync, one way or both ways. The motivating case is an LXP deployment and an AIDP deployment that share people, organizations and learning records. Two properties make this connector worth building rather than wiring up a generic one:
+Two MemberJunction deployments should be able to keep a chosen set of entities in sync, one way or both ways. The motivating case is an LXP deployment and an Platform deployment that share people, organizations and learning records. Two properties make this connector worth building rather than wiring up a generic one:
 
 1. **Dependency intelligence.** Records land in foreign-key order, both across entities and within one entity. A parent the destination doesn't have is either fetched or the child waits. Cycles are broken safely. IS-A chains are handled. References to entities that aren't synced, such as Users, are mapped. Nothing is half-applied.
 2. **Live duplicate checking.** Before a record is created on the destination it is checked in three ways:
@@ -51,17 +51,17 @@ The connector doesn't have to *discover* the other side. It reads it.
 
 ## 2. The motivating scenario
 
-- LXP and AIDP are each full MJ deployments, and both run bizapps-common (People, Organizations, Contact Methods, …).
-- AIDP is the system of record for people and organizations. LXP owns enrollments and completions.
+- LXP and Platform are each full MJ deployments, and both run bizapps-common (People, Organizations, Contact Methods, …).
+- Platform is the system of record for people and organizations. LXP owns enrollments and completions.
 - Staff on **both** sides create people.
 
 What we want:
 
 | Data | Direction | Notes |
 |---|---|---|
-| People, Organizations | Two-way | Core fields owned by AIDP; some preferences owned by LXP; duplicates linked, not created |
-| Enrollments, Completions, Certificates | LXP → AIDP | Must never arrive before their Person, Organization or Course |
-| Courses, catalog | LXP → AIDP | Reference data for the learning records |
+| People, Organizations | Two-way | Core fields owned by Platform; some preferences owned by LXP; duplicates linked, not created |
+| Enrollments, Completions, Certificates | LXP → Platform | Must never arrive before their Person, Organization or Course |
+| Courses, catalog | LXP → Platform | Reference data for the learning records |
 
 This exercises everything at once:
 - FK closure: an enrollment needs its person.
@@ -150,7 +150,7 @@ Section 19 lists defects found along the way that this connector depends on fixi
 
 ```mermaid
 flowchart LR
-  subgraph HUB["AIDP: hub for this pairing"]
+  subgraph HUB["Platform: hub for this pairing"]
     IE["IntegrationEngine<br/>runs · leases · schedules"]
     PIPE["PeerSyncPipeline"]
     PLAN["Schema planner<br/>Change-set planner"]
@@ -173,7 +173,7 @@ flowchart LR
 
 ### 5.1 Roles
 - **Both deployments install the same packages.** For a given pairing, one deployment is the **hub**: it owns the `MJ: Company Integrations` row, runs the pipeline, and holds the identity map, base snapshots and review queue. The other is the **endpoint**: it only answers `PeerSync.*` operations.
-- **Put the hub where the reviewers work.** For LXP ↔ AIDP that is AIDP.
+- **Put the hub where the reviewers work.** For LXP ↔ Platform that is Platform.
 - **The endpoint keeps a pairing record too:** a `MJ: Company Integrations` row with `role: "Endpoint"`. It binds the hub's API-key user to the hub's deployment ID, so provenance can't be forged (Section 13).
 
 ### 5.2 Packaging decision (6.x: Core MJ vs. Open App)
@@ -511,15 +511,15 @@ Every item that would be **created** on the destination (identity `Resolve`) pas
   - On **one-way** inbound maps, `LastSyncedSnapshot` records the source's mapped values.
 
 ### 10.3 Concurrent creation on both sides
-Suppose Jane is created in LXP and in AIDP between two runs:
+Suppose Jane is created in LXP and in Platform between two runs:
 1. The hub fetches **both** change sets first, so the gate sees both Janes.
-2. The inbound LXP-Jane matches local AIDP-Jane and is linked.
-3. The outbound AIDP-Jane then finds itself already mapped, so no push create happens.
+2. The inbound LXP-Jane matches local Platform-Jane and is linked.
+3. The outbound Platform-Jane then finds itself already mapped, so no push create happens.
 
 ### 10.4 Aggregates: a record's identity can depend on its children
 Some natural keys live in child records. In bizapps-common, a person's email is a Contact Methods row. Two things follow:
 - **Matching:** the planner loads the children a rule names before the gate runs on the root (Section 9.2, step 3).
-- **Child reconciliation:** when a root is **linked** to an existing destination record, its incoming children are matched against that record's existing children using child-level natural keys. For a Contact Method that is (`PersonID`, `Type`, normalized `Value`). Otherwise linking Jane would give the existing AIDP-Jane a second copy of her email.
+- **Child reconciliation:** when a root is **linked** to an existing destination record, its incoming children are matched against that record's existing children using child-level natural keys. For a Contact Method that is (`PersonID`, `Type`, normalized `Value`). Otherwise linking Jane would give the existing Platform-Jane a second copy of her email.
 
 ### 10.5 Review
 - **Where holds live:** in the hub's **Held Records** queue (Section 16). It is grouped by root cause, and dependents are shown under their blocker.
@@ -535,7 +535,7 @@ Some natural keys live in child records. In bizapps-common, a person's email is 
 ### 10.6 Entry time, across deployments
 "Live" also means at the moment a person types. The form's existing entry-time check calls `CheckDuplicateEntry` (`packages/Angular/Generic/base-forms/src/lib/base-form-component.ts:814-872`; `packages/MJServer/src/resolvers/DuplicateEntryCheckResolver.ts:99`). Extend it:
 - **Fan out to peers in parallel.** The check also calls `PeerSync.CheckDuplicates` on each paired deployment that syncs this entity, within the same 1.5 s client budget.
-- **Bound cross-deployment disclosure.** Because the peer call authenticates as the pairing's sync user rather than the interactive form user, returning raw peer record fields/names to every form user would let low-privilege users probe peer PII. By default the banner receives only **coarse presence + count + top score band** (*"Possible match exists in AIDP (92%)"*); full candidate names and the immediate **Link** action require an explicit cross-deployment duplicate-review role/permission on the local user.
+- **Bound cross-deployment disclosure.** Because the peer call authenticates as the pairing's sync user rather than the interactive form user, returning raw peer record fields/names to every form user would let low-privilege users probe peer PII. By default the banner receives only **coarse presence + count + top score band** (*"Possible match exists in Platform (92%)"*); full candidate names and the immediate **Link** action require an explicit cross-deployment duplicate-review role/permission on the local user.
 
 This is how duplicates stop being created in the first place, rather than being cleaned up afterwards.
 
@@ -583,8 +583,8 @@ The applier runs in-process on the hub for inbound items and inside `PeerSync.Ap
 
 - **One sync user per pairing on each side,** with a user API key (`x-api-key`) scoped to `sync:describe`, `sync:read`, `sync:apply`, `sync:notify`, and `sync:check-duplicates` (new scope paths in `metadata/api-scopes`). Never use the shared system key (`x-mj-api-key`). It authenticates as the system user and can do anything.
 - **Visibility is enforced by the source — with distinct mechanisms on endpoint vs. hub:**
-  - **Endpoint-side reads** (e.g., LXP serving changes to an AIDP hub over `ExecuteRemoteOperation`) enforce both the sync user's **role RLS** and its **`APIKeyRowFilters`** (`context.ts:449-457`).
-  - **Hub-side outbound reads** (e.g., AIDP pushing People to LXP) run in-process as `localSyncUserID` loaded from `UserCache` with no API-key request wrapper, so **only role RLS** (or an explicit per-pairing filter configured on the entity map) scopes outbound rows on the hub. For AIDP → LXP member-only scoping when AIDP is the hub, bind `localSyncUserID` to a dedicated role carrying the member RLS filter (or configure an entity-map filter).
+  - **Endpoint-side reads** (e.g., LXP serving changes to an Platform hub over `ExecuteRemoteOperation`) enforce both the sync user's **role RLS** and its **`APIKeyRowFilters`** (`context.ts:449-457`).
+  - **Hub-side outbound reads** (e.g., Platform pushing People to LXP) run in-process as `localSyncUserID` loaded from `UserCache` with no API-key request wrapper, so **only role RLS** (or an explicit per-pairing filter configured on the entity map) scopes outbound rows on the hub. For Platform → LXP member-only scoping when Platform is the hub, bind `localSyncUserID` to a dedicated role carrying the member RLS filter (or configure an entity-map filter).
 - **Provenance can't be forged.** By default, the endpoint takes `OriginDeploymentID` for writes from its own pairing record for the authenticated key, never from the payload (the sole exception is an explicitly designated hub-and-spoke relay pairing with `allowRelay: true` in Section 8.7). `SetSyncContext` can't be set over GraphQL.
 - **Credentials live in `MJ: Credentials`** and are referenced from the pairing's configuration. They are never inline.
 - **Audit:** Record Changes on both sides carry the origin deployment, run and origin user's email.
@@ -709,7 +709,7 @@ All schema changes are additive, in line with the publish-then-no-breaking-chang
   - LLM reasoning calls and cost.
 - **Compatibility report** per pairing. It is regenerated when either side's schema fingerprint changes and is the place to approve reference policies, match rules and field exclusions.
 - **Hold queue ownership & escalation:**
-  - Every pairing designates an operational owner (e.g., AIDP data-steward team for LXP ↔ AIDP).
+  - Every pairing designates an operational owner (e.g., Platform data-steward team for LXP ↔ Platform).
   - Because holds do not block the cursor, an unattended queue would otherwise let runs report `Success` while held records stop propagating. Once any open hold exceeds `MaxHoldAgeHours` (default 24 h), pairing health escalates from `Healthy` to `Degraded` and fires owner notifications rather than staying silently green.
 - **Alerts:**
   - lag beyond a threshold;
@@ -752,7 +752,7 @@ Rough estimates for one experienced MJ engineer. Treat them as sizing, not commi
 | **3. Fuzzy & AI duplicate gate** | Child-aggregate rules; `FindCandidatesForValues` in `@memberjunction/ai-vector-dupe`; in-run vector index; per-record `VectorizeRecords` in `@memberjunction/ai-vector-sync`; gray-zone LLM reasoning; `FetchRecords` closure & child reconciliation on link; many-to-one guard; `Merge` changes; review UI built on `mj-record-merge-panel`; bulk resolve | ~3 weeks |
 | **4. Seconds and entry time** | Doorbell (`PeerSyncDoorbell` / subscription, debounce and backoff retry); `CheckDuplicates` fan-out from forms (with coarse-disclosure default + Link action for authorized reviewers); pairing dashboard, hold-age health escalation and alerts | ~2–3 weeks |
 
-**Total:** roughly 11–14 weeks. Moving Stage 1 deterministic natural-key rules into Phase 1 ensures Phases 0–2 safely deliver LXP ↔ AIDP for People, Organizations and learning records without duplicating pre-existing people under different UUIDs; Phase 3 adds fuzzy vector + LLM matching for messy records.
+**Total:** roughly 11–14 weeks. Moving Stage 1 deterministic natural-key rules into Phase 1 ensures Phases 0–2 safely deliver LXP ↔ Platform for People, Organizations and learning records without duplicating pre-existing people under different UUIDs; Phase 3 adds fuzzy vector + LLM matching for messy records.
 
 ---
 
@@ -773,7 +773,7 @@ Rough estimates for one experienced MJ engineer. Treat them as sizing, not commi
 
 ## 22. Open questions
 
-1. Is AIDP the hub for LXP ↔ AIDP? (Recommended: yes.)
+1. Is Platform the hub for LXP ↔ Platform? (Recommended: yes.)
 2. Where should `DeploymentID` live: config only, or config plus a guarded database row?
 3. Should Held Records also appear in the existing duplicate-review board? It is built on the Duplicate Run entities, which assume the record already exists locally.
 4. Does the generic engine adopt the planner, resolver and merge modules in the same release, or later?

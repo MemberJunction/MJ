@@ -2,8 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseEntity, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   OUTLOOK_EMAIL_ALLOWED_EMOJIS,
-  TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   type InboxChannelType,
 } from '@memberjunction/inbox-core';
 import type {
@@ -13,6 +14,8 @@ import type {
 import {
   ApplyMessageReactionToggle,
   BaseInboxChannelProvider,
+  BuildTeamsChannelMessageProviderId,
+  BuildTeamsChannelThreadProviderId,
   GmailOAuthInboxProvider,
   InboxService,
   LocalJsonMultiSourceInboxProvider,
@@ -27,6 +30,7 @@ import {
   ReconcileSharedMailboxReactionsOnSync,
   SharedMailboxInboxProvider,
   SlackInboxProvider,
+  TeamsDelegatedChannelsInboxProvider,
   TeamsDelegatedChatInboxProvider,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
@@ -272,15 +276,31 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       const teams = new TeamsDelegatedChatInboxProvider();
       expect(teams.GetReactionCapabilities('Teams')).toEqual({
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       });
       expect(teams.GetReactionCapabilities('Email').Supported).toBe(false);
+
+      const teamsChannels = new TeamsDelegatedChannelsInboxProvider();
+      expect(teamsChannels.GetReactionCapabilities('Teams')).toEqual({
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
+        SupportsRemove: true,
+      });
+      expect(teamsChannels.GetReactionCapabilities('Email').Supported).toBe(false);
 
       const slack = new SlackInboxProvider();
       expect(slack.GetReactionCapabilities('Slack')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
         SupportsRemove: true,
       });
       expect(slack.GetReactionCapabilities('Email').Supported).toBe(false);
@@ -289,6 +309,8 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(collab.GetReactionCapabilities('Collaboration')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
       expect(collab.GetReactionCapabilities('Email').Supported).toBe(false);
@@ -306,11 +328,16 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(local.GetReactionCapabilities('Slack')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
       expect(local.GetReactionCapabilities('Teams')).toEqual({
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       });
     });
@@ -407,9 +434,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
   });
 
   describe('Microsoft Teams & Slack provider reactions', () => {
-    it('TeamsDelegatedChatInboxProvider supports both chat and team channel reaction endpoints and rejects disallowed emojis', async () => {
+    it('TeamsDelegatedChatInboxProvider & TeamsDelegatedChannelsInboxProvider support full Unicode emojis on chats, channel posts, AND channel replies', async () => {
       const teams = new TeamsDelegatedChatInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
+      const teamsChannels = new TeamsDelegatedChannelsInboxProvider();
+      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
       const calls: Array<{ url: string; body?: string }> = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -423,7 +451,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
       try {
-        // Channel message uses /teams/{teamId}/channels/{channelId}/messages/{messageId}/setReaction
+        // 1. Channel root message via TeamsDelegatedChat sends literal Unicode emoji
         const channelAdd = await teams.AddMessageReaction(ctx, {
           ThreadProviderID: 'teams-chan-1',
           ProviderMessageID: '1712345678',
@@ -441,18 +469,115 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         );
         expect(calls[0]!.body).toBe(JSON.stringify({ reactionType: '😡' }));
 
-        // Disallowed emoji fails closed before calling fetch
-        const bad = await teams.AddMessageReaction(ctx, {
+        // 2. Arbitrary Unicode emoji like 🔥 / 🎉 / 🚀 is accepted on Teams chats
+        const chatFire = await teams.AddMessageReaction(ctx, {
           ThreadProviderID: 'teams-19:chat@thread.v2',
           ProviderMessageID: 'teams-19:chat@thread.v2-123',
           Emoji: '🔥',
           ChannelType: 'Teams',
         });
-        expect(bad.Success).toBe(false);
-        expect(calls).toHaveLength(1);
+        expect(chatFire).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[1]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/chats/19%3Achat%40thread.v2/messages/123/setReaction',
+        );
+        expect(calls[1]!.body).toBe(JSON.stringify({ reactionType: '🔥' }));
+
+        // 3. TeamsDelegatedChannelsInboxProvider sends literal Unicode emojis (NOT legacy 'like') on BOTH root posts AND threaded sub-message replies!
+        const chCtx = makeChannelContext({ DriverClass: 'TeamsDelegatedChannels', AccountID: ACCT_OUTLOOK_ID });
+        const threadProviderId = BuildTeamsChannelThreadProviderId('team-1', '19:chan@thread.tacv2', 'root-100');
+        const rootLike = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: BuildTeamsChannelMessageProviderId('team-1', '19:chan@thread.tacv2', 'root-100', 'root-100'),
+          Emoji: 'like',
+          ChannelType: 'Teams',
+        });
+        expect(rootLike).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[2]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/setReaction',
+        );
+        expect(calls[2]!.body).toBe(JSON.stringify({ reactionType: '👍' }));
+
+        const replyProviderMsgId = BuildTeamsChannelMessageProviderId('team-1', '19:chan@thread.tacv2', 'root-100', 'reply-200');
+        const replyPartyAdd = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: '🎉',
+          ChannelType: 'Teams',
+        });
+        expect(replyPartyAdd).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[3]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/replies/reply-200/setReaction',
+        );
+        expect(calls[3]!.body).toBe(JSON.stringify({ reactionType: '🎉' }));
+
+        const replyPartyRemove = await teamsChannels.RemoveMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: '🎉',
+          ChannelType: 'Teams',
+        });
+        expect(replyPartyRemove).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[4]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/replies/reply-200/unsetReaction',
+        );
+        expect(calls[4]!.body).toBe(JSON.stringify({ reactionType: '🎉' }));
+
+        // 4. Non-emoji ASCII strings and unknown shortcodes are rejected fail-closed BEFORE calling Graph
+        const badAscii = await teams.AddMessageReaction(ctx, {
+          ThreadProviderID: 'teams-19:chat@thread.v2',
+          ProviderMessageID: 'teams-19:chat@thread.v2-123',
+          Emoji: 'foo',
+          ChannelType: 'Teams',
+        });
+        expect(badAscii.Success).toBe(false);
+        const badShortcode = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: ':shipit:',
+          ChannelType: 'Teams',
+        });
+        expect(badShortcode.Success).toBe(false);
+        expect(calls).toHaveLength(5);
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+
+    it('deduplicates Microsoft Graph legacy keys (like/heart/angry/celebrate) and raw Unicode emojis (👍/❤️/❤/😡/😠/🎉) into single buckets', () => {
+      const members = new Map([
+        ['entra-robert', { Name: 'Robert Smith', Address: 'robert@cheese-federation.org', ExternalUserID: 'entra-robert', IsExternal: false }],
+        ['entra-claire', { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', ExternalUserID: 'entra-claire', IsExternal: false, IsSelf: true }],
+      ]);
+
+      const parsed = ParseTeamsGraphReactions(
+        [
+          { reactionType: 'like', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '👍', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'heart', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '❤', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'angry', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '😠', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'celebrate', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '🎉', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+        ],
+        members,
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(parsed).toHaveLength(4);
+      expect(parsed.find((r) => r.Emoji === '👍')).toMatchObject({ ReactionType: 'like', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '❤️')).toMatchObject({ ReactionType: 'heart', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '😡')).toMatchObject({ ReactionType: 'angry', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '🎉')).toMatchObject({ ReactionType: '🎉', Count: 2, ReactedByMe: true });
+
+      // Toggling '👍' off on a bucket stored as ReactionType 'like' updates cleanly with zero duplicates
+      const afterRemoveLike = ApplyMessageReactionToggle(
+        parsed,
+        '👍',
+        'remove',
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+      );
+      expect(afterRemoveLike.find((r) => r.Emoji === '👍')).toMatchObject({ Count: 1, ReactedByMe: false });
     });
 
     it('SlackInboxProvider calls reactions.add / reactions.remove with shortcode mapping and parses Slack reactions', async () => {
@@ -889,6 +1014,8 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(collabCaps.Default).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
 

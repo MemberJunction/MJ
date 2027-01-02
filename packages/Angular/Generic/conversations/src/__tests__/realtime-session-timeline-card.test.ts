@@ -37,7 +37,7 @@ function meta(overrides: Partial<RealtimeSessionTimelineMeta> = {}): RealtimeSes
     ClosedAt: new Date(2026, 5, 1, 10, 12, 5),
     StartedAt: new Date(2026, 5, 1, 10, 0, 0),
     UserID: VIEWER_ID,
-    UserName: 'Amith Nagarajan',
+    UserName: 'Alex Morgan',
     ...overrides
   };
 }
@@ -158,8 +158,8 @@ describe('RealtimeSessionTimelineCardComponent — who said the quoted line', ()
   it('uses the UserName input only when the host passes no CurrentUserID', () => {
     const component = card(group({ LastTurnRole: 'User' }), meta({ UserID: OTHER_ID }), null);
     expect(component.SpeakerLabel).toBe('You');
-    component.UserName = 'Amith';
-    expect(component.SpeakerLabel).toBe('Amith');
+    component.UserName = 'Alex';
+    expect(component.SpeakerLabel).toBe('Alex');
   });
 });
 

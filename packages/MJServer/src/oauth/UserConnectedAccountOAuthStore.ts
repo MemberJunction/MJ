@@ -21,7 +21,9 @@ import {
 import {
     type ConnectedAccountAuthorizationMetadata,
     FORBIDDEN_PROTOTYPE_KEYS,
+    MJApplicationSettingEntity,
     MJCommunicationProviderEntity,
+    MJInboxChannelTypeEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
@@ -131,12 +133,28 @@ export interface IUserConnectedAccountOAuthStore {
         revokeAtProvider?: ConnectedAccountProviderRevoker | null
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
     SetTypeEnabledForOrg?(typeId: string, enabled: boolean): Promise<boolean>;
+    GetOptInInboxChannelOrgSettings?(): Promise<Record<string, boolean>>;
+    SetInboxChannelTypeEnabledForOrg?(
+        accountTypeId: string,
+        channelTypeId: string,
+        enabled: boolean,
+        actingUserId?: string
+    ): Promise<{ ChannelTypeId: string; Name: string; DisplayName: string; DriverClass: string; IsActive: boolean }>;
     GetAuthorizationMetadata?(): ConnectedAccountAuthorizationMetadata | null;
 }
 
 /** CredentialEngine audit subsystem name for per-user OAuth app credential lookups. */
 const CREDENTIAL_SUBSYSTEM = 'UserConnectedAccountOAuth';
 const COMMUNICATION_PROVIDER_ENTITY_NAME = 'MJ: Communication Providers';
+const APPLICATION_SETTING_ENTITY_NAME = 'MJ: Application Settings';
+
+/**
+ * Runtime-only `MJ: Application Settings` keys (never owned by `metadata/` sync files) governing
+ * opt-in Unified Inbox channel types. Missing rows default fail-closed to `false`.
+ */
+export const OPT_IN_INBOX_CHANNEL_SETTING_BY_DRIVER: Readonly<Record<string, string>> = Object.freeze({
+    GoogleChat: 'Inbox.GoogleChatEnabled',
+});
 /** Keys excluded when copying `ExtraSecretFields` into the OAuth token vault JSON envelope. */
 const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'accessToken',
@@ -732,6 +750,159 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             );
         }
         return Boolean(typeEntity.IsEnabledForOrg);
+    }
+
+    public async GetOptInInboxChannelOrgSettings(): Promise<Record<string, boolean>> {
+        const result: Record<string, boolean> = {};
+        for (const driver of Object.keys(OPT_IN_INBOX_CHANNEL_SETTING_BY_DRIVER)) {
+            result[driver] = false;
+        }
+        try {
+            const systemUser = await this.resolveSystemUser();
+            const md = this.resolveMetadataProvider(systemUser);
+            if (!md.EntityByName(APPLICATION_SETTING_ENTITY_NAME)) {
+                return result;
+            }
+            const settingNames = Object.values(OPT_IN_INBOX_CHANNEL_SETTING_BY_DRIVER);
+            const inClause = settingNames.map((n) => `'${EscapeSQLString(n)}'`).join(',');
+            const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+            const res = await rv.RunView<{ Name: string; Value: string | null }>(
+                {
+                    EntityName: APPLICATION_SETTING_ENTITY_NAME,
+                    ExtraFilter: `ApplicationID IS NULL AND Name IN (${inClause})`,
+                    OrderBy: '__mj_UpdatedAt DESC',
+                    Fields: ['Name', 'Value'],
+                    BypassCache: true,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            if (!res.Success) {
+                return result;
+            }
+            const valueByLowerName = new Map<string, boolean>();
+            for (const row of res.Results) {
+                const key = (row.Name ?? '').trim().toLowerCase();
+                if (!key || valueByLowerName.has(key)) continue;
+                const norm = (row.Value ?? '').trim().toLowerCase();
+                valueByLowerName.set(key, norm === 'true' || norm === '1');
+            }
+            for (const [driver, settingName] of Object.entries(OPT_IN_INBOX_CHANNEL_SETTING_BY_DRIVER)) {
+                result[driver] = valueByLowerName.get(settingName.toLowerCase()) === true;
+            }
+            return result;
+        } catch (error) {
+            LogError(
+                `[UserConnectedAccountOAuthStore] Non-fatal error loading opt-in Inbox channel org settings: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
+            return result;
+        }
+    }
+
+    public async SetInboxChannelTypeEnabledForOrg(
+        accountTypeId: string,
+        channelTypeId: string,
+        enabled: boolean,
+        actingUserId?: string
+    ): Promise<{ ChannelTypeId: string; Name: string; DisplayName: string; DriverClass: string; IsActive: boolean }> {
+        if (!IsValidUUID(accountTypeId) || !IsValidUUID(channelTypeId)) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_request',
+                'AccountTypeId and ChannelTypeId must be valid UUIDs.'
+            );
+        }
+        const systemUser = await this.resolveSystemUser();
+        const md = this.resolveMetadataProvider(systemUser);
+        if (!md.EntityByName('MJ: Inbox Channel Types')) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'unsupported_channel_type',
+                'Unified Inbox channel types are not installed in this environment.'
+            );
+        }
+        const channelEntity = await md.GetEntityObject<MJInboxChannelTypeEntity>(
+            'MJ: Inbox Channel Types',
+            systemUser
+        );
+        const loaded = await channelEntity.Load(channelTypeId);
+        if (!loaded) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'unsupported_channel_type',
+                'Inbox channel type not found.'
+            );
+        }
+        if (
+            !channelEntity.UserConnectedAccountTypeID ||
+            !UUIDsEqual(channelEntity.UserConnectedAccountTypeID, accountTypeId)
+        ) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'channel_type_mismatch',
+                `Inbox channel '${channelEntity.DisplayName || channelEntity.Name}' is not linked to this connected account type.`
+            );
+        }
+        const settingName = OPT_IN_INBOX_CHANNEL_SETTING_BY_DRIVER[channelEntity.DriverClass];
+        if (!settingName) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'channel_not_opt_in',
+                `Inbox channel '${channelEntity.DisplayName || channelEntity.Name}' is not an org opt-in channel and cannot be toggled here.`
+            );
+        }
+        if (!md.EntityByName(APPLICATION_SETTING_ENTITY_NAME)) {
+            throw new ConnectedAccountOAuthError(
+                500,
+                'settings_unavailable',
+                'Application Settings entity is unavailable in this environment.'
+            );
+        }
+        const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+        const existingRes = await rv.RunView<MJApplicationSettingEntity>(
+            {
+                EntityName: APPLICATION_SETTING_ENTITY_NAME,
+                ExtraFilter: `ApplicationID IS NULL AND Name='${EscapeSQLString(settingName)}'`,
+                OrderBy: '__mj_UpdatedAt DESC',
+                BypassCache: true,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!existingRes.Success) {
+            throw new Error(
+                `Failed to load application setting '${settingName}': ${existingRes.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        const targets =
+            existingRes.Results.length > 0
+                ? existingRes.Results
+                : [await md.GetEntityObject<MJApplicationSettingEntity>(APPLICATION_SETTING_ENTITY_NAME, systemUser)];
+        const actorNote = actingUserId?.trim() ? ` Updated by user ${actingUserId.trim()}.` : '';
+        const comments = `Organization opt-in toggle for ${channelEntity.DisplayName || channelEntity.Name} in Unified Inbox.${actorNote}`;
+        for (const settingEntity of targets) {
+            settingEntity.ApplicationID = null;
+            settingEntity.Name = settingName;
+            settingEntity.Value = enabled ? 'true' : 'false';
+            settingEntity.Comments = comments;
+            const saved = await settingEntity.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to update organization setting '${settingName}' for inbox channel type ${channelTypeId}: ${
+                        settingEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`
+                );
+            }
+        }
+        return {
+            ChannelTypeId: channelEntity.ID,
+            Name: channelEntity.Name,
+            DisplayName: channelEntity.DisplayName || channelEntity.Name,
+            DriverClass: channelEntity.DriverClass,
+            IsActive: Boolean(channelEntity.IsActive) && enabled,
+        };
     }
 
     private async saveConnectedAccountTokenWithRaceRecovery(

@@ -3,6 +3,7 @@
  * toggle helpers. Zero DOM, Angular, React, or MemberJunction runtime dependencies.
  */
 
+import { LookupEmojiEntry } from './emoji-catalog.engine.js';
 import type {
   InboxMessageReactionModel,
   InboxMessageReactionUserModel,
@@ -30,8 +31,8 @@ export const OUTLOOK_EMAIL_ALLOWED_EMOJIS: ReadonlyArray<string> = Object.freeze
   '😢',
 ]);
 
-/** Ordered set of emojis supported by Microsoft Teams standard reactions. */
-export const TEAMS_ALLOWED_EMOJIS: ReadonlyArray<string> = Object.freeze([
+/** Ordered set of quick-reaction emojis surfaced on Microsoft Teams hover bars (full Unicode supported via `+`). */
+export const TEAMS_QUICK_REACTIONS: ReadonlyArray<string> = Object.freeze([
   '👍',
   '❤️',
   '😂',
@@ -39,6 +40,9 @@ export const TEAMS_ALLOWED_EMOJIS: ReadonlyArray<string> = Object.freeze([
   '😢',
   '😡',
 ]);
+
+/** Backward-compatible alias for {@link TEAMS_QUICK_REACTIONS}. */
+export const TEAMS_ALLOWED_EMOJIS: ReadonlyArray<string> = TEAMS_QUICK_REACTIONS;
 
 /** Default quick-reaction bar emojis for unrestricted providers (`AllowedEmojis === null`). */
 export const DEFAULT_UNRESTRICTED_QUICK_EMOJIS: ReadonlyArray<string> = Object.freeze([
@@ -100,6 +104,10 @@ const TOKEN_TO_EMOJI: Readonly<Record<string, string>> = {
   '100': '💯',
   clap: '👏',
   bulb: '💡',
+  hand_over_mouth: '🤭',
+  face_with_hand_over_mouth: '🤭',
+  star_struck: '🤩',
+  'star-struck': '🤩',
 };
 
 const VARIATION_EQUIVALENTS: Readonly<Record<string, string>> = {
@@ -178,6 +186,8 @@ export function NormalizeReactionEmoji(reactionTypeOrEmoji: string): string {
   if (variant) return variant;
   const fromToken = TOKEN_TO_EMOJI[unwrapped.toLowerCase()];
   if (fromToken) return fromToken;
+  const fromCatalog = LookupEmojiEntry(unwrapped);
+  if (fromCatalog) return fromCatalog.Emoji;
   return unwrapped;
 }
 
@@ -195,7 +205,7 @@ export function DeriveCanonicalReactionType(reactionTypeOrEmoji: string): string
 export function GetReactionEmojiLabel(emojiOrToken: string): string {
   const emoji = NormalizeReactionEmoji(emojiOrToken);
   if (!emoji) return 'Reaction';
-  return EMOJI_LABELS[emoji] ?? emoji;
+  return EMOJI_LABELS[emoji] ?? LookupEmojiEntry(emoji)?.Name ?? emoji;
 }
 
 /** Convert a Unicode emoji or `:shortcode:` into a Slack Web API reaction `name` (without colons). */
@@ -210,6 +220,8 @@ export function EmojiToSlackShortcode(emojiOrShortcode: string): string {
   const normalizedEmoji = NormalizeReactionEmoji(unwrapped);
   const fromNorm = EMOJI_TO_SLACK_SHORTCODE[normalizedEmoji];
   if (fromNorm) return fromNorm;
+  const catalogEntry = LookupEmojiEntry(unwrapped) ?? LookupEmojiEntry(normalizedEmoji);
+  if (catalogEntry) return catalogEntry.Shortcode;
   // Pass through existing ASCII Slack shortcodes cleanly (e.g. 'shipit', 'partyparrot').
   if (/^[a-z0-9_+-]+$/i.test(unwrapped)) {
     return unwrapped.toLowerCase();
@@ -230,7 +242,7 @@ function stripOuterColons(value: string): string {
 export function SlackShortcodeToEmoji(shortcode: string): string {
   const cleaned = stripOuterColons(shortcode);
   if (!cleaned) return '';
-  const mapped = TOKEN_TO_EMOJI[cleaned.toLowerCase()];
+  const mapped = TOKEN_TO_EMOJI[cleaned.toLowerCase()] ?? LookupEmojiEntry(cleaned)?.Emoji;
   return mapped ?? `:${cleaned}:`;
 }
 
@@ -278,6 +290,34 @@ export function NormalizeReactionCapabilities(raw: unknown): InboxReactionCapabi
     allowedEmojis = null;
   }
 
+  let quickReactions: string[] | undefined;
+  if (Array.isArray(rec['QuickReactions'])) {
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const entry of rec['QuickReactions']) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const key = stripVariationSelectors(NormalizeReactionEmoji(trimmed));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(trimmed);
+    }
+    if (cleaned.length > 0) {
+      quickReactions = cleaned;
+    }
+  }
+
+  const supportsFullUnicode =
+    typeof rec['SupportsFullUnicodeReactions'] === 'boolean'
+      ? rec['SupportsFullUnicodeReactions']
+      : undefined;
+
+  const requireUnicodeEmoji =
+    typeof rec['RequireUnicodeEmoji'] === 'boolean'
+      ? rec['RequireUnicodeEmoji']
+      : undefined;
+
   const supportsRemove = typeof rec['SupportsRemove'] === 'boolean' ? rec['SupportsRemove'] : true;
   const maxPerUser =
     typeof rec['MaxPerMessagePerUser'] === 'number' &&
@@ -289,9 +329,35 @@ export function NormalizeReactionCapabilities(raw: unknown): InboxReactionCapabi
   return {
     Supported: true,
     AllowedEmojis: allowedEmojis,
+    ...(supportsFullUnicode !== undefined ? { SupportsFullUnicodeReactions: supportsFullUnicode } : {}),
+    ...(requireUnicodeEmoji !== undefined ? { RequireUnicodeEmoji: requireUnicodeEmoji } : {}),
+    ...(quickReactions !== undefined ? { QuickReactions: quickReactions } : {}),
     SupportsRemove: supportsRemove,
     ...(maxPerUser !== undefined ? { MaxPerMessagePerUser: maxPerUser } : {}),
   };
+}
+
+const UNICODE_EMOJI_RE = /\p{Extended_Pictographic}/u;
+const ASCII_WORD_OR_COLON_RE = /[a-z0-9:]/i;
+
+/**
+ * Return `true` when `value` contains a valid Unicode pictographic emoji (and is not an
+ * unresolved ASCII word or `:shortcode:` that providers like Microsoft Graph reject with HTTP 400).
+ */
+export function IsValidUnicodeEmoji(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 32) return false;
+  if (ASCII_WORD_OR_COLON_RE.test(trimmed)) return false;
+  return UNICODE_EMOJI_RE.test(trimmed);
+}
+
+/** Return `true` when the provider supports full Unicode emoji reactions (not restricted to a fixed allowlist). */
+export function ProviderSupportsFullUnicodeReactions(
+  caps: InboxReactionCapabilities | null | undefined,
+): boolean {
+  if (!caps || !caps.Supported) return false;
+  if (caps.AllowedEmojis !== null) return false;
+  return caps.SupportsFullUnicodeReactions !== false;
 }
 
 /**
@@ -348,6 +414,16 @@ export function ResolveReactionPickerEmojis(
 ): ReadonlyArray<string> {
   if (!caps || !caps.Supported) {
     return [];
+  }
+  if (Array.isArray(caps.QuickReactions) && caps.QuickReactions.length > 0) {
+    if (Array.isArray(caps.AllowedEmojis)) {
+      const restricted = caps.QuickReactions.filter((q) =>
+        caps.AllowedEmojis!.some((allowed) => ReactionEmojisEqual(allowed, q)),
+      );
+      if (restricted.length > 0) return restricted;
+    } else {
+      return caps.QuickReactions;
+    }
   }
   if (Array.isArray(caps.AllowedEmojis)) {
     return caps.AllowedEmojis;
@@ -406,6 +482,13 @@ export function ValidateReactionAgainstCapabilities(
   if (action === 'remove' && Array.isArray(caps.AllowedEmojis)) {
     const matched = caps.AllowedEmojis.find((allowed) => ReactionEmojisEqual(allowed, canonical));
     return { Valid: true, CanonicalEmoji: matched ?? canonical };
+  }
+
+  if (action === 'add' && caps.RequireUnicodeEmoji && !IsValidUnicodeEmoji(canonical)) {
+    return {
+      Valid: false,
+      ErrorMessage: `Reaction '${trimmed}' is not a valid Unicode emoji for this provider.`,
+    };
   }
 
   return { Valid: true, CanonicalEmoji: canonical };

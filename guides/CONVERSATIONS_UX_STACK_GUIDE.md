@@ -362,7 +362,7 @@ Three inputs on chat-area drive the "agent character" UX (default off):
 ```
 
 When `[showAgentCharacter]` is `true`, the `agentPresence` slot renders a sticky
-bar above the header. Per Matt's 06-10 placement design.
+bar above the header. Per the 06-10 placement design.
 
 ### Assistant identity in the message feed
 

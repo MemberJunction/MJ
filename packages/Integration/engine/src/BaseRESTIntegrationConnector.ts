@@ -857,7 +857,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         // record already carries BOTH ids: its own natively, its ancestor's tagged on by this very
         // routine one level down. Streaming that innermost parent therefore yields complete,
         // data-proven var tuples; no combination is ever fabricated, so no malformed URL is ever
-        // fired (rkihm-BC #3049's constraint holds — we never substitute a partial set).
+        // fired (PR #3049's constraint holds — we never substitute a partial set).
         //
         // GENUINELY independent parents (/a/{aId}/b/{bId}/d where neither A nor B knows the other)
         // stay adjourned: valid (aId,bId) pairs are unknowable without data that carries both, and

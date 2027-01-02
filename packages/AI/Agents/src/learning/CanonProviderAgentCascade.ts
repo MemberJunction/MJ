@@ -614,6 +614,9 @@ export function ResolveProviderScopedEffectiveAgentCascade(
         AgentTypePromptParams: nearestNonNull((a) => a.AgentTypePromptParams),
         Configuration: mergedConfiguration,
         HelperPlugins: helperPlugins,
+        PrivacyRequirementIDs: nodes
+            .map((n) => n.PrivacyRequirementID)
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
     };
 }
 

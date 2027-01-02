@@ -41,7 +41,7 @@ function createVersionFixture(fields: {
     Content: { value: fields.Content, enumerable: true },
     Description: { value: fields.Description ?? null, enumerable: true },
     Comments: { value: fields.Comments ?? null, enumerable: true },
-    User: { value: fields.User ?? 'Amith Nagarajan', enumerable: true },
+    User: { value: fields.User ?? 'Alex Morgan', enumerable: true },
     ContentHash: { value: fields.ContentHash ?? `hash${fields.VersionNumber}00000`, enumerable: true },
     __mj_CreatedAt: { value: new Date('2026-11-09T10:00:00Z'), enumerable: true },
     __mj_UpdatedAt: { value: new Date('2026-11-09T10:05:00Z'), enumerable: true },

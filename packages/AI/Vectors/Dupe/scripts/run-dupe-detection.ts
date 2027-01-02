@@ -53,7 +53,8 @@ async function bootstrap() {
     const schema = config.mjCoreSchema || dbSettings.mjCoreSchema || '__mj';
     const provider = await setupSQLServerClient(new SQLServerProviderConfigData(pool, schema));
     await UserCache.Instance.Refresh(provider);
-    const user = UserCache.Users.find(u => u.Email?.toLowerCase() === 'amith@bluecypress.io')
+    const targetEmail = process.env.MJ_CONTEXT_USER_EMAIL?.trim().toLowerCase();
+    const user = (targetEmail ? UserCache.Users.find(u => u.Email?.toLowerCase() === targetEmail) : undefined)
         ?? UserCache.Users.find(u => u?.Type?.trim().toLowerCase() === 'owner')
         ?? UserCache.Users[0];
     if (!user) throw new Error('No context user found.');

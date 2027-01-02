@@ -21,7 +21,7 @@ import { LinkThreadToProjectMessageAction } from '../registries/project-link-mes
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
 
 describe('Inbox Triage & Axis 5 — Cross-App Projects integration', () => {
-  const testUser = { ID: 'USER-1', Name: 'Amith', Email: 'amith@example.com', UserRoles: [] } as unknown as UserInfo;
+  const testUser = { ID: 'USER-1', Name: 'Alex', Email: 'alex@example.com', UserRoles: [] } as unknown as UserInfo;
 
   beforeEach(() => {
     vi.restoreAllMocks();

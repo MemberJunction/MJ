@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import { RegisterClass } from '@memberjunction/global';
-import type { InboxThreadModel } from '@memberjunction/inbox-core';
+import {
+  ResolveChannelCapabilities,
+  type InboxResolvedChannelContext,
+  type InboxThreadModel,
+} from '@memberjunction/inbox-core';
 import {
   DefaultInboxProviderRendererRegistry,
   type InboxProviderDetailRenderContext,
@@ -64,13 +68,22 @@ describe('CreateMJInboxProviderRendererRegistry (@RegisterClass override seam)',
     expect(handle.Registry.GetRowRenderer('BizAppsChannelTestDriver')).toBe(directOverride);
 
     const dummyThread = { Subject: 'Order #99' } as InboxThreadModel;
+    const channelContext: InboxResolvedChannelContext = {
+      IsChannelThread: false,
+      ContainerName: null,
+      SubContainerName: null,
+      ChannelHashtagLabel: null,
+      CleanSubject: 'Order #99',
+      DeepLinkUrl: null,
+      ProviderShortLabel: 'Test',
+    };
     const container = document.createElement('div');
     const detailResult = detailRenderer!.RenderDetail({
       Document: document,
       Container: container,
       Thread: dummyThread,
-      Capabilities: {} as never,
-      ChannelContext: {} as never,
+      Capabilities: ResolveChannelCapabilities(null),
+      ChannelContext: channelContext,
       IsLoadingThread: false,
       RenderDefaultDetail: () => {},
     });

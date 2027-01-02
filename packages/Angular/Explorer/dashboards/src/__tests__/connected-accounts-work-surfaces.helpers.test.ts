@@ -124,7 +124,7 @@ function makeAccount(overrides: Partial<MJUserConnectedAccountEntity>): MJUserCo
         TypeID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
         Type: 'Microsoft 365',
         Status: 'Connected',
-        ExternalEmail: 'amith@bluecypress.io',
+        ExternalEmail: 'alex.morgan@northstar.example',
         GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
         ...overrides,
     } as MJUserConnectedAccountEntity;
@@ -490,7 +490,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
             const md = {
-                CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                CurrentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
                 GetEntityObject: vi.fn(async () => createdEntity),
             } as unknown as IMetadataProvider;
 
@@ -531,7 +531,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
             const md = {
-                CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                CurrentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
                 GetEntityObject: vi.fn(async () => createdEntity),
             } as unknown as IMetadataProvider;
 
@@ -570,7 +570,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
             const md = {
-                CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                CurrentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
                 GetEntityObject: vi.fn(),
             } as unknown as IMetadataProvider;
 
@@ -644,7 +644,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
             } as unknown as MJUserWorkSurfacePreferenceEntity;
 
             const md = {
-                CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                CurrentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
                 GetEntityObject: vi.fn(),
             } as unknown as IMetadataProvider;
 
@@ -712,7 +712,7 @@ describe('connected-accounts-work-surfaces.helpers', () => {
                         })
                 );
                 return {
-                    CurrentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+                    CurrentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
                     EntityByName: () => undefined,
                     RunViews: runViews,
                     RunView: vi.fn(),

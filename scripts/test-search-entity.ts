@@ -9,7 +9,7 @@
  *   npx tsx scripts/test-search-entity.ts                       # default: 'user', topK=10
  *   npx tsx scripts/test-search-entity.ts "invoice"             # custom query
  *   npx tsx scripts/test-search-entity.ts "ai prompt run" 5     # custom query, topK=5
- *   npx tsx scripts/test-search-entity.ts --entity "MJ: Users" "amith"
+ *   npx tsx scripts/test-search-entity.ts --entity "MJ: Users" "alex"
  *
  * Why this exists: the PR adds Provider.SearchEntity but no UI surfaces it yet.
  * This script exercises the full pipeline end-to-end (resolve EntityDocument →

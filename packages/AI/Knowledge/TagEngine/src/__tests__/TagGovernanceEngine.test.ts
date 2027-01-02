@@ -70,6 +70,12 @@ vi.mock('@memberjunction/core-entities', () => ({
     MJContentItemTagEntity: class {},
     MJTaggedItemEntity: class {},
     MJAICredentialBindingEntity: class {},
+    MJAIVendorAgreementEntity: class {},
+    MJAIVendorAgreementTermEntity: class {},
+    MJAIVendorAgreementCredentialEntity: class {},
+    MJAIPrivacyRequirementEntity: class {},
+    MJCredentialEntity: class {},
+    MJApplicationSettingEntity: class {},
 }));
 
 vi.mock('@memberjunction/ai-prompts', () => ({

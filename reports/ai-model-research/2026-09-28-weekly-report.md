@@ -581,14 +581,14 @@ work and none can be resolved by a research run. **A triage session is overdue.*
     `metadata/` pin a vendor, so everyday routing is unaffected; the exposure is scoped configs with
     no `VendorID`, the AI test harness, and MCP's `modelId`. The numbers in this PR follow the
     existing catalogue convention deliberately — fixing the routine prompt and renumbering the
-    catalogue belongs in one deliberate pass, not here. Credit: rkihm-BC on PR #4799.
+    catalogue belongs in one deliberate pass, not here. Credit: mj-maintainer on PR #4799.
 20. **[Flagged — new, from review; NOT this PR]** **This routine does not carry `ModelConfiguration`
     forward to new models.** It should copy the prior version's `ModelConfiguration` and set
     `LLM.SupportsNativeToolCalling: false` on any vendor row whose `DriverClass` is outside
     `native-posture.cjs`'s `CAPABLE` set (`AzureLLM`, `BedrockLLM`, `FireworksLLM`, `MistralLLM` and
     others inherit `BaseLLM`'s `false`). This run hit both halves of that gap and fixed them in
     review; **`GPT-6 Astra` and `Claude Fable 5.1` still carry it**, having landed in #4277 four days
-    before the native-tool change in #4176. Credit: rkihm-BC on PR #4799.
+    before the native-tool change in #4176. Credit: mj-maintainer on PR #4799.
 
 **Retired from this list:** the **Grok 4.7** watch (five slips, now shipped) and the **GLM-5.3-FlashX
 OpenRouter** follow-up.

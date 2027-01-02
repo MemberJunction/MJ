@@ -21,7 +21,7 @@ The audits found the engine solid (no stubs, TODOs or "not implemented" in PS co
   cannot train, a trained model appears nowhere on the PS landing page, and the agent promises actions it cannot take;
 - the records claim more than is true — the agent-eval rubric is called "calibrated" and never was, one safety oracle
   can never fail, gate results exist only in scattered agent logs, and the findings register contradicts itself;
-- review findings were never answered — 21 of rkihm's PR 5 findings and 9 of his PR 3 findings have no reply, and the
+- review findings were never answered — 21 of mj-maintainer's PR 5 findings and 9 of his PR 3 findings have no reply, and the
   PR 3 question "can a UI-role user download a snapshot's `matrix.jsonl`?" (which he said becomes Required if yes) was
   never answered.
 
@@ -47,7 +47,7 @@ UI** — the Predictive Studio dashboard and the Chat app — and:
 **Non-goals** (owner rulings, 2026-12-02 – 12-04; record each in `program/decisions.md`):
 
 - **CI**: no workflow changes. Turning the PS gate suites on in CI is the build engineer's call.
-- **bizapps**: nothing is built in any `bizapps-*` repo. Old tracks K (Blue Cypress models), L (Sonar) and J-M6 (other
+- **bizapps**: nothing is built in any `bizapps-*` repo. Old tracks K (Northstar Industrial models), L (Sonar) and J-M6 (other
   bizapps models) are dropped; bizapps-common #354 is not merged by PS.
 - **MoreCheese**: out for now. Old track J (renewal, No-Show, Course Completion rebuilds, panel, docs) is dropped, and the
   release-procedure requirement of a clean MoreCheese install is waived for this ship.
@@ -166,14 +166,14 @@ reason and the PR thread URL it answers.
 **Fix (they change what a user or a gate sees):**
 
 - #6407: the Feature Pipeline Version Steward fails every run (needs SELECT on the base table).
-- PR 5 (rkihm 2026-12-03): the approval card does not show every field the plan hash binds (`control-path.ts:147-150`)
+- PR 5 (mj-maintainer 2026-12-03): the approval card does not show every field the plan hash binds (`control-path.ts:147-150`)
   — a person approves what they cannot see; orchestrator time cap 510 s < Pipeline Builder 623 s
   (`.model-development-agent.json:26`, `:547`); non-stale record deferred behind a stale one
   (`InferProcessor.ts:1050`); the build-approval guards with no test that fails when they are removed
   (`build-approval-claims.ts:108/110`, resolver `:199`, as-of `EffectiveTo`, rederivation order, eval-summary bounds) —
   add those tests; pre-PR `llm-derived` model fails scoring as an error instead of a typed refusal
   (`scoring-seams.ts:162-167`).
-- PR 3 (rkihm): a single resampling unit gives a zero-width interval (`intervals.py`; a minimum-unit refusal); the date
+- PR 3 (mj-maintainer): a single resampling unit gives a zero-width interval (`intervals.py`; a minimum-unit refusal); the date
   holdout carve has no purge for outcome windows crossing the cutoff (`holdout-carve.ts:202-210`); the legacy-pipeline
   migration archives a pipeline on an empty read (`legacy-pipeline.ts:296`); `training/seams.ts:58,81` build ID
   filters without `EscapeSQLString`.

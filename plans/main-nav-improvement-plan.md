@@ -15,7 +15,7 @@ Full investigation notes: see the audit summary at the bottom of this doc.
 ## Ground rules (apply to every phase)
 
 - **Never modify MJAPI or MJExplorer** — all changes go in `explorer-core`,
-  `base-application`, `shared`, or `ng-ui-components` (Amith's architectural rule).
+  `base-application`, `shared`, or `ng-ui-components` (Alex's architectural rule).
 - **Design tokens only** — no hardcoded colors; run `npm run check:ui` before push.
 - **Phases 1–3 share one working branch: `main-nav-overhaul`** (Matt's call,
   2026-07-24); phases 4–6 branch separately once unblocked. Branch tracks
@@ -23,7 +23,7 @@ Full investigation notes: see the audit summary at the bottom of this doc.
 - **Screenshot review before commit** — full-page screenshots of every changed
   surface, light + dark, presented for Matt's review; commit only on explicit approval.
 - Matt owns server lifecycle (never start/restart MJAPI/MJExplorer).
-- UX-only PRs → reviewer @rkihm-BC, flag @BarnattW-BC for component-level Angular tests.
+- UX-only PRs → reviewer @mj-maintainer, flag mj-maintainer for component-level Angular tests.
 - Unit tests for any package touched (`npm run test` in that package).
 
 ### Key files (the nav chrome lives here)

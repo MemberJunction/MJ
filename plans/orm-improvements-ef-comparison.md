@@ -3,7 +3,7 @@
 ## Status
 - **Status**: Implemented (Phases 0–3 shipped; Phase 4 benchmark harness planned)
 - **Created**: 2026-11-08
-- **Author**: Amith Nagarajan + Claude
+- **Author**: Alex Morgan + Claude
 - **Branch**: `claude/orm-improvements-ef-comparison`
 - **Companion page**: [`docs-site/public/mj-vs-ef-core/index.html`](../docs-site/public/mj-vs-ef-core/index.html), which goes live at `https://docs.memberjunction.org/v6/mj-vs-ef-core/` after the next docs deploy. It is an illustrated comparison of the MJ ORM layer with Entity Framework Core 11.
 

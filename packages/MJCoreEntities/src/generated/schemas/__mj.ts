@@ -6695,6 +6695,11 @@ if this limit is exceeded.`),
         * * Display Name: Phone Number
         * * SQL Data Type: nvarchar(40)
         * * Description: Canonical E.164 phone number assigned to this AI Agent (globally unique across all statuses, including retired/disabled agents).`),
+    PrivacyRequirementID: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirementID
+        * * Display Name: Privacy Requirement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Privacy Requirements (vwAIPrivacyRequirements.ID)`),
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
@@ -6750,6 +6755,10 @@ if this limit is exceeded.`),
     RedactionMode: z.string().nullable().describe(`
         * * Field Name: RedactionMode
         * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
+    PrivacyRequirement: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirement
+        * * Display Name: Privacy Requirement
         * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -7307,6 +7316,11 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
         * * Description: Optional organization- or configuration-wide default foreign key to MJ: Redaction Modes applied to AI prompts and agents running under this AIConfiguration when no more specific RedactionModeID is set. NULL disables automatic egress redaction by default.`),
+    DefaultPrivacyRequirementID: z.string().nullable().describe(`
+        * * Field Name: DefaultPrivacyRequirementID
+        * * Display Name: Default Privacy Requirement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Privacy Requirements (vwAIPrivacyRequirements.ID)`),
     DefaultPromptForContextCompression: z.string().nullable().describe(`
         * * Field Name: DefaultPromptForContextCompression
         * * Display Name: Default Prompt For Context Compression
@@ -7326,6 +7340,10 @@ export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() =
     DefaultRedactionMode: z.string().nullable().describe(`
         * * Field Name: DefaultRedactionMode
         * * Display Name: Default Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
+    DefaultPrivacyRequirement: z.string().nullable().describe(`
+        * * Field Name: DefaultPrivacyRequirement
+        * * Display Name: Default Privacy Requirement
         * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -8172,6 +8190,18 @@ export const MJAIModelVendorSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJAIModelVendorEntity_IAIModelConfiguration
         * * Description: Most-specific layer of the per-modality model-configuration bag (JSON, IAIModelConfiguration shape) — configuration for THIS model on THIS provider. Deep-merges per key over the model and type layers. NULL = inherit the merged model/type configuration unchanged.`),
+    HostingType: z.union([z.literal('Partner-Hosted'), z.literal('Proxied'), z.literal('Self-Hosted'), z.literal('Unknown')]).describe(`
+        * * Field Name: HostingType
+        * * Display Name: Hosting Type
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Unknown
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Partner-Hosted
+    *   * Proxied
+    *   * Self-Hosted
+    *   * Unknown
+        * * Description: Describes who operates the inference infrastructure for this model-vendor endpoint: Self-Hosted (vendor's own GPUs/infrastructure), Partner-Hosted (run by a third-party sub-processor), Proxied (routed through an aggregator/gateway), or Unknown.`),
     Model: z.string().nullable().describe(`
         * * Field Name: Model
         * * Display Name: Model Name
@@ -8502,6 +8532,123 @@ export const MJAIPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJAIPersonaEntityType = z.infer<typeof MJAIPersonaSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Privacy Requirements
+ */
+export const MJAIPrivacyRequirementSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique human-readable name of the privacy requirement (e.g., "True ZDR", "No Training").`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Plain-language explanation of the privacy guarantees demanded by this requirement.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Lifecycle status of the privacy requirement: Active or Disabled. Referencing a Disabled requirement at runtime fails closed.`),
+    MaxRetentionDays: z.number().nullable().describe(`
+        * * Field Name: MaxRetentionDays
+        * * Display Name: Max Retention Days
+        * * SQL Data Type: int
+        * * Description: Maximum acceptable vendor data retention in days (0 = zero data retention). NULL means no retention cap is imposed by this requirement.`),
+    MaxCacheStorage: z.union([z.literal('Memory Only'), z.literal('None'), z.literal('Persisted')]).nullable().describe(`
+        * * Field Name: MaxCacheStorage
+        * * Display Name: Max Cache Storage
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Memory Only
+    *   * None
+    *   * Persisted
+        * * Description: Maximum acceptable cache persistence: None, Memory Only, or Persisted. NULL means any cache storage is acceptable.`),
+    AllowTraining: z.boolean().describe(`
+        * * Field Name: AllowTraining
+        * * Display Name: Allow Training
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether vendor training on submitted inputs or outputs is permitted (0 = prohibited, 1 = allowed).`),
+    MaxHumanReview: z.union([z.literal('Allowed'), z.literal('Never'), z.literal('When Flagged')]).nullable().describe(`
+        * * Field Name: MaxHumanReview
+        * * Display Name: Max Human Review
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allowed
+    *   * Never
+    *   * When Flagged
+        * * Description: Maximum acceptable human review level: Never, When Flagged, or Allowed. NULL means any human review level is acceptable.`),
+    AllowContentRights: z.boolean().describe(`
+        * * Field Name: AllowContentRights
+        * * Display Name: Allow Content Rights
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the vendor is permitted to claim reuse or content rights over inputs or outputs (0 = prohibited, 1 = allowed).`),
+    AllowPartnerHosted: z.boolean().describe(`
+        * * Field Name: AllowPartnerHosted
+        * * Display Name: Allow Partner Hosted
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether Partner-Hosted inference endpoints (AIModelVendor.HostingType = 'Partner-Hosted') are permitted under this requirement.`),
+    AllowProxied: z.boolean().describe(`
+        * * Field Name: AllowProxied
+        * * Display Name: Allow Proxied
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether Proxied/aggregator inference endpoints (AIModelVendor.HostingType = 'Proxied') are permitted under this requirement.`),
+    AllowVendorAddOnFeatures: z.boolean().describe(`
+        * * Field Name: AllowVendorAddOnFeatures
+        * * Display Name: Allow Vendor Add On Features
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether provider-hosted add-on tools (e.g., web search grounding, file search, code interpreter) whose retention may differ from base model terms are permitted.`),
+    RequireCredentialAgreement: z.boolean().describe(`
+        * * Field Name: RequireCredentialAgreement
+        * * Display Name: Require Credential Agreement
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true, keys without a linked MJ: Credentials agreement record (such as raw environment variables or runtime apiKeys) fail closed as Unknown instead of falling back to the vendor's Standard agreement.`),
+    MaxTermAgeDays: z.number().nullable().describe(`
+        * * Field Name: MaxTermAgeDays
+        * * Display Name: Max Term Age Days
+        * * SQL Data Type: int
+        * * Description: Optional maximum age in days since AIVendorAgreementTerm.LastVerifiedAt before terms are treated as stale/unknown and fail closed. NULL disables hard expiry (warnings only).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIPrivacyRequirementEntity_AIPrivacyRequirementConfiguration
+        * * Description: Optional structured JSON configuration for extensible privacy requirement metadata (StaleTermWarningDays, AuditTag, etc.), typed via MJ JSONType.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJAIPrivacyRequirementEntityType = z.infer<typeof MJAIPrivacyRequirementSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Prompt Categories
@@ -9318,6 +9465,31 @@ export const MJAIPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Tokens Thinking Rollup
         * * SQL Data Type: int
         * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)`),
+    PrivacyRequirementID: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirementID
+        * * Display Name: Privacy Requirement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Privacy Requirements (vwAIPrivacyRequirements.ID)`),
+    VendorAgreementTermID: z.string().nullable().describe(`
+        * * Field Name: VendorAgreementTermID
+        * * Display Name: Vendor Agreement Term ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Vendor Agreement Terms (vwAIVendorAgreementTerms.ID)`),
+    DeveloperAgreementTermID: z.string().nullable().describe(`
+        * * Field Name: DeveloperAgreementTermID
+        * * Display Name: Developer Agreement Term ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Vendor Agreement Terms (vwAIVendorAgreementTerms.ID)`),
+    PrivacyEvaluationJSON: z.string().nullable().describe(`
+        * * Field Name: PrivacyEvaluationJSON
+        * * Display Name: Privacy Evaluation JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON audit snapshot of the privacy policy evaluation performed for this run, including all contributing requirement IDs, effective merged limits, hosting type, resolved terms fields, verification timestamps, configuration metadata, and whether a custom exemption overrode developer terms.`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
         * * Display Name: Prompt
@@ -9369,6 +9541,14 @@ export const MJAIPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+    PrivacyRequirement: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirement
+        * * Display Name: Privacy Requirement
         * * SQL Data Type: nvarchar(100)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -9850,6 +10030,11 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
         * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic pre-LLM egress PII scrubbing (and streaming re-hydration when reversible) for executions of this AI Prompt. NULL inherits from AIAgent or AIConfiguration.`),
+    PrivacyRequirementID: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirementID
+        * * Display Name: Privacy Requirement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Privacy Requirements (vwAIPrivacyRequirements.ID)`),
     Template: z.string().nullable().describe(`
         * * Field Name: Template
         * * Display Name: Template Text
@@ -9873,6 +10058,10 @@ export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     RedactionMode: z.string().nullable().describe(`
         * * Field Name: RedactionMode
         * * Display Name: Redaction Mode
+        * * SQL Data Type: nvarchar(100)`),
+    PrivacyRequirement: z.string().nullable().describe(`
+        * * Field Name: PrivacyRequirement
+        * * Display Name: Privacy Requirement
         * * SQL Data Type: nvarchar(100)`),
   });
 });
@@ -10537,6 +10726,290 @@ export const MJAIUsageTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJAIUsageTypeEntityType = z.infer<typeof MJAIUsageTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Vendor Agreement Credentials
+ */
+export const MJAIVendorAgreementCredentialSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgreementID: z.string().describe(`
+        * * Field Name: AgreementID
+        * * Display Name: Agreement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Vendor Agreements (vwAIVendorAgreements.ID)`),
+    CredentialID: z.string().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)`),
+    Status: z.union([z.literal('Active'), z.literal('Ended')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Ended
+        * * Description: Link lifecycle status: Active (used at runtime; unique per CredentialID) or Ended (historical).`),
+    EffectiveFrom: z.date().nullable().describe(`
+        * * Field Name: EffectiveFrom
+        * * Display Name: Effective From
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp when this credential began operating under the linked agreement.`),
+    EffectiveTo: z.date().nullable().describe(`
+        * * Field Name: EffectiveTo
+        * * Display Name: Effective To
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp when this credential stopped operating under the linked agreement (exclusive).`),
+    Notes: z.string().nullable().describe(`
+        * * Field Name: Notes
+        * * Display Name: Notes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional notes about account ID, org ID, or contract binding for this credential.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIVendorAgreementCredentialEntity_AIVendorAgreementCredentialConfiguration
+        * * Description: Optional structured JSON configuration for extensible credential-agreement binding metadata (ProviderOrganizationId, BillingProjectId, RegionBinding, etc.), typed via MJ JSONType.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agreement: z.string().nullable().describe(`
+        * * Field Name: Agreement
+        * * Display Name: Agreement
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJAIVendorAgreementCredentialEntityType = z.infer<typeof MJAIVendorAgreementCredentialSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Vendor Agreement Terms
+ */
+export const MJAIVendorAgreementTermSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgreementID: z.string().describe(`
+        * * Field Name: AgreementID
+        * * Display Name: Agreement ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Vendor Agreements (vwAIVendorAgreements.ID)`),
+    ModelID: z.string().nullable().describe(`
+        * * Field Name: ModelID
+        * * Display Name: Model ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Models (vwAIModels.ID)`),
+    AppliesOnAllPlatforms: z.boolean().describe(`
+        * * Field Name: AppliesOnAllPlatforms
+        * * Display Name: Applies On All Platforms
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When true on a Model Developer's Standard agreement model row, indicates the developer imposes these terms wherever the model is hosted (e.g., Bedrock, Vertex, Foundry) unless overridden by a Custom model-specific exemption.`),
+    MaxRetentionDays: z.number().nullable().describe(`
+        * * Field Name: MaxRetentionDays
+        * * Display Name: Max Retention Days
+        * * SQL Data Type: int
+        * * Description: Maximum days prompts and outputs may be retained after response completion. 0 means zero data retention (ZDR). NULL means unknown.`),
+    CacheStorage: z.union([z.literal('Memory Only'), z.literal('None'), z.literal('Persisted')]).nullable().describe(`
+        * * Field Name: CacheStorage
+        * * Display Name: Cache Storage
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Memory Only
+    *   * None
+    *   * Persisted
+        * * Description: How prompt/prefix caches are stored: None, Memory Only (volatile RAM/GPU cache acceptable under ZDR), or Persisted (written to disk/storage). NULL means unknown.`),
+    TrainsOnData: z.boolean().nullable().describe(`
+        * * Field Name: TrainsOnData
+        * * Display Name: Trains On Data
+        * * SQL Data Type: bit
+        * * Description: Whether the vendor may train models on submitted inputs or generated outputs (0 = No, 1 = Yes, NULL = Unknown).`),
+    HumanReview: z.union([z.literal('Allowed'), z.literal('Never'), z.literal('When Flagged')]).nullable().describe(`
+        * * Field Name: HumanReview
+        * * Display Name: Human Review
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allowed
+    *   * Never
+    *   * When Flagged
+        * * Description: Whether human personnel may inspect prompts or outputs: Never, When Flagged (e.g., abuse/trust & safety classifiers), or Allowed. NULL means unknown.`),
+    ClaimsContentRights: z.boolean().nullable().describe(`
+        * * Field Name: ClaimsContentRights
+        * * Display Name: Claims Content Rights
+        * * SQL Data Type: bit
+        * * Description: Whether the agreement grants the vendor rights to reuse, license, or own submitted content or outputs (0 = No, 1 = Yes, NULL = Unknown).`),
+    EffectiveFrom: z.date().describe(`
+        * * Field Name: EffectiveFrom
+        * * Display Name: Effective From
+        * * SQL Data Type: datetimeoffset
+        * * Description: Inclusive UTC timestamp when this version of the terms becomes effective.`),
+    EffectiveTo: z.date().nullable().describe(`
+        * * Field Name: EffectiveTo
+        * * Display Name: Effective To
+        * * SQL Data Type: datetimeoffset
+        * * Description: Exclusive UTC timestamp when this version of the terms ceased to apply. NULL means currently open-ended.`),
+    SourceURL: z.string().nullable().describe(`
+        * * Field Name: SourceURL
+        * * Display Name: Source URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: URL to the exact terms page, changelog, or signed amendment from which these values were recorded.`),
+    LastVerifiedAt: z.date().nullable().describe(`
+        * * Field Name: LastVerifiedAt
+        * * Display Name: Last Verified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when a human reviewer last verified these terms against the vendor source.`),
+    VerifiedByUserID: z.string().nullable().describe(`
+        * * Field Name: VerifiedByUserID
+        * * Display Name: Verified By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Notes: z.string().nullable().describe(`
+        * * Field Name: Notes
+        * * Display Name: Notes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional explanatory notes, legal references, or exemption approval details.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIVendorAgreementTermEntity_AIVendorAgreementTermConfiguration
+        * * Description: Optional structured JSON configuration for extensible term metadata (ExemptionApprovalReference, VerificationNotes, etc.), typed via MJ JSONType.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agreement: z.string().nullable().describe(`
+        * * Field Name: Agreement
+        * * Display Name: Agreement
+        * * SQL Data Type: nvarchar(255)`),
+    Model: z.string().nullable().describe(`
+        * * Field Name: Model
+        * * Display Name: Model
+        * * SQL Data Type: nvarchar(50)`),
+    VerifiedByUser: z.string().nullable().describe(`
+        * * Field Name: VerifiedByUser
+        * * Display Name: Verified By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJAIVendorAgreementTermEntityType = z.infer<typeof MJAIVendorAgreementTermSchema>;
+
+/**
+ * zod schema definition for the entity MJ: AI Vendor Agreements
+ */
+export const MJAIVendorAgreementSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    VendorID: z.string().describe(`
+        * * Field Name: VendorID
+        * * Display Name: Vendor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Vendors (vwAIVendors.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable name of the vendor agreement (e.g., "AWS Bedrock standard terms" or "Anthropic Enterprise ZDR 2027").`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Detailed summary or notes describing the scope of this vendor agreement.`),
+    AgreementType: z.union([z.literal('Custom'), z.literal('Standard')]).describe(`
+        * * Field Name: AgreementType
+        * * Display Name: Agreement Type
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Standard
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Custom
+    *   * Standard
+        * * Description: Whether this agreement represents the vendor's default public Standard terms (at most one Active Standard per vendor) or a negotiated Custom agreement.`),
+    Status: z.union([z.literal('Active'), z.literal('Draft'), z.literal('Ended')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Draft
+    *   * Ended
+        * * Description: Lifecycle status of the agreement: Draft (not used at runtime), Active (eligible for runtime resolution), or Ended (historical).`),
+    DocumentURL: z.string().nullable().describe(`
+        * * Field Name: DocumentURL
+        * * Display Name: Document URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Link to the signed contract document, internal legal archive, or public vendor terms page.`),
+    EffectiveFrom: z.date().nullable().describe(`
+        * * Field Name: EffectiveFrom
+        * * Display Name: Effective From
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp when the overall agreement takes effect.`),
+    EffectiveTo: z.date().nullable().describe(`
+        * * Field Name: EffectiveTo
+        * * Display Name: Effective To
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp when the overall agreement expires or ends (exclusive). NULL means open-ended.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIVendorAgreementEntity_AIVendorAgreementConfiguration
+        * * Description: Optional structured JSON configuration for extensible agreement metadata (AccountIdentifier, ContractReference, RenewalReminderDays, etc.), typed via MJ JSONType.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Vendor: z.string().nullable().describe(`
+        * * Field Name: Vendor
+        * * Display Name: Vendor
+        * * SQL Data Type: nvarchar(50)`),
+  });
+});
+
+export type MJAIVendorAgreementEntityType = z.infer<typeof MJAIVendorAgreementSchema>;
 
 /**
  * zod schema definition for the entity MJ: AI Vendor Type Definitions

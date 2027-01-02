@@ -886,7 +886,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     });
 
     it('R6-5: preserves all rows > 10,000 and columns > 512 across InsertRows/InsertColumns and SerializeWorkbook -> ParseWorkbook without #REF!', () => {
-        // 1. Exact AN-BC reproduction: Fill A1:A10000, B1=A10000, C1=SUM(A9998:A10000), InsertRows(5, 3), SerializeWorkbook -> ParseWorkbook
+        // 1. Exact reproduction: Fill A1:A10000, B1=A10000, C1=SUM(A9998:A10000), InsertRows(5, 3), SerializeWorkbook -> ParseWorkbook
         const wb = engine.CreateEmptyWorkbook('LargeRowsRepro', ['Sheet1'], 10_000, 5);
         const s = wb.Worksheets[0];
         for (let r = 1; r <= 10_000; r++) {
@@ -952,7 +952,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     });
 
     it('R6-10: deleting a row or column that started out virtual (and stayed virtual or materialized later) emits #REF! and clamps partial ranges', () => {
-        // Repro 1 (AN-BC): 25-row sheet -> B1="=A50" -> fill rows 26..60 (A50=5000, A51=5100) -> DeleteRows(50, 1) -> #REF!
+        // Repro 1: 25-row sheet -> B1="=A50" -> fill rows 26..60 (A50=5000, A51=5100) -> DeleteRows(50, 1) -> #REF!
         const wb1 = engine.CreateEmptyWorkbook('VirtRowMat', ['Sheet1'], 25, 5);
         const s1 = wb1.Worksheets[0];
         engine.SetCell(wb1, s1.SheetID, 'B1', { Formula: '=A50' }, false);
@@ -966,7 +966,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
         expect(s1.Cells['B1']?.Formula).toBe('=#REF!');
         expect(s1.Cells['B1']?.ComputedValue).toBe('#REF!');
 
-        // Repro 2 (AN-BC): 25-row sheet -> B1="=A25" -> DeleteRows(20, 11) -> #REF!, plus pure virtual DeleteRows & range clamping
+        // Repro 2: 25-row sheet -> B1="=A25" -> DeleteRows(20, 11) -> #REF!, plus pure virtual DeleteRows & range clamping
         const wb2 = engine.CreateEmptyWorkbook('VirtRowSpan', ['Sheet1'], 25, 5);
         const s2 = wb2.Worksheets[0];
         engine.SetCell(wb2, s2.SheetID, 'A24', { Value: 10 }, false);
@@ -1214,7 +1214,7 @@ describe('SpreadsheetEngine (Pure L0 — MJ Sheets § 6 & § 7.2)', () => {
     });
 
     it('R7-3: SafeRegexSearchDetailed evaluates whole strings without windowing or anchor rewrites (< 25ms on 64 KB adversarial inputs and 100% accurate across >256-char spans & boundaries)', () => {
-        // 1. All 7 AN-BC accuracy cases (false-negative spans >256 chars + false-positive window boundaries)
+        // 1. All 7 accuracy cases (false-negative spans >256 chars + false-positive window boundaries)
         expect(SafeRegexSearchDetailed(CompileSafeUserRegex('"[^"]*"')!, `prefix "${'q'.repeat(400)}" suffix`).Matched).toBe(true);
         expect(SafeRegexSearchDetailed(CompileSafeUserRegex('start\\d+end')!, `start${'7'.repeat(350)}end`).Matched).toBe(true);
         expect(SafeRegexSearchDetailed(CompileSafeUserRegex('<b>[^<]*</b>')!, `<b>${'x'.repeat(350)}</b>`).Matched).toBe(true);

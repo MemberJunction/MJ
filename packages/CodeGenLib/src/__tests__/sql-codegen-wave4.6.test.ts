@@ -664,7 +664,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
         });
     });
 
-    describe('5. Reviews & Optimizations (AN-BC PR #6548)', () => {
+    describe('5. Reviews & Optimizations (PR #6548)', () => {
         it('gates phasedSQL.CrudDeleteSQL on spDeleteGenerated so hand-written delete functions are never overwritten during PG phased execution', async () => {
             const codeGen = new TestableSQLCodeGen();
             const pgProvider = new PostgreSQLCodeGenProvider();

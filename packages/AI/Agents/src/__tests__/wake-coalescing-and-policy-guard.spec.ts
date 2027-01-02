@@ -351,8 +351,8 @@ function createInMemoryRoutineStore() {
     };
 }
 
-describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and AIDP Startup Guard', () => {
-    const savedEnvAidp = process.env.AIDP_DEPLOYMENT_IN_PROGRESS;
+describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and Platform Startup Guard', () => {
+    const savedEnvAidp = process.env.MJ_DEPLOYMENT_IN_PROGRESS;
     const savedEnvSkip = process.env.MJ_SKIP_STARTUP_WAKES;
 
     beforeEach(() => {
@@ -360,7 +360,7 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
         AgentUserPolicyEngine.Instance.ClearCache();
         EventWakeCoalescer.Instance.Reset();
         WakeStartupGuard.Instance.Reset();
-        delete process.env.AIDP_DEPLOYMENT_IN_PROGRESS;
+        delete process.env.MJ_DEPLOYMENT_IN_PROGRESS;
         delete process.env.MJ_SKIP_STARTUP_WAKES;
         findUserMock.mockImplementation((criteria: { ID?: string; Email?: string }) => {
             if (criteria.Email?.toLowerCase() === 'alice@example.com' || criteria.ID === USER_ALICE_ID) {
@@ -374,9 +374,9 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
         WakeStartupGuard.Instance.Reset();
         EventWakeCoalescer.Instance.Reset();
         if (savedEnvAidp === undefined) {
-            delete process.env.AIDP_DEPLOYMENT_IN_PROGRESS;
+            delete process.env.MJ_DEPLOYMENT_IN_PROGRESS;
         } else {
-            process.env.AIDP_DEPLOYMENT_IN_PROGRESS = savedEnvAidp;
+            process.env.MJ_DEPLOYMENT_IN_PROGRESS = savedEnvAidp;
         }
         if (savedEnvSkip === undefined) {
             delete process.env.MJ_SKIP_STARTUP_WAKES;
@@ -1085,7 +1085,7 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
         });
     });
 
-    describe('S2-AC-3: AIDP Deployment / Startup Guard', () => {
+    describe('S2-AC-3: Platform Deployment / Startup Guard', () => {
         it('suppresses all event-driven wakes during startup initialization and suppresses retroactive timestamps after ready', async () => {
             const { provider, saveCalls } = createInMemoryRoutineStore();
             runViewMock.mockResolvedValue({
@@ -1104,7 +1104,7 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
             });
 
             const bootStartedAt = new Date('2026-11-22T11:58:00.000Z');
-            WakeStartupGuard.Instance.BeginStartupInitialization('AIDP deployment sync', bootStartedAt);
+            WakeStartupGuard.Instance.BeginStartupInitialization('Platform deployment sync', bootStartedAt);
             expect(WakeStartupGuard.Instance.IsStartupInProgress()).toBe(true);
 
             // During startup initialization, trigger returns SKIPPED_STARTUP_GUARD with zero routine writes
@@ -1200,15 +1200,15 @@ describe('Slice 2: Active-Policy Gating, (UserID, ApplicationID) Coalescing, and
             expect(saveCalls).toHaveLength(1);
         });
 
-        it('suppresses wakes when AIDP_DEPLOYMENT_IN_PROGRESS env var is set', async () => {
+        it('suppresses wakes when MJ_DEPLOYMENT_IN_PROGRESS env var is set', async () => {
             const { provider } = createInMemoryRoutineStore();
-            process.env.AIDP_DEPLOYMENT_IN_PROGRESS = 'true';
+            process.env.MJ_DEPLOYMENT_IN_PROGRESS = 'true';
 
             const res = await AgentWakeTriggerService.Instance.TriggerWakeForWorkstream({
                 targetUserID: USER_ALICE_ID,
                 targetAgentID: COS_AGENT_ID,
                 workstreamKey: 'task:deploy-env',
-                wakeReason: 'Event during AIDP deploy env flag',
+                wakeReason: 'Event during Platform deploy env flag',
                 contextUser: systemUser,
                 metadataProvider: provider,
                 now: FIXED_NOW,

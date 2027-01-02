@@ -1,6 +1,6 @@
 # UI Consistency — Objectives & Key Results
 
-> **Owner**: Matt Chriest | **Start**: May 27, 2026 | **Baselines measured**: May 27, 2026 via `scripts/measure-ui-adoption.sh`
+> **Owner**: Core Engineer | **Start**: May 27, 2026 | **Baselines measured**: May 27, 2026 via `scripts/measure-ui-adoption.sh`
 >
 > Each objective is a single, focused unit of work — completable in 1–3 days with Claude Code. Pick one up, finish it end-to-end, move to the next. Sequencing and dependencies noted where they matter.
 >
@@ -494,7 +494,7 @@ These apply to every component objective (4–13). Don't re-read per objective �
 
 ## 21. Scheduled audit routine | ~½ day
 
-*Depends on: O4 complete (need at least one canonical shipped to prove the routine reports usefully). Follow-up from PR #2933 review (per AN-BC).*
+*Depends on: O4 complete (need at least one canonical shipped to prove the routine reports usefully). Follow-up from PR #2933 review (per maintainer).*
 
 | KR | Start | Target |
 |----|-------|--------|

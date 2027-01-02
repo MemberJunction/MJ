@@ -38,10 +38,10 @@ describe('Cross-Device Agent Presence Components & Awareness Mapping', () => {
       {
         ClientID: 0x70000001,
         UserID: 'agent:run-1',
-        Name: 'Sage (for Amith)',
+        Name: 'Sage (for Alex)',
         AgentName: 'Sage',
-        ActingForUserID: 'user-amith',
-        ActingForUserName: 'Amith',
+        ActingForUserID: 'user-alex',
+        ActingForUserName: 'Alex',
         Color: 'var(--mj-brand-primary)',
         CanEdit: true,
         IsAgent: true,
@@ -74,7 +74,7 @@ describe('Cross-Device Agent Presence Components & Awareness Mapping', () => {
 
     const pillEl = pills[0] as HTMLButtonElement;
     expect(pillEl.textContent).toContain('Sage');
-    expect(pillEl.textContent).toContain('for Amith');
+    expect(pillEl.textContent).toContain('for Alex');
     expect(pillEl.textContent).toContain('Writing live query table');
     expect(pillEl.textContent).toContain('Pipeline!A1:E20');
     expect(pillEl.classList.contains('is-working')).toBe(true);
@@ -117,10 +117,10 @@ describe('Cross-Device Agent Presence Components & Awareness Mapping', () => {
       },
       user: {
         userId: 'agent:run-xyz',
-        name: 'Query Analyst (for Amith)',
+        name: 'Query Analyst (for Alex)',
         agentName: 'Query Analyst',
         actingForUserId: 'u-1',
-        actingForUserName: 'Amith',
+        actingForUserName: 'Alex',
         color: 'var(--mj-brand-primary)',
         canEdit: true,
         isAgent: true,
@@ -158,7 +158,7 @@ describe('Cross-Device Agent Presence Components & Awareness Mapping', () => {
 
     expect(realAgent).toBeDefined();
     expect(realAgent?.IsAgent).toBe(true);
-    expect(realAgent?.ActingForUserName).toBe('Amith');
+    expect(realAgent?.ActingForUserName).toBe('Alex');
     expect(realAgent?.AgentName).toBe('Query Analyst');
     expect(realAgent?.AgentPhase).toBe('working');
     expect(realAgent?.ActiveBlockID).toBe('sheet-rev:B2:D15');

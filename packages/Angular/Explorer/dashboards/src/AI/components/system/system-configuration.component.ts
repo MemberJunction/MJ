@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { LogError, LogStatus, CompositeKey } from '@memberjunction/core';
 import { MJAIConfigurationEntity, MJAIConfigurationParamEntity, ResourceData } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -18,6 +18,8 @@ interface ConfigurationWithParams extends MJAIConfigurationEntity {
   isExpanded?: boolean;
   compressionPrompt?: MJAIPromptEntityExtended | null;
   summarizationPrompt?: MJAIPromptEntityExtended | null;
+  parentConfigName?: string | null;
+  defaultPrivacyRequirementName?: string | null;
 }
 /**
  * AI Configuration Resource - displays AI system configuration management
@@ -281,12 +283,24 @@ export class SystemConfigurationComponent extends BaseResourceComponent implemen
       const configs = AIEngineBase.Instance.Configurations;
       const params = AIEngineBase.Instance.ConfigurationParams;
       const prompts = AIEngineBase.Instance.Prompts;
+      const privacyReqs = AIEngineBase.Instance.PrivacyRequirements ?? [];
+
+      const configsById = IndexByUUID(configs);
+      const privacyReqsById = IndexByUUID(privacyReqs);
 
       // Create extended configurations with associated data
       this.Configurations = configs.map(config => {
         const extended = config as ConfigurationWithParams;
         extended.params = params.filter(p => UUIDsEqual(p.ConfigurationID, config.ID));
         extended.isExpanded = false;
+
+        // Find parent inheritance link & default privacy requirement
+        extended.parentConfigName = config.ParentID
+          ? (configsById.Get(config.ParentID)?.Name ?? null)
+          : null;
+        extended.defaultPrivacyRequirementName = config.DefaultPrivacyRequirementID
+          ? (privacyReqsById.Get(config.DefaultPrivacyRequirementID)?.Name ?? null)
+          : null;
 
         // Find linked prompts
         if (config.DefaultPromptForContextCompressionID) {

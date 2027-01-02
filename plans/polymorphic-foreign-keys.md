@@ -1,8 +1,8 @@
 # Polymorphic Foreign Keys — Making `EntityID`/`RecordID` First Class
 
-**Status:** Reference document. Reviewed by @rkihm-BC 2026-09-08; corrected 2026-09-09 (see *Revision history*).
+**Status:** Reference document. Reviewed by @mj-maintainer 2026-09-08; corrected 2026-09-09 (see *Revision history*).
 The Layer 1 bug fixes and Layer 0 items 1–3 have shipped separately as **#4321**; everything else here is still plan.
-**Owners for review:** @rkihm-bc, @ms-bc
+**Owners for review:** @mj-maintainer-bc, mj-maintainer
 **Related:** `EntityField.EmbeddedRecord` (`V202608161735__v6.1.x`), `EntityOrganicKey` / `EntityOrganicKeyRelatedEntity`, `additionalSchemaInfo` soft FKs
 
 ---
@@ -167,7 +167,7 @@ Declared width costs nothing at runtime — nvarchar is variable-length, so 750 
 number only gates the `CREATE INDEX` check. PostgreSQL does not constrain either choice; its btree limit is
 checked against actual data (~2704 bytes), not declared width.
 
-**Every affected index fits after the widen** (@rkihm-BC sized these against the baseline; reproduced here so
+**Every affected index fits after the widen** (@mj-maintainer sized these against the baseline; reproduced here so
 the claim does not have to be re-derived):
 
 | Index | Key after widen | Bytes |
@@ -481,7 +481,7 @@ Gaps review identified that are *not* yet answered, listed so they are not mista
 
 ## Revision history
 
-**2026-09-09** — corrections following @rkihm-BC's review of 2026-09-08.
+**2026-09-09** — corrections following @mj-maintainer's review of 2026-09-08.
 
 Required changes from that review, both applied:
 

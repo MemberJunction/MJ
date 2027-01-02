@@ -9,7 +9,13 @@ import {
   FormatMeetingJoinButtonLabel,
   FormatMeetingScheduleLine,
   FormatMeetingStatusPill,
+  InferMeetingResponseVerbFromSubject,
   NormalizeMeetingInvite,
+  ResolveEffectiveMeetingMessageType,
+  ResolveMeetingOrganizer,
+  ResolveMeetingResponder,
+  ResolveMeetingResponseVerb,
+  ShouldCheckMeetingInviteConflicts,
   SummarizeMeetingAttendees,
   ValidateSafeMeetingJoinUrl,
   type InboxMeetingInviteModel,
@@ -234,6 +240,101 @@ describe('meeting-invite.engine (L0)', () => {
       expect(ComputeInboxThreadRowFingerprint(thread)).not.toBe(
         ComputeInboxThreadRowFingerprint(updatedThread),
       );
+    });
+
+    it('classifies conflict eligibility, response verbs, responder attribution, and guards against responder-as-organizer pollution', () => {
+      expect(ShouldCheckMeetingInviteConflicts({ MeetingMessageType: 'Request' })).toBe(true);
+      expect(ShouldCheckMeetingInviteConflicts({ MeetingMessageType: 'Update' })).toBe(true);
+      expect(ShouldCheckMeetingInviteConflicts({ MeetingMessageType: 'Response' })).toBe(false);
+      expect(ShouldCheckMeetingInviteConflicts({ MeetingMessageType: 'Cancellation' })).toBe(false);
+      expect(ShouldCheckMeetingInviteConflicts(null)).toBe(false);
+
+      expect(InferMeetingResponseVerbFromSubject('Accepted: Setup Call')).toBe('Accepted');
+      expect(InferMeetingResponseVerbFromSubject('Tentatively Accepted: Setup Call')).toBe('Tentative');
+      expect(InferMeetingResponseVerbFromSubject('Tentative: Setup Call')).toBe('Tentative');
+      expect(InferMeetingResponseVerbFromSubject('Declined: Setup Call')).toBe('Declined');
+      expect(InferMeetingResponseVerbFromSubject('Setup Call')).toBeUndefined();
+
+      // Legacy persisted response row where Shankar (responder) was mistakenly saved as Organizer
+      const legacyPollutedResponse = makeSampleInvite({
+        Title: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+        Organizer: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+        Attendees: [],
+        MyResponseStatus: 'Organizer',
+        MeetingMessageType: 'Response',
+        CanRespond: false,
+      });
+      const legacyCtx = {
+        Subject: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+        SenderName: 'Shankar Sundarajan',
+        SenderAddress: 'shankar@example.com',
+      };
+      expect(ResolveMeetingOrganizer(legacyPollutedResponse, legacyCtx)).toBeUndefined();
+      expect(ResolveMeetingResponder(legacyPollutedResponse, legacyCtx)).toEqual({
+        Name: 'Shankar Sundarajan',
+        Email: 'shankar@example.com',
+      });
+      expect(ResolveMeetingResponseVerb(legacyPollutedResponse, legacyCtx)).toBe('Accepted');
+      expect(FormatMeetingStatusPill(legacyPollutedResponse, legacyCtx)).toEqual({
+        Label: 'Accepted by Shankar Sundarajan',
+        CompactLabel: 'Accepted',
+        Tone: 'accepted',
+      });
+
+      // Properly parsed Declined response with distinct actual Organizer + Responder (even if MyResponseStatus is Accepted)
+      const declinedResponse = makeSampleInvite({
+        Title: 'Setup Call',
+        Organizer: { Name: 'Amith Nagarajan', Email: 'amith@example.com' },
+        Responder: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+        ResponseVerb: 'Declined',
+        MyResponseStatus: 'Accepted',
+        MeetingMessageType: 'Response',
+        CanRespond: false,
+      });
+      expect(ResolveMeetingOrganizer(declinedResponse)).toEqual({
+        Name: 'Amith Nagarajan',
+        Email: 'amith@example.com',
+      });
+      expect(FormatMeetingStatusPill(declinedResponse)).toEqual({
+        Label: 'Declined by Shankar Sundarajan',
+        CompactLabel: 'Declined',
+        Tone: 'declined',
+      });
+
+      // NormalizeMeetingInvite strips responder-as-organizer pollution and preserves ResponseVerb/Responder
+      const normalized = NormalizeMeetingInvite({
+        ...legacyPollutedResponse,
+        Responder: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+        ResponseVerb: 'Tentative',
+        CanRespond: true,
+      });
+      expect(normalized?.Organizer).toBeUndefined();
+      expect(normalized?.Responder).toEqual({ Name: 'Shankar Sundarajan', Email: 'shankar@example.com' });
+      expect(normalized?.ResponseVerb).toBe('Tentative');
+      expect(normalized?.CanRespond).toBe(false);
+
+      // Legacy DB row synced under Graph's `meetingTenativelyAccepted` typo: stored as Request + CanRespond=false + Tentative: subject
+      const legacyMisclassifiedTentative = makeSampleInvite({
+        Title: 'Tentative: Chief of Staff Setup Call',
+        Organizer: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' },
+        Attendees: [],
+        MyResponseStatus: 'Organizer',
+        MeetingMessageType: 'Request',
+        CanRespond: false,
+      });
+      const tentCtx = {
+        Subject: 'Tentative: Chief of Staff Setup Call',
+        SenderName: 'Shankar Sundarajan',
+        SenderAddress: 'shankar@example.com',
+      };
+      expect(ResolveEffectiveMeetingMessageType(legacyMisclassifiedTentative, tentCtx)).toBe('Response');
+      expect(ShouldCheckMeetingInviteConflicts(legacyMisclassifiedTentative, tentCtx)).toBe(false);
+      expect(ResolveMeetingOrganizer(legacyMisclassifiedTentative, tentCtx)).toBeUndefined();
+      expect(FormatMeetingStatusPill(legacyMisclassifiedTentative, tentCtx)).toEqual({
+        Label: 'Tentative by Shankar Sundarajan',
+        CompactLabel: 'Tentative',
+        Tone: 'tentative',
+      });
     });
   });
 });

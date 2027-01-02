@@ -207,8 +207,6 @@ On every `MJConversationDetailEntityServer.Save()` belonging to an anchored thre
   - `RecordResource` parses params via `BuildRecordCommentDeepLink` (`record-comment-deep-link.ts`) and forwards them into `<mj-single-record>` / `<mj-entity-form-host>` on initial load and `OnQueryParamsChanged`.
   - `ArtifactResource` parses params via `BuildArtifactNavigationAnchor` (`artifact-navigation-anchor.ts`, setting `OpenComments: true`) and forwards `[NavigationAnchor]` into `<mj-artifact-viewer-panel>` across `OnQueryParamsChanged` and same-tab `RebindTabId`.
 
-![MJ Notifications popover showing a dedicated Comment Mention notification with wrapped anchor context](./images/docs-comments/notification-comment-mention.png)
-
 ### 4.5 Collaborator Resolve/Reopen Authorization
 
 In `packages/MJCoreEntitiesServer/src/custom/MJConversationEntityServer.server.ts`, `userCanResolveAnchoredComment` allows authorized non-owner collaborators to resolve or reopen plain anchored comment threads without granting broader conversation write access:
@@ -234,8 +232,6 @@ Generated and custom forms inherit the unified **Notes & suggestions** UX automa
    - Fields with pending `MJ: Field Suggestions` show a distinct suggestion badge (`fa-solid fa-wand-magic-sparkles`, `.mj-forms-field__comment-pill--suggestion`) **plus an inline WYSIWYG diff preview chip** (`#inlineFieldSuggestionTpl`, `.mj-forms-field__inline-suggestion`) rendered from `GetCoalescedPendingSuggestionsForField`.
    - The inline chip displays `current -> proposed`, confidence percentage pill, `+N more` count for coalesced/competing suggestions, quick **Accept** / **Reject** icon buttons (gated by `CanQuickActOnInlineSuggestion`), and a **Review** button opening the anchored popover pre-filtered to `'FIELD_SUGGESTION'`. For fields with `HasFieldPermissions || Encrypt`, `InlineSuggestionCurrentDisplay` renders `(protected)` rather than exposing sensitive values.
    - Fields with open notes or suggestions are never collapsed away as empty in read mode.
-
-![Data entity record with vivid inline MJ: Field Suggestions preview beside the non-dimmed Notes & suggestions drawer](./images/docs-comments/record-inline-suggestion.png)
 
 2. **"Notes & suggestions" Drawer & Popover (`<mj-record-comments>`)**:
    - Toolbar action (`RecordCommentsToolbarAction`, key `'comments'`) uses **`Mode: 'both'`** so users can open and work with notes and suggestions in **both read and edit modes**, displaying the combined open thread + pending suggestion count.

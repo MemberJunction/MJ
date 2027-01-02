@@ -2,7 +2,7 @@
 
 **Branch:** `feat/marketing-core-primitives-wave-1`  
 **Status:** Wave 1 Schema DDL + CodeGen + PostgreSQL Parity + Declarative Metadata Committed (Commit #1); Implementation Slices Following on This PR  
-**Parallel Consumer Handoff:** `@izygmunt-BC` (`bizapps-marketing`)
+**Parallel Consumer Handoff:** `mj-maintainer` (`bizapps-marketing`)
 
 ---
 
@@ -39,7 +39,7 @@ This Wave 1 program establishes the **generic MJ Core primitives** that power `b
 
 ---
 
-## 2. Six Locked Core ↔ `bizapps-marketing` Interface Contracts (Handoff for `@izygmunt-BC`)
+## 2. Six Locked Core ↔ `bizapps-marketing` Interface Contracts (Handoff for `mj-maintainer`)
 
 Ian's team can build directly against these 6 contracts in parallel while implementation slices land on this branch:
 

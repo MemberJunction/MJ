@@ -4,14 +4,17 @@
  * a one-call concern.
  */
 
+import type { ActionableCommand } from '@memberjunction/ai-core-plus';
+import type { MJConversationArtifactEntity } from '@memberjunction/core-entities';
 import type { ConversationListItem, ConversationDetailLoad, ConversationMessage } from '@/data/services/conversations';
+import type { ConversationMessageArtifactRef } from '@/data/services/artifacts';
 import type {
     ConversationParticipantAgent,
     ConversationSummary,
 } from '@/data/types';
 import { GetMountedMobileTheme } from '@/theme/ThemeContext';
 import { Colors, ColorForAgent, type MobileColorPalette } from '@/theme/tokens';
-import { NormalizeUUID } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     BuildConversationTimeline,
     FindRealtimeSessionMeta,
@@ -22,6 +25,7 @@ import {
 } from '@memberjunction/conversations-runtime';
 import { MentionsToPlainText } from './mention-display';
 import { StripMarkdownForPreview } from '@/chat/progress/progress-parser';
+import { ParseAndFilterActionableCommands } from '@/chat/commands/actionable-commands';
 
 /**
  * Derive the single uppercase avatar initial from an agent/participant name.
@@ -75,17 +79,9 @@ export function AdaptConversationToSummary(
 ): ConversationSummary {
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const conv = item.entity;
-    const agents: ConversationParticipantAgent[] = item.AgentIds.length === 0
+    const agents: ConversationParticipantAgent[] = item.Agents.length === 0
         ? [{ id: 'unknown', name: 'Agent', color: activePalette.agentFallback, initial: 'A' }]
-        : item.AgentIds.map((id, idx) => {
-            const name = item.AgentNames[idx] ?? 'Agent';
-            return {
-                id,
-                name,
-                color: ColorForAgent(name, activePalette),
-                initial: initialsOf(name),
-            };
-        });
+        : item.Agents.map(agent => AdaptAgentRef(agent.ID, agent.Name, activePalette, agent));
     return {
         Id: conv.ID,
         // Both run through the mention conversion for the same reason message bodies do: a title
@@ -147,12 +143,7 @@ export function GroupConversations(
 }
 
 /** UI reference to an agent (id + name + derived avatar color/initial). */
-export type AdaptedAgentRef = {
-    id: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    color: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-    initial: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
-};
+export type AdaptedAgentRef = ConversationParticipantAgent;
 
 /**
  * Build an {@link AdaptedAgentRef} from a possibly-missing id/name pair,
@@ -167,12 +158,15 @@ export function AdaptAgentRef(
     id: string | null | undefined,
     name: string | null | undefined,
     palette?: MobileColorPalette,
+    avatar?: Pick<AdaptedAgentRef, 'LogoURL' | 'IconClass'>,
 ): AdaptedAgentRef {
     const safeName = name ?? 'Agent';
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     return {
         id: id ?? 'unknown',
         name: safeName,
+        LogoURL: avatar?.LogoURL,
+        IconClass: avatar?.IconClass,
         color: ColorForAgent(safeName, activePalette),
         initial: initialsOf(safeName),
     };
@@ -203,6 +197,16 @@ export type AdaptedMessage =
          * the turn that created them.
          */
         artifactId: string | null;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+        /**
+         * All artifacts attached to this message (modern `MJ: Conversation Detail Artifacts`
+         * merged with legacy `ConversationDetail.ArtifactID`), ordered chronologically.
+         */
+        Artifacts: ConversationMessageArtifactRef[];
+        /**
+         * Parsed actionable commands (`OpenView`, `OpenRecord`, `OpenApp`, `open:url`, etc.)
+         * from `MJ: Conversation Details.ActionableCommands`, deduplicated against attached artifacts.
+         */
+        ActionableCommands: ActionableCommand[];
     };
 
 /**
@@ -236,7 +240,12 @@ export type AdaptedTimelineItem =
  * @param msg The service-layer conversation message.
  * @returns The UI-shaped message union member.
  */
-export function AdaptMessage(msg: ConversationMessage, palette?: MobileColorPalette): AdaptedMessage {
+export function AdaptMessage(
+    msg: ConversationMessage,
+    palette?: MobileColorPalette,
+    modernArtifacts?: readonly ConversationMessageArtifactRef[],
+    legacyArtifactsById?: UUIDMap<MJConversationArtifactEntity>,
+): AdaptedMessage {
     const d = msg.detail;
     const createdAt = (d as unknown as { __mj_CreatedAt?: Date | string }).__mj_CreatedAt;
     const date = createdAt ? new Date(createdAt) : new Date();
@@ -261,16 +270,44 @@ export function AdaptMessage(msg: ConversationMessage, palette?: MobileColorPale
             // ignore parse errors
         }
     }
+
+    const mergedArtifacts: ConversationMessageArtifactRef[] = [];
+    const seenArtifactIds = new UUIDSet();
+    for (const ref of modernArtifacts ?? []) {
+        if (seenArtifactIds.Has(ref.ArtifactID)) continue;
+        seenArtifactIds.Add(ref.ArtifactID);
+        mergedArtifacts.push(ref);
+    }
+    if (d.ArtifactID && !seenArtifactIds.Has(d.ArtifactID)) {
+        const legacy = legacyArtifactsById?.Get(d.ArtifactID);
+        seenArtifactIds.Add(d.ArtifactID);
+        mergedArtifacts.push({
+            ArtifactID: d.ArtifactID,
+            ArtifactVersionID: d.ArtifactVersionID ?? null,
+            Name: legacy?.Name?.trim() || legacy?.ArtifactType?.trim() || 'Artifact',
+            TypeName: legacy?.ArtifactType?.trim() || 'Artifact',
+            VersionNumber: 1,
+            Source: 'conversation-artifact',
+            Description: legacy?.Description ?? null,
+            MimeType: null,
+            ContentMode: null,
+        });
+    }
+
+    const actionableCommands = ParseAndFilterActionableCommands(d.ActionableCommands, mergedArtifacts);
+
     return {
         kind: 'agent',
         id: d.ID,
-        Agent: AdaptAgentRef(d.AgentID, msg.agentName, palette),
+        Agent: AdaptAgentRef(d.AgentID, msg.agentName, palette, msg.Agent),
         Body: d.Message ?? (d.Error ?? ''),
         CreatedAt: date,
         Status: d.Status ?? 'Complete',
         SuggestedResponses: suggestedResponses,
         CompletionMs: d.CompletionTime ?? null,
         artifactId: d.ArtifactID ?? null,
+        Artifacts: mergedArtifacts,
+        ActionableCommands: actionableCommands,
     };
 }
 
@@ -282,15 +319,28 @@ export function AdaptMessage(msg: ConversationMessage, palette?: MobileColorPale
  *
  * @param load The conversation, its messages, and its artifacts from the service.
  * @returns A UI-shaped object with `id`, `title`, `participants`, `messageCount`,
- *          `live`, `messages`, and `artifacts`.
+ *          `live`, `messages`, `timeline`, `artifacts`, and deduplicated `artifactCount`.
  */
 export function AdaptConversation(load: ConversationDetailLoad, palette?: MobileColorPalette) {
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const participants = new Map<string, AdaptedAgentRef>();
     for (const msg of load.Messages) {
         if (msg.detail.AgentID) {
-            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName, activePalette);
+            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName, activePalette, msg.Agent);
             if (!participants.has(ref.id)) participants.set(ref.id, ref);
+        }
+    }
+    const messageArtifacts: UUIDMap<ConversationMessageArtifactRef[]> | undefined = load.MessageArtifacts;
+    const legacyArtifactsById = IndexByUUID(load.Artifacts);
+    const allArtifactIds = new UUIDSet();
+    for (const a of load.Artifacts) {
+        if (a?.ID) allArtifactIds.Add(a.ID);
+    }
+    if (messageArtifacts) {
+        for (const list of messageArtifacts.Values()) {
+            for (const ref of list) {
+                if (ref.ArtifactID) allArtifactIds.Add(ref.ArtifactID);
+            }
         }
     }
     return {
@@ -299,9 +349,12 @@ export function AdaptConversation(load: ConversationDetailLoad, palette?: Mobile
         participants: Array.from(participants.values()),
         messageCount: load.Messages.length,
         live: load.Messages.some((m) => m.detail.Status === 'In-Progress'),
-        messages: load.Messages.map((m) => AdaptMessage(m, activePalette)),
+        messages: load.Messages.map((m) =>
+            AdaptMessage(m, activePalette, messageArtifacts?.Get(m.detail.ID), legacyArtifactsById),
+        ),
         timeline: BuildThreadTimeline(load, activePalette),
         artifacts: load.Artifacts,
+        artifactCount: allArtifactIds.Size,
     };
 }
 
@@ -324,6 +377,7 @@ export function BuildThreadTimeline(
     // The grouping pass reads a structural row shape; carrying the adapted message alongside it
     // avoids a second lookup to get from a grouped row back to what should be rendered.
     type Source = RealtimeTimelineSourceDetail & { Adapted: AdaptedMessage; Visible: boolean };
+    const legacyArtifactsById = IndexByUUID(load.Artifacts);
     const sources: Source[] = load.Messages.map((m) => {
         const row: RealtimeTimelineSourceDetail = {
             ID: m.detail.ID,
@@ -333,7 +387,11 @@ export function BuildThreadTimeline(
             HiddenToUser: m.detail.HiddenToUser ?? false,
             __mj_CreatedAt: (m.detail as unknown as { __mj_CreatedAt?: Date | null }).__mj_CreatedAt ?? null,
         };
-        return { ...row, Adapted: AdaptMessage(m, palette), Visible: IsVisibleRealtimeTurn(row) };
+        return {
+            ...row,
+            Adapted: AdaptMessage(m, palette, load.MessageArtifacts?.Get(m.detail.ID), legacyArtifactsById),
+            Visible: IsVisibleRealtimeTurn(row),
+        };
     });
 
     const turnsBySession = new Map<string, AdaptedMessage[]>();

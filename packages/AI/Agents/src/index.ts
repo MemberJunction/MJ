@@ -18,6 +18,7 @@ export * from './helpers/base-agent-types';
 export * from './helpers/AgentHelperSubclassHooks';
 export * from './helpers/AgentRunContext';
 export * from './helpers/AgentHelperResolver';
+export * from './helpers/AgentPrivacyScope';
 export * from './helpers/messaging/BaseAgentMessagingHelper';
 export * from './helpers/messaging/AgentMessagingHelper';
 export * from './helpers/payload/BaseAgentPayloadHelper';

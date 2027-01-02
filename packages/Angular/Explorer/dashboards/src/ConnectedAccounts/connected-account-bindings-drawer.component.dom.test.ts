@@ -56,7 +56,7 @@ describe('ConnectedAccountBindingsDrawerComponent (DOM — L4A over L1)', () => 
             TypeID: M365_TYPE_ID,
             Type: 'Microsoft 365',
             Status: 'Connected',
-            ExternalEmail: 'amith@bluecypress.io',
+            ExternalEmail: 'alex.morgan@northstar.example',
         } as MJUserConnectedAccountEntity;
 
         const pepper: ConnectedAccountBindingTargetOption = {
@@ -113,7 +113,7 @@ describe('ConnectedAccountBindingsDrawerComponent (DOM — L4A over L1)', () => 
         });
 
         const provider = CreateFakeProvider({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'Owner' },
             entityByName: (name: string) => new EntityInfo({ ID: `ent-${name}`, Name: name, Fields: [] }),
         });
 

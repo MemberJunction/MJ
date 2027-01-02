@@ -4,6 +4,15 @@
 
 export { MJInboxWorkspaceComponent } from './lib/mj-inbox-workspace.component';
 export {
+  MJPersonHoverCardComponent,
+  PersonHoverCardComposeEventArgs,
+  PersonHoverCardCopyEventArgs,
+} from './lib/mj-person-hover-card.component';
+export {
+  MJInboxEmojiPickerComponent,
+  InboxEmojiSelectedEventArgs,
+} from './lib/mj-inbox-emoji-picker.component';
+export {
   MJInboxThreadListComponent,
   MJInboxThreadDetailComponent,
   MJInboxComposerComponent,

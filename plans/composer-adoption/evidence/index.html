@@ -29,9 +29,6 @@ code{background:#0b1120;padding:1px 6px;border-radius:5px;font-size:11.5px;color
 <div class="badge">✔ Playwright E2E 5/5 passed (1.9m) — all three reported gaps fixed &amp; verified</div>
 
 <div class="grid">
-  <div class="card"><a href="01-header-affordance.png" target="_blank"><img src="01-header-affordance.png"></a>
-    <div class="cap"><b>1 · Header affordance</b><p>The flag-ON header: click or Ctrl+K summons the palette. Flag OFF (<code>Shell.Omnibar.Enabled=false</code>) restores the legacy search composite byte-for-byte.</p></div></div>
-
   <div class="card"><a href="02-empty-state-hints-recents.png" target="_blank"><img src="02-empty-state-hints-recents.png"></a>
     <div class="cap"><b>2 · Empty state</b><p>Trigger-hint chips (#, /, @) teach the palette; recents (searches + apps) below. Footer shows the live provider count from the <code>OmnibarProvider</code> registry.</p></div></div>
 
@@ -41,17 +38,8 @@ code{background:#0b1120;padding:1px 6px;border-radius:5px;font-size:11.5px;color
   <div class="card"><a href="04-hash-entities-and-records.png" target="_blank"><img src="04-hash-entities-and-records.png"></a>
     <div class="cap"><b>4 · <code>#</code> jump-to-record</b><span class="tag fix">gap fixed</span><p>Entity matches + top records of the best entity; the record term is now scoped (query minus the matched entity name), so <code>#mj: ai agent learning cycles</code> resolves correctly.</p></div></div>
 
-  <div class="card"><a href="05-entity-list-view-opened.png" target="_blank"><img src="05-entity-list-view-opened.png"></a>
-    <div class="cap"><b>5 · Enter on an entity → list view opens</b><span class="tag fix">gap fixed</span><span class="tag core">2 core bugs</span><p>Entity rows now navigate via <code>OpenDynamicView</code>. Fixing this exposed two latent core bugs, both repaired: resource-type resolution was <code>MJ:</code>-prefix-intolerant, and the User Views resource never honored the documented <code>dynamic</code> marker.</p></div></div>
-
   <div class="card"><a href="06-slash-commands-installed-apps.png" target="_blank"><img src="06-slash-commands-installed-apps.png"></a>
     <div class="cap"><b>6 · <code>/</code> commands — installed apps only</b><span class="tag fix">gap fixed</span><p>The provider now reads <code>ApplicationManager.Applications</code> (the user's installed set) instead of the unfiltered system list — no more no-op rows.</p></div></div>
-
-  <div class="card"><a href="07-slash-fuzzy-scheduling.png" target="_blank"><img src="07-slash-fuzzy-scheduling.png"></a>
-    <div class="cap"><b>7 · <code>/</code> fuzzy matching + nav items</b><p>Legacy Ctrl+/ palette scoring tiers (exact &gt; starts-with &gt; contains &gt; description &gt; initials) + per-app nav destinations.</p></div></div>
-
-  <div class="card"><a href="08-at-agents-mode.png" target="_blank"><img src="08-at-agents-mode.png"></a>
-    <div class="cap"><b>8 · <code>@</code> agents mode</b><p>Delegates at runtime to ng-conversations' agent-mentions plugin (permission-filtered, zero compile dependency).</p></div></div>
 
   <div class="card"><a href="09-chat-preaddressed-focused.png" target="_blank"><img src="09-chat-preaddressed-focused.png"></a>
     <div class="cap"><b>9 · Agent → Chat pre-addressed + focused</b><span class="tag fix">gap fixed</span><p>Selecting Sage lands in Chat with <code>@Sage</code> staged as a DRAFT (not sent) and the composer focused — via the new <code>initialDraft</code> seam and a <code>SwitchToApp</code> fix that now delivers query params on the default-app path.</p></div></div>

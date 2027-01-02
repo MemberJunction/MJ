@@ -280,7 +280,7 @@ describe('session card call details', () => {
     ClosedAt: new Date(2026, 8, 14, 9, 45, 0),
     StartedAt: new Date(2026, 8, 14, 9, 0, 0),
     UserID: VIEWER,
-    UserName: 'Amith Nagarajan',
+    UserName: 'Alex Morgan',
     ...o,
   });
 
@@ -365,8 +365,8 @@ describe('session card call details', () => {
     });
 
     it('uses the fallback only when the caller passes no viewer id', () => {
-      expect(SessionCardSpeakerLabel('User', meta(), null, 'Amith')).toBe('Amith');
-      expect(SessionCardSpeakerLabel('User', meta({ UserID: OTHER }), undefined, 'Amith')).toBe('Amith');
+      expect(SessionCardSpeakerLabel('User', meta(), null, 'Alex')).toBe('Alex');
+      expect(SessionCardSpeakerLabel('User', meta({ UserID: OTHER }), undefined, 'Alex')).toBe('Alex');
       expect(SessionCardSpeakerLabel('User', null, '  ')).toBe('You');
     });
   });

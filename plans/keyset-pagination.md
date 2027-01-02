@@ -1,7 +1,7 @@
 # Keyset (Seek) Pagination for RunView
 
 **Status:** Draft for review
-**Author:** Claude (paired with Amith)
+**Author:** Claude (paired with Alex)
 **Date:** 2026-05-13
 
 ## 1. Why

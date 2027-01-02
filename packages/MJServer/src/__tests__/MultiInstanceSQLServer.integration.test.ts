@@ -8,8 +8,8 @@
  *      (`SrcShared_Alpha`, `SrcShared_Beta`, `SrcShared_Gamma`) with overlapping PKs (`id = 1..250`),
  *      parent-child FK (`Orders.customer_id -> Customers.id`), monotonic column widening,
  *      account-specific extra columns, narrowing refusal, and cross-family type conflict overflow.
- *   2. PerInstance mode (`sqlisotest_bluecypress` & `sqlisotest_pushingsend` schemas):
- *      2 SQL Server source databases (`SrcIso_BlueCypress`, `SrcIso_PushingSend`) with
+ *   2. PerInstance mode (`sqlisotest_northstar` & `sqlisotest_pushingsend` schemas):
+ *      2 SQL Server source databases (`SrcIso_Northstar`, `SrcIso_PushingSend`) with
  *      dedicated schemas, idempotent `SchemaInfo` prefixes, single-column natural Soft PKs,
  *      and completely independent schemas (`sent_count INT` vs `NVARCHAR(100)`).
  *   3. Concurrent multi-instance sync (`Promise.all` across all 3 Shared accounts).
@@ -111,7 +111,7 @@ const SOURCE_DBS = {
     alpha: 'SrcShared_Alpha',
     beta: 'SrcShared_Beta',
     gamma: 'SrcShared_Gamma',
-    bluecypress: 'SrcIso_BlueCypress',
+    northstar: 'SrcIso_Northstar',
     pushingsend: 'SrcIso_PushingSend',
 } as const;
 
@@ -418,11 +418,11 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
     let ciAlpha!: MJCompanyIntegrationEntity;
     let ciBeta!: MJCompanyIntegrationEntity;
     let ciGamma!: MJCompanyIntegrationEntity;
-    let ciBlueCypress!: MJCompanyIntegrationEntity;
+    let ciNorthstar!: MJCompanyIntegrationEntity;
     let ciPushingSend!: MJCompanyIntegrationEntity;
 
     const sharedSchema = DeriveConnectionSchemaName('SQLSharedTest', 'alpha', 'Shared'); // 'sqlsharedtest'
-    const bcSchema = DeriveConnectionSchemaName('SQLIsoTest', 'bluecypress', 'Per Instance'); // 'sqlisotest_bluecypress'
+    const bcSchema = DeriveConnectionSchemaName('SQLIsoTest', 'northstar', 'Per Instance'); // 'sqlisotest_northstar'
     const psSchema = DeriveConnectionSchemaName('SQLIsoTest', 'pushingsend', 'Per Instance'); // 'sqlisotest_pushingsend'
     const legacySchema = 'sqllegacytest';
 
@@ -689,12 +689,12 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             storageMode: 'Shared',
             sourceDatabase: SOURCE_DBS.gamma,
         });
-        ciBlueCypress = await createCompanyIntegration({
+        ciNorthstar = await createCompanyIntegration({
             integrationID: isoIntegrationID,
-            name: 'Blue Cypress',
-            instanceCode: 'bluecypress',
+            name: 'Northstar Industrial',
+            instanceCode: 'northstar',
             storageMode: 'Per Instance',
-            sourceDatabase: SOURCE_DBS.bluecypress,
+            sourceDatabase: SOURCE_DBS.northstar,
         });
         ciPushingSend = await createCompanyIntegration({
             integrationID: isoIntegrationID,
@@ -706,7 +706,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
 
         // Introspect real source SQL Server schemas
         const alphaSchema = await connector.IntrospectSchema(ciAlpha);
-        const bcSourceSchema = await connector.IntrospectSchema(ciBlueCypress);
+        const bcSourceSchema = await connector.IntrospectSchema(ciNorthstar);
         const psSourceSchema = await connector.IntrospectSchema(ciPushingSend);
 
         const builder = new SchemaBuilder();
@@ -729,7 +729,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         expect(sharedOut.Errors).toEqual([]);
         writeFileSync(TEMP_ADDITIONAL_SCHEMA_PATH, sharedOut.AdditionalSchemaInfoUpdate!.Content, 'utf-8');
 
-        // 2) PerInstance BlueCypress DDL (+ SchemaInfo prefix)
+        // 2) PerInstance Northstar DDL (+ SchemaInfo prefix)
         const bcConfigs = buildTargetConfigsFromSource(bcSchema, bcSourceSchema, 'Per Instance', emptyMap);
         const bcOut = builder.BuildSchema({
             SourceSchema: bcSourceSchema,
@@ -742,7 +742,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             MetadataDir: '/tmp/mj-meta',
             ExistingTables: [],
             EntitySettingsForTargets: {},
-            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'bluecypress', 'Per Instance', bcSchema),
+            SchemaInfoPrefixes: BuildSchemaInfoPrefixForConnection('SQLIsoTest', 'northstar', 'Per Instance', bcSchema),
         });
         expect(bcOut.Errors).toEqual([]);
         writeFileSync(TEMP_ADDITIONAL_SCHEMA_PATH, bcOut.AdditionalSchemaInfoUpdate!.Content, 'utf-8');
@@ -834,7 +834,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         await createEntityAndFieldMapsForConnection(ciAlpha, sharedSchema, alphaSchema);
         await createEntityAndFieldMapsForConnection(ciBeta, sharedSchema, betaSchema);
         await createEntityAndFieldMapsForConnection(ciGamma, sharedSchema, gammaSchema);
-        await createEntityAndFieldMapsForConnection(ciBlueCypress, bcSchema, bcSourceSchema);
+        await createEntityAndFieldMapsForConnection(ciNorthstar, bcSchema, bcSourceSchema);
         await createEntityAndFieldMapsForConnection(ciPushingSend, psSchema, psSourceSchema);
         await IntegrationEngineBase.Instance.Config(true, systemUser);
     }, 300_000);
@@ -1025,7 +1025,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
     }, 120_000);
 
     it('4. PerInstance Mode: syncs 2 accounts into dedicated schemas with independent column types', async () => {
-        const resBC = await IntegrationEngine.Instance.RunSync(ciBlueCypress.ID, systemUser, 'Manual', undefined, undefined, { FullSync: true });
+        const resBC = await IntegrationEngine.Instance.RunSync(ciNorthstar.ID, systemUser, 'Manual', undefined, undefined, { FullSync: true });
         expect(resBC.Success).toBe(true);
         expect(resBC.RecordsErrored).toBe(0);
 
@@ -1039,9 +1039,9 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         `);
         expect(bcRow.recordset[0]).toEqual({
             c: 150,
-            title: 'BlueCypress Blast 42',
+            title: 'Northstar Blast 42',
             sent_count: 4200,
-            inst: 'bluecypress',
+            inst: 'northstar',
         });
 
         const psRow = await mjPool.request().query<{ c: number; title: string; sent_count: string; metric: number; inst: string }>(`
@@ -1344,7 +1344,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         reloadAlpha.InstanceCode = 'alpha_renamed';
         expect(await reloadAlpha.Save()).toBe(false);
 
-        // 10c. In-place adoption: legacy InstanceCode=NULL connection whose entities already live in sqlisotest_bluecypress
+        // 10c. In-place adoption: legacy InstanceCode=NULL connection whose entities already live in sqlisotest_northstar
         const adoptConn = await provider.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', systemUser);
         adoptConn.NewRecord();
         adoptConn.CompanyID = companyID;
@@ -1359,7 +1359,7 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
             .input('id', mssql.UniqueIdentifier, adoptConn.ID)
             .query(`UPDATE __mj.CompanyIntegration SET InstanceCode = NULL, StorageMode = 'Shared' WHERE ID = @id`);
 
-        // Map it to sqlisotest_bluecypress.Blasts (simulating 6.2.2 stopgap)
+        // Map it to sqlisotest_northstar.Blasts (simulating 6.2.2 stopgap)
         const bcBlasts = provider.Entities.find(e => e.SchemaName.toLowerCase() === bcSchema && e.BaseTable === 'Blasts')!;
         const adoptMap = await provider.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps', systemUser);
         adoptMap.NewRecord();
@@ -1378,15 +1378,15 @@ describeIfLive('Multi-Instance Connectors — Live SQL Server End-to-End & Stres
         reloadAdopt.InstanceCode = 'wrongslug';
         expect(await reloadAdopt.Save()).toBe(false);
 
-        // Free up 'bluecypress' slug on ciBlueCypress so we can verify in-place adoption to 'bluecypress' succeeds!
+        // Free up 'northstar' slug on ciNorthstar so we can verify in-place adoption to 'northstar' succeeds!
         await mjPool.request()
-            .input('id', mssql.UniqueIdentifier, ciBlueCypress.ID)
-            .query(`UPDATE __mj.CompanyIntegration SET InstanceCode = 'bluecypress_orig' WHERE ID = @id`);
+            .input('id', mssql.UniqueIdentifier, ciNorthstar.ID)
+            .query(`UPDATE __mj.CompanyIntegration SET InstanceCode = 'northstar_orig' WHERE ID = @id`);
 
         const reloadAdopt2 = await provider.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', systemUser);
         expect(await reloadAdopt2.Load(adoptConn.ID)).toBe(true);
         reloadAdopt2.StorageMode = 'Per Instance';
-        reloadAdopt2.InstanceCode = 'bluecypress';
+        reloadAdopt2.InstanceCode = 'northstar';
         expect(await reloadAdopt2.Save()).toBe(true);
     });
 });

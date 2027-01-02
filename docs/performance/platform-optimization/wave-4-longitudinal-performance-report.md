@@ -115,11 +115,10 @@ Executed on `MJ_Wave4_Post` (`5936989e00`) via `MJ_INTEGRATION_TEST=1 node packa
 
 ## 5. Wave 4 Part B (BizApps) Optimization & Single-Write Backfill Summary
 
-All 6 BizApps pull requests include both their targeted Wave 4 runtime/UI/caching optimizations and a full CodeGen SQL backfill migration regenerating every `spUpdate*` and `trgUpdate*` in their schema for single-write `__mj_UpdatedAt`:
+All 5 public BizApps pull requests include both their targeted Wave 4 runtime/UI/caching optimizations and a full CodeGen SQL backfill migration regenerating every `spUpdate*` and `trgUpdate*` in their schema for single-write `__mj_UpdatedAt`:
 
 | Repository | PR | Branch | Entities Backfilled (`spUpdate*` + `trgUpdate*`) | Runtime & Engine Optimizations Included | CI Status |
 |---|---|---|---:|---|---|
-| **`BlueCypress/SaaS`** | **[#176](https://github.com/BlueCypress/SaaS/pull/176)** | `perf/wave4-bcsaas-cache-indexes` | **61 tables** (`__bcsaas`) | `BCSaaSEngine` $O(1)$ `Map` indexes (`_rolesByAccountAndName`, `_productsByCode`, `_appsByCategoryId`), `WorkspaceManager` `ChangeDetectionStrategy.OnPush`, `mj-class-registrations` | **6 / 6 Green** |
 | **`MemberJunction/bizapps-common`** | **[#436](https://github.com/MemberJunction/bizapps-common/pull/436)** | `perf/wave4-common-geo-timezone` | **30 tables** (`__mj_BizAppsCommon`) | `BusinessTimeZoneEngine` `{ deferred: IsBrowser() }`, `PersonEntityServer` `Promise.all` parallel link creation, `Address` / `AddressLink` post-commit geocoding (`RunAfterCommit`) | **10 / 10 Green** |
 | **`MemberJunction/bizapps-accounting`** | **[#510](https://github.com/MemberJunction/bizapps-accounting/pull/510)** | `perf/wave4-accounting-engine-maps` | **26 tables** (`__mj_BizAppsAccounting`) | `AccountingEngineBase` `{ deferred: IsBrowser() }` + $O(1)$ `Map` indexes (`_accountsByCompanyId`, `_periodsByFiscalYearId`, `_classesByTypeId`), `OnPush` on all 9 dashboard components | **7 / 7 Green** |
 | **`MemberJunction/bizapps-orders`** | **[#1072](https://github.com/MemberJunction/bizapps-orders/pull/1072)** | `perf/wave4-orders-engine-maps` | **71 tables** (`__mj_BizAppsOrders`) | `OrdersEngine` `{ deferred: IsBrowser() }` + $O(1)$ `Map` indexes (`_productsByID`, `_creditReasonsByID`, `_orderStatusesByID`, `_subscriptionPlansByProductID`), `InvoiceEntityServer` batch line load | **8 / 8 Green** |

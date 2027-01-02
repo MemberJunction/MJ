@@ -13,6 +13,8 @@ describe('PickPromptExecutionScope', () => {
     params.CredentialScope = 'RuntimeOnly';
     params.OmitResultAndMessagesInRunLog = true;
     params.piiPolicy = { Mode: 'Pseudonymize', VaultID: 'vault' };
+    params.PrivacyRequirementID = 'privacy-1';
+    params.InheritedPrivacyRequirementIDs = ['privacy-parent-1'];
     params.agentId = 'agent';
     params.agent = { RedactionModeID: 'mode' };
     params.conversationId = 'conversation';
@@ -27,6 +29,8 @@ describe('PickPromptExecutionScope', () => {
       CredentialScope: 'RuntimeOnly',
       OmitResultAndMessagesInRunLog: true,
       piiPolicy: params.piiPolicy,
+      PrivacyRequirementID: 'privacy-1',
+      InheritedPrivacyRequirementIDs: ['privacy-parent-1'],
       agentId: params.agentId,
       agent: params.agent,
       conversationId: params.conversationId,
@@ -42,8 +46,9 @@ describe('PickPromptExecutionScope', () => {
     const scope = PickPromptExecutionScope(params);
 
     expect(Object.keys(scope).sort()).toEqual(
-      ['APIKeyResolver', 'CredentialScope', 'OmitResultAndMessagesInRunLog', 'agent', 'agentId', 'apiKeys',
-        'configurationId', 'contextUser', 'conversationId', 'credentialId', 'piiPolicy', 'provider']
+      ['APIKeyResolver', 'CredentialScope', 'InheritedPrivacyRequirementIDs', 'OmitResultAndMessagesInRunLog',
+        'PrivacyRequirementID', 'agent', 'agentId', 'apiKeys', 'configurationId', 'contextUser',
+        'conversationId', 'credentialId', 'piiPolicy', 'provider']
     );
   });
 });

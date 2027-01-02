@@ -11,7 +11,7 @@
  * - **Prebundle excludes** — Prevents Vite from prebundling Open App npm packages.
  *   Angular's Vite-based dev server prebundles third-party npm packages for
  *   performance. MJ packages (`@memberjunction/*`) are excluded so they're served
- *   as raw ES modules. When an Open App's packages (e.g., `@bluecypress/*`) are
+ *   as raw ES modules. When an Open App's packages (e.g., `@northstar/*`) are
  *   NOT excluded, Vite inlines MJ modules into prebundled chunks as transitive
  *   dependencies, creating duplicate module instances. Angular's `providedIn: 'root'`
  *   services use class identity as the DI token, so two module instances = two
@@ -268,8 +268,8 @@ export class AngularConfigManager {
  * Derives the Vite prebundle exclude patterns for an app's packages.
  *
  * Strategy:
- * 1. If `packages.prefix` is set (e.g., `@bluecypress/bcsaas-`), extract the
- *    npm scope (`@bluecypress/*`). This covers ALL packages under that scope,
+ * 1. If `packages.prefix` is set (e.g., `@northstar/sample-`), extract the
+ *    npm scope (`@northstar/*`). This covers ALL packages under that scope,
  *    including ones the consumer adds beyond what the manifest declares.
  * 2. Otherwise, collect distinct scopes from all declared client/shared packages
  *    and return `@scope/*` patterns for each.
@@ -316,8 +316,8 @@ export function DerivePrebundleExcludePatterns(manifest: MJAppManifest): string[
 
 /**
  * Extracts the npm scope from a package name or prefix.
- * e.g., '@bluecypress/bcsaas-ng-core' → '@bluecypress'
- * e.g., '@bluecypress/bcsaas-' → '@bluecypress'
+ * e.g., '@northstar/sample-ng-core' → '@northstar'
+ * e.g., '@northstar/sample-' → '@northstar'
  */
 function extractScope(nameOrPrefix: string): string | undefined {
   if (!nameOrPrefix.startsWith('@')) {

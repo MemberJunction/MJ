@@ -1,18 +1,18 @@
 # Magic Link — Expansion & Hardening Plan
 
-> **Status:** Design doc for review (no code yet). Posted so AN-BC / rkihm-BC / cadam11 can review on the branch.
+> **Status:** Design doc for review (no code yet). Posted so maintainer / mj-maintainer / cadam11 can review on the branch.
 > **Source PR:** [#2726](https://github.com/MemberJunction/MJ/pull/2726) — *feat(auth): MJ-issued magic-link sessions for external, app-scoped users*
 
 ---
 
 ## Context
 
-PR #2726 shipped a working MJ-issued magic-link feature: MJ signs its own RS256 session JWT, publishes JWKS, registers itself as a `magic-link` auth provider, and drops an external user into a single MJExplorer app on a per-link role. Review (Amith, Robert, Craig) converged on two things:
+PR #2726 shipped a working MJ-issued magic-link feature: MJ signs its own RS256 session JWT, publishes JWKS, registers itself as a `magic-link` auth provider, and drops an external user into a single MJExplorer app on a per-link role. Review (Alex, Robert, Craig) converged on two things:
 
 1. **Hardening** the existing implementation (Craig's four inline code comments; a provisioning-safety gap Pranav flagged himself).
 2. **Expanding** the mechanism into adjacent use cases that "keep coming up": Google-Docs-style resource sharing, truly anonymous links, embeddable IFRAMEs (e.g. a Skip report), authorized-domain restriction, vendor-tier gating, and **auditing** — both per-link redemption history and session/login auditing across all of MJ.
 
-Amith's ask (2026-06-03): one consolidated plan that addresses **every** item, with particular attention to the **audit/logging** design and how the **anonymous user** and **URL scoping** will work. Reviewers review the plan, then we build.
+Alex's ask (2026-06-03): one consolidated plan that addresses **every** item, with particular attention to the **audit/logging** design and how the **anonymous user** and **URL scoping** will work. Reviewers review the plan, then we build.
 
 This doc is the single source of truth for that. It maps each comment to a disposition, lays out the design decisions for the hard parts, and sequences the work into dependency-ordered phases. The intended cut line: **Phase 1 is the mergeable hardening core for #2726**; the rest stack as follow-on PRs.
 
@@ -49,18 +49,18 @@ Every comment on the PR, its disposition, and the phase that addresses it.
 | 3 | cadam11 (core:147) | Include inviter's ID as a custom claim | Add `mj_invited_by` claim | 1 |
 | 4 | cadam11 (Service:486) | Inviter removed before send → invite still valid (Owner fallback) | Fail-closed: invalid if `CreatedByUserID` is not an active user at redeem | 1 |
 | 5 | Pranav (self) | No provisioning guard — mistyped email bolts external role onto a real/internal user | Provisioning guard: block (or loud-warn) on Owner / users holding real roles | 1 |
-| 6 | AN-BC | Server-side row filtering of User Roles / User Applications reads ("thought we did this already") | Define RLS filters scoping the 3 reads to the current user's own rows (framework-native) | 1 |
-| 7 | AN-BC | Are we tracking the email the link went to / sending it? | Already true (Email persisted on invite, becomes provisioned user) — no work | — |
-| 8 | AN-BC, rkihm-BC | Audit **magic-link** uses: timestamp, IP, browser, outcome | Dedicated `MJ: Magic Link Redemptions` child table | 1 |
-| 9 | AN-BC, rkihm-BC | Audit **all** session/logins across MJ | Hook token-validation middleware → existing `MJ: Audit Logs` | 3 |
-| 10 | rkihm-BC | Multiple Applications / Roles per link (even if one-of-each used to start) | Widen schema to child tables now; keep one-of-each flow until multi-enforcement is designed | 2 |
-| 11 | AN-BC, Pranav | Shared **Anonymous** user for truly-anon links (don't mint per-email users) | Seed one Anonymous system user; anon links enforce via JWT claims, not DB roles | 4 |
-| 12 | AN-BC | Scope a link to a particular **URL / set of URLs** (validated after base URL) | Resource/path scope on the link → JWT claims; UX confinement in Explorer, security at server perms | 5 |
-| 13 | AN-BC ↔ rkihm-BC | **Transitive** access: sharing a component shares the right to run its views/queries | Session carries component identity; downstream data runs under the link's granted scope at runtime (no static perm list) | 5 |
-| 14 | AN-BC, rkihm-BC | Anonymous **embed** links (Skip report in IFRAME, "get embed code"); may be long-lived | Embed render mode + per-link domain allow-list + CSP `frame-ancestors` + Origin/Referer checks | 6 |
-| 15 | rkihm-BC | Authorized **domains/URLs** for embedding — user-level control | Per-link `AllowedDomains` enforced via CSP + header checks | 6 |
-| 16 | rkihm-BC | **Vendor/tier** gating — embed only at certain Application-Vendor tiers (e.g. Skip) | Issuance-time capability gate at `/create`; invite *kinds*; licensing stays **out** of the token | 7 |
-| 17 | AN-BC / rkihm-BC | JWT lifetime: indefinite vs window vs one-shot | Already composable (`ExpiresAt` + `MaxUses` + `sessionTokenTtlHours`); document per-scenario defaults | (doc) |
+| 6 | maintainer | Server-side row filtering of User Roles / User Applications reads ("thought we did this already") | Define RLS filters scoping the 3 reads to the current user's own rows (framework-native) | 1 |
+| 7 | maintainer | Are we tracking the email the link went to / sending it? | Already true (Email persisted on invite, becomes provisioned user) — no work | — |
+| 8 | maintainer, mj-maintainer | Audit **magic-link** uses: timestamp, IP, browser, outcome | Dedicated `MJ: Magic Link Redemptions` child table | 1 |
+| 9 | maintainer, mj-maintainer | Audit **all** session/logins across MJ | Hook token-validation middleware → existing `MJ: Audit Logs` | 3 |
+| 10 | mj-maintainer | Multiple Applications / Roles per link (even if one-of-each used to start) | Widen schema to child tables now; keep one-of-each flow until multi-enforcement is designed | 2 |
+| 11 | maintainer, Pranav | Shared **Anonymous** user for truly-anon links (don't mint per-email users) | Seed one Anonymous system user; anon links enforce via JWT claims, not DB roles | 4 |
+| 12 | maintainer | Scope a link to a particular **URL / set of URLs** (validated after base URL) | Resource/path scope on the link → JWT claims; UX confinement in Explorer, security at server perms | 5 |
+| 13 | maintainer ↔ mj-maintainer | **Transitive** access: sharing a component shares the right to run its views/queries | Session carries component identity; downstream data runs under the link's granted scope at runtime (no static perm list) | 5 |
+| 14 | maintainer, mj-maintainer | Anonymous **embed** links (Skip report in IFRAME, "get embed code"); may be long-lived | Embed render mode + per-link domain allow-list + CSP `frame-ancestors` + Origin/Referer checks | 6 |
+| 15 | mj-maintainer | Authorized **domains/URLs** for embedding — user-level control | Per-link `AllowedDomains` enforced via CSP + header checks | 6 |
+| 16 | mj-maintainer | **Vendor/tier** gating — embed only at certain Application-Vendor tiers (e.g. Skip) | Issuance-time capability gate at `/create`; invite *kinds*; licensing stays **out** of the token | 7 |
+| 17 | maintainer / mj-maintainer | JWT lifetime: indefinite vs window vs one-shot | Already composable (`ExpiresAt` + `MaxUses` + `sessionTokenTtlHours`); document per-scenario defaults | (doc) |
 | 18 | Pranav (self) | Nothing ever writes `Status='Expired'`; expired-unconsumed reads `Active` | Compute *effective* status (expiry is timestamp-driven); document; admin views must not filter on `Status` alone | 1 |
 
 ---
@@ -96,7 +96,7 @@ Pure core / imperative shell split, fully gated behind `magicLink.enabled`.
 
 ### A. Audit & logging — two tiers, two homes
 
-Amith asked for both per-link audit and MJ-wide login audit. They are different sizes, so two mechanisms:
+Alex asked for both per-link audit and MJ-wide login audit. They are different sizes, so two mechanisms:
 
 **A1 — Magic-link redemption audit (Phase 1).** A dedicated child table pins the per-redemption shape and gives Skip-style sharing a clean history. Today we keep only `UseCount` + last `ConsumedAt` — no per-use history, no IP/UA.
 

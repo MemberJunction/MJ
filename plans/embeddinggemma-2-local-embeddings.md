@@ -3,8 +3,8 @@
 ## Status
 - **Status**: Draft. Phase 0 is done (2026-10-12): no-go for making it the default, go for an opt-in model. Phase 1 is implemented and Phase 2 is reduced to an opt-in model row. See [Go/no-go](#go--no-go-2026-10-12).
 - **Created**: 2026-10-07
-- **Author**: Amith Nagarajan + Claude
-- **Owner**: Colin Brockman
+- **Author**: Alex Morgan + Claude
+- **Owner**: Core Engineer
 - **Branch**: `claude/embeddinggemma-2-local-embeddings`
 
 ## Overview

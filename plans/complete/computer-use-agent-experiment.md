@@ -8,7 +8,7 @@
 
 Welcome aboard, Caeleb!
 
-Your first project at Blue Cypress is to build an early prototype of something we believe will become a major capability inside the MemberJunction ecosystem:
+Your first project at Northstar Industrial is to build an early prototype of something we believe will become a major capability inside the MemberJunction ecosystem:
 
 **A Computer Use Agent** — an AI-driven system that can control a web browser the way a human would, based on screenshots and plain-language instructions.
 

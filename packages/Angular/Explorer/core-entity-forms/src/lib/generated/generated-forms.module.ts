@@ -87,6 +87,7 @@ import { MJAIModelTypeFormComponent } from "./Entities/MJAIModelType/mjaimodelty
 import { MJAIModelVendorFormComponent } from "./Entities/MJAIModelVendor/mjaimodelvendor.form.component";
 import { MJAIPersonaFormComponent } from "./Entities/MJAIPersona/mjaipersona.form.component";
 import { MJAIPersonaVendorFormComponent } from "./Entities/MJAIPersonaVendor/mjaipersonavendor.form.component";
+import { MJAIPrivacyRequirementFormComponent } from "./Entities/MJAIPrivacyRequirement/mjaiprivacyrequirement.form.component";
 import { MJAIPromptCategoryFormComponent } from "./Entities/MJAIPromptCategory/mjaipromptcategory.form.component";
 import { MJAIPromptFormComponent } from "./Entities/MJAIPrompt/mjaiprompt.form.component";
 import { MJAIPromptModelFormComponent } from "./Entities/MJAIPromptModel/mjaipromptmodel.form.component";
@@ -101,6 +102,9 @@ import { MJAISkillPermissionFormComponent } from "./Entities/MJAISkillPermission
 import { MJAISkillSearchScopeFormComponent } from "./Entities/MJAISkillSearchScope/mjaiskillsearchscope.form.component";
 import { MJAISkillSubAgentFormComponent } from "./Entities/MJAISkillSubAgent/mjaiskillsubagent.form.component";
 import { MJAIUsageTypeFormComponent } from "./Entities/MJAIUsageType/mjaiusagetype.form.component";
+import { MJAIVendorAgreementCredentialFormComponent } from "./Entities/MJAIVendorAgreementCredential/mjaivendoragreementcredential.form.component";
+import { MJAIVendorAgreementFormComponent } from "./Entities/MJAIVendorAgreement/mjaivendoragreement.form.component";
+import { MJAIVendorAgreementTermFormComponent } from "./Entities/MJAIVendorAgreementTerm/mjaivendoragreementterm.form.component";
 import { MJAIVendorFormComponent } from "./Entities/MJAIVendor/mjaivendor.form.component";
 import { MJAIVendorTypeDefinitionFormComponent } from "./Entities/MJAIVendorTypeDefinition/mjaivendortypedefinition.form.component";
 import { MJAIVendorTypeFormComponent } from "./Entities/MJAIVendorType/mjaivendortype.form.component";
@@ -675,6 +679,7 @@ export class GeneratedForms_SubModule_0 { }
 @NgModule({
 declarations: [
     MJAIAgentCoAgentFormComponent,
+    MJAIVendorAgreementTermFormComponent,
     MJArtifactFormComponent,
     MJCalendarSyncStateFormComponent,
     MJClusterAnalysisClusterFormComponent,
@@ -1215,6 +1220,7 @@ declarations: [
     MJAIAgentSearchScopeFormComponent,
     MJAIAgentStepTypeFormComponent,
     MJAIModelPersonaFormComponent,
+    MJAIPrivacyRequirementFormComponent,
     MJAgentChannelParticipantFormComponent,
     MJArtifactUseFormComponent,
     MJCommunicationRunFormComponent,
@@ -1661,6 +1667,7 @@ declarations: [
     MJAIAgentSessionBridgeParticipantFormComponent,
     MJAIModelActionFormComponent,
     MJAIRemoteBrowserProviderFormComponent,
+    MJAIVendorAgreementCredentialFormComponent,
     MJBrandKitAssetFormComponent,
     MJCommunicationProviderFormComponent,
     MJCommunicationSuppressionPolicyFormComponent,
@@ -1765,6 +1772,7 @@ export class GeneratedForms_SubModule_30 { }
 
 @NgModule({
 declarations: [
+    MJAIVendorAgreementFormComponent,
     MJConversationDetailArtifactFormComponent,
     MJDashboardFormComponent,
     MJEntityRelationshipDisplayComponentFormComponent,

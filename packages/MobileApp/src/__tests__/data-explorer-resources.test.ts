@@ -8,6 +8,10 @@ vi.mock('@/explorer/ExplorerLists', () => ({
     DashboardList: function DashboardList() { return null; },
 }));
 
+vi.mock('@/explorer/ViewsList', () => ({
+    ViewsList: function ViewsList() { return null; },
+}));
+
 const { ResolveMobileResource } = await import('../host/BaseMobileResource');
 const { LoadDataExplorerMobileResources } = await import('../host/data-explorer-resources');
 
@@ -34,7 +38,12 @@ beforeAll(() => {
 });
 
 /** The driver classes `Data Explorer` declares, in nav order. */
-const DATA_EXPLORER_DRIVERS = ['DataExplorerResource', 'QueryBrowserResource', 'DashboardBrowserResource'];
+const DATA_EXPLORER_DRIVERS = [
+    'DataExplorerResource',
+    'UserViewsLibraryResource',
+    'QueryBrowserResource',
+    'DashboardBrowserResource',
+];
 
 describe('Data Explorer mobile resources', () => {
     it('resolves every nav item the application declares', () => {
@@ -52,6 +61,7 @@ describe('Data Explorer mobile resources', () => {
 
     it('titles each surface for the nav item it serves', () => {
         expect(ResolveMobileResource('DataExplorerResource')?.Title).toBe('Data');
+        expect(ResolveMobileResource('UserViewsLibraryResource')?.Title).toBe('Views');
         expect(ResolveMobileResource('QueryBrowserResource')?.Title).toBe('Queries');
         expect(ResolveMobileResource('DashboardBrowserResource')?.Title).toBe('Dashboards');
     });

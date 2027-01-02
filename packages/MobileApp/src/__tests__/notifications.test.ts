@@ -52,7 +52,7 @@ vi.mock('expo-task-manager', () => ({
 
 vi.mock('expo-constants', () => ({
     default: {
-        deviceName: "Amith's iPhone 16 Pro",
+        deviceName: "Alex's iPhone 16 Pro",
         expoConfig: {
             slug: 'mj-mobile',
             version: '6.3.0',
@@ -388,7 +388,7 @@ describe('MJ: User Push Devices persistence (Slice 0B + 2B)', () => {
         notifMocks.setBadgeCountAsync.mockClear();
         notifMocks.dismissNotificationAsync.mockClear();
         expect(await RegisterDeviceToken('ExponentPushToken[named]')).toBe(true);
-        expect(state.pushDevices[0].DeviceName).toBe("Amith's iPhone 16 Pro");
+        expect(state.pushDevices[0].DeviceName).toBe("Alex's iPhone 16 Pro");
 
         await SetAppBadgeCount(5);
         expect(notifMocks.setBadgeCountAsync).toHaveBeenCalledWith(5);

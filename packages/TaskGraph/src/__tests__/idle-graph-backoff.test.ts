@@ -1,7 +1,7 @@
 /**
  * An idle workflow graph must not cost a full reload on every poll.
  *
- * Production (aidp-next, 7 days of RDS Performance Insights): the dispatcher's per-graph read of
+ * Production (platform-prod, 7 days of RDS Performance Insights): the dispatcher's per-graph read of
  * `MJ: Tasks WHERE ParentID=…` was 67.5% of all database load — one or two graphs that stayed active
  * for days (waiting on a person, or on a step running elsewhere) re-read as full entity objects every
  * 5-second poll, 0.21–0.39 calls/s, with nothing in them changing.

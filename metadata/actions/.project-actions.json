@@ -25,7 +25,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "cd2bbffb-b363-4d3a-b7ed-377625806e8f"
+            "ID": "CD2BBFFB-B363-4D3A-B7ED-377625806E8F"
           }
         },
         {
@@ -39,7 +39,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "8232d042-7303-48b6-b4b2-f893ebb9df5c"
+            "ID": "8232D042-7303-48B6-B4B2-F893EBB9DF5C"
           }
         },
         {
@@ -54,7 +54,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "87b989b2-2065-40e0-a375-775c6d441df4"
+            "ID": "87B989B2-2065-40E0-A375-775C6D441DF4"
           }
         },
         {
@@ -68,7 +68,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "215bf974-c124-4733-b112-da49fc605590"
+            "ID": "215BF974-C124-4733-B112-DA49FC605590"
           }
         },
         {
@@ -82,7 +82,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "d9c65025-e022-4805-ba62-3ff1796796be"
+            "ID": "D9C65025-E022-4805-BA62-3FF1796796BE"
           }
         }
       ],
@@ -95,7 +95,7 @@
             "Description": "Projects listed successfully."
           },
           "primaryKey": {
-            "ID": "14bbe0d3-34a5-405a-88ca-db7d7670f5e4"
+            "ID": "14BBE0D3-34A5-405A-88CA-DB7D7670F5E4"
           }
         },
         {
@@ -106,13 +106,13 @@
             "Description": "Authenticated user context is required."
           },
           "primaryKey": {
-            "ID": "549d02d5-0fa3-491d-a03a-15c081a00aed"
+            "ID": "549D02D5-0FA3-491D-A03A-15C081A00AED"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "c659c16f-3cdc-42c6-9bcd-642fe40573fb"
+      "ID": "C659C16F-3CDC-42C6-9BCD-642FE40573FB"
     }
   },
   {
@@ -141,7 +141,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "32f65ad1-6bd9-4037-8698-8fbe7c71390c"
+            "ID": "32F65AD1-6BD9-4037-8698-8FBE7C71390C"
           }
         },
         {
@@ -155,7 +155,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "b3ebff4b-3d87-4b37-bc8d-26462dd53c12"
+            "ID": "B3EBFF4B-3D87-4B37-BC8D-26462DD53C12"
           }
         },
         {
@@ -169,7 +169,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "77ea0fc4-eb39-49c6-8246-c3d5aed7052f"
+            "ID": "77EA0FC4-EB39-49C6-8246-C3D5AED7052F"
           }
         }
       ],
@@ -182,7 +182,7 @@
             "Description": "Project contents loaded successfully."
           },
           "primaryKey": {
-            "ID": "80ce01dd-7713-4fa0-b728-247e117315b8"
+            "ID": "80CE01DD-7713-4FA0-B728-247E117315B8"
           }
         },
         {
@@ -193,7 +193,7 @@
             "Description": "Project not found or not readable by caller."
           },
           "primaryKey": {
-            "ID": "e42e4cad-9009-4b8b-b79b-207dd73885d8"
+            "ID": "E42E4CAD-9009-4B8B-B79B-207DD73885D8"
           }
         },
         {
@@ -204,13 +204,13 @@
             "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
           },
           "primaryKey": {
-            "ID": "6f0d81dc-fe21-453d-b90a-0bbfe28063e5"
+            "ID": "6F0D81DC-FE21-453D-B90A-0BBFE28063E5"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "8211f460-5097-48b4-9112-7066164ae865"
+      "ID": "8211F460-5097-48B4-9112-7066164AE865"
     }
   },
   {
@@ -239,7 +239,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "41c45e91-930a-4942-951e-a852dee0089f"
+            "ID": "41C45E91-930A-4942-951E-A852DEE0089F"
           }
         },
         {
@@ -253,7 +253,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "ec7547c4-8e82-4455-b580-e898ce5f9e18"
+            "ID": "EC7547C4-8E82-4455-B580-E898CE5F9E18"
           }
         },
         {
@@ -267,7 +267,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "c236185a-8afd-4f3d-80f7-cec7e0c69dbb"
+            "ID": "C236185A-8AFD-4F3D-80F7-CEC7E0C69DBB"
           }
         },
         {
@@ -281,7 +281,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "31c3ff64-d46b-452c-9465-636a0014c998"
+            "ID": "31C3FF64-D46B-452C-9465-636A0014C998"
           }
         },
         {
@@ -295,7 +295,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "18a5ca76-c2c8-4f6e-aed3-d837e1df5cb2"
+            "ID": "18A5CA76-C2C8-4F6E-AED3-D837E1DF5CB2"
           }
         },
         {
@@ -309,7 +309,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "dc043b63-3fc3-421d-a5f5-5b04118d453d"
+            "ID": "DC043B63-3FC3-421D-A5F5-5B04118D453D"
           }
         },
         {
@@ -323,7 +323,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "71d11ec8-6b63-424e-a137-1796767bc58c"
+            "ID": "71D11EC8-6B63-424E-A137-1796767BC58C"
           }
         }
       ],
@@ -336,7 +336,7 @@
             "Description": "Project created successfully."
           },
           "primaryKey": {
-            "ID": "aceceb5e-13d0-4f3d-9f09-ef0f80547a24"
+            "ID": "ACECEB5E-13D0-4F3D-9F09-EF0F80547A24"
           }
         },
         {
@@ -347,7 +347,7 @@
             "Description": "Parent project is outside the agent's allowed project scope."
           },
           "primaryKey": {
-            "ID": "4ebebccf-f06a-463a-aaab-c0427090c1d3"
+            "ID": "4EBEBCCF-F06A-463A-AAAB-C0427090C1D3"
           }
         },
         {
@@ -358,13 +358,13 @@
             "Description": "Project save failed validation or permission checks."
           },
           "primaryKey": {
-            "ID": "cbd2ecfb-6a75-4a00-8e7c-810f6778e06f"
+            "ID": "CBD2ECFB-6A75-4A00-8E7C-810F6778E06F"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "33bdebaf-432c-41fa-a60d-a7e518723599"
+      "ID": "33BDEBAF-432C-41FA-A60D-A7E518723599"
     }
   },
   {
@@ -393,7 +393,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "ba822215-bdff-463b-b21c-5837268a2516"
+            "ID": "BA822215-BDFF-463B-B21C-5837268A2516"
           }
         },
         {
@@ -407,7 +407,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "f2acee83-11d8-490d-9253-cbac4db43b67"
+            "ID": "F2ACEE83-11D8-490D-9253-CBAC4DB43B67"
           }
         },
         {
@@ -421,7 +421,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "3a9d28f8-9cce-477f-88b2-96512e3eace5"
+            "ID": "3A9D28F8-9CCE-477F-88B2-96512E3EACE5"
           }
         },
         {
@@ -436,7 +436,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "de181fac-4b26-46c6-8be1-7a1e29d10aae"
+            "ID": "DE181FAC-4B26-46C6-8BE1-7A1E29D10AAE"
           }
         },
         {
@@ -450,7 +450,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "d8efb377-ee05-4219-9f3a-10a4f2c77af0"
+            "ID": "D8EFB377-EE05-4219-9F3A-10A4F2C77AF0"
           }
         },
         {
@@ -465,7 +465,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "df007ef2-a9b0-4e87-9012-ec79b0a15ec9"
+            "ID": "DF007EF2-A9B0-4E87-9012-EC79B0A15EC9"
           }
         },
         {
@@ -479,7 +479,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "d961a326-7063-4e75-965f-8ee196aec2fe"
+            "ID": "D961A326-7063-4E75-965F-8EE196AEC2FE"
           }
         },
         {
@@ -493,7 +493,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "ef1f66ec-6136-487b-8ab3-644d932b2214"
+            "ID": "EF1F66EC-6136-487B-8AB3-644D932B2214"
           }
         }
       ],
@@ -506,7 +506,7 @@
             "Description": "Record linked to Project successfully."
           },
           "primaryKey": {
-            "ID": "63c7f03c-f8ed-4982-bf75-40c15ffb3ce7"
+            "ID": "63C7F03C-F8ED-4982-BF75-40C15FFB3CE7"
           }
         },
         {
@@ -517,7 +517,7 @@
             "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
           },
           "primaryKey": {
-            "ID": "5f2d18d6-2a1b-4671-b8a0-6fb413375252"
+            "ID": "5F2D18D6-2A1B-4671-B8A0-6FB413375252"
           }
         },
         {
@@ -528,13 +528,13 @@
             "Description": "Failed to save Project Record Link (permission or validation error)."
           },
           "primaryKey": {
-            "ID": "a8cc28de-66db-4996-a0fd-f75ec7d90133"
+            "ID": "A8CC28DE-66DB-4996-A0FD-F75EC7D90133"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "97ae68ae-a32e-4a28-87ca-abf75510d06c"
+      "ID": "97AE68AE-A32E-4A28-87CA-ABF75510D06C"
     }
   },
   {
@@ -563,7 +563,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "7ff1695d-422f-4951-936a-e8abca5bc7e6"
+            "ID": "7FF1695D-422F-4951-936A-E8ABCA5BC7E6"
           }
         },
         {
@@ -577,7 +577,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "c3807b06-84bb-4cf1-a3af-0ba4ad56f956"
+            "ID": "C3807B06-84BB-4CF1-A3AF-0BA4AD56F956"
           }
         },
         {
@@ -591,7 +591,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "78854b03-ab54-4684-81d6-0f5cea04c315"
+            "ID": "78854B03-AB54-4684-81D6-0F5CEA04C315"
           }
         },
         {
@@ -605,7 +605,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "5316f90f-262f-4d34-8a6d-ce3687c333b8"
+            "ID": "5316F90F-262F-4D34-8A6D-CE3687C333B8"
           }
         }
       ],
@@ -618,7 +618,7 @@
             "Description": "Record unlinked from Project."
           },
           "primaryKey": {
-            "ID": "aabbdd61-ff8d-4f58-a507-c2aba5b7d592"
+            "ID": "AABBDD61-FF8D-4F58-A507-C2ABA5B7D592"
           }
         },
         {
@@ -629,13 +629,13 @@
             "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
           },
           "primaryKey": {
-            "ID": "538b35cb-672d-469d-9cec-5d5a0b96e912"
+            "ID": "538B35CB-672D-469D-9CEC-5D5A0B96E912"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "aedeaf9b-bebd-4342-99fc-286812815bae"
+      "ID": "AEDEAF9B-BEBD-4342-99FC-286812815BAE"
     }
   },
   {
@@ -664,7 +664,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "f0af1fdc-eed4-4b6f-928c-2a8b58ae537b"
+            "ID": "F0AF1FDC-EED4-4B6F-928C-2A8B58AE537B"
           }
         },
         {
@@ -678,7 +678,7 @@
             "IsRequired": true
           },
           "primaryKey": {
-            "ID": "52fe7a64-0993-4cfb-adbc-dfd9ce6279e2"
+            "ID": "52FE7A64-0993-4CFB-ADBC-DFD9CE6279E2"
           }
         },
         {
@@ -693,7 +693,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "9445373b-eab4-4e6c-b6df-d9b822adc78b"
+            "ID": "9445373B-EAB4-4E6C-B6DF-D9B822ADC78B"
           }
         }
       ],
@@ -706,7 +706,7 @@
             "Description": "Project instructions updated."
           },
           "primaryKey": {
-            "ID": "1223f59f-7dc7-40e8-8903-087ec2a5b654"
+            "ID": "1223F59F-7DC7-40E8-8903-087EC2A5B654"
           }
         },
         {
@@ -717,7 +717,7 @@
             "Description": "Blocked by the user's AI Agent User Policy ProjectScopeMode."
           },
           "primaryKey": {
-            "ID": "068f3777-4a74-482b-b534-d512e5b3c568"
+            "ID": "068F3777-4A74-482B-B534-D512E5B3C568"
           }
         },
         {
@@ -728,13 +728,13 @@
             "Description": "Project not found or not editable by caller."
           },
           "primaryKey": {
-            "ID": "a99c3bb6-c991-4a52-90c9-b66b9d9c1849"
+            "ID": "A99C3BB6-C991-4A52-90C9-B66B9D9C1849"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "c1619afb-3d3a-4f6a-bdde-99c7f76d2ee4"
+      "ID": "C1619AFB-3D3A-4F6A-BDDE-99C7F76D2EE4"
     }
   }
 ]

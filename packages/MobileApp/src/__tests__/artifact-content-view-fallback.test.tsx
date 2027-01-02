@@ -45,6 +45,14 @@ vi.mock('expo-router', () => ({
     router: { push: vi.fn(), back: vi.fn(), replace: vi.fn() },
 }));
 
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: vi.fn(async () => undefined),
+}));
+
+vi.mock('@/explorer/MobileUserViewViewer', () => ({
+    MobileUserViewViewer: 'MobileUserViewViewer',
+}));
+
 import { RegisterClass } from '@memberjunction/global';
 import { BaseMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';

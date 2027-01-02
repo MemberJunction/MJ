@@ -1,7 +1,7 @@
 # Search Scopes & RAG+ Agent Integration: Phase 2+ Implementation Plan
 
-**Document owner:** Arie Glazier (arie-glazier-bcc)
-**Target audience:** Blue Cypress engineering team (junior to mid-level engineers, ~25 total, ~4 to 6 working in parallel on this initiative)
+**Document owner:** Architecture Reviewer (mj-maintainer)
+**Target audience:** Northstar Industrial engineering team (junior to mid-level engineers, ~25 total, ~4 to 6 working in parallel on this initiative)
 **Companion documents:** `plans/search-scopes-rag-plus.md`, `guides/SEARCH_SCOPES_AND_RAG_GUIDE.md`, `guides/UUID_COMPARISON_GUIDE.md`, the MJ Coding Standards docs and the Development Process Checklist
 **Source PRs:** PR #2374 (this work, Phase 1 already merged in branch), PR #2404 (Artifact Tools, merged to `next` on 2026-04-21), PR #2237 (closed, superseded by #2404)
 **Local repo root referenced throughout:** `/Users/arieglazier/repos/MJ_20260427`
@@ -14,7 +14,7 @@
 
 ### 1.1 Scope statement
 
-This plan covers all work required to take the Search Scopes & RAG+ Agent Integration initiative from the state delivered by Phase 1 of PR #2374 (entities, runtime SearchEngine, four search providers, Nunjucks template renderer, fusion, NoopReRanker, an AgentPreExecutionRAG hook, the ScopedSearchAction, GraphQL resolvers, the Angular SearchScopeSelectorComponent, the SearchScopeChildGridComponent, generated forms, and the Knowledge Hub Config dashboard tab) through to a production-ready, observable, multi-tenant-safe, streaming, externally-pluggable system. Concretely, this means delivering: the per-user permission gate (Phase 2 critical fast-follow), the search-specific artifact tool library that builds on top of the now-merged PR #2404 primitives, streaming search results from providers to the agent and the UI, a real reranker catalog (Cohere, Voyage, OpenAI, BGE), a metrics and observability layer, the scope-author tuning UI, and the external index providers (Elasticsearch, Typesense, AzureAISearch, OpenSearch). Cross-cutting cleanup tasks pulled from the AN-BC review threads on #2237, #2374 and #2404 are folded into the relevant phases.
+This plan covers all work required to take the Search Scopes & RAG+ Agent Integration initiative from the state delivered by Phase 1 of PR #2374 (entities, runtime SearchEngine, four search providers, Nunjucks template renderer, fusion, NoopReRanker, an AgentPreExecutionRAG hook, the ScopedSearchAction, GraphQL resolvers, the Angular SearchScopeSelectorComponent, the SearchScopeChildGridComponent, generated forms, and the Knowledge Hub Config dashboard tab) through to a production-ready, observable, multi-tenant-safe, streaming, externally-pluggable system. Concretely, this means delivering: the per-user permission gate (Phase 2 critical fast-follow), the search-specific artifact tool library that builds on top of the now-merged PR #2404 primitives, streaming search results from providers to the agent and the UI, a real reranker catalog (Cohere, Voyage, OpenAI, BGE), a metrics and observability layer, the scope-author tuning UI, and the external index providers (Elasticsearch, Typesense, AzureAISearch, OpenSearch). Cross-cutting cleanup tasks pulled from the maintainer review threads on #2237, #2374 and #2404 are folded into the relevant phases.
 
 ### 1.2 Phase ordering and rationale
 
@@ -58,7 +58,7 @@ The third risk is **migration ordering conflicts** with the merged PR #2404 migr
 
 The fourth risk is **reranker cost overrun**. Cohere Rerank, Voyage Rerank and OpenAI's reranker-style endpoints all charge per request and per token. If we wire them into the agent loop without a budget guard, a single misbehaving agent can rack up significant spend. The mitigation is to push reranker invocations through the existing AI cost-tracking hooks (look for `AIPromptRunCost` and the AI engine cost wiring), gate them behind a `SearchScope.RerankerBudgetCents` per-run cap, and add a circuit breaker.
 
-The fifth risk is **review feedback churn**. AN-BC's recurring review themes across #2237, #2374 and #2404 are: weak typing (`object.Get('FieldName')` instead of `entity.FieldName`), formatting churn (re-flowing files unrelated to the change), seed data in raw SQL `INSERT` statements rather than `metadata/` files, manual FK indexes and `__mj_CreatedAt`/`__mj_UpdatedAt` columns in migrations (CodeGen owns these), and direct UUID string equality with `===`. The mitigation is the architectural-context section of this document and a one-page pre-flight checklist every PR description must repeat.
+The fifth risk is **review feedback churn**. maintainer recurring review themes across #2237, #2374 and #2404 are: weak typing (`object.Get('FieldName')` instead of `entity.FieldName`), formatting churn (re-flowing files unrelated to the change), seed data in raw SQL `INSERT` statements rather than `metadata/` files, manual FK indexes and `__mj_CreatedAt`/`__mj_UpdatedAt` columns in migrations (CodeGen owns these), and direct UUID string equality with `===`. The mitigation is the architectural-context section of this document and a one-page pre-flight checklist every PR description must repeat.
 
 ### 1.5 Dependency status
 
@@ -99,7 +99,7 @@ These patterns are not optional. Every reviewer on the team will be looking for 
 
 **Scratchpad-style state management.** The `ScratchpadManager` pattern is the model: ephemeral within a single agent run, persistent within a turn. The streaming partial-results buffer in Phase 2C, the reranker scoring metadata, and the per-search artifact context all live in the scratchpad rather than in long-lived state.
 
-**`UUIDsEqual()` for every UUID comparison.** SQL Server returns uppercase GUIDs and Postgres returns lowercase, and JavaScript's `===` is case-sensitive. The `guides/UUID_COMPARISON_GUIDE.md` document is unambiguous: use `UUIDsEqual(a, b)` from `@memberjunction/global` for any equality check between two values that are or might be UUIDs. This is a recurring AN-BC review thread.
+**`UUIDsEqual()` for every UUID comparison.** SQL Server returns uppercase GUIDs and Postgres returns lowercase, and JavaScript's `===` is case-sensitive. The `guides/UUID_COMPARISON_GUIDE.md` document is unambiguous: use `UUIDsEqual(a, b)` from `@memberjunction/global` for any equality check between two values that are or might be UUIDs. This is a recurring maintainer review thread.
 
 **No `__mj_*` timestamp columns or manual FK indexes in migrations.** CodeGen owns `__mj_CreatedAt`, `__mj_UpdatedAt` and the foreign-key indexes. If you add an FK in your DDL, do not also add `CREATE INDEX IX_*`. If you need an additional non-FK index for a query, add it explicitly with a clear name and a comment, but never duplicate what CodeGen will emit.
 
@@ -464,7 +464,7 @@ Two pairs in parallel; each pair owns two providers.
 Description: `rg "===" packages/SearchEngine packages/AI/Agents packages/Actions/CoreActions packages/MJServer/src/resolvers | grep -i uuid` and similar searches. Replace any remaining string-equality UUID comparisons with `UUIDsEqual()`. Files: scattered. Effort: S, ~4 hours. Pitfalls: do not over-replace; only UUID-typed comparisons need this.
 
 **P6.2 — `SearchScopeChildGridComponent` generic refinements.**
-Description: Per AN-BC's review threads, the generic child grid should accept a typed `entityName` and use the strongly-typed entity API rather than `BaseEntity.Get/Set`. Verify against the Phase 1 implementation. Files: `packages/Angular/Generic/ng-search/`. Effort: S, ~4 hours.
+Description: Per maintainer review threads, the generic child grid should accept a typed `entityName` and use the strongly-typed entity API rather than `BaseEntity.Get/Set`. Verify against the Phase 1 implementation. Files: `packages/Angular/Generic/ng-search/`. Effort: S, ~4 hours.
 
 **P6.3 — Search Result Set ParentID repoint follow-up.**
 Description: Verify the metadata sync from Phase 2B (P2B.1) holds after every CodeGen pass; add a metadata-validation test that asserts the parent. Effort: S, ~2 hours.
@@ -798,4 +798,4 @@ Before requesting review, confirm each of these:
 
 ## Closing notes for the team
 
-This is a large initiative but it is decomposable into small, parallel chunks. The single most important thing to internalize before writing code is that this system is a permission boundary first and a search system second. The recurring AN-BC review themes are not stylistic preferences; they are the difference between a system that ships and a system that gets sent back. When in doubt, prefer the explicit, typed, metadata-driven path over the clever shortcut, and ask in the PR description rather than in the code. If you find a discrepancy between this plan and the live state of the repo (a class renamed, a column dropped, a path moved), trust the repo and update this plan in the same PR.
+This is a large initiative but it is decomposable into small, parallel chunks. The single most important thing to internalize before writing code is that this system is a permission boundary first and a search system second. The recurring maintainer review themes are not stylistic preferences; they are the difference between a system that ships and a system that gets sent back. When in doubt, prefer the explicit, typed, metadata-driven path over the clever shortcut, and ask in the PR description rather than in the code. If you find a discrepancy between this plan and the live state of the repo (a class renamed, a column dropped, a path moved), trust the repo and update this plan in the same PR.

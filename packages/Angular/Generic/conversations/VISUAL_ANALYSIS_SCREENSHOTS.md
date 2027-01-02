@@ -173,7 +173,7 @@
 Messages shown:
 - User message:
   - Avatar: Dark circle with user icon
-  - Name: "amith@bluecypress.io"
+  - Name: "alex.morgan@northstar.example"
   - Text: "Make me a blog about..."
   - Timestamp: "10/4/25, 10:57 AM"
   - Background: Transparent

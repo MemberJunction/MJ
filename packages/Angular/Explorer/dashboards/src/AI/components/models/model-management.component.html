@@ -23,8 +23,14 @@
         </button>
       </div>
       <div toolbar data-mj-tour-anchor="ai.models.toolbar">
+        <mj-tab-nav
+          [Tabs]="SubTabConfigs"
+          [ActiveKey]="ActiveSubTab"
+          (TabChange)="SetSubTab($any($event))">
+        </mj-tab-nav>
+        @if (ActiveSubTab === 'models') {
         <mj-page-search
-          Placeholder="Search models..."
+          Placeholder="Search name, API name, vendor, driver..."
           [Value]="searchTerm"
           (ValueChange)="onSearchChange($event)">
         </mj-page-search>
@@ -66,11 +72,56 @@
           [ActiveKey]="viewMode"
           (KeyChange)="setViewMode($any($event))">
         </mj-view-toggle>
+        }
       </div>
     </mj-page-header>
 
     <mj-page-body [Flex]="true" data-mj-tour-anchor="ai.models.grid">
-          @if (filteredModels.length === 0) {
+          @if (ActiveSubTab === 'vendors') {
+            <div class="model-list">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Vendor</th>
+                    <th>Roles</th>
+                    <th>Inference Endpoints</th>
+                    <th>Active Agreements</th>
+                    <th>Governance Health</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of VendorHealthRows; track row.VendorID) {
+                    <tr>
+                      <td><strong>{{ row.VendorName }}</strong></td>
+                      <td>
+                        <div class="vendor-roles-cell">
+                          @if (row.IsModelDeveloper) {
+                            <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>Developer</mj-badge>
+                          }
+                          @if (row.IsInferenceProvider) {
+                            <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>Inference</mj-badge>
+                          }
+                        </div>
+                      </td>
+                      <td>{{ row.EndpointCount }}</td>
+                      <td>{{ row.ActiveAgreementCount }} ({{ row.CustomAgreementCount }} Custom)</td>
+                      <td>
+                        <mj-badge [Tone]="row.HealthTone" Variant="subtle" Size="xs" Pill Dot>
+                          {{ row.HealthLabel }}
+                        </mj-badge>
+                      </td>
+                      <td>
+                        <button mjButton variant="secondary" size="sm" (click)="OpenVendorAgreements(row.VendorID)">
+                          <i class="fa-solid fa-file-contract"></i> Agreements
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else if (filteredModels.length === 0) {
             <mj-empty-state
               [Variant]="hasActiveFilters ? 'no-results' : 'empty'"
               Icon="fa-solid fa-microchip"
@@ -113,6 +164,16 @@
                               } @else {
                                 <mj-badge class="meta-item status-inactive" Tone="neutral" Variant="subtle" Size="xs" Pill Dot>
                                   Inactive
+                                </mj-badge>
+                              }
+                              @if (GetModelEndpoints(model.ID).length > 0) {
+                                <mj-badge
+                                  class="meta-item"
+                                  [Tone]="IsModelZdrReady(model.ID) ? 'success' : 'warning'"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill>
+                                  {{ IsModelZdrReady(model.ID) ? 'ZDR Ready' : GetModelPrimaryHosting(model.ID) }}
                                 </mj-badge>
                               }
                             </div>
@@ -280,6 +341,91 @@
                             </button>
                           </td>
                         </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+
+              @case ('matrix') {
+                <div class="model-list">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th>Type</th>
+                        <th>Endpoints</th>
+                        <th>Primary Hosting</th>
+                        <th>ZDR Posture</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (model of filteredModels; track model.ID) {
+                        @let endpoints = GetModelEndpoints(model.ID);
+                        <tr class="matrix-parent-row" (click)="ToggleMatrixRow(model.ID)">
+                          <td>
+                            <div class="name-cell">
+                              <i class="fa-solid" [class.fa-chevron-down]="MatrixExpandedModelIds.has(model.ID)" [class.fa-chevron-right]="!MatrixExpandedModelIds.has(model.ID)"></i>
+                              <span><strong>{{ model.Name }}</strong></span>
+                            </div>
+                          </td>
+                          <td>{{ model.AIModelType }}</td>
+                          <td>{{ endpoints.length }}</td>
+                          <td>
+                            <mj-badge
+                              [Tone]="GetModelPrimaryHosting(model.ID) === 'Self-Hosted' ? 'success' : (GetModelPrimaryHosting(model.ID) === 'Unknown' ? 'danger' : 'warning')"
+                              Variant="subtle"
+                              Size="xs"
+                              Pill>
+                              {{ GetModelPrimaryHosting(model.ID) }}
+                            </mj-badge>
+                          </td>
+                          <td>
+                            <mj-badge
+                              [Tone]="IsModelZdrReady(model.ID) ? 'success' : 'danger'"
+                              Variant="subtle"
+                              Size="xs"
+                              Pill>
+                              {{ IsModelZdrReady(model.ID) ? 'ZDR Eligible' : 'ZDR Blocked' }}
+                            </mj-badge>
+                          </td>
+                          <td>
+                            <button mjButton variant="secondary" size="sm" (click)="SimulateModelEndpoint(model.ID); $event.stopPropagation()">
+                              <i class="fa-solid fa-play"></i> Simulate
+                            </button>
+                          </td>
+                        </tr>
+                        @if (MatrixExpandedModelIds.has(model.ID)) {
+                          @for (ep of endpoints; track ep.ModelVendorID) {
+                            <tr class="matrix-endpoint-row">
+                              <td class="matrix-endpoint-indent">
+                                <strong>P{{ ep.Priority }}</strong> · {{ ep.VendorName }}
+                              </td>
+                              <td><code>{{ ep.DriverClass || '—' }}</code></td>
+                              <td>{{ ep.AgreementName || 'No Agreement' }}</td>
+                              <td>
+                                <mj-badge
+                                  [Tone]="ep.HostingType === 'Self-Hosted' ? 'success' : (ep.HostingType === 'Unknown' ? 'danger' : 'warning')"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill>
+                                  {{ ep.HostingType }}
+                                </mj-badge>
+                              </td>
+                              <td>
+                                <mj-badge [Tone]="ep.ZdrEligible ? 'success' : 'danger'" Variant="subtle" Size="xs" Pill>
+                                  {{ ep.ZdrSummary }}
+                                </mj-badge>
+                              </td>
+                              <td>
+                                <button mjButton variant="flat" size="sm" (click)="SimulateModelEndpoint(model.ID, ep.ModelVendorID)">
+                                  Simulate &rarr;
+                                </button>
+                              </td>
+                            </tr>
+                          }
+                        }
                       }
                     </tbody>
                   </table>

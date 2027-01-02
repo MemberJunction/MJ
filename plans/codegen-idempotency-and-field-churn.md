@@ -1307,7 +1307,7 @@ T17/T18):
 
 **Procedure for this PR:**
 
-1. **Reference DB (S1)** = Amith's long-lived database (read-only). **Clean DB (S0)** = workbench,
+1. **Reference DB (S1)** = Alex's long-lived database (read-only). **Clean DB (S0)** = workbench,
    `next` migrations, `mj sync push --dir=metadata --ci`, `mj codegen --no-ai`.
 2. Run the exporter against S1 → `metadata/entities/decisions/`. Review the summary; spot-check
    `MJ: Entities` (SubtypeSelector, Configuration=`JSON`, the hierarchy fields' categories).

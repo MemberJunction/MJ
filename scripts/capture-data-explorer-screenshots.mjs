@@ -5,7 +5,7 @@
  *
  * Captures 6 crisp 1440×900 (`deviceScaleFactor: 2`) screenshots into
  * `guides/images/data-explorer/*.png` using a non-PII local dev user
- * (`da-robot-tester@bluecypress.io` via `POST /auth/dev-login` + `#token=`):
+ * (`dev-user@northstar.example` via `POST /auth/dev-login` + `#token=`):
  *   1. command-studio-home.png — Data Explorer Command Studio Home & persistent left rail
  *   2. entity-workspace.png    — Entity selected in left rail + live <mj-view-workspace>
  *   3. views-library.png       — Views tab (UserViewsLibraryResource) with preview drawer
@@ -51,7 +51,7 @@ function parseCliArgs(argv) {
   const opts = {
     url: process.env.PW_BASE_URL || 'http://localhost:4202',
     apiUrl: process.env.PW_API_URL || 'http://localhost:4012',
-    devUser: process.env.PW_DEV_USER || 'da-robot-tester@bluecypress.io',
+    devUser: process.env.PW_DEV_USER || 'dev-user@northstar.example',
     outDir: resolve(REPO_ROOT, 'guides/images/data-explorer'),
     headed: process.env.PW_HEADED === '1',
     dryRun: false,

@@ -12,6 +12,7 @@
 import {
   DetectMeetingJoinProvider,
   ExtractMeetingJoinUrlFromText,
+  InferMeetingResponseVerbFromSubject,
   ValidateSafeMeetingJoinUrl,
   type InboxMeetingAttendeeModel,
   type InboxMeetingAttendeeType,
@@ -19,6 +20,7 @@ import {
   type InboxMeetingMessageType,
   type InboxMeetingOrganizerModel,
   type InboxMeetingResponseStatus,
+  type InboxMeetingResponseVerb,
 } from '@memberjunction/inbox-core';
 
 /** Maximum `.ics` text size parsed in memory (512 KiB). */
@@ -189,6 +191,12 @@ export interface ParseIcsCalendarInviteOptions {
   EventID?: string | null;
   /** True only when the owning channel provider supports live RSVP submission for this invite. */
   CanRespond?: boolean;
+  /** Optional email sender address for attributing the responder on `METHOD:REPLY` responses. */
+  SenderEmail?: string | null;
+  /** Optional email sender display name for attributing the responder on `METHOD:REPLY` responses. */
+  SenderName?: string | null;
+  /** Optional email subject used as a fallback for inferring response verbs on `METHOD:REPLY`. */
+  FallbackSubject?: string | null;
 }
 
 interface ParsedIcsProperty {
@@ -875,6 +883,56 @@ function applyVEventProperty(
   }
 }
 
+function mapResponseStatusToVerb(
+  status: InboxMeetingResponseStatus | undefined,
+): InboxMeetingResponseVerb | undefined {
+  if (status === 'Accepted' || status === 'Tentative' || status === 'Declined') {
+    return status;
+  }
+  return undefined;
+}
+
+function resolveIcsResponseDetails(
+  fields: RawVEventFields,
+  options: ParseIcsCalendarInviteOptions,
+): { Responder?: InboxMeetingOrganizerModel; ResponseVerb?: InboxMeetingResponseVerb } {
+  const senderLower = (options.SenderEmail ?? '').trim().toLowerCase();
+  const selfLower = (options.SelfEmail ?? '').trim().toLowerCase();
+  let matchedAttendee: InboxMeetingAttendeeModel | undefined;
+
+  if (senderLower) {
+    matchedAttendee = fields.Attendees.find((a) => a.Email.trim().toLowerCase() === senderLower);
+  }
+  if (!matchedAttendee && fields.Attendees.length === 1) {
+    matchedAttendee = fields.Attendees[0];
+  }
+  if (!matchedAttendee) {
+    matchedAttendee = fields.Attendees.find(
+      (a) =>
+        mapResponseStatusToVerb(a.ResponseStatus) !== undefined &&
+        (!selfLower || a.Email.trim().toLowerCase() !== selfLower),
+    );
+  }
+
+  const responder: InboxMeetingOrganizerModel | undefined = matchedAttendee
+    ? { ...(matchedAttendee.Name ? { Name: matchedAttendee.Name } : {}), Email: matchedAttendee.Email }
+    : options.SenderEmail?.trim() || options.SenderName?.trim()
+      ? {
+          ...(options.SenderName?.trim() ? { Name: options.SenderName.trim() } : {}),
+          Email: options.SenderEmail?.trim() || options.SenderName!.trim(),
+        }
+      : undefined;
+
+  const responseVerb =
+    mapResponseStatusToVerb(matchedAttendee?.ResponseStatus) ??
+    InferMeetingResponseVerbFromSubject(options.FallbackSubject ?? fields.Summary);
+
+  return {
+    ...(responder ? { Responder: responder } : {}),
+    ...(responseVerb ? { ResponseVerb: responseVerb } : {}),
+  };
+}
+
 /**
  * Parse an RFC 5545 `.ics` / `text/calendar` payload into a normalized {@link InboxMeetingInviteModel}.
  * Returns `null` when the payload contains no valid `VEVENT` with a `DTSTART`.
@@ -904,9 +962,19 @@ export function ParseIcsCalendarInvite(
   const joinProvider = joinUrl ? DetectMeetingJoinProvider(joinUrl) : undefined;
 
   const meetingMessageType = resolveIcsMessageType(fields.Method, fields.Status, fields.Sequence);
+  const responseDetails =
+    meetingMessageType === 'Response' ? resolveIcsResponseDetails(fields, options) : {};
+  // Never attribute the responder as the meeting's Organizer on METHOD:REPLY payloads
+  const organizer =
+    meetingMessageType === 'Response' &&
+    fields.Organizer &&
+    responseDetails.Responder &&
+    fields.Organizer.Email.trim().toLowerCase() === responseDetails.Responder.Email.trim().toLowerCase()
+      ? undefined
+      : fields.Organizer;
   const myResponseStatus = resolveIcsMyResponseStatus(
     options.SelfEmail,
-    fields.Organizer,
+    organizer,
     fields.Attendees,
   );
   const eventId = options.EventID?.trim() || undefined;
@@ -928,7 +996,9 @@ export function ParseIcsCalendarInvite(
     ...(fields.Location ? { Location: fields.Location } : {}),
     ...(joinUrl ? { JoinUrl: joinUrl } : {}),
     ...(joinProvider ? { JoinProvider: joinProvider } : {}),
-    ...(fields.Organizer ? { Organizer: fields.Organizer } : {}),
+    ...(organizer ? { Organizer: organizer } : {}),
+    ...(responseDetails.Responder ? { Responder: responseDetails.Responder } : {}),
+    ...(responseDetails.ResponseVerb ? { ResponseVerb: responseDetails.ResponseVerb } : {}),
     Attendees: fields.Attendees,
     MyResponseStatus: myResponseStatus,
     MeetingMessageType: meetingMessageType,

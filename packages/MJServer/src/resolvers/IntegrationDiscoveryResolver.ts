@@ -702,7 +702,7 @@ class CreateConnectionInput {
     @Field() @NoLog CredentialValues: string;
     @Field({ nullable: true }) ExternalSystemID?: string;
     @Field({ nullable: true }) Configuration?: string;
-    @Field({ nullable: true, description: "Optional SQL-safe instance slug (e.g., sidecar, bluecypress) identifying this connection instance." }) InstanceCode?: string;
+    @Field({ nullable: true, description: "Optional SQL-safe instance slug (e.g., northstar, acme) identifying this connection instance." }) InstanceCode?: string;
     @Field({ nullable: true, description: "Storage layout mode: 'Shared' (default) or 'Per Instance'." }) StorageMode?: string;
 }
 

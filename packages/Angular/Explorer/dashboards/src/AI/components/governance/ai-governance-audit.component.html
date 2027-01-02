@@ -1,0 +1,192 @@
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.audit.header"
+    Title="Compliance Audit Log"
+    Subtitle="Immutable privacy evaluation history recorded on governed MJ: AI Prompt Runs (VendorAgreementTermID, DeveloperAgreementTermID, PrivacyEvaluationJSON).">
+    <div meta>
+        <mj-stat-badge
+            Icon="fa-solid fa-shield-check"
+            [Count]="AuditRows.length"
+            [Total]="TotalAuditCount"
+            Label="loaded runs">
+        </mj-stat-badge>
+        @if (RefusedCount > 0) {
+            <mj-stat-badge
+                Icon="fa-solid fa-ban"
+                [Count]="RefusedCount"
+                [Label]="HasMoreRows ? 'refused (loaded window)' : 'refused'"
+                Variant="error">
+            </mj-stat-badge>
+        }
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(false)"></mj-refresh-button>
+    </div>
+    <div toolbar>
+        <mj-page-search
+            Placeholder="Search prompt, model, vendor, requirement..."
+            [Value]="SearchTerm"
+            (ValueChange)="SearchTerm = $event">
+        </mj-page-search>
+        <div class="gov-chip-row">
+            <mj-filter-chip Label="All" [Active]="OutcomeFilter === 'All'" (Clicked)="SetOutcomeFilter('All')"></mj-filter-chip>
+            <mj-filter-chip Label="Allowed" [Active]="OutcomeFilter === 'Allowed'" (Clicked)="SetOutcomeFilter('Allowed')"></mj-filter-chip>
+            <mj-filter-chip Label="Refused" [Active]="OutcomeFilter === 'Refused'" (Clicked)="SetOutcomeFilter('Refused')"></mj-filter-chip>
+            <mj-filter-chip Label="Stale Warning" [Active]="OutcomeFilter === 'Stale Warning'" (Clicked)="SetOutcomeFilter('Stale Warning')"></mj-filter-chip>
+        </div>
+        <div class="gov-chip-row">
+            <mj-filter-chip Label="24h" [Active]="TimeRange === '24h'" (Clicked)="SetTimeRange('24h')"></mj-filter-chip>
+            <mj-filter-chip Label="7d" [Active]="TimeRange === '7d'" (Clicked)="SetTimeRange('7d')"></mj-filter-chip>
+            <mj-filter-chip Label="30d" [Active]="TimeRange === '30d'" (Clicked)="SetTimeRange('30d')"></mj-filter-chip>
+            <mj-filter-chip Label="All Time" [Active]="TimeRange === 'all'" (Clicked)="SetTimeRange('all')"></mj-filter-chip>
+        </div>
+    </div>
+</mj-page-header-interior>
+
+<mj-page-body-interior>
+    <div class="gov-body">
+            @if (LoadError) {
+                <mj-alert Variant="error" Title="Failed to load compliance audit records" [Message]="LoadError"></mj-alert>
+            }
+
+            @if (IsLoading) {
+                <div class="gov-loading">
+                    <mj-loading text="Loading governed prompt run audit trail..." size="large"></mj-loading>
+                </div>
+            } @else if (FilteredRows.length === 0) {
+                <mj-empty-state
+                    Icon="fa-solid fa-clipboard-check"
+                    Title="No governed runs recorded in this window"
+                    Message="Attach a Privacy Requirement (e.g., True ZDR or No Training) to an AI Configuration, Agent, or Prompt to record immutable evaluation snapshots on every run.">
+                </mj-empty-state>
+            } @else {
+                <div class="gov-table-wrap">
+                    <table class="gov-table">
+                        <thead>
+                            <tr>
+                                <th>Timestamp (UTC)</th>
+                                <th>Prompt / Workload</th>
+                                <th>Model &amp; Vendor</th>
+                                <th>Requirement</th>
+                                <th>Term Basis</th>
+                                <th>Outcome</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (row of FilteredRows; track row.RunID) {
+                                <tr class="gov-row-clickable" (click)="InspectRow(row)">
+                                    <td class="gov-mono">{{ row.RunAt | date:'yyyy-MM-dd HH:mm:ss' }}</td>
+                                    <td>
+                                        <div class="gov-vendor-name">{{ row.PromptName }}</div>
+                                        @if (row.SummaryNote) {
+                                            <div class="gov-muted">{{ row.SummaryNote }}</div>
+                                        }
+                                    </td>
+                                    <td>
+                                        <div>{{ row.ModelName }}</div>
+                                        <div class="gov-muted">{{ row.VendorName }}</div>
+                                    </td>
+                                    <td><mj-badge Tone="info" Variant="subtle" Size="xs" Pill>{{ row.RequirementName }}</mj-badge></td>
+                                    <td class="gov-mono">
+                                        <div>V: {{ row.VendorAgreementTermID ? (row.VendorAgreementTermID | slice:0:8) + '…' : 'None' }}</div>
+                                        @if (row.DeveloperAgreementTermID) {
+                                            <div class="gov-muted">D: {{ row.DeveloperAgreementTermID | slice:0:8 }}…</div>
+                                        } @else if (row.CustomExemptionApplied) {
+                                            <mj-badge Tone="success" Variant="subtle" Size="xs" Pill>Custom Exemption</mj-badge>
+                                        }
+                                    </td>
+                                    <td>
+                                        <mj-badge [Tone]="row.OutcomeTone" Variant="subtle" Size="xs" Pill Dot>
+                                            {{ row.Outcome }}
+                                        </mj-badge>
+                                    </td>
+                                    <td>
+                                        <button mjButton variant="flat" size="sm" (click)="InspectRow(row); $event.stopPropagation()">
+                                            Inspect JSON
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (HasMoreRows) {
+                    <div class="gov-flex-between">
+                        <span class="gov-muted">Showing {{ AuditRows.length }} of {{ TotalAuditCount }} governed prompt runs in this window.</span>
+                        <button mjButton variant="secondary" size="sm" [disabled]="IsLoadingMore" (click)="LoadMoreRows()">
+                            <i class="fa-solid fa-angles-down"></i> {{ IsLoadingMore ? 'Loading...' : 'Load More' }}
+                        </button>
+                    </div>
+                }
+            }
+    </div>
+</mj-page-body-interior>
+
+<!-- PrivacyEvaluationJSON Slide-Over Inspector -->
+    <mj-slide-panel
+        [Visible]="DrawerVisible"
+        [WidthPx]="580"
+        [MinWidthPx]="420"
+        (Closed)="CloseDrawer()">
+        @if (SelectedRow) {
+            <div class="gov-drawer-flow">
+                <div class="gov-drawer-head">
+                    <div>
+                        <h3 class="gov-panel-title">Privacy Evaluation Snapshot</h3>
+                        <div class="gov-mono gov-muted">AIPromptRun · {{ SelectedRow.RunID }}</div>
+                    </div>
+                    <button mjButton variant="icon" size="sm" (click)="CloseDrawer()" title="Close">
+                        <i class="fa-solid fa-times"></i>
+                    </button>
+                </div>
+                <div class="gov-drawer-body">
+                    <div [class]="'gov-verdict gov-verdict--' + SelectedRow.OutcomeTone" style="margin-bottom: 0;">
+                        <div>
+                            <h4 class="gov-verdict-title">{{ SelectedRow.Outcome }} — {{ SelectedRow.RequirementName }}</h4>
+                            <p class="gov-verdict-detail">{{ SelectedRow.PromptName }} ({{ SelectedRow.ModelName }} via {{ SelectedRow.VendorName }})</p>
+                        </div>
+                        <mj-badge [Tone]="SelectedRow.OutcomeTone" Variant="subtle" Size="xs" Pill>{{ SelectedRow.Outcome }}</mj-badge>
+                    </div>
+
+                    <div class="gov-form-row-2">
+                        <div class="gov-panel" style="padding: 10px 12px;">
+                            <div class="gov-field-label">VendorAgreementTermID</div>
+                            <div class="gov-mono">{{ SelectedRow.VendorAgreementTermID || 'NULL' }}</div>
+                        </div>
+                        <div class="gov-panel" style="padding: 10px 12px;">
+                            <div class="gov-field-label">DeveloperAgreementTermID</div>
+                            <div class="gov-mono">{{ SelectedRow.DeveloperAgreementTermID || (SelectedRow.CustomExemptionApplied ? 'NULL (Custom Exemption)' : 'NULL') }}</div>
+                        </div>
+                    </div>
+
+                    @if (SelectedRow.Snapshot?.AuditTags?.length) {
+                        <div class="gov-flex-gap">
+                            <span class="gov-field-label">Audit Tags:</span>
+                            @for (tag of SelectedRow.Snapshot!.AuditTags; track tag) {
+                                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ tag }}</mj-badge>
+                            }
+                        </div>
+                    }
+
+                    <div class="gov-field">
+                        <div class="gov-flex-between">
+                            <label class="gov-field-label">PrivacyEvaluationJSON</label>
+                            <button mjButton variant="secondary" size="sm" (click)="CopySnapshotJSON(SelectedRow)">
+                                <i class="fa-solid fa-copy"></i> Copy JSON
+                            </button>
+                        </div>
+                        <pre class="gov-json-pre">{{ FormatSnapshotJSON(SelectedRow) }}</pre>
+                    </div>
+                </div>
+                <div class="gov-drawer-foot">
+                    <button mjButton variant="primary" size="sm" (click)="OpenPromptRunRecord(SelectedRow.RunID)">
+                        <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Prompt Run
+                    </button>
+                    <button mjButton variant="secondary" size="sm" (click)="CloseDrawer()">
+                        Close
+                    </button>
+                </div>
+            </div>
+        }
+    </mj-slide-panel>

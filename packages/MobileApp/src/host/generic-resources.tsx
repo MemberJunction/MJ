@@ -1,7 +1,8 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ComponentType } from 'react';
 import { RegisterClass } from '@memberjunction/global';
 import { DashboardView } from '@/components/dashboard/DashboardView';
+import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
 import { UseThemedStyles } from '@/theme/ThemeContext';
 import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BaseMobileResource, type MobileResourceProps } from './BaseMobileResource';
@@ -63,6 +64,35 @@ export class DashboardMobileResource extends BaseMobileResource {
     }
 }
 
+/** Renders a generic `Views` nav item — the saved `MJ: User Views` record named by `RecordID`. */
+function HostedUserView({ NavItem }: MobileResourceProps) {
+    const styles = UseThemedStyles(createStyles);
+    if (!NavItem.RecordID) {
+        return (
+            <View style={styles.centered}>
+                <Text style={styles.title}>{NavItem.Label} is not configured</Text>
+                <Text style={styles.muted}>
+                    This navigation item points at a saved view but does not name one.
+                </Text>
+            </View>
+        );
+    }
+    return (
+        <ScrollView contentContainerStyle={styles.viewScroll}>
+            <MobileUserViewViewer Target={{ ViewID: NavItem.RecordID }} />
+        </ScrollView>
+    );
+}
+
+/** The generic `Views` resource type (nav items targeting a specific `MJ: User Views` record). */
+@RegisterClass(BaseMobileResource, 'Views')
+export class ViewsMobileResource extends BaseMobileResource {
+    /** @inheritdoc */
+    public get Component(): ComponentType<MobileResourceProps> {
+        return HostedUserView;
+    }
+}
+
 /**
  * Tree-shaking guard for the generic resource registrations.
  *
@@ -71,11 +101,13 @@ export class DashboardMobileResource extends BaseMobileResource {
  * {@link ../host/registry.LoadHostedMobileResources}.
  */
 export function LoadGenericMobileResources(): void {
-    /* intentionally empty — see the doc comment */
+    void DashboardMobileResource;
+    void ViewsMobileResource;
 }
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.xxl, gap: Spacing.sm },
+    viewScroll: { padding: Spacing.lg, paddingBottom: 40 },
     title: { fontSize: 17, fontWeight: Type.semibold, color: Colors.ink, textAlign: 'center' },
     muted: { fontSize: 14, color: Colors.ink3, textAlign: 'center', lineHeight: 20 },
 });

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ActionExecutionResult, BaseBrowserAdapter, NavigateAction, TypeAction, type BrowserAction } from '@memberjunction/computer-use';
 import { GetValueFromPath, ResolveActionTemplates, ResolveTemplateString, WrapAdapterWithContext } from '../context-injection';
 
-const CTX = { creds: { username: 'amith', password: 's3cret!' }, items: [{ id: 'a1' }] };
+const CTX = { creds: { username: 'alex', password: 's3cret!' }, items: [{ id: 'a1' }] };
 
 describe('getValueFromPath', () => {
     it('resolves dotted paths', () => {
@@ -19,10 +19,10 @@ describe('getValueFromPath', () => {
 
 describe('resolveTemplateString', () => {
     it('substitutes a token with its context value', () => {
-        expect(ResolveTemplateString('user {{creds.username}}', CTX)).toBe('user amith');
+        expect(ResolveTemplateString('user {{creds.username}}', CTX)).toBe('user alex');
     });
     it('substitutes multiple tokens', () => {
-        expect(ResolveTemplateString('{{creds.username}}:{{creds.password}}', CTX)).toBe('amith:s3cret!');
+        expect(ResolveTemplateString('{{creds.username}}:{{creds.password}}', CTX)).toBe('alex:s3cret!');
     });
     it('leaves unresolved tokens intact (no "undefined" leak)', () => {
         expect(ResolveTemplateString('{{creds.nope}}', CTX)).toBe('{{creds.nope}}');

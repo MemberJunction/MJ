@@ -1,6 +1,6 @@
 import { IndexByUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { AgentRunLifecycleOutcome, BaseAgent } from '@memberjunction/ai-agents';
+import { AgentRunLifecycleOutcome, AssertAgentPrivacyCompliance, BaseAgent } from '@memberjunction/ai-agents';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
@@ -1663,6 +1663,7 @@ export class HarnessAgentBase extends BaseAgent {
         const environment: Record<string, string> = {};
         const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
         let hasExplicitApiKeyGrant = false;
+        const activeLlmCredentialIds: string[] = [];
         try {
             const rv = new RunView();
             const grants = await rv.RunView<MJAIAgentCredentialEntity>(
@@ -1692,6 +1693,9 @@ export class HarnessAgentBase extends BaseAgent {
                     environment[grant.EnvVariableName] = SUBSTRATE_SECRET_PLACEHOLDER;
                     if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
                         hasExplicitApiKeyGrant = true;
+                        if (grant.CredentialID) {
+                            activeLlmCredentialIds.push(grant.CredentialID);
+                        }
                     }
                     continue;
                 }
@@ -1704,6 +1708,9 @@ export class HarnessAgentBase extends BaseAgent {
                     environment[grant.EnvVariableName] = credOutcome.value;
                     if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
                         hasExplicitApiKeyGrant = true;
+                        if (grant.CredentialID) {
+                            activeLlmCredentialIds.push(grant.CredentialID);
+                        }
                     }
                     continue;
                 }
@@ -1788,6 +1795,39 @@ export class HarnessAgentBase extends BaseAgent {
         }
 
         this.effectiveAuthMode = effectiveMode;
+
+        // Enforce AI vendor agreement privacy compliance BEFORE provisioning sandbox / launching harness.
+        // In cli-login mode, mark CredentialSource as 'ConsumerSubscription' so consumer subscriptions
+        // fail closed instead of inheriting commercial Standard API terms (P1-12). In api-key mode,
+        // evaluate EVERY active LLM credential grant so no non-compliant grant can slip through.
+        if (this.harnessRow?.AIModelID || this.harnessRow?.AIVendorID || driverClass) {
+            if (effectiveMode === 'cli-login') {
+                await AssertAgentPrivacyCompliance({
+                    ModelID: this.harnessRow?.AIModelID ?? undefined,
+                    VendorID: this.harnessRow?.AIVendorID ?? undefined,
+                    DriverClass: driverClass,
+                    CredentialID: null,
+                    CredentialSource: 'ConsumerSubscription',
+                    AgentId: this._agentRunAgentId() || null,
+                    Subsystem: `HarnessAgentBase.${driverClass || 'Harness'}`,
+                    ContextUser: contextUser,
+                });
+            } else {
+                const credsToVerify: Array<string | null> = activeLlmCredentialIds.length > 0 ? activeLlmCredentialIds : [null];
+                for (const credId of credsToVerify) {
+                    await AssertAgentPrivacyCompliance({
+                        ModelID: this.harnessRow?.AIModelID ?? undefined,
+                        VendorID: this.harnessRow?.AIVendorID ?? undefined,
+                        DriverClass: driverClass,
+                        CredentialID: credId,
+                        CredentialSource: credId ? 'AgentCredential' : 'Environment',
+                        AgentId: this._agentRunAgentId() || null,
+                        Subsystem: `HarnessAgentBase.${driverClass || 'Harness'}`,
+                        ContextUser: contextUser,
+                    });
+                }
+            }
+        }
 
         if (effectiveMode === 'cli-login') {
             StripHarnessApiKeyEnvironment(environment);

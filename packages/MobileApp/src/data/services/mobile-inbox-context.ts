@@ -16,13 +16,21 @@ import {
 } from '@memberjunction/core';
 import {
     NormalizeMeetingInvite,
+    ResolveEffectiveMeetingMessageType,
+    ResolveMeetingResponder,
+    ResolveMeetingResponseVerb,
+    ShouldCheckMeetingInviteConflicts,
     type CalendarRsvpAction,
 } from '@memberjunction/inbox-core/calendar';
-import type {
-    InboxAttachmentPreviewItem,
-    InboxLinkedEntity,
-    InboxSemanticLinkKind,
-    InboxThreadMeetingInvite,
+import {
+    DeduplicateInboxLinkedEntities,
+    DeduplicateInboxParticipants,
+    ResolveSafeMobileThreadIconUrl,
+    type InboxAttachmentPreviewItem,
+    type InboxLinkedEntity,
+    type InboxSemanticLinkKind,
+    type InboxThreadMeetingInvite,
+    type InboxThreadParticipant,
 } from '@/inbox/inbox-triage-state';
 
 export const MOBILE_INBOX_CONTEXT_OPS = {
@@ -37,12 +45,19 @@ export interface LiveInboxThreadContext {
     readonly LinkedEntities: readonly InboxLinkedEntity[];
     readonly MeetingInvite: InboxThreadMeetingInvite | null;
     readonly Attachments: readonly InboxAttachmentPreviewItem[];
+    readonly Participants: readonly InboxThreadParticipant[];
+    readonly ChannelIconUrl: string | null;
+    readonly ThreadAvatarUrl: string | null;
 }
 
 interface RawGetThreadOutput {
     readonly Found?: boolean;
     readonly MessagesJSON?: string;
     readonly LinksJSON?: string;
+    readonly ReanchoredLinksJSON?: string;
+    readonly AudienceRecipientsJSON?: string;
+    readonly ChannelIconUrl?: string | null;
+    readonly ThreadAvatarUrl?: string | null;
 }
 
 interface RawSimpleOpOutput {
@@ -145,7 +160,15 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
     const cleanId = threadId.trim();
     const { op, md, user } = resolveOpProvider(provider);
     if (!cleanId || !op) {
-        return { Available: false, LinkedEntities: [], MeetingInvite: null, Attachments: [] };
+        return {
+            Available: false,
+            LinkedEntities: [],
+            MeetingInvite: null,
+            Attachments: [],
+            Participants: [],
+            ChannelIconUrl: null,
+            ThreadAvatarUrl: null,
+        };
     }
 
     try {
@@ -155,15 +178,31 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
             (contextUser ?? user) ? { user: contextUser ?? user } : {},
         );
         if (isUnknownOp(res) || !res.Success || !res.Output?.Found) {
-            return { Available: false, LinkedEntities: [], MeetingInvite: null, Attachments: [] };
+            return {
+                Available: false,
+                LinkedEntities: [],
+                MeetingInvite: null,
+                Attachments: [],
+                Participants: [],
+                ChannelIconUrl: null,
+                ThreadAvatarUrl: null,
+            };
+        }
+
+        const rawReanchored = safeParseJsonArray(res.Output.ReanchoredLinksJSON);
+        const reanchoredByLinkId = new Map<string, Record<string, unknown>>();
+        for (const item of rawReanchored) {
+            const lid = String(item['LinkID'] ?? '').trim().toLowerCase();
+            if (lid) reanchoredByLinkId.set(lid, item);
         }
 
         const rawLinks = safeParseJsonArray(res.Output.LinksJSON);
-        const linkedEntities: InboxLinkedEntity[] = [];
+        const collectedLinks: InboxLinkedEntity[] = [];
         for (const row of rawLinks) {
             const state = String(row['State'] ?? '').trim().toLowerCase();
-            if (state === 'dismissed' || state === 'rejected') continue;
+            if (state === 'dismissed' || state === 'rejected' || state === 'retracted') continue;
             const linkId = String(row['ID'] ?? '').trim();
+            const reanchored = linkId ? reanchoredByLinkId.get(linkId.toLowerCase()) : undefined;
             const targetEntityId = String(row['TargetEntityID'] ?? '').trim();
             const entityById =
                 targetEntityId && Array.isArray(md?.Entities)
@@ -175,7 +214,13 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                 targetEntityId;
             const recordId = String(row['TargetRecordID'] ?? '').trim();
             if (!entityName || !recordId) continue;
-            const label = String(row['TargetDisplayName'] ?? '').trim() || recordId;
+            // Always prefer server-verified TargetDisplayName from ReanchoredLinksJSON / LinksJSON,
+            // falling back to MatchedText and finally RecordID — NEVER the logged-in user!
+            const verifiedDisplayName =
+                String(reanchored?.['TargetDisplayName'] ?? '').trim() ||
+                String(row['TargetDisplayName'] ?? '').trim() ||
+                String(reanchored?.['MatchedText'] ?? '').trim();
+            const label = verifiedDisplayName || recordId;
             const rawConf = typeof row['Confidence'] === 'number' ? row['Confidence'] : undefined;
             const confidence =
                 rawConf !== undefined
@@ -183,28 +228,94 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                         ? Math.round(rawConf * 100)
                         : Math.round(rawConf)
                     : undefined;
-            linkedEntities.push({
+            const rationale =
+                typeof reanchored?.['Rationale'] === 'string' && reanchored['Rationale'].trim()
+                    ? reanchored['Rationale'].trim()
+                    : undefined;
+            collectedLinks.push({
                 LinkID: linkId || undefined,
                 EntityName: entityName,
                 RecordID: recordId,
                 Label: label,
                 SemanticKind: inferSemanticKind(entityName),
                 SourcePath: `MJ Core · ${entityName}`,
+                ...(rationale ? { Rationale: rationale } : {}),
                 Confidence: confidence,
-                Confirmed: state === 'confirmed',
+                Confirmed: state === 'confirmed' || reanchored?.['IsConfirmed'] === true,
                 Dismissed: false,
             });
         }
+        const linkedEntities = DeduplicateInboxLinkedEntities(collectedLinks);
 
         const rawMessages = safeParseJsonArray(res.Output.MessagesJSON);
         let meetingInvite: InboxThreadMeetingInvite | null = null;
         const attachments: InboxAttachmentPreviewItem[] = [];
         const seenAttachIds = new Set<string>();
+        const collectedParticipants: InboxThreadParticipant[] = [];
+        let resolvedIconUrl = ResolveSafeMobileThreadIconUrl({
+            ChannelIconUrl: res.Output.ChannelIconUrl ?? null,
+            ThreadAvatarUrl: res.Output.ThreadAvatarUrl ?? null,
+        });
+
+        const rawAudience = safeParseJsonArray(res.Output.AudienceRecipientsJSON);
+        for (const item of rawAudience) {
+            const name = String(item['Name'] ?? '').trim();
+            const addr = String(item['Address'] ?? '').trim();
+            const extId = String(item['ExternalUserID'] ?? '').trim();
+            if (!name && !addr && !extId) continue;
+            collectedParticipants.push({
+                Name: name || addr || extId,
+                Address: addr || null,
+                ExternalUserID: extId || null,
+                IsSelf: item['IsSelf'] === true,
+                IsExternal: item['IsExternal'] === true,
+            });
+        }
 
         for (const msg of rawMessages) {
             const msgId = String(msg['ID'] ?? '').trim();
+            const senderName = String(msg['SenderName'] ?? '').trim();
+            const senderAddr = String(msg['SenderAddress'] ?? '').trim();
+            const isOutbound = String(msg['Direction'] ?? '').trim().toLowerCase() === 'outbound';
+            if (senderName || senderAddr) {
+                collectedParticipants.push({
+                    Name: senderName || senderAddr,
+                    Address: senderAddr || null,
+                    IsSelf: isOutbound,
+                });
+            }
             const meta = safeParseJsonObject(msg['MetadataJSON']);
             if (!meta) continue;
+
+            if (!resolvedIconUrl) {
+                const rawMetaIcon =
+                    typeof meta['channelIconUrl'] === 'string'
+                        ? meta['channelIconUrl']
+                        : typeof meta['chatIconUrl'] === 'string'
+                          ? meta['chatIconUrl']
+                          : typeof meta['threadAvatarUrl'] === 'string'
+                            ? meta['threadAvatarUrl']
+                            : null;
+                resolvedIconUrl = ResolveSafeMobileThreadIconUrl({ ChannelIconUrl: rawMetaIcon });
+            }
+
+            if (Array.isArray(meta['chatParticipants'])) {
+                for (const rawPart of meta['chatParticipants']) {
+                    const part = safeParseJsonObject(rawPart);
+                    if (!part) continue;
+                    const pName = String(part['Name'] ?? '').trim();
+                    const pAddr = String(part['Address'] ?? '').trim();
+                    const pExt = String(part['ExternalUserID'] ?? '').trim();
+                    if (!pName && !pAddr && !pExt) continue;
+                    collectedParticipants.push({
+                        Name: pName || pAddr || pExt,
+                        Address: pAddr || null,
+                        ExternalUserID: pExt || null,
+                        IsSelf: part['IsSelf'] === true,
+                        IsExternal: part['IsExternal'] === true,
+                    });
+                }
+            }
 
             if (meta['meetingInvite'] && msgId) {
                 const normalized = NormalizeMeetingInvite(meta['meetingInvite']);
@@ -223,6 +334,14 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                         normalized.MyResponseStatus === 'Declined'
                             ? normalized.MyResponseStatus
                             : 'None';
+                    const msgContext = {
+                        Subject: typeof msg['Subject'] === 'string' ? msg['Subject'] : null,
+                        SenderName: typeof msg['SenderName'] === 'string' ? msg['SenderName'] : null,
+                        SenderAddress: typeof msg['SenderAddress'] === 'string' ? msg['SenderAddress'] : null,
+                    };
+                    const effectiveType = ResolveEffectiveMeetingMessageType(normalized, msgContext);
+                    const responder = ResolveMeetingResponder(normalized, msgContext);
+                    const responseVerb = ResolveMeetingResponseVerb(normalized, msgContext);
                     meetingInvite = {
                         MessageID: msgId,
                         AccountID: typeof msg['AccountID'] === 'string' ? msg['AccountID'] : null,
@@ -237,8 +356,11 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
                         JoinUrl: normalized.JoinUrl ?? null,
                         JoinProviderLabel: providerLabel,
                         MyResponseStatus: myStatus,
-                        IsCancelled: normalized.MeetingMessageType === 'Cancellation',
-                        CanRespond: normalized.MeetingMessageType !== 'Cancellation' && normalized.CanRespond !== false,
+                        MeetingMessageType: effectiveType,
+                        ResponseVerb: responseVerb,
+                        ResponderName: responder?.Name ?? responder?.Email ?? null,
+                        IsCancelled: effectiveType === 'Cancellation',
+                        CanRespond: ShouldCheckMeetingInviteConflicts(normalized, msgContext) && normalized.CanRespond !== false,
                     };
                 }
             }
@@ -269,9 +391,20 @@ export async function LoadUnifiedInboxThreadContextFromMJ(
             LinkedEntities: linkedEntities,
             MeetingInvite: meetingInvite,
             Attachments: attachments,
+            Participants: DeduplicateInboxParticipants(collectedParticipants),
+            ChannelIconUrl: resolvedIconUrl,
+            ThreadAvatarUrl: resolvedIconUrl,
         };
     } catch {
-        return { Available: false, LinkedEntities: [], MeetingInvite: null, Attachments: [] };
+        return {
+            Available: false,
+            LinkedEntities: [],
+            MeetingInvite: null,
+            Attachments: [],
+            Participants: [],
+            ChannelIconUrl: null,
+            ThreadAvatarUrl: null,
+        };
     }
 }
 

@@ -30,6 +30,7 @@ interface PromptManagementUserPreferences {
   selectedCategory: string;
   selectedType: string;
   selectedStatus: string;
+  selectedPrivacyRequirement?: string;
   sortColumn: string;
   sortDirection: 'asc' | 'desc';
 }
@@ -168,9 +169,12 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
   public set selectedStatus(value) {
     this.SelectedStatus = value;
   }
+  public SelectedPrivacyRequirement = 'all';
 
   // Detail panel
   public SelectedPrompt: PromptWithTemplate | null = null;
+  public DetailTab: 'details' | 'versions' = 'details';
+  private promptEntitiesById = new Map<string, MJAIPromptEntityExtended>();
 
   /** @deprecated Use {@link SelectedPrompt}. */
   public get selectedPrompt(): PromptWithTemplate | null {
@@ -387,6 +391,9 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     if (typeof params['category'] === 'string' && params['category']) {
       this.SelectedCategory = params['category'];
     }
+    if (typeof params['privacy'] === 'string' && params['privacy']) {
+      this.SelectedPrivacyRequirement = params['privacy'];
+    }
     const view = params['view'];
     if (view === 'grid' || view === 'list' || view === 'priority-matrix') {
       this.ViewMode = view;
@@ -398,6 +405,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
       q: this.SearchTerm.trim() ? this.SearchTerm : null,
       status: this.SelectedStatus !== 'all' ? this.SelectedStatus : null,
       category: this.SelectedCategory !== 'all' ? this.SelectedCategory : null,
+      privacy: this.SelectedPrivacyRequirement !== 'all' ? this.SelectedPrivacyRequirement : null,
       view: this.ViewMode !== 'grid' ? this.ViewMode : null,
     });
   }
@@ -466,6 +474,9 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     if (prefs.selectedStatus) {
       this.SelectedStatus = prefs.selectedStatus;
     }
+    if (prefs.selectedPrivacyRequirement) {
+      this.SelectedPrivacyRequirement = prefs.selectedPrivacyRequirement;
+    }
     if (prefs.sortColumn) {
       this.SortColumn = prefs.sortColumn;
     }
@@ -485,6 +496,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
       selectedCategory: this.SelectedCategory,
       selectedType: this.SelectedType,
       selectedStatus: this.SelectedStatus,
+      selectedPrivacyRequirement: this.SelectedPrivacyRequirement,
       sortColumn: this.SortColumn,
       sortDirection: this.SortDirection
     };
@@ -549,7 +561,9 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
       const typeMap = new Map(this.Types.map(t => [t.ID, t.Name]));
 
       // Combine the data - keep the actual entity objects
+      this.promptEntitiesById.clear();
       this.Prompts = prompts.map(prompt => {
+        this.promptEntitiesById.set(prompt.ID.trim().toLowerCase(), prompt);
         const template = templateMap.get(prompt.ID);
         
         // Add the extra properties directly to the entity
@@ -662,6 +676,15 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
         const isActive = prompt.Status === 'Active';
         if (this.SelectedStatus === 'active' && !isActive) return false;
         if (this.SelectedStatus === 'inactive' && isActive) return false;
+      }
+
+      // Privacy requirement filter
+      if (this.SelectedPrivacyRequirement !== 'all') {
+        if (this.SelectedPrivacyRequirement === 'none') {
+          if (prompt.PrivacyRequirementID) return false;
+        } else if (!UUIDsEqual(prompt.PrivacyRequirementID, this.SelectedPrivacyRequirement)) {
+          return false;
+        }
       }
 
       return true;
@@ -787,7 +810,47 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
       event.stopPropagation();
     }
     this.SelectedPrompt = prompt;
+    this.DetailTab = 'details';
     this.DetailPanelVisible = true;
+  }
+
+  /** Set the active tab inside the Prompt detail slide panel. */
+  public SetDetailTab(tab: 'details' | 'versions'): void {
+    this.DetailTab = tab;
+  }
+
+  /** Underlying strongly-typed entity instance for the selected prompt (used by PromptVersionControlComponent). */
+  public get SelectedPromptEntity(): MJAIPromptEntityExtended | null {
+    if (!this.SelectedPrompt) {
+      return null;
+    }
+    return this.promptEntitiesById.get(this.SelectedPrompt.ID.trim().toLowerCase()) ?? null;
+  }
+
+  /** Handle prompt selection emitted from the embedded Model Priority Matrix. */
+  public OnMatrixPromptSelected(prompt: MJAIPromptEntityExtended): void {
+    const matched = this.Prompts.find(p => UUIDsEqual(p.ID, prompt.ID));
+    if (matched) {
+      this.ShowPromptDetails(matched);
+    }
+  }
+
+  /** Resolve the Privacy Requirement name attached directly to a prompt, or null if inheriting default. */
+  public GetPrivacyRequirementName(prompt: PromptWithTemplate): string | null {
+    if (!prompt.PrivacyRequirementID) {
+      return null;
+    }
+    const req = AIEngineBase.Instance?.PrivacyRequirementsByID?.get(prompt.PrivacyRequirementID.trim().toLowerCase());
+    return req?.Name ?? 'Custom Policy';
+  }
+
+  /** Jump straight to the AI Governance Live Policy Simulator pre-populated with this prompt. */
+  public OpenPromptInSimulator(prompt: PromptWithTemplate, event?: Event): void {
+    if (event) {
+      event.stopPropagation();
+    }
+    const params = { section: 'simulator', promptId: prompt.ID };
+    void this.navigationService.OpenNavItemByName('Govern', params, undefined, { queryParams: params });
   }
 
   /** @deprecated Use {@link ShowPromptDetails}. */
@@ -894,7 +957,8 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     return this.SearchTerm !== '' ||
            this.SelectedCategory !== 'all' ||
            this.SelectedType !== 'all' ||
-           this.SelectedStatus !== 'all';
+           this.SelectedStatus !== 'all' ||
+           this.SelectedPrivacyRequirement !== 'all';
   }
 
   /** @deprecated Use {@link HasActiveFilters}. */
@@ -908,6 +972,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     if (this.SelectedCategory && this.SelectedCategory !== 'all') n++;
     if (this.SelectedType && this.SelectedType !== 'all') n++;
     if (this.SelectedStatus && this.SelectedStatus !== 'all') n++;
+    if (this.SelectedPrivacyRequirement && this.SelectedPrivacyRequirement !== 'all') n++;
     return n;
   }
 
@@ -916,6 +981,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     this.SelectedCategory = 'all';
     this.SelectedType = 'all';
     this.SelectedStatus = 'all';
+    this.SelectedPrivacyRequirement = 'all';
     this.ApplyFilters();
     this.saveUserPreferencesDebounced();
   }
@@ -927,8 +993,9 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
 
   /** View-mode options for the shared <mj-view-toggle>. */
   public readonly PromptViewOptions = [
-    { key: 'grid', icon: 'fa-solid fa-grip', title: 'Grid View' },
-    { key: 'list', icon: 'fa-solid fa-list', title: 'List View' },
+    { key: 'grid',            icon: 'fa-solid fa-grip',        title: 'Grid View' },
+    { key: 'list',            icon: 'fa-solid fa-list',        title: 'List View' },
+    { key: 'priority-matrix', icon: 'fa-solid fa-table-cells', title: 'Model Priority Matrix' },
   ];
 
   /** @deprecated Use {@link PromptViewOptions}. */
@@ -942,6 +1009,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
       categoryId: this.SelectedCategory,
       typeId: this.SelectedType,
       status: this.SelectedStatus,
+      privacyRequirementId: this.SelectedPrivacyRequirement,
     };
   }
 
@@ -952,6 +1020,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
 
   /** Field config consumed by the centralized <mj-filter-panel>. */
   public get PromptFilterFields(): FilterFieldConfig[] {
+    const reqs = AIEngineBase.Instance?.PrivacyRequirements ?? [];
     return [
       {
         key: 'categoryId',
@@ -985,6 +1054,17 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
           { text: 'Inactive',     value: 'inactive' },
         ],
       },
+      {
+        key: 'privacyRequirementId',
+        type: 'dropdown',
+        label: 'Privacy Policy',
+        icon: 'fa-solid fa-shield-halved',
+        options: [
+          { text: 'All Privacy Policies', value: 'all' },
+          { text: 'Inherits Default (None)', value: 'none' },
+          ...reqs.map(r => ({ text: r.Name, value: r.ID })),
+        ],
+      },
     ];
   }
 
@@ -995,9 +1075,10 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
 
   /** Receive the updated values record from <mj-filter-panel> and apply it. */
   public OnFilterValuesChange(values: Record<string, unknown>): void {
-    this.SelectedCategory = (values['categoryId'] as string) ?? 'all';
-    this.SelectedType     = (values['typeId']     as string) ?? 'all';
-    this.SelectedStatus   = (values['status']     as string) ?? 'all';
+    this.SelectedCategory           = (values['categoryId']           as string) ?? 'all';
+    this.SelectedType               = (values['typeId']               as string) ?? 'all';
+    this.SelectedStatus             = (values['status']               as string) ?? 'all';
+    this.SelectedPrivacyRequirement = (values['privacyRequirementId'] as string) ?? 'all';
     this.ApplyFilters();
     this.saveUserPreferencesDebounced();
   }
@@ -1022,6 +1103,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     this.SelectedCategory = 'all';
     this.SelectedType = 'all';
     this.SelectedStatus = 'all';
+    this.SelectedPrivacyRequirement = 'all';
     this.searchSubject.next('');
     this.ApplyFilters();
     this.saveUserPreferencesDebounced();

@@ -2,7 +2,7 @@
 
 - **Status:** Architecture Plan Proposed (Unified Plan for PR #6420)
 - **Date:** November 11, 2026
-- **Authors:** @amith-bc, @MS-BC, @MattC-BC, @cadam11
+- **Authors:** @mj-core, @mj-core, @mj-core, @mj-core
 - **Target Packages & Modules:**
   - `@memberjunction/health` *(new core package: `packages/Health`)*
   - `@memberjunction/core` *(`packages/MJCore` — `TelemetryManager.Instance.OnEvent` hook & signal bus)*
@@ -21,7 +21,7 @@ As MemberJunction (MJ) scales from single self-hosted server deployments to flee
 
 Historically, this problem was addressed in separate silos:
 1. **PR #6420** designed deterministic health signals (`GREEN`/`YELLOW`/`RED`), rolled-back live functional verification probes, and autonomous AI SRE agent remediation playbooks (`@memberjunction/health`).
-2. **Issue #2970 / PR #2484** and Matt Chriest's July 2026 findings formulated the opt-in "Phone Home" telemetry sharing system, the compile-time schema DSL, the distinction between local per-user Lieb dot-plots and cross-install aggregate dot-plots, and the three-population MJ Central consent topology.
+2. **Issue #2970 / PR #2484** and Core Engineer's July 2026 findings formulated the opt-in "Phone Home" telemetry sharing system, the compile-time schema DSL, the distinction between local per-user Lieb dot-plots and cross-install aggregate dot-plots, and the three-population MJ Central consent topology.
 3. **Issue #2281** (by Craig Adam) specified OpenTelemetry production metrics and distributed tracing via a non-blocking `TelemetryManager.Instance.OnEvent` hook in `@memberjunction/core`, exporting OTLP histograms and counters without vendor lock-in.
 4. **PR #4835** established the pluggable client-side analytics seam (`BaseAnalyticsProvider`), featuring fail-closed `RouteScrubber` mechanics and mask-by-default policies for rendered data.
 
@@ -124,7 +124,7 @@ flowchart TB
     subgraph Tier3["Tier 3: Configurable Sinks (BaseTelemetrySink)"]
         SINK_FED["Federated MJ Sink<br/>(Parent-Child Peer Sync #6021/#6502)"]
         SINK_MJC["MJ Central Fleet Sink<br/>(MJ Care & Proactive SRE Remediation)"]
-        SINK_OSS["Blue Cypress Product Sink<br/>(telemetry.memberjunction.org)"]
+        SINK_OSS["Northstar Industrial Product Sink<br/>(telemetry.memberjunction.org)"]
         SINK_OTLP["Generic OTLP Exporter<br/>(Azure Monitor, CloudWatch, Datadog, Grafana)"]
         SINK_PRIV["Deployment Analytics Adapters<br/>(Customer's PostHog/Hotjar Estate)"]
     end
@@ -461,7 +461,7 @@ const openTelemetrySchema = z.object({
 
 ### 4.6 Local Per-User Analytics vs. Cross-Install Telemetry (The Lieb Dot-Plot Architecture)
 
-Matt Chriest's review of David Lieb's YC lecture on dot-plots identified a critical architectural distinction:
+Core Engineer's review of David Lieb's YC lecture on dot-plots identified a critical architectural distinction:
 - **David Lieb's Dot-Plot Model:** A grid where each horizontal row represents an **individual user**, each column represents a calendar day, and a cell dot indicates that the user executed a core value action. This exposes user churn, adoption cohorts, and power-user patterns.
 - **The Privacy Invariant:** Shareable cross-install telemetry strictly excludes `User` identifiers. Cross-install payloads can never construct per-user dot-plots.
 - **The Local Resolution:** MemberJunction delivers Lieb-style per-user dot-plots as an **in-situ Explorer feature** running entirely within the customer's deployment boundary. Because the local database maintains full-resolution run histories (`MJ: AI Agent Runs`, `MJ: Audit Logs`), the local administrative console renders per-user engagement matrices without a single user identifier or record ID leaving the deployment.
@@ -703,7 +703,7 @@ CREATE TABLE __mj.TelemetryAuditLog (
 
 ### 6.5 MJ Central 3-Population Consent Topology
 
-Matt Chriest's findings document outlines three deployment populations across MJ Central:
+Core Engineer's findings document outlines three deployment populations across MJ Central:
 
 | Deployment Population | Consent Surface | Transmission Path |
 |---|---|---|

@@ -78,7 +78,7 @@ cd ~/repos && git clone https://github.com/MemberJunction/more-cheese.git more-c
 for r in bizapps-orders bizapps-accounting bizapps-committees bizapps-forms bizapps-tasks bizapps-issues bizapps-sonar; do
   git clone https://github.com/MemberJunction/$r.git ~/repos/$r
 done
-git clone https://github.com/BlueCypress/Skip-Client-Open-App.git ~/repos/Skip-Client-Open-App
+git clone https://github.com/NorthstarOrg/Sample-Open-App.git ~/repos/Skip-Client-Open-App
 ```
 
 ### 2.2 Private database and env file
@@ -10617,7 +10617,7 @@ skipped), integration-test-suite 713; deterministic tier 91 passed / 0 failed / 
   clean database: magic-link sign-in as qa-bot (Owner; Developer, UI, Integration; the local `provisioningGuard` set to `warn` so an Owner may redeem); the People form of a seeded person renders with its related-entity rail and no console errors; the Record Process form shows the Feature Pipeline overview, the Feature Values and Feature Pipeline Versions sections; the steward evaluated and activated v1 unattended on the fresh database (0.9655, two completed job runs); a dry run then a real run of the job-title pipeline on that person through the product's `RecordProcess.RunNow` operation (the call behind the Bulk Operations ▶) both completed 1/1/0; the Feature Values panel then shows SeniorityLevel "Vice President" and JobFunctions under "Job Function and Seniority Derivation v1", Source Pipeline, with the `mjButton` Refresh and expand controls, and the person's Seniority Level and a Derived "Sales" job function were written. The Bulk Operations app route itself redirected to Data Explorer for this user on the clean database (the user's apps were only Data Explorer; adding the UserApplication and ApplicationRole rows did not change it) — noted for the QA doc, not a Feature Pipeline matter.
 - **Companion (`~/repos/bizapps-common`):** `next` merged (`8d3fddb`); the FK-index migration dropped (all seven indexes
   ship from `next`'s `V202610161900`); the restamp re-timed to `V202610181000__v5.55.x__Restamp_Pipeline_Job_Functions.sql`
-  (`9680e50`); changeset covers the restamp only (`76809d3`); pushed with upstream and PR opened: https://github.com/MemberJunction/bizapps-common/pull/354 (from the fork `arie-glazier-bcc/bizapps-common`; the account has no push rights on the upstream repo).
+  (`9680e50`); changeset covers the restamp only (`76809d3`); pushed with upstream and PR opened: https://github.com/MemberJunction/bizapps-common/pull/354 (from the fork `mj-maintainer/bizapps-common`; the account has no push rights on the upstream repo).
 - **Docs:** explainer re-dated 2026-10-18, "hand-labelled" corrected to the guide + two model labelers (D-PR1-17), the
   target-less outputs / panel item and the large-scale exercise added; QA doc sign-off table filled; PR body links the
   QA doc, names the re-timed migration and the ProcessRunDetail shape, and carries the 2026-10-18 verification.

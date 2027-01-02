@@ -46,7 +46,7 @@ function makeRawAccount(overrides: Record<string, unknown> = {}) {
     DriverClass: 'OutlookGraph',
     Category: 'FirstParty',
     DisplayLabel: 'Work Outlook',
-    AddressOrHandle: 'amith@example.com',
+    AddressOrHandle: 'alex@example.com',
     AccountScope: 'Personal',
     HealthStatus: 'Healthy',
     IsActive: true,
@@ -89,7 +89,7 @@ function makeHydratedThreadOutput(id: string, subject: string, lastActivityAt: s
         SenderName: `Sender ${subject}`,
         SenderAddress: `sender-${id.slice(0, 4)}@external.org`,
         RecipientsJSON: JSON.stringify([
-          { Name: 'Amith', Address: 'amith@example.com', Role: 'To', IsExternal: false },
+          { Name: 'Alex', Address: 'alex@example.com', Role: 'To', IsExternal: false },
         ]),
         Subject: subject,
         BodyPlainText: `Plain body for ${subject}`,
@@ -111,7 +111,7 @@ function createMockEventType(overrides: Partial<MJSchedulingEventTypeEntity> = {
     ID: 'et-00000000-0000-0000-0000-000000000001',
     OwnerUserID: '11111111-1111-4111-8111-111111111111',
     HostPoolID: '22222222-2222-4222-8222-222222222222',
-    ProfileSlug: 'amith',
+    ProfileSlug: 'alex',
     EventSlug: 'intro-call',
     Name: '30-Min Intro Call',
     Description: 'Architecture sync',
@@ -143,7 +143,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [],
       EntityByName: () => undefined,
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
       RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
       RouteOperation: vi.fn((key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {
@@ -296,7 +296,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [],
       EntityByName: () => undefined,
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
       RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
       RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
@@ -448,7 +448,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [],
       EntityByName: () => undefined,
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
       RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
       RouteOperation: vi.fn(async (key: string): Promise<RemoteOpResult<unknown>> => {
@@ -574,7 +574,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
           {
             ID: 'cal-acct-1',
             ProviderKey: 'MicrosoftGraph',
-            AccountIdentifier: 'amith@example.com',
+            AccountIdentifier: 'alex@example.com',
             CalendarID: 'primary',
             DisplayName: 'Work Calendar',
             IncludeInFreeBusy: true,
@@ -601,7 +601,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [],
       EntityByName: () => undefined,
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RunView: vi.fn((params: { EntityName: string }) => {
         if (params.EntityName === 'MJ: Scheduling Event Types') {
           bookingCall++;
@@ -716,7 +716,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [{ ID: 'ent-members', Name: 'Members' }],
       EntityByName: (name: string) => (name === 'Members' ? { ID: 'ent-members', Name: 'Members' } : undefined),
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RouteOperation: vi.fn(() => {
         call++;
         return new Promise<RemoteOpResult<unknown>>((resolve) => {
@@ -828,7 +828,7 @@ describe('Unified Inbox zero-flash stale-while-revalidate refresh regressions', 
     const provider = {
       Entities: [],
       EntityByName: () => undefined,
-      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Amith', Email: 'amith@example.com' },
+      CurrentUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Alex', Email: 'alex@example.com' },
       RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
       RunViews: vi.fn(async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }))),
       RouteOperation: vi.fn((key: string, input?: Record<string, unknown>): Promise<RemoteOpResult<unknown>> => {

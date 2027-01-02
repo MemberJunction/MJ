@@ -30,8 +30,8 @@ import { CollectionPermissionService } from '../lib/services/collection-permissi
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith Nagarajan',
-  Email: 'amith@example.com',
+  Name: 'Alex Morgan',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 const DOC_ARTIFACT_TYPE = {

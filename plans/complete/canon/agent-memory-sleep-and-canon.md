@@ -3,8 +3,8 @@
 **Version**: 1.2 — Unified v6.3 Design Spec (consolidates PR #5869 *Harness²* into this plan, aligns with merged PR #6279, and adds Self-Improvement Memory + relational context items)  
 **Date**: November 18, 2026 (v1.1 November 2, 2026; originally October 30, 2026)  
 **Status**: Accepted as part of the Canon factory run (2026-11-28). The master plan for Canon is [`plans/canon-factory-run.md`](canon-factory-run.md) ([MJ 7002](https://github.com/MemberJunction/MJ/pull/7002)); this document is the design for its memory, learning-cycle and precedence slices. See the box below.  
-**Owner / Assignee**: Arie Glazier (@arie-glazier-bcc) — extends his earlier work on Memory Consolidation ([`specs/001-memory-consolidation`](../../../specs/001-memory-consolidation/spec.md)), In-Flight Memory Writes ([`plans/agent-inflight-memory-writes.md`](../../agent-inflight-memory-writes.md)), and consolidates Recursive Improvement & Canon (formerly PR #5869) into a single roadmap  
-**FYI / Reviewers**: Robert Kihm (@rkihm-BC), Thomas Altman, Dray (@dray-mc), Topher Hunnewell (@topherHunnewell), Madhav Subramaniyam (@MS-BC), Jordan Fanapour (@jordanfanapour — Canon Semantic Graph alignment + legacy `Skip-Brain` FK cleanup in §3.2)  
+**Owner / Assignee**: Architecture Reviewer (@mj-maintainer) — extends his earlier work on Memory Consolidation ([`specs/001-memory-consolidation`](../../../specs/001-memory-consolidation/spec.md)), In-Flight Memory Writes ([`plans/agent-inflight-memory-writes.md`](../../agent-inflight-memory-writes.md)), and consolidates Recursive Improvement & Canon (formerly PR #5869) into a single roadmap  
+**FYI / Reviewers**: Core Maintainer (@mj-maintainer), Thomas Altman, Dray (@dray-mc), Topher Hunnewell (@topherHunnewell), Madhav Subramaniyam (@mj-core), Core Maintainer (@mj-maintainer — Canon Semantic Graph alignment + legacy `Skip-Brain` FK cleanup in §3.2)  
 **Source Research**:
 - Behrouz, Hashemi, Javanmard, Mirrokni (Google Research, Oct 27, 2026), *The SLEEP Framework: Continual Learning via Wake–NREM–REM Consolidation* ([blog](https://research.google/blog/the-sleep-framework-a-new-way-for-llms-to-retain-knowledge-in-continual-learning/) · [arXiv:2606.03979](https://arxiv.org/abs/2606.03979)), building on *Hope / Nested Learning* ([arXiv:2512.24695](https://arxiv.org/abs/2512.24695)) and [Titans + MIRAS](https://research.google/blog/titans-miras-helping-ai-have-long-term-memory/)
 - Xu et al. (Google Cloud AI Research / Northwestern, Oct 9, 2026), *Harness²: Recursive Agent Harnessing for an Open World* ([arXiv:2610.14224](https://arxiv.org/abs/2610.14224)) — **consolidated into this document from PR #5869**
@@ -14,7 +14,7 @@
 
 > **This plan is now one part of the Canon factory run (added 2026-11-28)**
 >
-> The sponsor pulled the open Canon work back from its owners. One Software Factory run builds all of it, this plan's five phases included, on one branch that merges to `next` once. [`plans/canon-factory-run.md`](canon-factory-run.md) is the master plan: scope, the 40 rulings (D1 to D40), the waves and the frozen tests. Nobody on the team has work due here; the team tests after the merge. `arie-glazier-bcc` is asked to review the result against this design then.
+> The sponsor pulled the open Canon work back from its owners. One Software Factory run builds all of it, this plan's five phases included, on one branch that merges to `next` once. [`plans/canon-factory-run.md`](canon-factory-run.md) is the master plan: scope, the 40 rulings (D1 to D40), the waves and the frozen tests. Nobody on the team has work due here; the team tests after the merge. `mj-maintainer` is asked to review the result against this design then.
 >
 > **Where this text and the rulings disagree, the rulings win.** The differences that matter:
 > - **Statuses and tiers.** Concepts and edges use the shipped `Draft`, `Proposed`, `Approved`, `Deprecated`, plus `Provisional` (D28). `Canonical` and `Disputed` are not statuses, and the tier is `Inferred`, not `Custom` (master plan decision 5).
@@ -32,7 +32,7 @@
 
 > **Superseded by the box above; kept as the record of what was to be reconciled (added 2026-11-23)**
 >
-> This plan was written when Canon was much smaller than it is now. Since then the sponsor closed seven Canon decisions, and a large part of the Canon runtime has merged. **Before Phase 0 begins (`arie-glazier-bcc`, starting the week of 2026-11-30), do a deep review of [`plans/canon-unification.md`](canon-unification.md)** and reconcile this plan with it and with [`plans/canon-master-plan.md`](canon-master-plan.md) ([MJ #6675](https://github.com/MemberJunction/MJ/pull/6675)). Canon is now central to memory, so the memory phases should build on it rather than beside it. Raise anything that doesn't fit on #6675 or with `rkihm-BC`.
+> This plan was written when Canon was much smaller than it is now. Since then the sponsor closed seven Canon decisions, and a large part of the Canon runtime has merged. **Before Phase 0 begins (`mj-maintainer`, starting the week of 2026-11-30), do a deep review of [`plans/canon-unification.md`](canon-unification.md)** and reconcile this plan with it and with [`plans/canon-master-plan.md`](canon-master-plan.md) ([MJ #6675](https://github.com/MemberJunction/MJ/pull/6675)). Canon is now central to memory, so the memory phases should build on it rather than beside it. Raise anything that doesn't fit on #6675 or with `mj-maintainer`.
 >
 > What to reconcile, at least:
 > - **Master plan decisions 2 to 5.** This plan's Learning Cycle Proposal tables are the single upstream ledger for every machine-made proposal (decision 2). A graph proposal becomes a `Proposed` graph row that links back to its proposal. Promotion to Canon lives in core, and anything a machine promotes is `Origin = 'Inferred'`, `Status = 'Proposed'` (decision 3). A fact has one home, with the precedence decision 4 states. Use the shipped vocabulary (decision 5): graph concepts are `Draft / Proposed / Approved / Deprecated`, not the `Canonical` / `Disputed` statuses described in §1.2.
@@ -116,11 +116,11 @@ flowchart TD
         G0C["Knowledge Hub 'Graphs & Canon' Explorer UI"]
     end
 
-    subgraph Runtime6180["PR #6180 (@cmbrock-BC): WS-4.2 Runtime Graph Layer"]
+    subgraph Runtime6180["PR #6180 (mj-core): WS-4.2 Runtime Graph Layer"]
         G2["GraphEngine + 7 DerivedEdgeProviders + SearchEngine RRF Lane + PipelineExecutor graphExpand"]
     end
 
-    subgraph Unified6213["THIS PLAN (PR #6213, @arie-glazier-bcc — absorbs PR #5869)"]
+    subgraph Unified6213["THIS PLAN (PR #6213, @mj-maintainer — absorbs PR #5869)"]
         S1["5-Tier Precedence + Two-Lane Canon Retrieval + [N1] Short-ID Citations"]
         S2["Relational Note Lineage (AIAgentNoteSource) + Phase 0 Bug Fixes"]
         S3["REM Dreaming (Parallel Lenses + Surprise/Bridge Samplers)"]
@@ -316,7 +316,7 @@ A full codebase and cross-repo audit confirmed that **nothing writes to `__mj.AI
 
 *Convention on existing `AgentID NOT NULL`*: For agent-scoped cycles, set `AgentID` to the target agent being improved; for global or company-wide cross-agent cycles, set `AgentID` to `MemoryManagerAgent`'s ID. That preserves `AgentID NOT NULL` (100% additive) and lights up Explorer's AI Agent Form panel automatically.
 
-> **Cross-Repo Cleanup Note for @jordanfanapour (`Skip-Brain` & dead Skip config keys)**:  
+> **Cross-Repo Cleanup Note for @mj-maintainer (`Skip-Brain` & dead Skip config keys)**:  
 > During the cross-repo audit we found an unused legacy table `Skip.LearningCycleNote` in `Skip-Brain` (`migrations/skip/V202512300106__Add_Conversations.sql`) holding `FK_LearningCycleNote_AIAgentLearningCycle` → `__mj.AIAgentLearningCycle(ID)` (zero `.ts`/`.py` references in `Skip-Brain`), plus dead `ASK_SKIP_LEARNING_*` config keys in `packages/MJCLI/mj.config.cjs` (L264–267, L382–384) and `docker/MJAPI/docker.config.cjs` (L200–201). Keeping `__mj.AIAgentLearningCycle` purely additive guarantees zero breakage for `Skip-Brain`, and Jordan can retire `Skip.LearningCycleNote` / dead `ASK_SKIP_LEARNING_*` env bindings independently.
 
 ### 3.3 Quarantine & RL Workbench: `MJ: AI Agent Learning Cycle Proposals` (`__mj.AIAgentLearningCycleProposal`)

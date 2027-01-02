@@ -456,8 +456,8 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         const baseProvider = CreateFakeProvider({
             currentUser: {
                 ID: USER_ID,
-                Name: 'Amith',
-                Email: 'amith@example.com',
+                Name: 'Alex',
+                Email: 'alex@example.com',
                 UserRoles: (options.userRoleIds ?? []).map(
                     roleId => new UserRoleInfo({ UserID: USER_ID, RoleID: roleId, Role: roleId }),
                 ),

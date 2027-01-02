@@ -93,7 +93,12 @@
                                     <span class="config-hint">Active platform redaction plugins applied automatically by Content Pipeline — Extract (Extract &rarr; ScrubPII) when set on a Content Source or Content Type, and by Feature Pipelines before caching or LLM execution</span>
                                 </div>
                             </div>
-                            <span class="pii-modes-count">{{ RedactionModes.length }} active</span>
+                            <div class="pii-modes-header-actions">
+                                <span class="pii-modes-count">{{ RedactionModes.length }} active</span>
+                                <button mjButton variant="secondary" size="sm" (click)="OpenAIGovernanceRedaction()">
+                                    <i class="fa-solid fa-shield-halved"></i> Manage in AI Governance
+                                </button>
+                            </div>
                         </div>
 
                         @if (RedactionModes.length === 0) {

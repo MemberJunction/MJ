@@ -1,11 +1,12 @@
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJAIPromptModelEntity } from '@memberjunction/core-entities';
 import { ExecutionTask, ParallelizationStrategy } from './ParallelExecution';
 import { ChatMessage } from '@memberjunction/ai';
-import { MJAIModelEntityExtended, MJAIPromptEntityExtended, TemplateMessageRole } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, MJAIModelEntityExtended, MJAIPromptEntityExtended, TemplateMessageRole } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, AIPrivacyViolationError, type CandidatePrivacyEvaluation, type EffectivePrivacyRequirement } from '@memberjunction/aiengine';
+import { PeekPlatformAICredentialIdentity } from './PlatformCredentialResolver';
 import { v4 as uuidv4 } from 'uuid';
 
 /**
@@ -41,14 +42,29 @@ export class ExecutionPlanner {
     configurationId?: string,
     conversationMessages?: ChatMessage[],
     templateMessageRole: TemplateMessageRole = 'system',
+    effectivePrivacyRequirement?: EffectivePrivacyRequirement | null,
+    params?: AIPromptParams,
   ): ExecutionTask[] {
     LogStatus(`Creating execution plan for prompt "${prompt.Name}" with parallelization mode: ${prompt.ParallelizationMode}`);
 
+    const resolvedPrivacyReq =
+      effectivePrivacyRequirement !== undefined
+        ? effectivePrivacyRequirement
+        : AIEngine.Instance?.PrivacyEvaluator?.ResolveEffectiveRequirement({
+            ConfigurationId: configurationId ?? null,
+            Prompt: prompt,
+            AgentId: params?.agentId ?? null,
+            Agent: params?.agent ?? null,
+            RunPrivacyRequirementId: params?.PrivacyRequirementID ?? null,
+            InheritedRequirementIds: params?.InheritedPrivacyRequirementIDs,
+          }) ?? null;
+
     const strategy = prompt.ParallelizationMode as ParallelizationStrategy;
 
+    let tasks: ExecutionTask[];
     switch (strategy) {
       case 'None':
-        return this.createSingleExecutionPlan(
+        tasks = this.createSingleExecutionPlan(
           prompt,
           promptModels,
           allModels,
@@ -58,9 +74,10 @@ export class ExecutionPlanner {
           conversationMessages,
           templateMessageRole,
         );
+        break;
 
       case 'StaticCount':
-        return this.createStaticCountPlan(
+        tasks = this.createStaticCountPlan(
           prompt,
           promptModels,
           allModels,
@@ -70,9 +87,10 @@ export class ExecutionPlanner {
           conversationMessages,
           templateMessageRole,
         );
+        break;
 
       case 'ConfigParam':
-        return this.createConfigParamPlan(
+        tasks = this.createConfigParamPlan(
           prompt,
           promptModels,
           allModels,
@@ -82,9 +100,10 @@ export class ExecutionPlanner {
           conversationMessages,
           templateMessageRole,
         );
+        break;
 
       case 'ModelSpecific':
-        return this.createModelSpecificPlan(
+        tasks = this.createModelSpecificPlan(
           prompt,
           promptModels,
           allModels,
@@ -94,10 +113,11 @@ export class ExecutionPlanner {
           conversationMessages,
           templateMessageRole,
         );
+        break;
 
       default:
         LogError(`Unknown parallelization strategy: ${strategy}, falling back to single execution`);
-        return this.createSingleExecutionPlan(
+        tasks = this.createSingleExecutionPlan(
           prompt,
           promptModels,
           allModels,
@@ -107,7 +127,14 @@ export class ExecutionPlanner {
           conversationMessages,
           templateMessageRole,
         );
+        break;
     }
+
+    if (!resolvedPrivacyReq) {
+      return tasks;
+    }
+
+    return this.filterTasksByPrivacy(tasks, resolvedPrivacyReq, params);
   }
 
   /** @deprecated Use {@link CreateExecutionPlan}. */
@@ -120,8 +147,99 @@ export class ExecutionPlanner {
     configurationId?: string,
     conversationMessages?: ChatMessage[],
     templateMessageRole: TemplateMessageRole = 'system',
+    effectivePrivacyRequirement?: EffectivePrivacyRequirement | null,
+    params?: AIPromptParams,
   ): ExecutionTask[] {
-    return this.CreateExecutionPlan(prompt, promptModels, allModels, renderedPrompt, contextUser, configurationId, conversationMessages, templateMessageRole);
+    return this.CreateExecutionPlan(
+      prompt,
+      promptModels,
+      allModels,
+      renderedPrompt,
+      contextUser,
+      configurationId,
+      conversationMessages,
+      templateMessageRole,
+      effectivePrivacyRequirement,
+      params,
+    );
+  }
+
+  /**
+   * Filters planned parallel execution tasks against the effective privacy requirement.
+   * For each task, if its initial vendor does not qualify, attempts to switch to a qualifying
+   * active inference vendor for the same model; if none qualify, drops the task. Throws
+   * {@link AIPrivacyViolationError} fail-closed when zero tasks qualify.
+   */
+  private filterTasksByPrivacy(
+    tasks: ExecutionTask[],
+    requirement: EffectivePrivacyRequirement,
+    params?: AIPromptParams
+  ): ExecutionTask[] {
+    const evaluator = AIEngine.Instance?.PrivacyEvaluator;
+    if (!evaluator || tasks.length === 0) {
+      return tasks;
+    }
+
+    const qualifying: ExecutionTask[] = [];
+    const rejected: CandidatePrivacyEvaluation[] = [];
+
+    for (const task of tasks) {
+      const inferenceRows = (task.model.ModelVendors ?? [])
+        .filter((mv) => mv.Status === 'Active' && AIEngine.Instance.IsInferenceProvider(mv))
+        .sort((a, b) => b.Priority - a.Priority);
+
+      // Put the task's initially selected vendor first if present
+      const preferredVendorNorm = task.vendorId ? NormalizeUUID(task.vendorId) : null;
+      const orderedRows = preferredVendorNorm
+        ? [
+            ...inferenceRows.filter((mv) => NormalizeUUID(mv.VendorID) === preferredVendorNorm),
+            ...inferenceRows.filter((mv) => NormalizeUUID(mv.VendorID) !== preferredVendorNorm),
+          ]
+        : inferenceRows;
+
+      let matchedTask: ExecutionTask | null = null;
+      for (const mv of orderedRows) {
+        const peeked = params?.credentialId
+          ? { CredentialID: params.credentialId, Source: 'PerRequest' as const }
+          : PeekPlatformAICredentialIdentity({
+              PromptModelID: task.promptModel?.ID,
+              ModelVendorIDs: [mv.ID],
+              VendorID: mv.VendorID,
+            });
+        const evalResult = evaluator.EvaluateCandidate(
+          {
+            ModelID: task.model.ID,
+            ModelName: task.model.Name,
+            VendorID: mv.VendorID,
+            ModelVendorID: mv.ID,
+            ModelVendor: mv,
+            DriverClass: mv.DriverClass || task.model.DriverClass,
+            CredentialID: peeked?.CredentialID ?? null,
+            CredentialSource: peeked?.Source ?? 'Environment',
+          },
+          requirement
+        );
+        if (evalResult.Allowed) {
+          matchedTask = {
+            ...task,
+            vendorId: mv.VendorID,
+            vendorDriverClass: mv.DriverClass || task.model.DriverClass,
+            vendorApiName: mv.APIName || task.model.APIName,
+          };
+          break;
+        }
+        rejected.push(evalResult);
+      }
+
+      if (matchedTask) {
+        qualifying.push(matchedTask);
+      }
+    }
+
+    if (qualifying.length === 0 && rejected.length > 0) {
+      throw new AIPrivacyViolationError(requirement, rejected, 'parallel execution planning');
+    }
+    return qualifying;
   }
 
   /**

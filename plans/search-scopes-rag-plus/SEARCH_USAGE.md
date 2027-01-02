@@ -1,7 +1,7 @@
 # Search Scopes & RAG+ — User Walkthrough
 
 A hands-on guide to every Search Scopes / RAG+ feature shipped on the
-`amith-nagarajan/search-scopes-rag-plus` branch. Every demo runs inside MJExplorer.
+`alex-morgan/search-scopes-rag-plus` branch. Every demo runs inside MJExplorer.
 SQL is shown only for after-the-fact auditing, not setup — clicking the controls
 in the UI is the point.
 

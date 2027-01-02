@@ -89,6 +89,18 @@
                                 <i [class]="getStatusIcon(config.Status)"></i>
                                 {{ config.Status }}
                               </span>
+                              @if (config.defaultPrivacyRequirementName) {
+                                <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                                  <i class="fa-solid fa-shield-halved"></i>
+                                  {{ config.defaultPrivacyRequirementName }}
+                                </mj-badge>
+                              }
+                              @if (config.parentConfigName) {
+                                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>
+                                  <i class="fa-solid fa-diagram-project"></i>
+                                  Inherits: {{ config.parentConfigName }}
+                                </mj-badge>
+                              }
                             </div>
                           </div>
                         </div>
@@ -399,6 +411,14 @@
             <div class="detail-item">
               <span class="detail-label">Status</span>
               <span class="detail-value">{{ selectedConfig.Status }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Parent Configuration</span>
+              <span class="detail-value">{{ selectedConfig.parentConfigName || 'Root (No Parent)' }}</span>
+            </div>
+            <div class="detail-item">
+              <span class="detail-label">Default Privacy Policy</span>
+              <span class="detail-value">{{ selectedConfig.defaultPrivacyRequirementName || 'None (Optional)' }}</span>
             </div>
           </div>
         </div>

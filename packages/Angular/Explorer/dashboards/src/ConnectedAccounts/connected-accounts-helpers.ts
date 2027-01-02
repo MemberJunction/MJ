@@ -500,7 +500,7 @@ export function FormatTokenExpiryRelative(
     return `Expires in ${days}d`;
 }
 
-/** Formats a concise human identity badge such as `"Connected as amith@bluecypress.io · Expires in 54m"`. */
+/** Formats a concise human identity badge such as `"Connected as alex.morgan@northstar.example · Expires in 54m"`. */
 export function FormatAccountIdentityBadge(
     account: Pick<MJUserConnectedAccountEntity, 'ExternalEmail' | 'DisplayName' | 'ExternalAccountID' | 'Status' | 'ExpiresAt'>,
     nowMs: number = Date.now()

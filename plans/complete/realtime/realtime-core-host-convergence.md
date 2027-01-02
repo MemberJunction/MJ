@@ -1,15 +1,15 @@
 # Realtime Core ↔ Host Convergence
 
-**Status:** **Phase 1 + Phase 2 SHIPPED** (2026-06-19) · Phase 3 (per-host UX tools + video) future. Author: pairing session with Amith.
+**Status:** **Phase 1 + Phase 2 SHIPPED** (2026-06-19) · Phase 3 (per-host UX tools + video) future. Author: pairing session with Alex.
 
 **Phase 1 done:** one shared producer `RealtimeClientSessionService.PrepareRealtimeSessionParams` (identity via the single `BuildRealtimeAgentFraming`, the full precedence cascade incl. the target layer, tools, voice, memory); the LiveKit **bridge consumes it** (`BaseAgent.StartBridgeRealtimeSession` — no more bridge-local prep); the completion-loop frames as the target via the same helper; the override input unified via `BuildRealtimeOverridesJson`; native chat gained the target precedence layer.
 
-**Phase 2 done (this session):** the long-lived bridged-session RUNTIME now matches the other topologies. `RealtimeClientSessionService.WireBridgeRealtimeSession` wires the bridge's `session.OnToolCall` to the SAME `ExecuteRelayedTool` the browser uses — so `invoke-target-agent` runs the target via `AgentRunner`, nested + tracked, with barge-in cancel + paused-run resume for free — and creates the co-agent observability run (AIAgentRun + PromptRun + step), **finalized once** via a finalize-wrapped `session.Close()` (+ `OnClose` for drops). The engine now closes the realtime session on teardown (was leaked). `wireBridgeToolFallback` is gone. **Multi-agent meeting turn-taking MVP also shipped** — see [`multi-agent-meeting-turn-taking.md`](multi-agent-meeting-turn-taking.md). All realtime suites green (ai-agents 1369; bridge-server 94; OpenAI 68; LiveKitRoomServer 17) + new drift tests. Live LiveKit test pending (Amith).
+**Phase 2 done (this session):** the long-lived bridged-session RUNTIME now matches the other topologies. `RealtimeClientSessionService.WireBridgeRealtimeSession` wires the bridge's `session.OnToolCall` to the SAME `ExecuteRelayedTool` the browser uses — so `invoke-target-agent` runs the target via `AgentRunner`, nested + tracked, with barge-in cancel + paused-run resume for free — and creates the co-agent observability run (AIAgentRun + PromptRun + step), **finalized once** via a finalize-wrapped `session.Close()` (+ `OnClose` for drops). The engine now closes the realtime session on teardown (was leaked). `wireBridgeToolFallback` is gone. **Multi-agent meeting turn-taking MVP also shipped** — see [`multi-agent-meeting-turn-taking.md`](multi-agent-meeting-turn-taking.md). All realtime suites green (ai-agents 1369; bridge-server 94; OpenAI 68; LiveKitRoomServer 17) + new drift tests. Live LiveKit test pending (Alex).
 
 **Phase 3 next (future, additive):** per-host UX tools via the ExtraTools seam; LiveKit audio → video. Optional `RealtimeClientSessionService` → `RealtimeCoAgentSessionService` rename. Cross-session **floor control** (one-speaker-at-a-time) for meetings — the documented follow-up to the turn-taking MVP.
 
 ---
-**Original plan (2026-06-19).** Author: pairing session with Amith.
+**Original plan (2026-06-19).** Author: pairing session with Alex.
 **Goal:** One source of truth for the realtime co-agent. Every host environment — native realtime chat, LiveKit, and future Zoom / Teams / GoToMeeting / Webex — **consumes** the same core. The agent is the *same agent* everywhere (identity, personality, voice, the ability to do real work, session tracking). Only **media transport** and **host-specific UX tools** vary.
 
 Cross-refs: [REALTIME_CO_AGENTS_GUIDE](../../guides/REALTIME_CO_AGENTS_GUIDE.md), [REALTIME_BRIDGES_GUIDE](../../guides/REALTIME_BRIDGES_GUIDE.md), [ai-agent-sessions](../ai-agent-sessions.md).

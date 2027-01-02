@@ -33,7 +33,7 @@
       "TemplateText": "@file:templates/inbox/inbox-draft-reply.template.md",
       "Status": "Active",
       "ResponseFormat": "JSON",
-      "SelectionStrategy": "Specific",
+      "SelectionStrategy": "ByPower",
       "PowerPreference": "Balanced",
       "ParallelizationMode": "None",
       "MaxRetries": 3,

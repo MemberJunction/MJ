@@ -123,7 +123,16 @@ function ArtifactCard({ artifact }: { artifact: ArtifactSummary }) {
     return (
         <Pressable
             style={styles.row}
-            onPress={() => router.push({ pathname: '/artifact/[id]', params: { id: artifact.id } })}
+            onPress={() =>
+                router.push({
+                    pathname: '/artifact/[id]',
+                    params: {
+                        id: artifact.id,
+                        ...(artifact.Source ? { source: artifact.Source } : {}),
+                        ...(artifact.VersionID ? { versionId: artifact.VersionID } : {}),
+                    },
+                })
+            }
         >
             <View style={[styles.rowIcon, { backgroundColor: hexA(accent, 0.1) }]}>
                 <CategoryIcon size={20} color={accent} strokeWidth={2.2} />

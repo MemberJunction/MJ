@@ -1,7 +1,7 @@
 # Knowledge Hub — UX Retrospective & Improvement Proposals
 
 **Date:** 2026-06-06
-**Author:** Claude (Opus 4.8), at Amith's request
+**Author:** Claude (Opus 4.8), at Alex's request
 **Scope:** Every Knowledge Hub surface (new Classify redesign + pre-existing Tags / Visualize / Duplicates / Analytics / Vectors / Configuration), reviewed headless against `MJ_5_40_0_PRE` with a fresh (un-onboarded) dataset.
 **Status of functionality:** ✅ All 7 top-nav surfaces + 8 Classify sub-tabs load with **0 console errors**, render content, and expose their controls. The two issues flagged in live testing (Visualize icon/layout, Run Pipeline feedback) are fixed and verified.
 

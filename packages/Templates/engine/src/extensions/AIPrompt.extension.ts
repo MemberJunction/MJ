@@ -193,7 +193,13 @@ export class AIPromptExtension extends TemplateExtensionBase {
         let costUsd = 0;
         let unpricedUnits = 0;
         try {
-            const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, model.DriverClass, GetAIAPIKey(model.DriverClass));
+            const { driver: llm } = await AIEngine.Instance.CreateGovernedAIDriver<BaseLLM>({
+                Model: model,
+                DriverClass: model.DriverClass,
+                BaseClass: BaseLLM,
+                Subsystem: 'Templates.AIPromptExtension',
+                ContextUser: contextUser,
+            });
             const llmResult = await llm.ChatCompletion({
                 messages: [
                     {

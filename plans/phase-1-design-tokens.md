@@ -1084,11 +1084,11 @@ await this.themeService.SetTheme('dark'); // 'light' | 'dark' | 'system'
 ### Build Verification
 ```bash
 # Build in order (dependencies first)
-cd /Users/matt/repos/MJ/packages/Angular/Explorer/shared && npm run build
-cd /Users/matt/repos/MJ/packages/Angular/Explorer/workspace-initializer && npm run build
-cd /Users/matt/repos/MJ/packages/Angular/Explorer/explorer-settings && npm run build
-cd /Users/matt/repos/MJ/packages/Angular/Explorer/dashboards && npm run build
-cd /Users/matt/repos/MJ/packages/Angular/Explorer/explorer-app && npm run build
+cd <repo>/packages/Angular/Explorer/shared && npm run build
+cd <repo>/packages/Angular/Explorer/workspace-initializer && npm run build
+cd <repo>/packages/Angular/Explorer/explorer-settings && npm run build
+cd <repo>/packages/Angular/Explorer/dashboards && npm run build
+cd <repo>/packages/Angular/Explorer/explorer-app && npm run build
 ```
 
 ### Manual Testing Checklist

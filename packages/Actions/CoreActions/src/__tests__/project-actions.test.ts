@@ -17,7 +17,7 @@ describe('Core Project Actions — policy scoping and validation', () => {
   function makeParams(pairs: Array<{ Name: string; Value: unknown }>): RunActionParams {
     return {
       Action: { ID: 'act-1', Name: 'Test' } as RunActionParams['Action'],
-      ContextUser: { ID: 'USER-1', Name: 'Amith', Email: 'amith@example.com', UserRoles: [] } as RunActionParams['ContextUser'],
+      ContextUser: { ID: 'USER-1', Name: 'Alex', Email: 'alex@example.com', UserRoles: [] } as RunActionParams['ContextUser'],
       Params: pairs.map((p) => ({ Name: p.Name, Type: 'Input', Value: p.Value })),
       Filters: [],
     };

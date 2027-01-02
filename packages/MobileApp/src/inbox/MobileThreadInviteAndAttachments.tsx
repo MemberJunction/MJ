@@ -67,12 +67,26 @@ export function MobileThreadInviteCard({
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
 
-    const isCancelled = Invite.IsCancelled === true;
-    const canRespond = !isCancelled && Invite.CanRespond !== false;
+    const isCancelled = Invite.IsCancelled === true || Invite.MeetingMessageType === 'Cancellation';
+    const isResponse = Invite.MeetingMessageType === 'Response';
+    const canCheckConflicts = !isCancelled && !isResponse;
+    const canRespond = canCheckConflicts && Invite.CanRespond !== false;
     const safeJoinUrl = isCancelled ? null : ValidateSafeMeetingJoinUrl(Invite.JoinUrl);
-    const conflictSummary = ConflictCheck
-        ? BuildInviteConflictSummaryLabel(ConflictCheck, CheckedSourceCount)
-        : null;
+    const conflictSummary =
+        canCheckConflicts && ConflictCheck
+            ? BuildInviteConflictSummaryLabel(ConflictCheck, CheckedSourceCount)
+            : null;
+    const badgeLabel = isCancelled
+        ? 'Cancelled'
+        : isResponse
+          ? Invite.ResponseVerb
+              ? Invite.ResponderName
+                  ? `${Invite.ResponseVerb} by ${Invite.ResponderName}`
+                  : Invite.ResponseVerb
+              : Invite.ResponderName
+                ? `Response from ${Invite.ResponderName}`
+                : 'Response'
+          : 'Invite';
 
     return (
         <View style={styles.inviteCard} testID="thread-meeting-invite-card">
@@ -81,7 +95,7 @@ export function MobileThreadInviteCard({
                     {Invite.Title}
                 </Text>
                 <View style={styles.inviteBadge}>
-                    <Text style={styles.inviteBadgeText}>{isCancelled ? 'Cancelled' : 'Invite'}</Text>
+                    <Text style={styles.inviteBadgeText}>{badgeLabel}</Text>
                 </View>
             </View>
 

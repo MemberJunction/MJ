@@ -672,7 +672,7 @@ async function checkAii6MockCommCalendarEmailAndApprovalAttribution(ctx: Integra
             makeActionInput('Subject', `${f.Prefix} Board Follow-Up`),
             makeActionInput('StartTime', '2026-12-03T16:00:00.000Z'),
             makeActionInput('EndTime', '2026-12-03T16:30:00.000Z'),
-            makeActionInput('AttendeeEmails', 'sarah.chen@bluecypress.io'),
+            makeActionInput('AttendeeEmails', 'sarah.chen@northstar.example'),
         ]);
         const calCode = calCreateExec.result.Result?.ResultCode ?? calCreateExec.result.ResultCode;
         AssertEqual(
@@ -718,7 +718,7 @@ async function checkAii6MockCommCalendarEmailAndApprovalAttribution(ctx: Integra
         const draftExec = await runNamedAction(ctx, 'Manage My Email Inbox and Drafts', actor, [
             makeActionInput('AgentID', pepper.ID),
             makeActionInput('Operation', 'CreateDraft'),
-            makeActionInput('To', 'sarah.chen@bluecypress.io'),
+            makeActionInput('To', 'sarah.chen@northstar.example'),
             makeActionInput('Subject', draftSubject),
             makeActionInput('Body', 'Draft created by Pepper under DraftOnly mode.'),
         ]);
@@ -739,7 +739,7 @@ async function checkAii6MockCommCalendarEmailAndApprovalAttribution(ctx: Integra
         const sendExec = await runNamedAction(ctx, 'Manage My Email Inbox and Drafts', actor, [
             makeActionInput('AgentID', pepper.ID),
             makeActionInput('Operation', 'Send'),
-            makeActionInput('To', 'board@bluecypress.io'),
+            makeActionInput('To', 'board@northstar.example'),
             makeActionInput('Subject', `${f.Prefix} Should Block`),
             makeActionInput('Body', 'Blocked under DraftOnly'),
         ]);

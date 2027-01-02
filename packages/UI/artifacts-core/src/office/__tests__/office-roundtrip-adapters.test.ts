@@ -260,11 +260,11 @@ describe('DocxOpenXmlAdapter lossless round-trip', () => {
         const patched = new DocxOpenXmlAdapter().PatchDocxBytes(sourceDocx, updatedMd, {
             FileName: 'brief-v2.docx',
             ExportMode: 'markup',
-            Author: 'Amith',
+            Author: 'Alex',
             Comments: [
                 {
                     CommentID: 'c-new',
-                    Author: 'Amith',
+                    Author: 'Alex',
                     Date: '2026-12-20T12:00:00Z',
                     BodyText: 'Updated with audited numbers.',
                 },
@@ -410,11 +410,11 @@ describe('PptxPatchAdapter lossless round-trip', () => {
         const patched = new PptxPatchAdapter().PatchPptxBytes(richPptx, updatedDeck, {
             FileName: 'board.pptx',
             ExportMode: 'markup',
-            Author: 'Amith',
+            Author: 'Alex',
             Comments: [
                 {
                     CommentID: 'pc-1',
-                    Author: 'Amith',
+                    Author: 'Alex',
                     Date: '2026-12-20T11:00:00Z',
                     BodyText: 'Highlight enterprise net retention',
                     AnchorKey: 'slide:1',
@@ -445,9 +445,9 @@ describe('OdfOpenDocumentAdapter (.odt, .ods, .odp)', () => {
         const created = new OdfOpenDocumentAdapter().ExportToOdtBytes('# Roadmap\n\nLaunch Phase 1', {
             FileName: 'roadmap.odt',
             ExportMode: 'markup',
-            Author: 'Amith',
-            Suggestions: [{ Author: 'Amith', Date: '2026-12-20T10:00:00Z', DeletedText: 'Phase 1', InsertedText: '' }],
-            Comments: [{ CommentID: 'a1', Author: 'Amith', Date: '2026-12-20T10:00:00Z', BodyText: 'Confirm timeline' }],
+            Author: 'Alex',
+            Suggestions: [{ Author: 'Alex', Date: '2026-12-20T10:00:00Z', DeletedText: 'Phase 1', InsertedText: '' }],
+            Comments: [{ CommentID: 'a1', Author: 'Alex', Date: '2026-12-20T10:00:00Z', BodyText: 'Confirm timeline' }],
         });
         const origEntries = ExtractSafeZipArchive(created.Bytes);
         const stylesBefore = origEntries.get('styles.xml');

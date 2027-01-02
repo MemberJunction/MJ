@@ -75,6 +75,8 @@ const THREAD_ONLY_VIEWS: ReadonlySet<string> = new Set([
   'attachments',
   'drafts',
   'needsreply',
+  'trash',
+  'deleted',
 ]);
 
 export interface FeedKeysetCursor {
@@ -252,6 +254,7 @@ export class UnifiedFeedService {
         Archive: threadViewCounts.Archive,
         Sent: threadViewCounts.Sent,
         Attachments: threadViewCounts.Attachments,
+        Trash: threadViewCounts.Trash,
         NeedsYou: notifCounts.OpenNeedsAction + threadViewCounts.NeedsReply,
         Notifications: notifCounts.Total,
         NotificationsUnread: notifCounts.Unread,
@@ -306,6 +309,7 @@ export class UnifiedFeedService {
       Archive: threadViewCounts.Archive,
       Sent: threadViewCounts.Sent,
       Attachments: threadViewCounts.Attachments,
+      Trash: threadViewCounts.Trash,
       NeedsYou: notifCounts.OpenNeedsAction + threadViewCounts.NeedsReply,
       Notifications: notifCounts.Total,
       NotificationsUnread: notifCounts.Unread,

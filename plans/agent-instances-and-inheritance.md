@@ -2,7 +2,7 @@
 
 - **Status**: Approved for Implementation
 - **Date**: 2026-11-22
-- **Sponsor**: Amith Nagarajan (`AN-BC`)
+- **Sponsor**: Alex Morgan (`@mj-maintainer`)
 - **Baseline**: `origin/next` (`4e752ba0ac`)
 - **Target Branch**: `feat/agent-instances-and-inheritance`
 
@@ -258,7 +258,7 @@ flowchart TB
   4. `MJAIAgentEntityServer` blocking a `UI`-role user from creating a root agent (`BaseAgentID = null`), editing another user's instance, or exceeding `MaxDepth = 5`.
 
 ### 4.3 Playwright End-to-End UI Testing & Screenshots
-- Launch `MJAPI` (`:4000`) and `MJExplorer` (`:4200`) against `MJ_Agent_Instances`, authenticate headlessly as `da-robot-tester@bluecypress.io` via shell-extracted `.env` credentials (never reading/printing `.env` secrets directly), and verify with zero console/GraphQL errors:
+- Launch `MJAPI` (`:4000`) and `MJExplorer` (`:4200`) against `MJ_Agent_Instances`, authenticate headlessly as `dev-user@northstar.example` via shell-extracted `.env` credentials (never reading/printing `.env` secrets directly), and verify with zero console/GraphQL errors:
   1. **Left Rail "My Agents" & Tailor Modal** (light & dark / full window).
   2. **Creating & Conversing with "Pepper"** (custom chili-pepper/bolt icon, voice persona, *"direct, a touch sarcastic and funny"* personality style, custom instructions) — showing `@Pepper` in the left rail, `@mention` picker, chat header, and message bubbles responding in character!
   3. **Spinning up a 2nd Chief of Staff Instance ("Cato" — Board Sparring Partner)** + a tailored **Research Agent** instance — showing `> 1` instances side-by-side in the left rail and switching between **Pepper** and **Cato** inside the **Chief of Staff** application (`Overview` & `Governance` pages showing distinct per-instance policies)!

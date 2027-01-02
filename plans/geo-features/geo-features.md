@@ -82,7 +82,7 @@ metadata/
         .ca-provinces.json           # All ~13 Canadian province/territory records
         boundaries/
           CA-ON.geojson
-          CA-BC.geojson
+          Cmj-maintainer.geojson
           ...
       ...                            # One sub-folder per country with states (~200 countries)
 ```

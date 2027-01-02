@@ -71,6 +71,53 @@ export function ResolveEventEffectiveBoundsMs(
   return { StartMs: s, EndMs: e };
 }
 
+/** Subject prefixes stripped iteratively when normalizing event titles for self-conflict deduplication. */
+const MEETING_SUBJECT_PREFIX_WORDS: readonly string[] = [
+  'updated invitation',
+  'tentatively accepted',
+  'invitation',
+  'accepted',
+  'declined',
+  'tentative',
+  'cancelled',
+  'canceled',
+  'fwd',
+  'fw',
+  're',
+];
+
+/** Masked or empty placeholder subjects that must never trigger subject-based self-exclusion. */
+const GENERIC_NON_MATCHABLE_SUBJECTS = new Set([
+  '(no subject)',
+  '(no title)',
+  'busy',
+  'private',
+]);
+
+/**
+ * Normalize an event or invite subject for self-conflict deduplication.
+ * Strips leading mail/meeting prefixes (`Re:`, `Accepted:`, `Updated invitation:`, etc.)
+ * in strict linear O(n) time, collapses whitespace, lowercases, and returns `''` for empty
+ * or masked placeholders.
+ */
+export function NormalizeCalendarSubjectForSelfMatch(subject: string | null | undefined): string {
+  const lowered = (subject ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  let start = 0;
+  while (start < lowered.length) {
+    while (start < lowered.length && lowered[start] === ' ') start++;
+    const colonIdx = lowered.indexOf(':', start);
+    if (colonIdx <= start) break;
+    const prefix = lowered.slice(start, colonIdx).trim();
+    if (!MEETING_SUBJECT_PREFIX_WORDS.includes(prefix)) break;
+    start = colonIdx + 1;
+  }
+  const normalized = lowered.slice(start).trim();
+  if (!normalized || GENERIC_NON_MATCHABLE_SUBJECTS.has(normalized)) {
+    return '';
+  }
+  return normalized;
+}
+
 /** Target interval + scoped identity markers used to exclude the verified self-copy when checking invite conflicts. */
 export interface ConflictTargetSpec {
   StartIso: string;
@@ -84,6 +131,12 @@ export interface ConflictTargetSpec {
   ExcludeICalUID?: string | null;
   /** Optional occurrence start timestamp paired with `ExcludeICalUID` so distinct occurrences of a series stay separate. */
   ExcludeOccurrenceStartIso?: string | null;
+  /**
+   * Optional event/invite title used as a fallback self-exclusion when combined with an exact
+   * start+end timestamp match (prevents an invite or invite update without matching provider IDs
+   * from conflicting with itself).
+   */
+  ExcludeSubject?: string | null;
   /** Optional set of blocking `SourceID` values (non-blocking shared calendars are ignored when provided). */
   BlockingSourceIDs?: ReadonlySet<string> | null;
   /** Optional caller IANA timezone used to resolve civil-day all-day boundaries consistently across server/client. */
@@ -119,10 +172,80 @@ function isSameOccurrenceIcal(
   return true;
 }
 
+interface ResolvedSelfExclusionCriteria {
+  ExcludeId: string | null;
+  ExcludeExtId: string | null;
+  ExcludeAccountId: string | null;
+  ExcludeSourceId: string | null;
+  ExcludeIcal: string | null;
+  ExcludeOccStart: string;
+  ExcludeNormSubject: string;
+  TargetStartMs: number;
+  TargetEndMs: number;
+}
+
+function matchesSelfExclusionByIdentity(
+  evt: CalendarEventModel,
+  criteria: ResolvedSelfExclusionCriteria,
+): boolean {
+  if (criteria.ExcludeId && CalendarIdsEqual(evt.ID, criteria.ExcludeId)) {
+    return true;
+  }
+  const evtExtId = evt.ExternalEventID?.trim() || '';
+  if (criteria.ExcludeExtId && evtExtId === criteria.ExcludeExtId) {
+    const sourceMatches = criteria.ExcludeSourceId
+      ? evt.SourceID === criteria.ExcludeSourceId
+      : criteria.ExcludeAccountId
+        ? CalendarIdsEqual(evt.AccountID, criteria.ExcludeAccountId)
+        : true;
+    // Never suppress a distinct event on another account/source or with a different non-empty ICalUID
+    const distinctIcal = Boolean(
+      criteria.ExcludeIcal && evt.ICalUID && evt.ICalUID.trim().toLowerCase() !== criteria.ExcludeIcal,
+    );
+    if (sourceMatches && !distinctIcal) return true;
+  }
+  const evtIcal = evt.ICalUID?.trim().toLowerCase() || '';
+  if (criteria.ExcludeIcal && evtIcal === criteria.ExcludeIcal) {
+    // Non-recurring single events with the same ICalUID are the same meeting even if rescheduled by an update.
+    // Providers populate `SeriesID` on recurring instances (Graph `seriesMasterId`, Google `recurringEventId`),
+    // so recurring occurrences require matching occurrence start to keep distinct occurrences separate.
+    if (!evt.SeriesID) return true;
+    if (isSameOccurrenceIcal(criteria.ExcludeIcal, criteria.ExcludeOccStart, evt.ICalUID, evt.StartIso)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesSelfExclusionBySubjectAndWindow(
+  evt: CalendarEventModel,
+  bounds: { StartMs: number; EndMs: number },
+  criteria: ResolvedSelfExclusionCriteria,
+): boolean {
+  if (!criteria.ExcludeNormSubject || evt.IsPrivate) return false;
+  if (bounds.StartMs !== criteria.TargetStartMs || bounds.EndMs !== criteria.TargetEndMs) {
+    return false;
+  }
+  // Never suppress two provably distinct events on the same calendar/account that carry different non-empty ICalUIDs
+  // (e.g., two separate "Interview" meetings scheduled at the same 10:00-10:30 slot).
+  const sourceMatches = criteria.ExcludeSourceId
+    ? evt.SourceID === criteria.ExcludeSourceId
+    : criteria.ExcludeAccountId
+      ? CalendarIdsEqual(evt.AccountID, criteria.ExcludeAccountId)
+      : true;
+  const distinctIcal = Boolean(
+    criteria.ExcludeIcal && evt.ICalUID && evt.ICalUID.trim().toLowerCase() !== criteria.ExcludeIcal,
+  );
+  if (sourceMatches && distinctIcal) {
+    return false;
+  }
+  return NormalizeCalendarSubjectForSelfMatch(evt.Subject) === criteria.ExcludeNormSubject;
+}
+
 /**
  * Evaluate blocking conflicts and tentative warnings for `target` against `candidates`.
  * Respects `BlockingSourceIDs`, includes all-day `busy`/`oof` events, excludes cancelled/declined/free events,
- * and scopes self-invite exclusion by source/account and occurrence identity.
+ * and scopes self-invite exclusion by source/account, `ICalUID`, and normalized subject + exact time window.
  */
 export function DetectEventConflicts(
   target: ConflictTargetSpec,
@@ -143,12 +266,17 @@ export function DetectEventConflicts(
     return { Conflicts: [], TentativeWarnings: [], HasBlockingConflict: false };
   }
 
-  const excludeId = target.ExcludeEventID?.trim() || null;
-  const excludeExtId = target.ExcludeExternalEventID?.trim() || null;
-  const excludeAccountId = target.ExcludeAccountID?.trim() || null;
-  const excludeSourceId = target.ExcludeSourceID?.trim() || null;
-  const excludeIcal = target.ExcludeICalUID?.trim().toLowerCase() || null;
-  const excludeOccStart = target.ExcludeOccurrenceStartIso ?? target.StartIso;
+  const criteria: ResolvedSelfExclusionCriteria = {
+    ExcludeId: target.ExcludeEventID?.trim() || null,
+    ExcludeExtId: target.ExcludeExternalEventID?.trim() || null,
+    ExcludeAccountId: target.ExcludeAccountID?.trim() || null,
+    ExcludeSourceId: target.ExcludeSourceID?.trim() || null,
+    ExcludeIcal: target.ExcludeICalUID?.trim().toLowerCase() || null,
+    ExcludeOccStart: target.ExcludeOccurrenceStartIso ?? target.StartIso,
+    ExcludeNormSubject: NormalizeCalendarSubjectForSelfMatch(target.ExcludeSubject),
+    TargetStartMs: targetStart,
+    TargetEndMs: targetEnd,
+  };
   const blockingSet = target.BlockingSourceIDs ?? null;
 
   const conflicts: CalendarFreeBusyInterval[] = [];
@@ -161,27 +289,13 @@ export function DetectEventConflicts(
     // Skip transparent/free all-day events; keep busy & oof all-day events!
     if (evt.IsAllDay && !DoesShowAsBlock(evt.ShowAs)) continue;
 
-    if (excludeId && CalendarIdsEqual(evt.ID, excludeId)) continue;
-    if (excludeExtId && evt.ExternalEventID === excludeExtId) {
-      const sourceMatches =
-        excludeSourceId
-          ? evt.SourceID === excludeSourceId
-          : excludeAccountId
-            ? CalendarIdsEqual(evt.AccountID, excludeAccountId)
-            : true;
-      // Never suppress a distinct event on another account/source or with a different non-empty ICalUID
-      const distinctIcal =
-        Boolean(excludeIcal && evt.ICalUID && evt.ICalUID.trim().toLowerCase() !== excludeIcal);
-      if (sourceMatches && !distinctIcal) continue;
-    }
-    if (excludeIcal && isSameOccurrenceIcal(excludeIcal, excludeOccStart, evt.ICalUID, evt.StartIso)) {
-      continue;
-    }
+    if (matchesSelfExclusionByIdentity(evt, criteria)) continue;
 
     const bounds = ResolveEventEffectiveBoundsMs(evt, target.TimeZone);
     if (!bounds || !IntervalsOverlapHalfOpen(targetStart, targetEnd, bounds.StartMs, bounds.EndMs)) {
       continue;
     }
+    if (matchesSelfExclusionBySubjectAndWindow(evt, bounds, criteria)) continue;
 
     const interval: CalendarFreeBusyInterval = {
       SourceID: evt.SourceID,

@@ -1,6 +1,6 @@
 /**
  * @fileoverview 100% synthetic International Cheese Federation (ICF) demo dataset matching
- * the approved `mockup_record_digests.html` experience — zero real customer/Blue Cypress data.
+ * the approved `mockup_record_digests.html` experience — zero real customer or company data.
  * @module @memberjunction/record-digests-core
  */
 

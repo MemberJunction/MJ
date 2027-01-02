@@ -4278,7 +4278,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             comp.IsProviderReady = true;
             comp.RunPrivacyMode = 'EphemeralPayload';
             comp.GraphQLProvider = fakeProvider as unknown as typeof comp.GraphQLProvider;
-            comp.CurrentUser = { ID: 'user-f4-1', Name: 'Amith', Email: 'amith@example.com' } as unknown as typeof comp.CurrentUser;
+            comp.CurrentUser = { ID: 'user-f4-1', Name: 'Alex', Email: 'alex@example.com' } as unknown as typeof comp.CurrentUser;
 
             // Case 1: Thread opened from Gmail search -> rewrites to #all/<threadId> with search term completely absent
             const searchThreadUrl = 'https://mail.google.com/mail/u/0/?authuser=0#search/layoffs/FMfcgzQXabc';

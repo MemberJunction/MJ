@@ -504,8 +504,8 @@ describe('RealtimeConversationMemory context note retention (Ephemeral, StateKey
 
     it('replaces keyed state in place so 50 Explorer screen notes keep only the latest screen and evict zero user turns', () => {
         const m = new RealtimeConversationMemory();
-        m.Record({ Kind: 'user', Text: "Remember I'm working on AIDP." });
-        m.Record({ Kind: 'assistant', Text: "Got it — I'll remember you're working on AIDP." });
+        m.Record({ Kind: 'user', Text: "Remember I'm working on Platform." });
+        m.Record({ Kind: 'assistant', Text: "Got it — I'll remember you're working on Platform." });
 
         for (let i = 1; i <= 50; i++) {
             const screenPayload = `[app-context]\nlocation: Data Explorer › Screen ${i}\n${'detail: x\n'.repeat(190)}`;
@@ -518,8 +518,8 @@ describe('RealtimeConversationMemory context note retention (Ephemeral, StateKey
         const seed = m.Seed();
         expect(seed.DroppedEntries).toBe(0);
         expect(seed.Entries).toHaveLength(3);
-        expect(seed.Entries[0]).toEqual({ Kind: 'user', Text: "Remember I'm working on AIDP." });
-        expect(seed.Entries[1]).toEqual({ Kind: 'assistant', Text: "Got it — I'll remember you're working on AIDP." });
+        expect(seed.Entries[0]).toEqual({ Kind: 'user', Text: "Remember I'm working on Platform." });
+        expect(seed.Entries[1]).toEqual({ Kind: 'assistant', Text: "Got it — I'll remember you're working on Platform." });
         expect(seed.Entries[2].Kind === 'note' && seed.Entries[2].Text).toContain('Screen 50');
         expect(seed.Entries[2].Kind === 'note' && seed.Entries[2].Text).not.toContain('Screen 49');
     });
@@ -604,8 +604,8 @@ describe('RealtimeConversationMemory opening-turn head pinning', () => {
     it('pins opening turns across 60+ minutes of conversation and renders a middle-gap marker instead of dropping call-start goals', () => {
         expect(REALTIME_MEMORY_MAX_PINNED_HEAD_CHARS).toBe(2_400);
         const m = new RealtimeConversationMemory();
-        m.Record({ Kind: 'user', Text: "Remember I'm working on AIDP and targeting a Friday launch." });
-        m.Record({ Kind: 'assistant', Text: "Understood — you're working on AIDP with a Friday launch target." });
+        m.Record({ Kind: 'user', Text: "Remember I'm working on Platform and targeting a Friday launch." });
+        m.Record({ Kind: 'assistant', Text: "Understood — you're working on Platform with a Friday launch target." });
 
         // Push ~36,000 chars of middle and late turns (> 24,000 MaxSeedChars)
         for (let i = 1; i <= 120; i++) {
@@ -616,7 +616,7 @@ describe('RealtimeConversationMemory opening-turn head pinning', () => {
         }
         m.Record({
             Kind: 'note',
-            Text: '[app-context]\nlocation: Explorer › AIDP Dashboard',
+            Text: '[app-context]\nlocation: Explorer › Platform Dashboard',
             StateKey: 'app-context',
         });
 
@@ -625,34 +625,34 @@ describe('RealtimeConversationMemory opening-turn head pinning', () => {
         expect(seed.DroppedEntries).toBeGreaterThan(30);
         expect(seed.Entries[0]).toEqual({
             Kind: 'user',
-            Text: "Remember I'm working on AIDP and targeting a Friday launch.",
+            Text: "Remember I'm working on Platform and targeting a Friday launch.",
         });
         expect(seed.Entries[1]).toEqual({
             Kind: 'assistant',
-            Text: "Understood — you're working on AIDP with a Friday launch target.",
+            Text: "Understood — you're working on Platform with a Friday launch target.",
         });
         expect(seed.Entries.some((e) => e.Kind !== 'toolCall' && e.Kind !== 'toolResult' && e.Text.includes('Discussion turn 120'))).toBe(
             true
         );
         expect(seed.Entries.at(-1)).toEqual({
             Kind: 'note',
-            Text: '[app-context]\nlocation: Explorer › AIDP Dashboard',
+            Text: '[app-context]\nlocation: Explorer › Platform Dashboard',
         });
 
         const rendered = RenderRealtimeMemorySeed(seed);
         // Opening turns were kept, so top preamble must NOT claim earlier entries before turn 1 were omitted
         expect(rendered[0].Texts[0]).toBe(ResumePreamble(0));
         const flatNote = RenderRealtimeMemorySeedAsContextNote(seed) ?? '';
-        expect(flatNote).toContain("Remember I'm working on AIDP and targeting a Friday launch.");
+        expect(flatNote).toContain("Remember I'm working on Platform and targeting a Friday launch.");
         expect(flatNote).toContain(`[${seed.DroppedEntries} middle conversation entries omitted; recent conversation follows.]`);
         expect(flatNote).toContain('Discussion turn 120');
-        expect(flatNote).toContain('[app-context]\nlocation: Explorer › AIDP Dashboard');
+        expect(flatNote).toContain('[app-context]\nlocation: Explorer › Platform Dashboard');
     });
 
     it('never allows ReplacesPrevious after middle eviction to overwrite a pinned opening turn across the gap', () => {
         const m = new RealtimeConversationMemory({ MaxSeedChars: 5_000, MaxPinnedHeadChars: 500 });
-        m.Record({ Kind: 'user', Text: 'Opening goal: project AIDP' });
-        m.Record({ Kind: 'assistant', Text: 'Noted project AIDP.' });
+        m.Record({ Kind: 'user', Text: 'Opening goal: project Platform' });
+        m.Record({ Kind: 'assistant', Text: 'Noted project Platform.' });
 
         // Overflow MaxSeedChars with assistant-only entries so the tail has NO user turn right after the gap
         for (let i = 0; i < 30; i++) {
@@ -664,7 +664,7 @@ describe('RealtimeConversationMemory opening-turn head pinning', () => {
         m.Record({ Kind: 'user', Text: 'New tail question', ReplacesPrevious: true });
 
         const seed = m.Seed();
-        expect(seed.Entries[0]).toEqual({ Kind: 'user', Text: 'Opening goal: project AIDP' });
+        expect(seed.Entries[0]).toEqual({ Kind: 'user', Text: 'Opening goal: project Platform' });
         expect(seed.Entries.at(-1)).toEqual({ Kind: 'user', Text: 'New tail question' });
     });
 

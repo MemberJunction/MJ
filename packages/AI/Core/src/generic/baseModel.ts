@@ -3,6 +3,7 @@ import {
     type FetchFunction,
     type LongRunningFetchDispatcherOptions,
 } from './aiTransportManager';
+import { AssertBaseModelPrivacyGuard } from './privacyGuard';
 
 export {
     BaseParams,
@@ -41,12 +42,63 @@ export abstract class BaseModel {
         return this._apiKey;
     }
 
+    /**
+     * Public execution methods on `BaseModel` subclasses (including `abstract` methods implemented by
+     * provider drivers) that are wrapped with an L0 call-time privacy guard so pre-constructed or
+     * cached drivers can never bypass an active or tightened privacy scope.
+     */
+    private static readonly GUARDED_EXECUTION_METHODS: ReadonlyArray<string> = [
+        'EmbedText',
+        'ClassifyText',
+        'SummarizeText',
+        'GenerateImage',
+        'EditImage',
+        'CreateVariation',
+        'CreateSpeech',
+        'SpeechToText',
+        'CreateAvatarVideo',
+        'CreateVideoTranslation',
+        'GenerateVideo',
+        'StartSession',
+        'CreateClientSession',
+        'RefreshClientSessionCredential',
+        'ExchangeWebRtcSdp',
+        'CreateInstantConnectTicket',
+        'RefreshInstantConnectTicket',
+    ];
+
     constructor (apiKey: string) {
         const requiresAPIKey = (new.target as { RequiresAPIKey?: boolean }).RequiresAPIKey;
         if (requiresAPIKey !== false && (!apiKey || apiKey.trim().length === 0))
             console.warn('BaseModel: API key is empty, this might cause issues with model execution');
 
         this._apiKey = apiKey;
+        AssertBaseModelPrivacyGuard(this, 'constructor');
+        this.installMethodPrivacyGuards();
+    }
+
+    private installMethodPrivacyGuards(): void {
+        const self = this as unknown as Record<string, unknown>;
+        for (const methodName of BaseModel.GUARDED_EXECUTION_METHODS) {
+            const candidate = self[methodName];
+            if (typeof candidate !== 'function') {
+                continue;
+            }
+            const original = candidate as (...args: unknown[]) => unknown;
+            Object.defineProperty(this, methodName, {
+                configurable: true,
+                writable: true,
+                enumerable: false,
+                value: (...args: unknown[]) => {
+                    try {
+                        AssertBaseModelPrivacyGuard(this, methodName);
+                    } catch (err) {
+                        return Promise.reject(err);
+                    }
+                    return original.apply(this, args);
+                },
+            });
+        }
     }
 
     /**
@@ -141,6 +193,7 @@ export abstract class BaseModel {
      * no custom transport is active or configured.
      */
     protected get CustomFetch(): FetchFunction | undefined {
+        AssertBaseModelPrivacyGuard(this, 'CustomFetch');
         return AITransportManager.Instance.ResolveFetch(this.ResolveTransportOverrides());
     }
 
@@ -154,7 +207,11 @@ export abstract class BaseModel {
      */
     protected get BoundFetch(): FetchFunction {
         if (!this._boundFetch) {
-            this._boundFetch = AITransportManager.Instance.CreateBoundFetch(() => this.ResolveTransportOverrides());
+            const innerFetch = AITransportManager.Instance.CreateBoundFetch(() => this.ResolveTransportOverrides());
+            this._boundFetch = ((input, init) => {
+                AssertBaseModelPrivacyGuard(this, 'fetch');
+                return innerFetch(input, init);
+            }) as FetchFunction;
         }
         return this._boundFetch;
     }

@@ -951,7 +951,7 @@ function RemoveDependenciesFromPackageJson(pkgJsonPath: string, packages: Manife
  * "^1.0.7" (not "1.0.7"). Same for ~ and other semver range prefixes.
  *
  * @param repoRoot - Absolute path to the monorepo root
- * @param prefix - npm package prefix to match (e.g., '@bluecypress/bcsaas-')
+ * @param prefix - npm package prefix to match (e.g., '@northstar/sample-')
  * @param bareVersion - The bare version number without range prefix (e.g., '1.0.7')
  * @returns Number of package.json files that were updated
  */

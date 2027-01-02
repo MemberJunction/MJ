@@ -662,7 +662,15 @@ describe('Epic 4a Slice 4 — Library Sharing Views, Owner-Only Controls & Deep 
         resolve(__dirname, '../../../../../../Generic/conversations/src/lib/components/conversation/conversation-list.component.ts'),
         'utf8',
       );
-      expect(convListTs).toMatch(/\.folder-empty-hint[\s\S]*?75%/);
+      expect(convListTs).toMatch(
+        /\.folder-empty-hint\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--conv-list-ink\)\s*62%,\s*transparent\);/,
+      );
+      expect(convListTs).toMatch(
+        /\.project-empty-top\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--conv-list-ink\)\s*85%,\s*transparent\);/,
+      );
+      expect(convListTs).toMatch(
+        /\.project-empty-desc\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--conv-list-ink\)\s*62%,\s*transparent\);/,
+      );
     });
   });
 });

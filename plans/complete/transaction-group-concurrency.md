@@ -2,7 +2,7 @@
 
 **Status:** Implemented (WS1, WS2, WS3) on this branch
 **Date:** 2026-11-09 (proposed), 2026-11-11 (implemented)
-**Assignee / Owner:** Jordan Fanapour (`@jordanfanapour`)
+**Assignee / Owner:** Core Maintainer (`@mj-maintainer`)
 **Scope:** `@memberjunction/core`, `@memberjunction/generic-database-provider`, `@memberjunction/sqlserver-dataprovider`, `@memberjunction/postgresql-dataprovider`, `@memberjunction/graphql-dataprovider`, `@memberjunction/server`, `@memberjunction/integration-test-suite`
 **Related:** PR [#6474](https://github.com/MemberJunction/MJ/pull/6474), PR [#6489](https://github.com/MemberJunction/MJ/pull/6489), [#6468](https://github.com/MemberJunction/MJ/issues/6468), [#4339](https://github.com/MemberJunction/MJ/issues/4339)
 

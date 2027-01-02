@@ -485,7 +485,7 @@ that only ever produced a confusing denial for users the first gate had already 
 
 ## 11. Standing instructions (2026-09-13)
 
-- **PR review protocol.** Monitor PR #4459 (and #4456). **Only AN-BC's requests are built.** Other
-  reviewers' comments are noted and surfaced, but no work starts on them until AN-BC says so.
+- **PR review protocol.** Monitor PR #4459 (and #4456). **Only maintainer requests are built.** Other
+  reviewers' comments are noted and surfaced, but no work starts on them until maintainer says so.
 - **Final deliverable.** A thorough visual tour posted as a PR comment with embedded screenshots
   from both iOS and Android, covering the full extent of the functionality.

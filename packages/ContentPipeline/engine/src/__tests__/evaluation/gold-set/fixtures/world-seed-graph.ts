@@ -40,7 +40,7 @@ export interface WorldSeedGraphPermission {
 
 export const WORLD_SEED_GRAPH = {
     Organizations: [
-        { ID: 'org-canon-01', Name: 'Blue Cypress Governance Guild', Domain: 'Governance & Policy' },
+        { ID: 'org-canon-01', Name: 'Northstar Governance Guild', Domain: 'Governance & Policy' },
         { ID: 'org-canon-02', Name: 'Meridian SaaS Finance Co', Domain: 'Finance & Metrics' },
     ] satisfies readonly WorldSeedOrganization[],
     Roles: [

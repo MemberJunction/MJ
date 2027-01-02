@@ -180,7 +180,7 @@ export type PartialEgressAuditorConfig = Partial<EgressAuditorConfig>;
 /** Policy document authored at one tier of the 5-tier hierarchy. */
 export interface EgressTierPolicyDocument {
     Tier: EgressPolicyTier;
-    /** Human-readable scope label (e.g. `"Org Security Ceiling"`, `"Chief of Staff Agent"`, `"Amith × CoS"`). */
+    /** Human-readable scope label (e.g. `"Org Security Ceiling"`, `"Chief of Staff Agent"`, `"Alex × CoS"`). */
     ScopeLabel: string;
     /** Optional entity/record identifier for Agent, User, or User×Agent scope. */
     ScopeId?: string;

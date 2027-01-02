@@ -2,7 +2,7 @@
 
 **Bundle:** [`autodev/`](../../autodev/) (zero MJ dependency)
 **Status:** Phase 1 (Quality) live — proof of concept
-**Owner:** Amith
+**Owner:** Alex
 
 `autodev` is the umbrella for autonomous software-engineering work on a repo. It uses **Claude Code itself** as both the harness and the orchestrator: a **cron trigger fires a fresh Claude Code session** on an interval, that session runs **one bounded unit of work** via the `/autodev-tick` slash command, and then exits. Durability comes from the cron + external state, not from keeping a session alive.
 

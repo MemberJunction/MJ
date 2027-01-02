@@ -97,6 +97,18 @@
                                   {{ prompt.Status }}
                                 </mj-badge>
                               }
+                              @if (GetPrivacyRequirementName(prompt); as privacyName) {
+                                <mj-badge
+                                  class="meta-item"
+                                  Tone="info"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill
+                                  [title]="'Privacy Requirement: ' + privacyName">
+                                  <i class="fa-solid fa-shield-halved"></i>
+                                  {{ privacyName }}
+                                </mj-badge>
+                              }
                             </div>
                           </div>
                         </div>
@@ -204,6 +216,7 @@
                           </span>
                         </th>
                         <th>Template</th>
+                        <th>Privacy</th>
                         <th>Actions</th>
                       </tr>
                     </thead>
@@ -238,6 +251,16 @@
                             }
                           </td>
                           <td>
+                            @if (GetPrivacyRequirementName(prompt); as privacyName) {
+                              <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                                <i class="fa-solid fa-shield-halved"></i>
+                                {{ privacyName }}
+                              </mj-badge>
+                            } @else {
+                              <span class="text-muted">Inherits default</span>
+                            }
+                          </td>
+                          <td>
                             <div class="table-actions">
                               @if (UserCanReadPrompts) {
                                 <button
@@ -265,6 +288,17 @@
                   </table>
                 </div>
               }
+
+              <!-- Model Priority Matrix View -->
+              @if (viewMode === 'priority-matrix') {
+                <div class="prompts-matrix-wrap">
+                  <app-model-prompt-priority-matrix
+                    [SelectedPrompts]="FilteredPromptsAsEntities"
+                    [Provider]="ProviderToUse"
+                    (PromptSelected)="OnMatrixPromptSelected($event)">
+                  </app-model-prompt-priority-matrix>
+                </div>
+              }
             }
           }
   </mj-page-body>
@@ -276,7 +310,7 @@
        utility and punched through the records region's hidden main area. -->
   <mj-slide-panel
     [Visible]="detailPanelVisible"
-    [WidthPx]="480"
+    [WidthPx]="DetailTab === 'versions' ? 760 : 480"
     [MinWidthPx]="400"
     (Closed)="closeDetailPanel()">
     <div class="detail-panel-flow">
@@ -297,7 +331,28 @@
         </button>
       </div>
 
+      <!-- Panel Sub-View Switcher -->
+      <div class="detail-panel-tabs" role="tablist">
+        <button
+          type="button"
+          class="detail-tab-btn"
+          [class.active]="DetailTab === 'details'"
+          (click)="SetDetailTab('details')">
+          <i class="fa-solid fa-circle-info"></i>
+          Details
+        </button>
+        <button
+          type="button"
+          class="detail-tab-btn"
+          [class.active]="DetailTab === 'versions'"
+          (click)="SetDetailTab('versions')">
+          <i class="fa-solid fa-clock-rotate-left"></i>
+          Version History
+        </button>
+      </div>
+
       <!-- Panel Content -->
+      @if (DetailTab === 'details') {
       <div class="detail-panel-content">
         <!-- Status Section -->
         <div class="detail-section">
@@ -311,6 +366,12 @@
                 <i class="fa-solid fa-file-code"></i>
                 Has Template
               </span>
+            }
+            @if (GetPrivacyRequirementName(selectedPrompt); as privacyName) {
+              <mj-badge Tone="info" Variant="subtle" Size="sm" Pill>
+                <i class="fa-solid fa-shield-halved"></i>
+                {{ privacyName }}
+              </mj-badge>
             }
           </div>
         </div>
@@ -359,6 +420,12 @@
                 <span class="detail-value">{{ selectedPrompt.MinPowerRank }}</span>
               </div>
             }
+            <div class="detail-item">
+              <span class="detail-label">Privacy Requirement</span>
+              <span class="detail-value">
+                {{ GetPrivacyRequirementName(selectedPrompt) || 'Inherits Default' }}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -380,9 +447,25 @@
           </div>
         </div>
       </div>
+      } @else {
+        <div class="detail-panel-embedded">
+          <app-prompt-version-control
+            [Prompt]="SelectedPromptEntity"
+            [Provider]="ProviderToUse">
+          </app-prompt-version-control>
+        </div>
+      }
 
       <!-- Panel Actions -->
       <div class="detail-panel-actions">
+        <button
+          type="button"
+          class="detail-action-btn secondary"
+          (click)="OpenPromptInSimulator(selectedPrompt, $event)"
+          title="Evaluate effective privacy policy for this prompt">
+          <i class="fa-solid fa-flask"></i>
+          Simulate Policy
+        </button>
         @if (selectedPrompt.Status === 'Active') {
           <button
             type="button"

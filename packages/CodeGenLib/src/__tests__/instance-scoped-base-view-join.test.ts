@@ -137,7 +137,7 @@ describe('CodeGen base-view joins for multi-instance shared tables', () => {
         const singlePkBlast = new EntityInfo({
             ID: 'ent-blast',
             Name: 'Rasa Blasts',
-            SchemaName: 'rasa_bluecypress',
+            SchemaName: 'rasa_northstar',
             BaseTable: 'Blast',
             BaseTableCodeName: 'Blast',
             BaseView: 'vwBlasts',

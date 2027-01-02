@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import type { RequestBindingCommand } from '@memberjunction/ai-core-plus';
 import {
+    ApplyOptInInboxChannelOrgSettings,
     ParseStrictBindingAllowedScopes,
     ValidateAllowedScopes,
     type BindingChangeOperation,
@@ -654,10 +655,11 @@ export class ConnectedAccountsClientService {
         }
 
         const rv = RunView.FromMetadataProvider(provider);
-        const [viewResults, availabilityMap] = await Promise.all([
+        const [viewResults, availabilityResult] = await Promise.all([
             rv.RunViews(queries),
             this.fetchAllProviderAvailability(provider),
         ]);
+        const availabilityMap = availabilityResult.Providers;
 
         const typeRows = (viewResults[0]?.Success ? viewResults[0].Results : []) as MJUserConnectedAccountTypeEntity[];
         const connectedAccounts = (viewResults[1]?.Success ? viewResults[1].Results : []) as MJUserConnectedAccountEntity[];
@@ -695,22 +697,28 @@ export class ConnectedAccountsClientService {
             IconClass: sanitizeSafeIconClass(app.Icon, 'fa-solid fa-layer-group'),
         }));
 
+        const rawInboxChannelTypes: InboxChannelTypeLite[] = inboxChannelRows.map((ct) => ({
+            ID: ct.ID,
+            Name: ct.Name,
+            DisplayName: ct.DisplayName || ct.Name,
+            DriverClass: ct.DriverClass,
+            Description: ct.Description ?? null,
+            Icon: ct.Icon ?? null,
+            UserConnectedAccountTypeID: ct.UserConnectedAccountTypeID ?? null,
+            IsActive: Boolean(ct.IsActive),
+        }));
+        const effectiveInboxChannelTypes = ApplyOptInInboxChannelOrgSettings(
+            rawInboxChannelTypes,
+            availabilityResult.InboxChannelOrgEnabled,
+        );
+
         return {
             AccountTypes: accountTypes,
             ConnectedAccounts: connectedAccounts,
             AccountBindings: accountBindings,
             AgentTargets: agentTargets,
             ApplicationTargets: applicationTargets,
-            InboxChannelTypes: inboxChannelRows.map((ct) => ({
-                ID: ct.ID,
-                Name: ct.Name,
-                DisplayName: ct.DisplayName || ct.Name,
-                DriverClass: ct.DriverClass,
-                Description: ct.Description ?? null,
-                Icon: ct.Icon ?? null,
-                UserConnectedAccountTypeID: ct.UserConnectedAccountTypeID ?? null,
-                IsActive: Boolean(ct.IsActive),
-            })),
+            InboxChannelTypes: effectiveInboxChannelTypes,
             InboxAccounts: inboxAccountRows.map((acc) => ({
                 ID: acc.ID,
                 ChannelTypeID: acc.ChannelTypeID,
@@ -1237,16 +1245,31 @@ export class ConnectedAccountsClientService {
                     ? `${baseLabel} — Teams`
                     : ch.DriverClass === 'TeamsDelegatedChannels'
                       ? `${baseLabel} — Teams Channels`
-                      : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
+                      : ch.DriverClass === 'GoogleChat'
+                        ? `${baseLabel} — Google Chat`
+                        : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
             newAcct.AddressOrHandle = account.ExternalEmail?.trim() || currentUser.Email;
             if (ch.DriverClass === 'OutlookGraph') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
             } else if (ch.DriverClass === 'GmailOAuth') {
                 newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
-            } else if (ch.DriverClass === 'TeamsDelegatedChannels' || ch.DriverClass === 'Slack') {
+            } else if (
+                ch.DriverClass === 'TeamsDelegatedChannels' ||
+                ch.DriverClass === 'Slack'
+            ) {
                 newAcct.SyncPolicyJSON = JSON.stringify({
                     channelSubscription: {
                         Mode: 'all_except_suppressed',
+                        SuppressedChannelIDs: [],
+                        SelectedChannelIDs: [],
+                        FilterMode: 'all_messages',
+                    },
+                });
+            } else if (ch.DriverClass === 'GoogleChat') {
+                // Match server-side opt-in default ('none') so spaces/DMs are never ingested silently before selection.
+                newAcct.SyncPolicyJSON = JSON.stringify({
+                    channelSubscription: {
+                        Mode: 'none',
                         SuppressedChannelIDs: [],
                         SelectedChannelIDs: [],
                         FilterMode: 'all_messages',
@@ -1353,11 +1376,15 @@ export class ConnectedAccountsClientService {
 
     private async fetchAllProviderAvailability(
         provider: IMetadataProvider
-    ): Promise<UUIDMap<ProviderAvailabilityDto>> {
+    ): Promise<{
+        Providers: UUIDMap<ProviderAvailabilityDto>;
+        InboxChannelOrgEnabled: Record<string, boolean>;
+    }> {
         const map = new UUIDMap<ProviderAvailabilityDto>();
+        const inboxChannelOrgEnabled: Record<string, boolean> = {};
         const conn = this.ResolveApiConnection(provider);
         if (!conn || typeof fetch !== 'function') {
-            return map;
+            return { Providers: map, InboxChannelOrgEnabled: inboxChannelOrgEnabled };
         }
         try {
             const resp = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
@@ -1366,18 +1393,28 @@ export class ConnectedAccountsClientService {
                 headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
             });
             if (!resp.ok) {
-                return map;
+                return { Providers: map, InboxChannelOrgEnabled: inboxChannelOrgEnabled };
             }
-            const body = (await resp.json()) as { providers?: ProviderAvailabilityDto[] } | null;
+            const body = (await resp.json()) as {
+                providers?: ProviderAvailabilityDto[];
+                inboxChannelOrgEnabled?: Record<string, unknown>;
+            } | null;
             for (const item of body?.providers ?? []) {
                 if (item.typeId) {
                     map.Set(item.typeId, item);
                 }
             }
+            if (body?.inboxChannelOrgEnabled && typeof body.inboxChannelOrgEnabled === 'object') {
+                for (const [driver, val] of Object.entries(body.inboxChannelOrgEnabled)) {
+                    if (typeof val === 'boolean') {
+                        inboxChannelOrgEnabled[driver] = val;
+                    }
+                }
+            }
         } catch {
             // Fall back cleanly to entity metadata when availability endpoint is unreachable.
         }
-        return map;
+        return { Providers: map, InboxChannelOrgEnabled: inboxChannelOrgEnabled };
     }
 
     private mapTypeEntityToCatalogItem(

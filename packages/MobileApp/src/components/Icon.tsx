@@ -37,6 +37,12 @@ const D = (props: IconProps & { children: React.ReactNode }) => {
  * `color` as their fill rather than stroke.
  */
 export const Icons = {
+    Robot: (p: IconProps) => (
+        <D {...p}>
+            <Rect x={3} y={6} width={18} height={15} rx={4} />
+            <Path d="M12 6V2H9M8 11v2m8-2v2m-6 4h4" />
+        </D>
+    ),
     Menu: (p: IconProps) => (<D {...p}><Path d="M3 6h18M3 12h18M3 18h18" /></D>),
     Plus: (p: IconProps) => (<D {...p}><Path d="M12 5v14M5 12h14" /></D>),
     Search: (p: IconProps) => (<D {...p}><Circle cx={11} cy={11} r={7} /><Path d="M21 21l-4-4" /></D>),
@@ -116,6 +122,8 @@ export const Icons = {
     ExternalLink: (p: IconProps) => (<D {...p}><Path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6" /><Polyline points="15 3 21 3 21 9" /><Path d="M10 14L21 3" /></D>),
     /** Archive — 1-tap inbox archive action glyph. */
     Archive: (p: IconProps) => (<D {...p}><Rect x={2} y={3} width={20} height={5} rx={1} /><Path d="M4 8v11a2 2 0 002 2h12a2 2 0 002-2V8M10 12h4" /></D>),
+    /** Trash — inbox delete action glyph. */
+    Trash: (p: IconProps) => (<D {...p}><Path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6M10 11v6M14 11v6" /></D>),
     /** Clock — 1-tap inbox snooze action glyph. */
     Clock: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={9} /><Polyline points="12 7 12 12 15.5 14" /></D>),
     /** Monitor — Desktop Explorer surface glyph. */
@@ -128,5 +136,13 @@ export const Icons = {
     MapPin: (p: IconProps) => (<D {...p}><Path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z" /><Circle cx={12} cy={10} r={3} /></D>),
     /** AlertTriangle — calendar conflict / incomplete coverage warning glyph. */
     AlertTriangle: (p: IconProps) => (<D {...p}><Path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /><Path d="M12 9v4M12 17h.01" /></D>),
+    /** BookOpen — Library application and document reader glyph. */
+    BookOpen: (p: IconProps) => (<D {...p}><Path d="M2 3h6a4 4 0 014 4v14a3 3 0 00-3-3H2z" /><Path d="M22 3h-6a4 4 0 00-4 4v14a3 3 0 013-3h7z" /></D>),
+    /** Folder — Projects and collections folder glyph. */
+    Folder: (p: IconProps) => (<D {...p}><Path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" /></D>),
+    /** Layers — Collections and grouped artifacts glyph. */
+    Layers: (p: IconProps) => (<D {...p}><Polyline points="12 2 2 7 12 12 22 7 12 2" /><Polyline points="2 17 12 22 22 17" /><Polyline points="2 12 12 17 22 12" /></D>),
+    /** MoreHorizontal — compact overflow actions trigger glyph. */
+    MoreHorizontal: (p: IconProps) => (<D {...p}><Circle cx={5} cy={12} r={1.5} /><Circle cx={12} cy={12} r={1.5} /><Circle cx={19} cy={12} r={1.5} /></D>),
     Settings: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={3} /><Path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z" /></D>),
 };

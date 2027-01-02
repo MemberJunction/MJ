@@ -53,7 +53,8 @@ export class MJAIModelFormComponent extends BaseFormComponent {
             { sectionKey: 'mJFeatureValueCaches', sectionName: 'Feature Value Caches', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalsProposingModelID', sectionName: 'AI Agent Learning Cycle Proposals (Proposing Model)', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalsAIReviewerModelID', sectionName: 'AI Agent Learning Cycle Proposals (AI Reviewer Model)', isExpanded: false },
-            { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false }
+            { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
+            { sectionKey: 'mJAIVendorAgreementTerms', sectionName: 'AI Vendor Agreement Terms', isExpanded: false }
         ]);
     }
 }

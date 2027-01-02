@@ -195,6 +195,7 @@ export function IsChatChannelThread(
   if (
     thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
     thread.ChannelDriverClass === 'TeamsDelegatedChannels' ||
+    thread.ChannelDriverClass === 'GoogleChat' ||
     thread.ChannelDriverClass === 'MJCollaboration' ||
     EXPLICIT_CHAT_DRIVER_RE.test(thread.ChannelDriverClass ?? '')
   ) {

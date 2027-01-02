@@ -2,7 +2,7 @@
 
 **Status:** Design / implementation plan (pre-build)
 **Date:** 2026-06-01
-**Owner:** Amith Nagarajan
+**Owner:** Alex Morgan
 **Scope:** `packages/AI/Agents`, `packages/AI/CorePlus`, `packages/MJCoreEntities` (ConversationEngine + entities), `packages/MJServer` (resolvers), one migration in `migrations/v5/`.
 
 ---

@@ -136,6 +136,11 @@ vi.mock('@memberjunction/aiengine', () => ({
             Config: vi.fn().mockResolvedValue(undefined),
             Models: [{ Name: 'gpt-4', APIName: 'gpt-4', DriverClass: 'OpenAILLM', APINameOrName: 'gpt-4' }],
             GetHighestPowerModel: vi.fn().mockResolvedValue(null),
+            CreateGovernedAIDriver: vi.fn(async (req: { BaseClass?: unknown; DriverClass?: string }) => ({
+                driver: mockCreateInstance(req.BaseClass, req.DriverClass ?? '', 'test-api-key'),
+                credentialId: null,
+                requirementIds: [],
+            })),
         },
     },
 }));

@@ -1,6 +1,6 @@
 # Omnibar Command Palette — UX Review Feedback
 
-**Reviewer:** Matt Chriest (design lead) · **Date:** 2026-07-07 · **Branch:** `omnibar-command-palette`
+**Reviewer:** Core Engineer (design lead) · **Date:** 2026-07-07 · **Branch:** `omnibar-command-palette`
 
 First hands-on design review of the Ctrl+K omnibar. Items are numbered in the order raised.
 Status: `fixed` = implemented on this branch (2026-07-07 pass) · `open` = not yet addressed · `deferred` = consciously out of scope for this PR · `decided` = design decision recorded, no code change.

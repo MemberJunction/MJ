@@ -12,11 +12,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
+import { AgentAvatar } from '@/components/AgentAvatar';
 import { AgentAvatarStack } from '@/components/AgentAvatarStack';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
-import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
-import { SendMessage, type SendProgress } from '@/data/services/agents';
+import { AdaptAgentRef, AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
+import { GetCachedTargetAgent, GetThinkingAgent, ResolveTargetAgent, SendMessage, type AgentOption, type SendProgress } from '@/data/services/agents';
 import {
     AttachCapturedFile,
     type AttachmentUploadProgress,
@@ -28,14 +29,17 @@ import {
 } from '@/data/services/attachment-upload-service';
 import { UseMJ } from '@/providers/mj-provider';
 import { ConsumePendingChatHandoff } from '@/data/pending-chat-handoff';
-import { GetDefaultAgentId } from '@/data/preferences';
+import { GetDefaultAgentId, GetDefaultAgentName } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
 import { ArtifactMessageCard } from '@/chat/artifacts/ArtifactMessageCard';
+import { ActionableCommandsBar } from '@/chat/commands/ActionableCommandsBar';
 import { AgentProgressCard } from '@/chat/progress/AgentProgressCard';
+import {
+    MobileArtifactViewerModal,
+    type ActiveArtifactSheetRequest,
+} from '@/artifacts/MobileArtifactViewer';
 import { Metadata } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
-import type { MJConversationArtifactEntity } from '@memberjunction/core-entities';
 import { MJComposer } from '@/chat/composer/MJComposer';
 import { useConversation, useConversations } from '@/hooks/useConversations';
 import { UseConversationStreaming } from '@/hooks/useConversationStreaming';
@@ -76,12 +80,15 @@ export default function ChatThreadScreen() {
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
 
     const { attachmentUploadService } = UseMJ();
+    const [activeAgent, setActiveAgent] = useState<AgentOption | null>(null);
+    const activeTurn = useRef<symbol | null>(null);
     const [sending, setSending] = useState(false);
     const [stalled, setStalled] = useState(false);
     const [progress, setProgress] = useState<SendProgress | null>(null);
     const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
     const [pendingUserText, setPendingUserText] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(null);
+    const [activeArtifactSheet, setActiveArtifactSheet] = useState<ActiveArtifactSheetRequest | null>(null);
     const scrollRef = useRef<ScrollView>(null);
     const uploadAbortRef = useRef<AbortController | null>(null);
 
@@ -114,12 +121,15 @@ export default function ChatThreadScreen() {
     useEffect(() => {
         uploadAbortRef.current?.abort();
         uploadAbortRef.current = null;
+        activeTurn.current = null;
+        setActiveAgent(null);
         setSending(false);
         setStalled(false);
         setProgress(null);
         setUploadProgress(null);
         setPendingUserText(null);
         setSendError(null);
+        setActiveArtifactSheet(null);
         autoSentRef.current = false;
         return () => {
             uploadAbortRef.current?.abort();
@@ -137,6 +147,17 @@ export default function ChatThreadScreen() {
 
     const handleSend = useCallback(async (text: string, attachment: CapturedAttachment | null = null) => {
         if (!id || !text.trim()) return;
+        // Resolve alongside the send so a cold roster never delays saving the user's message.
+        const turn = Symbol();
+        activeTurn.current = turn;
+        const agentId = GetDefaultAgentId();
+        const cached = GetCachedTargetAgent(text, agentId);
+        setActiveAgent(cached);
+        if (!cached) {
+            void ResolveTargetAgent(text, agentId).then(agent => {
+                if (activeTurn.current === turn) setActiveAgent(agent);
+            }).catch(() => { /* SendMessage owns routing errors. */ });
+        }
         setSending(true);
         setSendError(null);
         setStalled(false);
@@ -148,7 +169,7 @@ export default function ChatThreadScreen() {
             const send = SendMessage({
                 conversationId: id,
                 text: text.trim(),
-                agentId: GetDefaultAgentId(),
+                agentId,
                 onProgress: (p) => setProgress(p),
                 onReplyAccepted: (aiId) => {
                     acceptedAiMessageId = aiId;
@@ -214,10 +235,14 @@ export default function ChatThreadScreen() {
         } catch (e) {
             setSendError(e instanceof Error ? e.message : String(e));
         } finally {
-            setSending(false);
-            setProgress(null);
-            setUploadProgress(null);
-            setPendingUserText(null);
+            if (activeTurn.current === turn) {
+                activeTurn.current = null;
+                setActiveAgent(null);
+                setSending(false);
+                setProgress(null);
+                setUploadProgress(null);
+                setPendingUserText(null);
+            }
         }
     }, [attachmentUploadService, id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
@@ -247,7 +272,16 @@ export default function ChatThreadScreen() {
             .slice(0, 5);
     }, [allConversations, id, Colors]);
 
-    const primaryAgent = view?.participants[0] ?? null;
+    const defaultAgent = useMemo(() => {
+        const preferredId = GetDefaultAgentId();
+        const cached = GetCachedTargetAgent('', preferredId);
+        const name = cached?.name ?? GetDefaultAgentName();
+        return name ? AdaptAgentRef(preferredId, name, Colors, cached ?? undefined) : null;
+    }, [id, Colors]);
+    const respondingAgent = activeAgent ?? (sending ? GetThinkingAgent(streamedProgress ?? progress?.message) : null);
+    const primaryAgent = respondingAgent
+        ? AdaptAgentRef(respondingAgent.id, respondingAgent.name, Colors, respondingAgent)
+        : defaultAgent ?? view?.participants[0] ?? null;
 
     if (!view) {
         const stillLoading = loading;
@@ -289,7 +323,7 @@ export default function ChatThreadScreen() {
                 <View style={styles.topChrome}>
                     <ChatHeader
                         title={view.title}
-                        participants={view.participants}
+                        participants={primaryAgent && (sending || !view.participants.length) ? [primaryAgent] : view.participants}
                         messageCount={view.messageCount}
                         live={view.live || sending}
                     />
@@ -323,9 +357,9 @@ export default function ChatThreadScreen() {
                                     <MessageRenderer
                                         key={item.message.id}
                                         message={item.message}
-                                        artifacts={view.artifacts}
                                         streamedProgress={item.message.kind === 'agent' && item.message.Status === 'In-Progress' ? streamedProgress : null}
                                         onSuggestPress={(prompt) => void handleSend(prompt)}
+                                        onOpenArtifact={(req) => setActiveArtifactSheet(req)}
                                         sending={sending}
                                     />
                                 ) : (
@@ -355,9 +389,7 @@ export default function ChatThreadScreen() {
                     {sending ? (
                         <View style={styles.agentMsg}>
                             <View style={styles.agentLine}>
-                                <View style={[styles.agentAv, { backgroundColor: primaryAgent?.color ?? Colors.brand }]}>
-                                    <Text style={styles.agentAvText}>{primaryAgent?.initial ?? 'A'}</Text>
-                                </View>
+                                {primaryAgent ? <AgentAvatar agent={primaryAgent} size={26} /> : null}
                                 <Text style={styles.agentName}>{primaryAgent?.name ?? 'Assistant'}</Text>
                                 <View style={styles.livePill}>
                                     <View style={styles.livePillDot} />
@@ -402,7 +434,11 @@ export default function ChatThreadScreen() {
                     <View style={{ height: 10 }} />
                 </ScrollView>
 
-                <ArtifactDockHandle conversationId={view.id} count={view.artifacts.length} />
+                <ArtifactDockHandle conversationId={view.id} count={view.artifactCount} />
+                <MobileArtifactViewerModal
+                    Request={activeArtifactSheet}
+                    OnClose={() => setActiveArtifactSheet(null)}
+                />
                 {uploadProgress ? (
                     <View style={styles.uploadBanner} accessibilityRole="progressbar">
                         <View style={styles.uploadBannerTop}>
@@ -541,15 +577,15 @@ function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip
  */
 function MessageRenderer({
     message,
-    artifacts,
     streamedProgress,
     onSuggestPress,
+    onOpenArtifact,
     sending,
 }: {
     message: AdaptedMessage;
-    artifacts: MJConversationArtifactEntity[];
     streamedProgress?: string | null;
     onSuggestPress?: (prompt: string) => void;
+    onOpenArtifact?: (req: ActiveArtifactSheetRequest) => void;
     sending?: boolean;
 }) {
     const { Colors } = UseTheme();
@@ -585,9 +621,7 @@ function MessageRenderer({
     return (
         <View style={styles.agentMsg}>
             <View style={styles.agentLine}>
-                <View style={[styles.agentAv, { backgroundColor: message.Agent.color }]}>
-                    <Text style={styles.agentAvText}>{message.Agent.initial}</Text>
-                </View>
+                <AgentAvatar agent={message.Agent} size={26} />
                 <Text style={styles.agentName}>{message.Agent.name}</Text>
                 {metaParts.length > 0 ? (
                     <Text style={styles.agentMeta}>· {metaParts.join(' · ')}</Text>
@@ -599,11 +633,45 @@ function MessageRenderer({
             {message.Status === 'In-Progress' ? (
                 <AgentProgressCard Message={streamedProgress} AgentName={message.Agent.name} />
             ) : null}
-            {message.artifactId ? (
-                <ArtifactMessageCard
-                    ArtifactID={message.artifactId}
-                    Name={ArtifactNameFor(artifacts, message.artifactId)}
-                    TypeName={ArtifactTypeFor(artifacts, message.artifactId)}
+            {message.Artifacts.length > 0 ? (
+                <View>
+                    {message.Artifacts.map((art) => (
+                        <ArtifactMessageCard
+                            key={`${art.ArtifactID}:${art.ArtifactVersionID ?? 'latest'}`}
+                            ArtifactID={art.ArtifactID}
+                            ArtifactVersionID={art.ArtifactVersionID}
+                            Source={art.Source}
+                            Name={art.Name}
+                            TypeName={art.TypeName}
+                            Version={art.VersionNumber}
+                            OnPress={
+                                onOpenArtifact
+                                    ? () =>
+                                          onOpenArtifact({
+                                              ArtifactID: art.ArtifactID,
+                                              ArtifactVersionID: art.ArtifactVersionID,
+                                              Source: art.Source,
+                                          })
+                                    : undefined
+                            }
+                        />
+                    ))}
+                </View>
+            ) : null}
+            {message.ActionableCommands.length > 0 ? (
+                <ActionableCommandsBar
+                    Commands={message.ActionableCommands}
+                    Disabled={sending}
+                    OnOpenArtifact={
+                        onOpenArtifact
+                            ? (artifactId, source, versionId) =>
+                                  onOpenArtifact({
+                                      ArtifactID: artifactId,
+                                      Source: source,
+                                      ArtifactVersionID: versionId ?? null,
+                                  })
+                            : undefined
+                    }
                 />
             ) : null}
             {message.Status === 'Complete' && message.Body.trim().length > 0 ? (
@@ -645,14 +713,6 @@ function MessageRenderer({
             ) : null}
         </View>
     );
-}
-
-function ArtifactNameFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
-    return artifacts.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null;
-}
-
-function ArtifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
-    return artifacts.find((a) => UUIDsEqual(a.ID, id))?.ArtifactType ?? null;
 }
 
 /** Splits user text on `@mention` tokens and wraps mentions in emphasized `<Text>`. */
@@ -786,8 +846,6 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
 
     agentMsg: { marginBottom: 22 },
     agentLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-    agentAv: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-    agentAvText: { color: Colors.inverse, fontSize: 11.5, fontWeight: '700' },
     agentName: { fontSize: 14, fontWeight: Type.semibold, color: Colors.ink },
     agentMeta: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.ink3 },
     livePill: {

@@ -6,7 +6,7 @@
 > **Relationship to other plans:** Supersedes the standalone `MJQueryMaterializationPlan.md` draft and picks up the "View-Query Bridge" future phase sketched in [`composable-queries-next-steps.md`](composable-queries-next-steps.md).
 
 > ## ⚠️ AMENDMENT (2026-06 — divergence from original scope)
-> The original plan scopes materialization to a **performance optimization for hot _local_ stored Queries / entity base views — it does not address External Data Sources at all.** Per leadership direction (AN-BC) and the unified external-data strategy (#2914), we are **elevating External Data Source composition — "mirror external data into MJ on a schedule" — to a first-class, near-term use case**, ahead of the original Phase 2 (local parameterization). This **reuses the existing Phase 1 mechanism** (MJ-managed table + wrapper view + scheduled refresh + atomic swap), not a new subsystem. See **[§1A — External Data Source Composition](#1a-eds-composition)** and the revised **[§16 Phasing](#16-phasing)**. Recorded here as a deliberate divergence from the original design record; the original sections below are preserved as written.
+> The original plan scopes materialization to a **performance optimization for hot _local_ stored Queries / entity base views — it does not address External Data Sources at all.** Per leadership direction (maintainer) and the unified external-data strategy (#2914), we are **elevating External Data Source composition — "mirror external data into MJ on a schedule" — to a first-class, near-term use case**, ahead of the original Phase 2 (local parameterization). This **reuses the existing Phase 1 mechanism** (MJ-managed table + wrapper view + scheduled refresh + atomic swap), not a new subsystem. See **[§1A — External Data Source Composition](#1a-eds-composition)** and the revised **[§16 Phasing](#16-phasing)**. Recorded here as a deliberate divergence from the original design record; the original sections below are preserved as written.
 
 ---
 
@@ -59,7 +59,7 @@ On top of that base we lean on three things to keep analytics tractable:
 > **This section is an amendment** (see the banner at the top). Everything outside this section is the original plan, which targets *local* hot-path optimization and does not mention External Data Sources. We add EDS composition as a first-class use case **without changing the underlying mechanism.**
 
 ### Why this is here
-EDS (#2449) gives MJ **live, read-only** access to external systems through per-source drivers, but deliberately **cannot join external data with local data — or across two different external sources — at read time** (different engines; per-user RLS can't be enforced remotely). Leadership's stated intent is to *"materialize quite a lot of data that could be a **combination of internal and external**"* (AN-BC), and the unified strategy (#2914) names the canonical use case: *"Mirror a SQL Server into MJ on a schedule = Live-read (EDS) + Materialize (#2770)."* **Materialization is the mechanism that closes EDS's cross-source-join gap.**
+EDS (#2449) gives MJ **live, read-only** access to external systems through per-source drivers, but deliberately **cannot join external data with local data — or across two different external sources — at read time** (different engines; per-user RLS can't be enforced remotely). Leadership's stated intent is to *"materialize quite a lot of data that could be a **combination of internal and external**"* (maintainer), and the unified strategy (#2914) names the canonical use case: *"Mirror a SQL Server into MJ on a schedule = Live-read (EDS) + Materialize (#2770)."* **Materialization is the mechanism that closes EDS's cross-source-join gap.**
 
 ### How it works on the existing mechanism (no new subsystem)
 A stored Query can already carry `Query.ExternalDataSourceID` (an EDS-backed query), and an entity can be EDS-backed (`Entity.ExternalDataSourceID`). Materializing either one:
@@ -436,7 +436,7 @@ MJ **already** has query-result caching — `Query.CacheEnabled` / `CacheTTLMinu
 - Read-only enforcement; `DataSource: 'Live' | 'Materialized'` read-path param; selection-contract metadata; last-refreshed/freshness surfacing.
 - **RLS downgrade gate** (§6.2) — ship from day one; it's a security guarantee, not a Phase-4 nicety.
 
-**Phase 1.5 — External Data Source composition** *(Amendment — see [§1A](#1a-eds-composition); prioritized ahead of Phase 2 per AN-BC + #2914)*
+**Phase 1.5 — External Data Source composition** *(Amendment — see [§1A](#1a-eds-composition); prioritized ahead of Phase 2 per maintainer + #2914)*
 - Materialize EDS-backed stored Queries and external entity base views: the refresh driver runs the source read through the EDS path and persists into the MJ-managed table (reusing all of Phase 1's table/view/swap machinery).
 - Enable "mirror external → join locally" by composition (no new join engine); document the recipe for Skip / QueryBuilder / Database Research Agent.
 - Remote-appropriate refresh/freshness defaults; RLS-downgrade-gate semantics for sources with no MJ RLS to carry.

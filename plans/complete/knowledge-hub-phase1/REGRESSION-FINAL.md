@@ -28,7 +28,7 @@
 | R-0.5 | `mj sync push` for applications | PASS | 37 records unchanged (already synced) |
 | R-0.6 | MJAPI (port 4000) + MJExplorer (port 4201) running | PASS | Both servers start and respond |
 | R-0.7 | Clear browser data for clean start | PASS | Fresh Playwright profile used |
-| R-0.8 | Auth0 login with test credentials | PASS | `da-robot-tester@bluecypress.io` authenticated via Auth0 |
+| R-0.8 | Auth0 login with test credentials | PASS | `dev-user@northstar.example` authenticated via Auth0 |
 
 ---
 

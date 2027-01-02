@@ -1,7 +1,7 @@
 # Query Management UX — Analysis & Design Plan
 
 **Date:** 2026-03-11
-**Branch:** EL-BC
+**Branch:** mj-maintainer
 **Author:** Investigation + design session
 
 ---

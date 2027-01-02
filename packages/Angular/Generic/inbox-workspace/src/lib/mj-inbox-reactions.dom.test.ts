@@ -4,7 +4,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { IMetadataProvider } from '@memberjunction/core';
 import {
+  ApplyLayoutPrefsToInboxUserSettings,
+  InboxUserSettingsToLayoutPrefs,
   OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+  ParseInboxUserSettings,
+  SerializeInboxUserSettings,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   type InboxChannelTypeModel,
 } from '@memberjunction/inbox-core';
@@ -400,5 +405,117 @@ describe('InboxRemoteDataAdapter ReactionCapabilities hydration & DOM enforcemen
       ctrl.Destroy();
       host.remove();
     }
+  });
+
+  it('persists recently used reaction emojis through InboxUserSettings (UserInfoEngine schema) and hydrates Teams full Unicode capabilities', async () => {
+    const base = ParseInboxUserSettings(null);
+    const prefs = InboxUserSettingsToLayoutPrefs(base);
+    expect(prefs.RecentReactionEmojis).toEqual([]);
+
+    const updated = ApplyLayoutPrefsToInboxUserSettings(base, {
+      ...prefs,
+      RecentReactionEmojis: ['🎉', '🚀', '🔥'],
+    });
+    const serialized = SerializeInboxUserSettings(updated);
+    const hydratedPrefs = InboxUserSettingsToLayoutPrefs(ParseInboxUserSettings(serialized));
+    expect(hydratedPrefs.RecentReactionEmojis).toEqual(['🎉', '🚀', '🔥']);
+
+    // Verify Teams full-Unicode capability payload preserves QuickReactions + SupportsFullUnicodeReactions through adapter
+    vi.spyOn(InboxGetThreadOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: {
+        Found: true,
+        ThreadJSON: JSON.stringify({
+          ID: THR_OUTLOOK_ID,
+          AccountID: ACCT_OUTLOOK_ID,
+          Subject: 'Teams Launch Thread',
+          Status: 'Open',
+          IsRead: true,
+        }),
+        MessagesJSON: JSON.stringify([
+          {
+            ID: MSG_OUTLOOK_ID,
+            ThreadID: THR_OUTLOOK_ID,
+            MessageKind: 'Original',
+            Direction: 'Inbound',
+            SourceChannelKind: 'Teams',
+            SenderName: 'Robert Smith',
+            SenderAddress: 'robert@cheese-federation.org',
+            RecipientsJSON: '[]',
+            BodyPlainText: 'Release is live!',
+            ReceivedAt: '2026-12-30T15:00:00.000Z',
+            IsDraft: false,
+            MetadataJSON: JSON.stringify({
+              reactions: [{ Emoji: '🎉', ReactionType: '🎉', Count: 1, Users: [{ Name: 'Robert Smith' }], ReactedByMe: false }],
+            }),
+          },
+        ]),
+        LinksJSON: '[]',
+        ReanchoredLinksJSON: '[]',
+        TagsJSON: '[]',
+        ReactionCapabilitiesJSON: JSON.stringify({
+          Supported: true,
+          AllowedEmojis: null,
+          SupportsFullUnicodeReactions: true,
+          QuickReactions: TEAMS_QUICK_REACTIONS,
+          SupportsRemove: true,
+        }),
+      },
+    } as Awaited<ReturnType<InboxGetThreadOperation['Execute']>>);
+
+    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const hydrated = await adapter.HydrateThread(
+      {
+        ID: THR_OUTLOOK_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        ChannelTypeID: CT_OUTLOOK_ID,
+        ChannelDisplayName: 'Teams',
+        ChannelDriverClass: 'TeamsChannels',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Conversation',
+        SourceChannelKind: 'Teams',
+        Subject: 'Teams Launch Thread',
+        Snippet: 'Release is live!',
+        SenderName: 'Robert Smith',
+        SenderAddress: 'robert@cheese-federation.org',
+        Participants: [],
+        LastActivityAt: '2026-12-30T15:00:00.000Z',
+        Status: 'Open',
+        IsRead: true,
+        IsStarred: false,
+        NeedsReply: false,
+        IsExternalAudience: false,
+        HasSentMessage: false,
+        MessageCount: 1,
+        MessagesPerHour: 1,
+        MentionsCurrentUser: false,
+        Tags: [],
+        EntityLinks: [],
+        Messages: [],
+      },
+      [
+        {
+          ID: ACCT_OUTLOOK_ID,
+          ChannelTypeID: CT_OUTLOOK_ID,
+          ChannelTypeName: 'TeamsChannels',
+          DriverClass: 'TeamsChannels',
+          Category: 'FirstParty',
+          DisplayLabel: 'Claire Teams',
+          AddressOrHandle: 'claire@cheese-federation.org',
+          AccountScope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      ['cheese-federation.org'],
+    );
+
+    expect(hydrated.ReactionCapabilities).toEqual({
+      Supported: true,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      QuickReactions: [...TEAMS_QUICK_REACTIONS],
+      SupportsRemove: true,
+    });
   });
 });

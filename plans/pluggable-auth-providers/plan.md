@@ -4,7 +4,7 @@
 engine / layered resolver / public catalog endpoint / reusable login picker all built and tested.
 Scoped pre-auth branding (§6.2, third bullet) is deliberately deferred to a final phase.
 **Branch:** `claude/pluggable-auth-providers`
-**Author:** Claude (for amith@bluecypress.io)
+**Author:** Claude (for alex.morgan@northstar.example)
 **Date:** 2026-06-30
 
 ---
@@ -202,7 +202,7 @@ The picker must be reusable by **any** MJ-based application, not baked into Expl
   deliberately so a scope can point at a Company, Client, Practice or Role. Themes adopting that
   same pair would cover org **and** role without MJ core having to grow a Tenant entity.
 
-  **Theme Studio does not already solve this** (@AN-BC asked, 2026-08-05), and extending it to
+  **Theme Studio does not already solve this** (@mj-maintainer asked, 2026-08-05), and extending it to
   pre-auth is possible but is not the hard part. The scopes that exist today are "global" and
   "per-user" with nothing in between, every theme read path is post-auth, and `MJ: Themes` has no
   scoping column. Adding the scope is the prerequisite either way.

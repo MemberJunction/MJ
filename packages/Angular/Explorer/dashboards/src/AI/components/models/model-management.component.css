@@ -20,6 +20,25 @@
   background: var(--mj-bg-surface-card);
 }
 
+.vendor-roles-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.matrix-parent-row {
+  cursor: pointer;
+}
+
+.matrix-endpoint-row {
+  background: var(--mj-bg-surface-card);
+}
+
+.matrix-endpoint-indent {
+  padding-left: 28px;
+}
+
 /* View toggle now provided by <mj-view-toggle>. */
 
 .control-btn {

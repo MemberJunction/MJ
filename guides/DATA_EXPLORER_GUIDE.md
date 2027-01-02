@@ -273,7 +273,7 @@ All screenshots in `guides/images/data-explorer/*.png` are captured at `1440×90
 node scripts/capture-data-explorer-screenshots.mjs \
   --url http://localhost:4202 \
   --api-url http://localhost:4012 \
-  --dev-user da-robot-tester@bluecypress.io
+  --dev-user dev-user@northstar.example
 ```
 
 ---

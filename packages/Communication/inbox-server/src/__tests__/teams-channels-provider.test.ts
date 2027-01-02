@@ -1000,8 +1000,8 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         SenderAddress: 'alice@contoso.com',
         RecipientsJSON: '[]',
         Subject: 'Weekly AI roundup',
-        BodyPlainText: 'Starting a thread in #All things AI!',
-        BodyHTML: '<p>Starting a thread in #All things AI!</p>',
+        BodyPlainText: 'Starting a thread in #engineering-updates',
+        BodyHTML: '<p>Starting a thread in #engineering-updates</p>',
         IsDraft: false,
         IsRead: true,
         OutboxState: 'Sent',
@@ -1009,10 +1009,10 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         ReceivedAt: new Date('2026-12-30T10:00:00Z'),
         MetadataJSON: JSON.stringify({
           containerName: 'Company Team',
-          subContainerName: 'All things AI!',
+          subContainerName: 'engineering-updates',
           teamsTeamId: TEAM_ID,
           teamsChannelId: CHANNEL_ID,
-          teamsChannelName: 'All things AI!',
+          teamsChannelName: 'engineering-updates',
           teamsRootMessageId: 'root-self-1',
           teamsMessageId: 'root-self-1',
         }),
@@ -1054,7 +1054,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         OwnerUserID: USER_A_ID,
         ProviderThreadID: PROVIDER_THREAD_ID,
         Subject: 'Weekly AI roundup',
-        Snippet: 'Starting a thread in #All things AI!',
+        Snippet: 'Starting a thread in #engineering-updates',
         State: 'Open',
         UnreadCount: 0,
         MessageCount: 1,
@@ -1238,7 +1238,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         }
         if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
           return new Response(
-            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'engineering-updates', membershipType: 'standard' }),
             { status: 200 },
           );
         }
@@ -1282,7 +1282,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         expect(res?.MemberRosterUnverified).toBe(true);
         expect(res?.ErrorMessage).toBeUndefined();
         expect(res?.Recipients).toEqual([
-          { Name: '#All things AI!', Address: expectedAddr, Role: 'To', IsExternal: false },
+          { Name: '#engineering-updates', Address: expectedAddr, Role: 'To', IsExternal: false },
         ]);
       }
 
@@ -1474,7 +1474,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         }
         if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
           return new Response(
-            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'engineering-updates', membershipType: 'standard' }),
             { status: 200 },
           );
         }
@@ -1500,7 +1500,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
       expect(preview.AudienceHash).toBeTruthy();
       expect(preview.Recipients).toEqual([
         {
-          Name: '#All things AI!',
+          Name: '#engineering-updates',
           Address: BuildTeamsChannelAudienceAddress(TEAM_ID, CHANNEL_ID),
           Role: 'To',
           IsExternal: false,
@@ -1527,7 +1527,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         MessageKind: 'Original',
         ComposeTarget: { Source: 'TeamsChannel', TeamID: TEAM_ID, ChannelID: CHANNEL_ID },
         Subject: 'New AI Topic',
-        BodyPlainText: 'Hello #All things AI!',
+        BodyPlainText: 'Hello #engineering-updates',
       });
       expect(newPostRes.Success).toBe(true);
       expect(newPostRes.OutboxState).toBe('Sent');
@@ -1547,7 +1547,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         }
         if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
           return new Response(
-            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'engineering-updates', membershipType: 'standard' }),
             { status: 200 },
           );
         }
@@ -1652,7 +1652,7 @@ describe('TeamsDelegatedChannelsInboxProvider', () => {
         }
         if (method === 'GET' && url.endsWith(`/teams/${TEAM_ID}/channels/${encodeURIComponent(CHANNEL_ID)}`)) {
           return new Response(
-            JSON.stringify({ id: CHANNEL_ID, displayName: 'All things AI!', membershipType: 'standard' }),
+            JSON.stringify({ id: CHANNEL_ID, displayName: 'engineering-updates', membershipType: 'standard' }),
             { status: 200 },
           );
         }

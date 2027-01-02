@@ -16,7 +16,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
     describe('IsValidInstanceCode', () => {
         it('accepts valid lowercase slugs up to 32 characters', () => {
             expect(IsValidInstanceCode('sidecar')).toBe(true);
-            expect(IsValidInstanceCode('bluecypress')).toBe(true);
+            expect(IsValidInstanceCode('northstar')).toBe(true);
             expect(IsValidInstanceCode('pushingsend')).toBe(true);
             expect(IsValidInstanceCode('bc_acct_1')).toBe(true);
             expect(IsValidInstanceCode('a'.repeat(32))).toBe(true);
@@ -36,7 +36,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
 
     describe('DeriveInstanceCodeSlug', () => {
         it('normalizes connection names into SQL-safe lowercase slugs', () => {
-            expect(DeriveInstanceCodeSlug('Blue Cypress - Rasa')).toBe('blue_cypress_rasa');
+            expect(DeriveInstanceCodeSlug('Northstar Industrial - Rasa')).toBe('northstar_industrial_rasa');
             expect(DeriveInstanceCodeSlug('  Pushing Send! ')).toBe('pushing_send');
             expect(DeriveInstanceCodeSlug('___')).toBe('default');
         });
@@ -49,7 +49,7 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
         });
 
         it('appends instanceCode in PerInstance mode', () => {
-            expect(DeriveIntegrationSchemaName('rasa', 'bluecypress', 'Per Instance')).toBe('rasa_bluecypress');
+            expect(DeriveIntegrationSchemaName('rasa', 'northstar', 'Per Instance')).toBe('rasa_northstar');
             expect(DeriveIntegrationSchemaName('rasa', 'pushingsend', 'Per Instance')).toBe('rasa_pushingsend');
             expect(DeriveIntegrationSchemaName('HubSpot CRM', 'eu_west', 'Per Instance')).toBe('hubspot_crm_eu_west');
         });
@@ -81,12 +81,12 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
 
         it('auto-defaults InstanceCode from ConnectionName when another connection already exists', () => {
             const res = ValidateCompanyIntegrationMultiInstance(baseInput({
-                ConnectionName: 'Blue Cypress',
+                ConnectionName: 'Northstar Industrial',
                 InstanceCode: null,
                 SiblingInstanceCodes: ['default'],
             }));
             expect(res.Valid).toBe(true);
-            expect(res.ResolvedInstanceCode).toBe('blue_cypress');
+            expect(res.ResolvedInstanceCode).toBe('northstar_industrial');
         });
 
         it('requires InstanceCode in PerInstance mode when ConnectionName cannot produce a unique one', () => {
@@ -109,8 +109,8 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
 
         it('rejects duplicate InstanceCode within the same Integration', () => {
             const res = ValidateCompanyIntegrationMultiInstance(baseInput({
-                InstanceCode: 'bluecypress',
-                SiblingInstanceCodes: ['sidecar', 'bluecypress'],
+                InstanceCode: 'northstar',
+                SiblingInstanceCodes: ['sidecar', 'northstar'],
             }));
             expect(res.Valid).toBe(false);
             expect(res.Errors[0]).toMatch(/already in use/i);
@@ -150,30 +150,30 @@ describe('CompanyIntegration multi-instance validation helpers', () => {
             expect(changeMode.Errors[0]).toMatch(/cannot be changed/i);
         });
 
-        it('allows in-place adoption (NULL -> bluecypress, PerInstance) when all mapped entities already live in rasa_bluecypress', () => {
+        it('allows in-place adoption (NULL -> northstar, PerInstance) when all mapped entities already live in rasa_northstar', () => {
             const res = ValidateCompanyIntegrationMultiInstance(baseInput({
                 IsNewRecord: false,
-                InstanceCode: 'bluecypress',
+                InstanceCode: 'northstar',
                 PreviousInstanceCode: null,
                 StorageMode: 'Per Instance',
                 PreviousStorageMode: 'Shared',
-                MappedEntitySchemas: ['rasa_bluecypress', 'rasa_bluecypress'],
+                MappedEntitySchemas: ['rasa_northstar', 'rasa_northstar'],
             }));
             expect(res.Valid).toBe(true);
-            expect(res.ResolvedInstanceCode).toBe('bluecypress');
+            expect(res.ResolvedInstanceCode).toBe('northstar');
         });
 
         it('blocks in-place PerInstance adoption when mapped entities live in a different schema', () => {
             const res = ValidateCompanyIntegrationMultiInstance(baseInput({
                 IsNewRecord: false,
-                InstanceCode: 'bluecypress',
+                InstanceCode: 'northstar',
                 PreviousInstanceCode: null,
                 StorageMode: 'Per Instance',
                 PreviousStorageMode: 'Shared',
                 MappedEntitySchemas: ['rasa'],
             }));
             expect(res.Valid).toBe(false);
-            expect(res.Errors[0]).toMatch(/rasa_bluecypress/);
+            expect(res.Errors[0]).toMatch(/rasa_northstar/);
         });
 
         it('allows in-place Shared adoption (NULL -> sidecar) when mapped entities live in rasa and carry __mj_integration_InstanceCode in PK', () => {

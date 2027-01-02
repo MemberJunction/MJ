@@ -1,7 +1,7 @@
 # Pluggable MJ CLI with AI-Agent-Friendly Output
 
 **Branch:** `plan/ai-agent-console-dx`  
-**Status:** Plan v3 — updated 2026-06-17 with @cadam11's progressive-disclosure + runtime-expectation feedback (endorsed by @AN-BC) from [PR #2838 review](https://github.com/MemberJunction/MJ/pull/2838). v2 (2026-06-14) added the pluggable `BaseCLIPlugin` / `MJCLIRuntimeHost` architecture.  
+**Status:** Plan v3 — updated 2026-06-17 with @mj-core's progressive-disclosure + runtime-expectation feedback (endorsed by @mj-maintainer) from [PR #2838 review](https://github.com/MemberJunction/MJ/pull/2838). v2 (2026-06-14) added the pluggable `BaseCLIPlugin` / `MJCLIRuntimeHost` architecture.  
 **Author:** Pranav (with Claude), 2026-06-13  
 **Related work:** `chore(codegen): quiet startup chatter + add live/total timing` (e776c117d0), `fix mj sync push always exiting with code 0` (046633616c), PR #2836 (realtime infra — merge before implementation)
 
@@ -13,7 +13,7 @@ Four related problems, all addressed by the same pluggable architecture.
 
 ### 1a. AI agents can't read `mj` output
 
-`mj codegen` and `mj sync push/pull` are run constantly — by humans and by AI coding agents (Claude Code, OpenCode, etc.) alike. Amith's recent DX pass made these commands dramatically better for humans: clean spinners, live timers, quiet startup noise, a visible final summary. That work is great and this builds on it.
+`mj codegen` and `mj sync push/pull` are run constantly — by humans and by AI coding agents (Claude Code, OpenCode, etc.) alike. Alex's recent DX pass made these commands dramatically better for humans: clean spinners, live timers, quiet startup noise, a visible final summary. That work is great and this builds on it.
 
 But AI agents hit a different set of friction points:
 
@@ -42,13 +42,13 @@ Today every command in `packages/MJCLI/src/commands/` is hardcoded. There is no 
 
 The right fix is the same fix: a `BaseCLIPlugin` class and a `MJCLIRuntimeHost` that separates the concerns cleanly. Commands stop doing stdio; the host handles it. This simultaneously makes `--format=json` trivial to add uniformly and makes the CLI open to third-party plugins.
 
-### 1c. Discovering commands burns agent context (@cadam11)
+### 1c. Discovering commands burns agent context (@mj-core)
 
 The `mj` CLI already exposes a large surface — `sync`, `codegen`, `migrate`, `ai`, `app`, `dbdoc`, `baseline`, `test`, `querygen`, `bump`, `doctor`, and more, many with their own subcommands and flags. An agent that runs `mj --help` (or guesses) to figure out how to do one task pulls the *entire* command tree into context — thousands of tokens, almost all irrelevant to the task at hand. Worse, when an agent guesses a flag rather than checking, it produces invalid invocations.
 
 [linearis](https://github.com/linearis-oss/linearis#usage) solves this with **two-tier progressive disclosure**: `linearis usage` returns a ~200-token domain map, then `linearis <domain> usage` returns the 300–500-token reference for just that domain. A typical agent interaction costs ~500–700 tokens of context instead of ~13k, and the docs explicitly tell the agent: *"Do NOT guess flags or subcommands — check usage first."* We want the same for `mj`.
 
-### 1d. Agents set timeouts too aggressively (@cadam11)
+### 1d. Agents set timeouts too aggressively (@mj-core)
 
 Agents wrap `mj` calls in a shell with a timeout. Commands like `mj codegen` (scales with entity count) and `mj migrate` (a full migration is far slower than a small incremental upgrade) can legitimately run for tens of seconds to minutes. With no runtime signal, an agent picks a default timeout and kills a healthy long-running command midway — corrupting state or wasting the run. The CLI should *tell* the agent how long a command typically takes so it can budget the timeout correctly.
 
@@ -280,7 +280,7 @@ The CLI root loads all listed packages at startup, which triggers `@RegisterClas
 
 ## 5. Progressive-Disclosure Usage & Runtime Advisories
 
-This section incorporates @cadam11's PR feedback (endorsed by @AN-BC). Because every plugin already declares a `static Usage: PluginUsage` (§3), the CLI gets both an LLM-friendly discovery surface and per-command timeout guidance with no extra per-command work.
+This section incorporates @mj-core's PR feedback (endorsed by @mj-maintainer). Because every plugin already declares a `static Usage: PluginUsage` (§3), the CLI gets both an LLM-friendly discovery surface and per-command timeout guidance with no extra per-command work.
 
 ### Two-tier usage (linearis model)
 
@@ -417,8 +417,8 @@ The universal `MJCLIResult` serialized per command:
 | D8 | **Plugin registration via `mj-cli-plugins.json` in the root.** Lightweight, no new tooling. The CLI loads listed packages at startup; `@RegisterClass` does the rest. |
 | D9 | **Third-party plugins work without touching MJCLI.** Add a package, register it in `mj-cli-plugins.json`. |
 | D10 | **`--format=md` is a forward-looking slot** for AI chat UIs that want Markdown-fenced output. Implement when there's a consumer; the slot costs nothing to reserve now. |
-| D11 | **Two-tier progressive-disclosure usage (`mj usage` → `mj <domain> usage`).** Composed dynamically from each plugin's `static Usage` (linearis model). Keeps agent discovery to ~500–700 tokens instead of the full ~13k command tree, and tells the agent to check usage rather than guess flags. (@cadam11, endorsed by @AN-BC.) |
-| D12 | **Every plugin advertises a `RuntimeHint`.** Surfaced both in usage output and as a pre-execution start advisory, so agents budget timeouts and don't kill healthy long-running commands like `codegen`/`migrate`. (@cadam11.) |
+| D11 | **Two-tier progressive-disclosure usage (`mj usage` → `mj <domain> usage`).** Composed dynamically from each plugin's `static Usage` (linearis model). Keeps agent discovery to ~500–700 tokens instead of the full ~13k command tree, and tells the agent to check usage rather than guess flags. (@mj-core, endorsed by @mj-maintainer.) |
+| D12 | **Every plugin advertises a `RuntimeHint`.** Surfaced both in usage output and as a pre-execution start advisory, so agents budget timeouts and don't kill healthy long-running commands like `codegen`/`migrate`. (@mj-core.) |
 
 ---
 

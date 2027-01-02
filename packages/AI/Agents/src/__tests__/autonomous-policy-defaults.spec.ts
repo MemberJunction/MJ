@@ -276,6 +276,7 @@ describe('Slice 3 (3.3): Autonomous Coordination Policy Defaults', () => {
             AutoApplyAllowedChangeTypes: null,
             MonitorOwnMailbox: false,
             MonitorAgentMailbox: false,
+            ProjectScopeMode: 'All',
         });
     });
 

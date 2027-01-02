@@ -5,9 +5,16 @@ import { MJAIVendorEntity, MJAIModelTypeEntity, ResourceData, UserInfoEngine } f
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey } from '@memberjunction/core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SharedService, BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { RegisterClass, UUIDsEqual, MJGlobal, MJEventType } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual, MJGlobal, MJEventType } from '@memberjunction/global';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
-import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
+import { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
+import {
+  ComputeVendorGovernanceHealthList,
+  EvaluateModelEndpointsPosture,
+  FindDefaultZdrRequirement,
+  ModelEndpointPosture,
+  VendorGovernanceHealth,
+} from '../../governance/ai-governance-core';
 
 interface ModelDisplayData extends MJAIModelEntityExtended {
   VendorName?: string;
@@ -22,12 +29,14 @@ interface ModelDisplayData extends MJAIModelEntityExtended {
  * User preferences for the Model Management dashboard
  */
 interface ModelManagementUserPreferences {
-  viewMode: 'grid' | 'list';
+  viewMode: 'grid' | 'list' | 'matrix';
   showFilters: boolean;
   searchTerm: string;
   selectedVendor: string;
   selectedType: string;
   selectedStatus: string;
+  selectedHostingType?: string;
+  selectedZdrFilter?: string;
   sortBy: string;
   sortDirection: 'asc' | 'desc';
 }
@@ -51,16 +60,26 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
   private settingsLoaded = false;
 
   // View state
-  public ViewMode: 'grid' | 'list' = 'grid';
+  public ActiveSubTab: 'models' | 'vendors' = 'models';
+  public readonly SubTabConfigs: TabConfig[] = [
+    { key: 'models', label: 'All Models', icon: 'fa-solid fa-microchip' },
+    { key: 'vendors', label: 'Vendors Directory', icon: 'fa-solid fa-building' },
+  ];
+  public ViewMode: 'grid' | 'list' | 'matrix' = 'grid';
 
   /** @deprecated Use {@link ViewMode}. */
-  public get viewMode(): 'grid' | 'list' {
+  public get viewMode(): 'grid' | 'list' | 'matrix' {
     return this.ViewMode;
   }
   /** @deprecated Use {@link ViewMode}. */
-  public set viewMode(value: 'grid' | 'list') {
+  public set viewMode(value: 'grid' | 'list' | 'matrix') {
     this.ViewMode = value;
   }
+  public SelectedHostingType = 'all';
+  public SelectedZdrFilter = 'all';
+  public EndpointsByModelId = new UUIDMap<ModelEndpointPosture[]>();
+  public VendorHealthRows: VendorGovernanceHealth[] = [];
+  public MatrixExpandedModelIds = new Set<string>();
   public isLoading = true;
   public ShowFilters = true;
 
@@ -509,8 +528,18 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
       this.SelectedStatus = params['status'];
     }
     const view = params['view'];
-    if (view === 'grid' || view === 'list') {
+    if (view === 'grid' || view === 'list' || view === 'matrix') {
       this.ViewMode = view;
+    }
+    const tab = params['tab'];
+    if (tab === 'models' || tab === 'vendors') {
+      this.ActiveSubTab = tab;
+    }
+    if (typeof params['hosting'] === 'string' && params['hosting']) {
+      this.SelectedHostingType = params['hosting'];
+    }
+    if (typeof params['zdr'] === 'string' && params['zdr']) {
+      this.SelectedZdrFilter = params['zdr'];
     }
   }
 
@@ -520,7 +549,10 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
       vendor: this.SelectedVendor !== 'all' ? this.SelectedVendor : null,
       type: this.SelectedType !== 'all' ? this.SelectedType : null,
       status: this.SelectedStatus !== 'all' ? this.SelectedStatus : null,
+      hosting: this.SelectedHostingType !== 'all' ? this.SelectedHostingType : null,
+      zdr: this.SelectedZdrFilter !== 'all' ? this.SelectedZdrFilter : null,
       view: this.ViewMode !== 'grid' ? this.ViewMode : null,
+      tab: this.ActiveSubTab !== 'models' ? this.ActiveSubTab : null,
     });
   }
 
@@ -599,6 +631,7 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
       this.CostRankRange = { min: 0, max: this.MaxCostRank };
 
       this.FilteredModels = [...this.Models];
+      this.computeGovernancePostures();
       this.sortModels();
       this.ApplyFilters();
     } catch (error) {
@@ -677,14 +710,108 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     return this.ToggleFilterPanel();
   }
 
-  public SetViewMode(mode: 'grid' | 'list'): void {
+  public SetSubTab(tab: string): void {
+    if (tab === 'models' || tab === 'vendors') {
+      this.ActiveSubTab = tab;
+      this.syncQueryParams();
+      this.cdr.markForCheck();
+    }
+  }
+
+  public ToggleMatrixRow(modelId: string): void {
+    if (this.MatrixExpandedModelIds.has(modelId)) {
+      this.MatrixExpandedModelIds.delete(modelId);
+    } else {
+      this.MatrixExpandedModelIds.add(modelId);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public GetModelEndpoints(modelId: string): ModelEndpointPosture[] {
+    return this.EndpointsByModelId.Get(modelId) ?? [];
+  }
+
+  public IsModelZdrReady(modelId: string): boolean {
+    const eps = this.GetModelEndpoints(modelId);
+    return eps.some(e => e.ZdrEligible);
+  }
+
+  public GetModelPrimaryHosting(modelId: string): string {
+    const eps = this.GetModelEndpoints(modelId);
+    return eps[0]?.HostingType ?? 'Unknown';
+  }
+
+  public SimulateModelEndpoint(modelId: string, modelVendorId?: string): void {
+    const params: Record<string, string> = {
+      section: 'simulator',
+      modelId,
+      ...(modelVendorId ? { modelVendorId } : {}),
+    };
+    void this.navigationService.OpenNavItemByName('Govern', params, undefined, { queryParams: params });
+  }
+
+  public OpenVendorAgreements(vendorId: string): void {
+    const params: Record<string, string> = {
+      section: 'agreements',
+      vendorId,
+    };
+    void this.navigationService.OpenNavItemByName('Govern', params, undefined, { queryParams: params });
+  }
+
+  private computeGovernancePostures(): void {
+    const engine = (AIEngineBase.GetProviderInstance<AIEngineBase>(this.ProviderToUse, AIEngineBase) as AIEngineBase | undefined) ?? AIEngineBase.Instance;
+    const zdrReq = FindDefaultZdrRequirement(engine.PrivacyRequirements ?? []);
+    let zdrEffective = null;
+    if (zdrReq) {
+      try {
+        zdrEffective = engine.PrivacyEvaluator.ResolveEffectiveRequirement({ RunPrivacyRequirementId: zdrReq.ID });
+      } catch {
+        zdrEffective = null;
+      }
+    }
+
+    const activeLinks = (engine.VendorAgreementCredentials ?? []).filter(c => c.Status === 'Active');
+    const activeAgs = new UUIDMap((engine.VendorAgreements ?? []).filter(a => a.Status === 'Active').map(a => [a.ID, a]));
+    const credByVendor = new UUIDMap<string>();
+    for (const link of activeLinks) {
+      const ag = activeAgs.Get(link.AgreementID);
+      if (ag && !credByVendor.Has(ag.VendorID)) {
+        credByVendor.Set(ag.VendorID, link.CredentialID);
+      }
+    }
+
+    const map = new UUIDMap<ModelEndpointPosture[]>();
+    for (const m of this.Models) {
+      const eps = EvaluateModelEndpointsPosture(
+        m.ID,
+        m.Name || 'Unnamed Model',
+        engine,
+        engine.PrivacyEvaluator,
+        zdrEffective,
+        new Date(),
+        credByVendor,
+      );
+      map.Set(m.ID, eps);
+    }
+    this.EndpointsByModelId = map;
+    this.VendorHealthRows = ComputeVendorGovernanceHealthList(
+      this.Vendors,
+      engine.VendorAgreements ?? [],
+      engine.VendorAgreementTerms ?? [],
+      engine.ModelVendors ?? [],
+      (mv) => engine.IsModelDeveloper(mv),
+      (mv) => engine.IsInferenceProvider(mv),
+    );
+  }
+
+  public SetViewMode(mode: 'grid' | 'list' | 'matrix'): void {
     this.ViewMode = mode;
     this.ExpandedModelId = null;
     this.saveUserPreferencesDebounced();
   }
 
   /** @deprecated Use {@link SetViewMode}. */
-  public setViewMode(mode: 'grid' | 'list'): void {
+  public setViewMode(mode: 'grid' | 'list' | 'matrix'): void {
     return this.SetViewMode(mode);
   }
 
@@ -698,23 +825,31 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
   }
 
   public ApplyFilters(): void {
+    const targetVendorSet = this.SelectedVendor !== 'all' ? new UUIDSet([this.SelectedVendor]) : null;
     this.FilteredModels = this.Models.filter(m => {
       const model = m as ModelDisplayData;
-      // Search filter
+      // Search filter (name, API name, driver, description, vendor, type)
       if (this.SearchTerm) {
         const searchLower = this.SearchTerm.toLowerCase();
+        const endpoints = this.GetModelEndpoints(model.ID);
         const matchesSearch = 
           model.Name?.toLowerCase().includes(searchLower) ||
+          model.APIName?.toLowerCase().includes(searchLower) ||
+          model.DriverClass?.toLowerCase().includes(searchLower) ||
           model.Description?.toLowerCase().includes(searchLower) ||
           model.VendorName?.toLowerCase().includes(searchLower) ||
-          model.ModelTypeName?.toLowerCase().includes(searchLower);
+          model.ModelTypeName?.toLowerCase().includes(searchLower) ||
+          endpoints.some(e => e.VendorName.toLowerCase().includes(searchLower) || e.DriverClass.toLowerCase().includes(searchLower));
         
         if (!matchesSearch) return false;
       }
 
-      // Vendor filter
-      if (this.SelectedVendor !== 'all' && !UUIDsEqual(model.VendorID, this.SelectedVendor)) {
-        return false;
+      // Vendor filter (matches primary vendor OR any inference endpoint vendor)
+      if (targetVendorSet) {
+        const endpoints = this.GetModelEndpoints(model.ID);
+        const matchesPrimary = Boolean(model.VendorID && targetVendorSet.Has(model.VendorID));
+        const matchesEndpoint = endpoints.some(e => targetVendorSet.Has(e.VendorID));
+        if (!matchesPrimary && !matchesEndpoint) return false;
       }
 
       // Type filter
@@ -727,6 +862,19 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
         const isActive = model.IsActive === true;
         if (this.SelectedStatus === 'active' && !isActive) return false;
         if (this.SelectedStatus === 'inactive' && isActive) return false;
+      }
+
+      // HostingType filter
+      if (this.SelectedHostingType !== 'all') {
+        const endpoints = this.GetModelEndpoints(model.ID);
+        if (!endpoints.some(e => e.HostingType === this.SelectedHostingType)) return false;
+      }
+
+      // ZDR Eligibility filter
+      if (this.SelectedZdrFilter !== 'all') {
+        const zdrReady = this.IsModelZdrReady(model.ID);
+        if (this.SelectedZdrFilter === 'eligible' && !zdrReady) return false;
+        if (this.SelectedZdrFilter === 'blocked' && zdrReady) return false;
       }
 
       // Rank filters
@@ -1007,6 +1155,8 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
            this.SelectedVendor !== 'all' || 
            this.SelectedType !== 'all' || 
            this.SelectedStatus !== 'all' ||
+           this.SelectedHostingType !== 'all' ||
+           this.SelectedZdrFilter !== 'all' ||
            this.PowerRankRange.min > 0 ||
            this.PowerRankRange.max < this.MaxPowerRank ||
            this.SpeedRankRange.min > 0 ||
@@ -1025,6 +1175,8 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     this.SelectedVendor = 'all';
     this.SelectedType = 'all';
     this.SelectedStatus = 'all';
+    this.SelectedHostingType = 'all';
+    this.SelectedZdrFilter = 'all';
     this.PowerRankRange = { min: 0, max: this.MaxPowerRank };
     this.SpeedRankRange = { min: 0, max: this.MaxSpeedRank };
     this.CostRankRange = { min: 0, max: this.MaxCostRank };
@@ -1057,6 +1209,8 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     this.SelectedVendor = 'all';
     this.SelectedType = 'all';
     this.SelectedStatus = 'all';
+    this.SelectedHostingType = 'all';
+    this.SelectedZdrFilter = 'all';
     this.PowerRankRange = { min: 0, max: this.MaxPowerRank };
     this.ApplyFilters();
     this.saveUserPreferencesDebounced();
@@ -1073,6 +1227,8 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     if (this.SelectedVendor && this.SelectedVendor !== 'all') n++;
     if (this.SelectedType && this.SelectedType !== 'all') n++;
     if (this.SelectedStatus && this.SelectedStatus !== 'all') n++;
+    if (this.SelectedHostingType && this.SelectedHostingType !== 'all') n++;
+    if (this.SelectedZdrFilter && this.SelectedZdrFilter !== 'all') n++;
     if (this.PowerRankRange.min > 0 || this.PowerRankRange.max < this.MaxPowerRank) n++;
     return n;
   }
@@ -1081,6 +1237,7 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
   public readonly ModelViewOptions = [
     { key: 'grid', icon: 'fa-solid fa-grip', title: 'Grid View' },
     { key: 'list', icon: 'fa-solid fa-list', title: 'List View' },
+    { key: 'matrix', icon: 'fa-solid fa-table-cells', title: 'Vendor & ZDR Matrix' },
   ];
 
   /** @deprecated Use {@link ModelViewOptions}. */
@@ -1091,10 +1248,12 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
   /** Values record consumed by the centralized <mj-filter-panel>. */
   public get ModelFilterValues(): Record<string, unknown> {
     return {
-      sortBy:         this.SortBy,
-      selectedVendor: this.SelectedVendor,
-      selectedType:   this.SelectedType,
-      selectedStatus: this.SelectedStatus,
+      sortBy:              this.SortBy,
+      selectedVendor:      this.SelectedVendor,
+      selectedType:        this.SelectedType,
+      selectedStatus:      this.SelectedStatus,
+      selectedHostingType: this.SelectedHostingType,
+      selectedZdrFilter:   this.SelectedZdrFilter,
     };
   }
 
@@ -1145,6 +1304,30 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
           { text: 'Inactive',     value: 'inactive' },
         ],
       },
+      {
+        key: 'selectedHostingType',
+        type: 'dropdown',
+        label: 'Hosting Type',
+        icon: 'fa-solid fa-server',
+        options: [
+          { text: 'All Hosting Types', value: 'all' },
+          { text: 'Self-Hosted',       value: 'Self-Hosted' },
+          { text: 'Partner-Hosted',    value: 'Partner-Hosted' },
+          { text: 'Proxied',           value: 'Proxied' },
+          { text: 'Unknown',           value: 'Unknown' },
+        ],
+      },
+      {
+        key: 'selectedZdrFilter',
+        type: 'dropdown',
+        label: 'ZDR Eligibility',
+        icon: 'fa-solid fa-shield-halved',
+        options: [
+          { text: 'All Models',   value: 'all' },
+          { text: 'ZDR Eligible', value: 'eligible' },
+          { text: 'ZDR Blocked',  value: 'blocked' },
+        ],
+      },
     ];
   }
 
@@ -1155,10 +1338,12 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
 
   /** Receive the updated values record from <mj-filter-panel> and apply it. */
   public OnFilterValuesChange(values: Record<string, unknown>): void {
-    this.SortBy         = (values['sortBy']         as string) ?? this.SortBy;
-    this.SelectedVendor = (values['selectedVendor'] as string) ?? 'all';
-    this.SelectedType   = (values['selectedType']   as string) ?? 'all';
-    this.SelectedStatus = (values['selectedStatus'] as string) ?? 'all';
+    this.SortBy              = (values['sortBy']              as string) ?? this.SortBy;
+    this.SelectedVendor      = (values['selectedVendor']      as string) ?? 'all';
+    this.SelectedType        = (values['selectedType']        as string) ?? 'all';
+    this.SelectedStatus      = (values['selectedStatus']      as string) ?? 'all';
+    this.SelectedHostingType = (values['selectedHostingType'] as string) ?? 'all';
+    this.SelectedZdrFilter   = (values['selectedZdrFilter']   as string) ?? 'all';
     this.ApplyFilters();
     this.saveUserPreferencesDebounced();
   }

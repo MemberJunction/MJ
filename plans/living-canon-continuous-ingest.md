@@ -4,7 +4,7 @@
 
 - **Status**: Draft proposal. Plan only, nothing built.
 - **Created**: 2026-11-19
-- **Sponsor**: Amith Nagarajan (`AN-BC`)
+- **Sponsor**: Alex Morgan (`@mj-maintainer`)
 - **Checked against**: `next` at `8d445db1`. Paths are relative to the repo root.
 - **Relation to other plans**: extends two open plans and is meant to fold into the Canon master plan after review:
   - [MJ 6675](https://github.com/MemberJunction/MJ/pull/6675): Canon master plan (coordination, decisions 1 to 7, governance, freeze until December 1).

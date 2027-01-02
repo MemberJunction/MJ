@@ -60,7 +60,7 @@ import {
 } from '../index.js';
 
 const TEST_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-const USER_AMITH_ID = '11111111-1111-4111-8111-111111111111';
+const USER_ALEX_ID = '11111111-1111-4111-8111-111111111111';
 const ROLE_UI_ID = '22222222-2222-4222-8222-222222222222';
 const ACCOUNT_OUTLOOK_ID = '33333333-3333-4333-8333-333333333333';
 const ACCOUNT_TEAMS_ID = '44444444-4444-4444-8444-444444444444';
@@ -426,12 +426,12 @@ function makeMockProvider(
 
 function makeUser(provider: IMetadataProvider, type: 'Owner' | 'User' = 'Owner'): UserInfo {
   return new UserInfo(provider, {
-    ID: USER_AMITH_ID,
-    Name: 'Amith',
-    Email: 'amith@bluecypress.io',
+    ID: USER_ALEX_ID,
+    Name: 'Alex',
+    Email: 'alex.morgan@northstar.example',
     Type: type,
     IsActive: true,
-    UserRoles: [{ UserID: USER_AMITH_ID, RoleID: ROLE_UI_ID, Role: 'UI' }],
+    UserRoles: [{ UserID: USER_ALEX_ID, RoleID: ROLE_UI_ID, Role: 'UI' }],
   });
 }
 
@@ -526,7 +526,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         ID: MSG_ID,
         ThreadID: THREAD_ID,
         AccountID: ACCOUNT_OUTLOOK_ID,
-        OwnerUserID: USER_AMITH_ID,
+        OwnerUserID: USER_ALEX_ID,
         Subject: 'Quarterly planning',
         BodyPlainText: 'Hello team',
       });
@@ -536,14 +536,14 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
 
       // On SVS-only deployments with no persisted vectors, DeleteMessageVector succeeds cleanly and writes ZERO Inbox/PVD/* poison rows
       sem.Reset();
-      const delRes = await sem.DeleteMessageVector(MSG_ID, USER_AMITH_ID, [], {
+      const delRes = await sem.DeleteMessageVector(MSG_ID, USER_ALEX_ID, [], {
         Provider: provider,
         User: user,
       });
       expect(delRes.Success).toBe(true);
       expect(delRes.Deleted).toBe(false);
       // Legacy poison rows pinned to a read-only ClassKey (M2) MUST drain immediately instead of re-queueing forever
-      const legacyDrain = await sem.DeleteMessageVector(MSG_ID, USER_AMITH_ID, ['inbox-msg:88888888-8888-4888-8888-888888888888'], {
+      const legacyDrain = await sem.DeleteMessageVector(MSG_ID, USER_ALEX_ID, ['inbox-msg:88888888-8888-4888-8888-888888888888'], {
         Provider: provider,
         User: user,
         VectorDatabaseByVectorId: {
@@ -555,7 +555,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         },
       });
       expect(legacyDrain.Success).toBe(true);
-      expect(sem.GetPendingVectorDeleteIds(USER_AMITH_ID)).toEqual([]);
+      expect(sem.GetPendingVectorDeleteIds(USER_ALEX_ID)).toEqual([]);
     });
 
     it('wires colocated vector DB per operation against the caller host provider without pinning a stale host', async () => {
@@ -579,7 +579,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         {
           ID: ACCOUNT_OUTLOOK_ID,
           ChannelTypeID: CH_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           AccountScope: 'Personal',
           IsActive: true,
         },
@@ -623,7 +623,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           Subject: 'Host A test',
           BodyPlainText: 'Body A',
         },
@@ -636,7 +636,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           Subject: 'Host B test',
           BodyPlainText: 'Body B',
         },
@@ -654,7 +654,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
   describe('T2 & T5 (OPUS-C2 / OPUS-H1 / OPUS-M9 / Live Bug #1): InternalDomains validation, config sources, monotonic lock & email reclassification', () => {
     it('validates and normalizes InternalDomains while rejecting consumer domains, wildcards, and public suffixes', () => {
       const res = NormalizeAndValidateInternalDomains([
-        '@BlueCypress.io',
+        '@Northstar.Example',
         '*.memberjunction.com',
         'gmail.com',
         'comcast.net',
@@ -665,7 +665,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         'onmicrosoft.com',
         'not a domain',
       ]);
-      expect(res.Valid).toEqual(['bluecypress.io', '*.memberjunction.com']);
+      expect(res.Valid).toEqual(['northstar.example', '*.memberjunction.com']);
       expect(res.Rejected.map((r) => r.Raw)).toEqual([
         'gmail.com',
         'comcast.net',
@@ -679,17 +679,17 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
     });
 
     it('parses comma-separated and JSON array settings from INBOX_INTERNAL_DOMAINS and Inbox.InternalDomains', async () => {
-      expect(ParseInternalDomainsSettingValue('bluecypress.io, memberjunction.com; sub.acme.org')).toEqual([
-        'bluecypress.io',
+      expect(ParseInternalDomainsSettingValue('northstar.example, memberjunction.com; sub.acme.org')).toEqual([
+        'northstar.example',
         'memberjunction.com',
         'sub.acme.org',
       ]);
-      expect(ParseInternalDomainsSettingValue('["bluecypress.io","memberjunction.com"]')).toEqual([
-        'bluecypress.io',
+      expect(ParseInternalDomainsSettingValue('["northstar.example","memberjunction.com"]')).toEqual([
+        'northstar.example',
         'memberjunction.com',
       ]);
 
-      process.env[INBOX_INTERNAL_DOMAINS_ENV] = 'bluecypress.io';
+      process.env[INBOX_INTERNAL_DOMAINS_ENV] = 'northstar.example';
       const provider = makeMockProvider({
         'MJ: Inbox Governance Policies': [makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: [] }) })],
         'MJ: Application Settings': [
@@ -700,12 +700,12 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       });
       const user = makeUser(provider);
       const resolved = await LoadAndResolveEffectiveInboxPolicy(provider, user);
-      expect(resolved.EffectivePolicy.InternalDomains).toEqual(['bluecypress.io', 'memberjunction.com']);
+      expect(resolved.EffectivePolicy.InternalDomains).toEqual(['northstar.example', 'memberjunction.com']);
       expect(resolved.EffectivePolicy.InternalDomains).not.toContain('attacker.example');
     });
 
     it('prevents account-domain inference from re-widening a lower-tier narrowing or inferring consumer/MSA domains', () => {
-      const org = makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io'] }) });
+      const org = makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: ['northstar.example'] }) });
       const legalDept = makePolicy({
         ID: POLICY_DEPT_ID,
         Name: 'Legal Strict External',
@@ -714,7 +714,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         ConfigJSON: JSON.stringify({ InternalDomains: [] }),
       });
       const resolved = ResolveEffectiveInboxPolicy(
-        { UserID: USER_AMITH_ID, DepartmentKey: 'Legal' },
+        { UserID: USER_ALEX_ID, DepartmentKey: 'Legal' },
         [org, legalDept],
       );
       expect(resolved.EffectivePolicy.InternalDomains).toEqual([]);
@@ -722,7 +722,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
 
       // Account-domain inference MUST respect LockedByLowerTier and stay []!
       expect(
-        ResolveEffectiveInternalDomains(resolved.EffectivePolicy.InternalDomains, 'amith@bluecypress.io', {
+        ResolveEffectiveInternalDomains(resolved.EffectivePolicy.InternalDomains, 'alex.morgan@northstar.example', {
           LockedByLowerTier: resolved.EffectivePolicy.InternalDomainsLockedByLowerTier,
         }),
       ).toEqual([]);
@@ -732,33 +732,33 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       expect(ResolveEffectiveInternalDomains([], 'member@web.de')).toEqual([]);
       expect(ResolveEffectiveInternalDomains([], 'member@att.net')).toEqual([]);
       expect(
-        ResolveEffectiveInternalDomains([], 'amith@bluecypress.io', {
+        ResolveEffectiveInternalDomains([], 'alex.morgan@northstar.example', {
           AccountTenantID: MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID,
         }),
       ).toEqual([]);
       // Normal corporate domain IS inferred when not locked by a lower tier
-      expect(ResolveEffectiveInternalDomains([], 'amith@bluecypress.io')).toEqual(['bluecypress.io']);
+      expect(ResolveEffectiveInternalDomains([], 'alex.morgan@northstar.example')).toEqual(['northstar.example']);
     });
 
     it('reclassifies stale internal email threads from IsExternalAudience=true to false without sticky carry-over', () => {
       const staleRecipients: InboxRecipient[] = [
-        { Name: 'Amith', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: true },
-        { Name: 'Ben Lee', Address: 'ben.lee@bluecypress.io', Role: 'CC', IsExternal: true },
+        { Name: 'Alex', Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: true },
+        { Name: 'Ben Lee', Address: 'devon.park@northstar.example', Role: 'CC', IsExternal: true },
       ];
-      const reclassified = ReclassifyRecipientsFromAddresses(staleRecipients, ['bluecypress.io']);
+      const reclassified = ReclassifyRecipientsFromAddresses(staleRecipients, ['northstar.example']);
       expect(reclassified.every((r) => r.IsExternal === false)).toBe(true);
 
       const internalThread = ComputeEmailThreadExternalStatusFromMessages(
         [
           {
-            SenderAddress: 'johanna.snider@bluecypress.io',
-            SenderName: 'Johanna Snider',
+            SenderAddress: 'jordan.rivera@northstar.example',
+            SenderName: 'Jordan Rivera',
             RecipientsJSON: JSON.stringify(staleRecipients),
             Direction: 'Inbound',
             IsDraft: false,
           },
         ],
-        ['bluecypress.io'],
+        ['northstar.example'],
       );
       expect(internalThread.IsExternalAudience).toBe(false);
       expect(internalThread.ExternalParticipants).toEqual([]);
@@ -766,7 +766,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       const mixedThread = ComputeEmailThreadExternalStatusFromMessages(
         [
           {
-            SenderAddress: 'johanna.snider@bluecypress.io',
+            SenderAddress: 'jordan.rivera@northstar.example',
             RecipientsJSON: JSON.stringify(staleRecipients),
             Direction: 'Inbound',
             IsDraft: false,
@@ -779,7 +779,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
             IsDraft: false,
           },
         ],
-        ['bluecypress.io'],
+        ['northstar.example'],
       );
       expect(mixedThread.IsExternalAudience).toBe(true);
       expect(mixedThread.ExternalParticipants).toEqual([
@@ -792,11 +792,11 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         {
           ID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ProviderThreadID: 'conv-internal-1',
-          Subject: 'Internal Blue Cypress sync',
+          Subject: 'Internal Northstar Industrial sync',
           IsExternalAudience: true,
-          ExternalParticipantsJSON: JSON.stringify([{ Name: 'Johanna Snider', Address: 'johanna.snider@bluecypress.io' }]),
+          ExternalParticipantsJSON: JSON.stringify([{ Name: 'Jordan Rivera', Address: 'jordan.rivera@northstar.example' }]),
         },
       ];
       const messagesTable: Array<Record<string, unknown>> = [
@@ -804,17 +804,17 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ProviderMessageID: 'msg-internal-1',
           Direction: 'Inbound',
           SourceChannelKind: 'Email',
-          SenderName: 'Johanna Snider',
-          SenderAddress: 'johanna.snider@bluecypress.io',
+          SenderName: 'Jordan Rivera',
+          SenderAddress: 'jordan.rivera@northstar.example',
           RecipientsJSON: JSON.stringify([
-            { Name: 'Amith', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: true },
-            { Name: 'Ben Lee', Address: 'ben.lee@bluecypress.io', Role: 'CC', IsExternal: true },
+            { Name: 'Alex', Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: true },
+            { Name: 'Ben Lee', Address: 'devon.park@northstar.example', Role: 'CC', IsExternal: true },
           ]),
-          BodyPlainText: 'Hi Amith and Ben!',
+          BodyPlainText: 'Hi Alex and Ben!',
           IsDraft: false,
         },
       ];
@@ -822,11 +822,11 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         'MJ: Inbox Accounts': [
           {
             ID: ACCOUNT_OUTLOOK_ID,
-            OwnerUserID: USER_AMITH_ID,
+            OwnerUserID: USER_ALEX_ID,
             ChannelTypeID: CH_OUTLOOK_ID,
-            AddressOrHandle: 'amith@bluecypress.io',
+            AddressOrHandle: 'alex.morgan@northstar.example',
             AccountScope: 'Personal',
-            DisplayLabel: 'Amith Outlook',
+            DisplayLabel: 'Alex Outlook',
             IsActive: true,
           },
         ],
@@ -852,7 +852,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         PolicyID: POLICY_ORG_ID,
         Name: 'Organization Default Policy',
         ScopeLevel: 'Organization',
-        ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io', 'gmail.com'] }),
+        ConfigJSON: JSON.stringify({ InternalDomains: ['northstar.example', 'gmail.com'] }),
       });
       expect(badSave.Success).toBe(false);
       expect(badSave.ErrorMessage).toMatch(/gmail\.com/i);
@@ -862,7 +862,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
   describe('T3 (OPUS-H2): AudienceHash backward-compatibility de-escalation shim', () => {
     it('accepts a pre-fix all-external AudienceHash for an identical roster while still rejecting address changes', () => {
       const currentClassified: InboxRecipient[] = [
-        { Name: 'Johanna', Address: 'johanna.snider@bluecypress.io', Role: 'To', IsExternal: false },
+        { Name: 'Johanna', Address: 'jordan.rivera@northstar.example', Role: 'To', IsExternal: false },
       ];
       const legacyAllExternalHash = ComputeAudienceHash(
         currentClassified.map((r) => ({ ...r, IsExternal: true })),
@@ -889,7 +889,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           AccountTypeCode: 'microsoft365',
           TypeID: 'type-m365',
           ConnectedAccountID: CONNECTED_ACCT_ID,
-          ExternalEmail: 'amith@bluecypress.io',
+          ExternalEmail: 'alex.morgan@northstar.example',
           TenantId: 'tenant-1',
           AccessToken: 'fake-token',
           ExpiresAt: new Date(Date.now() + 3600_000),
@@ -904,9 +904,9 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         'MJ: Inbox Accounts': [
           {
             ID: ACCOUNT_TEAMS_ID,
-            OwnerUserID: USER_AMITH_ID,
+            OwnerUserID: USER_ALEX_ID,
             ChannelTypeID: CH_TEAMS_ID,
-            AddressOrHandle: 'amith@bluecypress.io',
+            AddressOrHandle: 'alex.morgan@northstar.example',
             AccountScope: 'Personal',
             DisplayLabel: 'Teams',
             UserConnectedAccountID: CONNECTED_ACCT_ID,
@@ -922,7 +922,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
 
       const first = await svc.GetParticipantAvatar(provider, user, {
         AccountID: ACCOUNT_TEAMS_ID,
-        UserIdentifier: 'colleague@bluecypress.io',
+        UserIdentifier: 'colleague@northstar.example',
       });
       expect(first.Success).toBe(true);
       expect(first.DataUrl).toBeNull();
@@ -940,7 +940,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       // Second call hits negative cache instead of re-fetching Graph and risking 429 throttling
       const second = await svc.GetParticipantAvatar(provider, user, {
         AccountID: ACCOUNT_TEAMS_ID,
-        UserIdentifier: 'colleague@bluecypress.io',
+        UserIdentifier: 'colleague@northstar.example',
       });
       expect(second.Success).toBe(true);
       expect(second.Cached).toBe(true);
@@ -950,7 +950,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       // (SyncAccount fetches /me first, then /me/chats)
       fetchSpy.mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ id: 'aad-user-1', mail: 'amith@bluecypress.io', userPrincipalName: 'amith@bluecypress.io', displayName: 'Amith' }),
+          JSON.stringify({ id: 'aad-user-1', mail: 'alex.morgan@northstar.example', userPrincipalName: 'alex.morgan@northstar.example', displayName: 'Alex' }),
           { status: 200 },
         ),
       );
@@ -962,16 +962,16 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         ChannelType: { ID: CH_TEAMS_ID, Name: 'Microsoft Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_TEAMS_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ChannelTypeID: CH_TEAMS_ID,
-          AddressOrHandle: 'amith@bluecypress.io',
+          AddressOrHandle: 'alex.morgan@northstar.example',
           AccountScope: 'Personal',
           DisplayLabel: 'Teams',
           UserConnectedAccountID: CONNECTED_ACCT_ID,
           IsActive: true,
         } as unknown as MJInboxAccountEntity,
         HmacSecret: TEST_SECRET,
-        InternalDomains: ['bluecypress.io'],
+        InternalDomains: ['northstar.example'],
       };
       await teamsDriver.SyncAccount(teamsCtx, false);
       expect(resolveSpy).toHaveBeenLastCalledWith(
@@ -992,7 +992,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           AccountTypeCode: 'microsoft365',
           TypeID: 'type-m365',
           ConnectedAccountID: CONNECTED_ACCT_ID,
-          ExternalEmail: 'amith@bluecypress.io',
+          ExternalEmail: 'alex.morgan@northstar.example',
           TenantId: 'tenant-1',
           AccessToken: 'secret-bearer-token-do-not-leak-off-host',
           ExpiresAt: new Date(Date.now() + 3600_000),
@@ -1028,9 +1028,9 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ChannelTypeID: CH_OUTLOOK_ID,
-          AddressOrHandle: 'amith@bluecypress.io',
+          AddressOrHandle: 'alex.morgan@northstar.example',
           AccountScope: 'Personal',
           DisplayLabel: 'Outlook',
           UserConnectedAccountID: CONNECTED_ACCT_ID,
@@ -1038,7 +1038,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           IsActive: true,
         } as unknown as MJInboxAccountEntity,
         HmacSecret: TEST_SECRET,
-        InternalDomains: ['bluecypress.io'],
+        InternalDomains: ['northstar.example'],
       };
 
       // Invoke SyncAccount through a mock communication driver returning 0 new messages so
@@ -1061,7 +1061,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         AccountTypeCode: 'microsoft365',
         TypeID: 'type-m365',
         ConnectedAccountID: CONNECTED_ACCT_ID,
-        ExternalEmail: 'amith@bluecypress.io',
+        ExternalEmail: 'alex.morgan@northstar.example',
         TenantId: 'tenant-1',
         AccessToken: 'fake-token',
         ExpiresAt: new Date(Date.now() + 3600_000),
@@ -1074,11 +1074,11 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         {
           ID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
-          ProviderThreadID: 'conv-bluecypress-1',
+          OwnerUserID: USER_ALEX_ID,
+          ProviderThreadID: 'conv-northstar-1',
           Subject: 'Internal Sync',
           IsExternalAudience: true,
-          ExternalParticipantsJSON: JSON.stringify([{ Name: 'Johanna Snider', Address: 'johanna.snider@bluecypress.io' }]),
+          ExternalParticipantsJSON: JSON.stringify([{ Name: 'Jordan Rivera', Address: 'jordan.rivera@northstar.example' }]),
         },
       ];
       const messagesTable: Array<Record<string, unknown>> = [
@@ -1086,15 +1086,15 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           ID: MSG_ID,
           ThreadID: THREAD_ID,
           AccountID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ProviderMessageID: 'graph-msg-1',
           Direction: 'Inbound',
           SourceChannelKind: 'Email',
-          SenderName: 'Johanna Snider',
-          SenderAddress: 'johanna.snider@bluecypress.io',
+          SenderName: 'Jordan Rivera',
+          SenderAddress: 'jordan.rivera@northstar.example',
           RecipientsJSON: JSON.stringify([
-            { Address: 'amith@bluecypress.io', Role: 'To', IsExternal: true },
-            { Address: 'ben.lee@bluecypress.io', Role: 'CC', IsExternal: true },
+            { Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: true },
+            { Address: 'devon.park@northstar.example', Role: 'CC', IsExternal: true },
           ]),
           BodyPlainText: 'Team update',
           IsDraft: false,
@@ -1112,12 +1112,12 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           Messages: [
             {
               ExternalSystemRecordID: 'graph-msg-1',
-              ThreadID: 'conv-bluecypress-1',
-              From: 'johanna.snider@bluecypress.io',
-              FromName: 'Johanna Snider',
-              To: 'amith@bluecypress.io',
-              ToRecipients: ['amith@bluecypress.io'],
-              CCRecipients: ['ben.lee@bluecypress.io'],
+              ThreadID: 'conv-northstar-1',
+              From: 'jordan.rivera@northstar.example',
+              FromName: 'Jordan Rivera',
+              To: 'alex.morgan@northstar.example',
+              ToRecipients: ['alex.morgan@northstar.example'],
+              CCRecipients: ['devon.park@northstar.example'],
               Subject: 'Internal Sync',
               Body: 'Team update',
               CreatedAt: new Date().toISOString(),
@@ -1136,16 +1136,16 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
         ChannelType: { ID: CH_OUTLOOK_ID, Name: 'Outlook', DriverClass: 'OutlookGraph', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true } as unknown as MJInboxChannelTypeEntity,
         Account: {
           ID: ACCOUNT_OUTLOOK_ID,
-          OwnerUserID: USER_AMITH_ID,
+          OwnerUserID: USER_ALEX_ID,
           ChannelTypeID: CH_OUTLOOK_ID,
-          AddressOrHandle: 'amith@bluecypress.io',
+          AddressOrHandle: 'alex.morgan@northstar.example',
           AccountScope: 'Personal',
           DisplayLabel: 'Outlook',
           UserConnectedAccountID: CONNECTED_ACCT_ID,
           IsActive: true,
         } as unknown as MJInboxAccountEntity,
         HmacSecret: TEST_SECRET,
-        InternalDomains: ['bluecypress.io'],
+        InternalDomains: ['northstar.example'],
       };
 
       await outlookDriver.SyncAccount(outlookCtx, true);
@@ -1214,7 +1214,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
           OAUTH_MICROSOFT365_CLIENT_ID: 'client-id-123',
           OAUTH_MICROSOFT365_CLIENT_SECRET: secretClient,
           MJ_MOCK_COMM_DIR: '/tmp/mock',
-          MJAPI_PUBLIC_URL: 'https://aidp.bluecypress.io/api',
+          MJAPI_PUBLIC_URL: 'https://platform.northstar.example/api',
           MJAPI_BASE_PATH: '/api',
         },
         AllowedExplorerOrigins: [],
@@ -1232,7 +1232,7 @@ describe('Unified Inbox Enterprise Deployment Readiness Fixes', () => {
       expect(report.Status).toBe('ERROR');
       const byCheck = new Map(report.Checks.map((c) => [c.Check, c]));
       expect(byCheck.get('urls.publicAndRedirect')?.Detail).toContain(
-        'https://aidp.bluecypress.io/api/oauth/connected-accounts/microsoft365/callback',
+        'https://platform.northstar.example/api/oauth/connected-accounts/microsoft365/callback',
       );
       expect(byCheck.get('urls.explorerCors')?.Level).toBe('ERROR');
       expect(byCheck.get('channels.mockCommDir')?.Level).toBe('ERROR');

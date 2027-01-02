@@ -54,9 +54,9 @@ describe('Multi-instance schema-builder & SchemaEngine DDL', () => {
         const targetConfigs: TargetTableConfig[] = [
             {
                 SourceObjectName: 'Blast',
-                SchemaName: 'rasa_bluecypress',
+                SchemaName: 'rasa_northstar',
                 TableName: 'Blast',
-                EntityName: 'Rasa Blue Cypress: Blasts',
+                EntityName: 'Rasa Northstar: Blasts',
                 PrimaryKeyFields: ['id', INSTANCE_COL],
                 Columns: [
                     { SourceFieldName: 'id', TargetColumnName: 'id', TargetSqlType: 'INT', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
@@ -78,7 +78,7 @@ describe('Multi-instance schema-builder & SchemaEngine DDL', () => {
             ExistingTables: [],
             EntitySettingsForTargets: {},
             SchemaInfoPrefixes: {
-                rasa_bluecypress: 'Rasa Blue Cypress: ',
+                rasa_northstar: 'Rasa Northstar: ',
             },
         };
 
@@ -89,8 +89,8 @@ describe('Multi-instance schema-builder & SchemaEngine DDL', () => {
         expect(sql).toContain('[__mj_integration_InstanceCode] NVARCHAR(50) NULL');
         expect(sql).toContain('([__mj_integration_InstanceCode], [id])');
         expect(sql).toContain('[SchemaInfo]');
-        expect(sql).toContain('rasa_bluecypress');
-        expect(sql).toContain('Rasa Blue Cypress: ');
+        expect(sql).toContain('rasa_northstar');
+        expect(sql).toContain('Rasa Northstar: ');
 
         const pgOut = builder.BuildSchema({ ...input, Platform: 'postgresql' });
         expect(pgOut.Errors).toEqual([]);

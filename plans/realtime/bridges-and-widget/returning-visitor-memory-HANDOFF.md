@@ -73,7 +73,7 @@ These line numbers came from a code map on this branch; re-confirm before editin
 
 ### RV4 — Identity resolution + merge ⬜
 - **Hooks:** `packages/MJServer/src/context.ts:202` `buildMagicLinkSessionUser` (learns the resolved identity); `SessionManager.createConversation` (~307) and/or the widget upgrade path (`WidgetSessionService.RequestUpgrade`).
-- On magic-link verify / host identity: set `Conversation.ResolvedEntityID/ResolvedRecordID` (polymorphic — **not** assumed to be a User; AN-BC's core correction), back-fill the visitor's prior conversations found by `VisitorKey`, and re-key visitor-scoped notes onto the resolved pair (update `PrimaryScopeEntityID/RecordID` on notes currently scoped to `(Conversations, priorId)`).
+- On magic-link verify / host identity: set `Conversation.ResolvedEntityID/ResolvedRecordID` (polymorphic — **not** assumed to be a User; maintainer core correction), back-fill the visitor's prior conversations found by `VisitorKey`, and re-key visitor-scoped notes onto the resolved pair (update `PrimaryScopeEntityID/RecordID` on notes currently scoped to `(Conversations, priorId)`).
 - **Acceptance:** a verified visitor's prior anonymous context attributes to the resolved record; the next visit pulls memory via the resolved pair, not the cookie.
 
 ### RV5 — Privacy controls ⬜
@@ -90,7 +90,7 @@ These line numbers came from a code map on this branch; re-confirm before editin
 
 <a name="decision-1"></a>
 **Decision 1 — Reuse `PrimaryScope`, don't add note columns (supersedes plan R5).**
-The plan's R5 proposed `ScopeEntityID/ScopeRecordID` on AIAgentNote. But the agent-notes system (post-merge from `next`) **already** has `PrimaryScopeEntityID/PrimaryScopeRecordID/SecondaryScopes`, and the injector already filters by them. AN-BC's only correction in the [PR thread](https://github.com/MemberJunction/MJ/pull/2936) was that the **conversation's resolved identity** must be polymorphic (`EntityID` FK + `RecordID nvarchar(450)`, indexed not FK) — which is exactly `Conversation.ResolvedEntityID/ResolvedRecordID`. He never asked for note columns, and the thread ethos is "reuse the memory system, no parallel store." So I removed the redundant columns; recaps file under the existing `PrimaryScope`.
+The plan's R5 proposed `ScopeEntityID/ScopeRecordID` on AIAgentNote. But the agent-notes system (post-merge from `next`) **already** has `PrimaryScopeEntityID/PrimaryScopeRecordID/SecondaryScopes`, and the injector already filters by them. maintainer only correction in the [PR thread](https://github.com/MemberJunction/MJ/pull/2936) was that the **conversation's resolved identity** must be polymorphic (`EntityID` FK + `RecordID nvarchar(450)`, indexed not FK) — which is exactly `Conversation.ResolvedEntityID/ResolvedRecordID`. He never asked for note columns, and the thread ethos is "reuse the memory system, no parallel store." So I removed the redundant columns; recaps file under the existing `PrimaryScope`.
 
 **Decision 2 — Recap text via AIPromptRunner + a metadata prompt** (your call). The Memory Manager exposes no standalone "summarize conversation → note" API (summarization is entangled in its agent-run extraction/hardening). Rather than refactor that sensitive agent, RV2 summarizes via the metadata-defined `Returning-Visitor Recap` prompt; the Memory Manager's existing hardening/consolidation/decay then maintains the resulting note.
 

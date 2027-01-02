@@ -641,9 +641,9 @@ packages/AI/AudioGateway/
 
 ## Design notes from review
 
-### Streaming as the universal output channel (Amith, 2026-05-17)
+### Streaming as the universal output channel (Alex, 2026-05-17)
 
-While reviewing the artifact-tools observability work in PR #2569, Amith flagged
+While reviewing the artifact-tools observability work in PR #2569, Alex flagged
 that the streaming-response mechanism we've built (but not fully wired) is the
 right substrate for both:
 

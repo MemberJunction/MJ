@@ -148,7 +148,7 @@ describe('RecordChangesComponent utility methods', () => {
 
   describe('getUserInitials', () => {
     it('should extract initials from email', () => {
-      expect(component.getUserInitials('amith@bluecypress.io')).toBe('AM');
+      expect(component.getUserInitials('alex@northstar.example')).toBe('AL');
     });
 
     it('should extract initials from name', () => {
@@ -166,7 +166,7 @@ describe('RecordChangesComponent utility methods', () => {
 
   describe('getUserDisplayName', () => {
     it('should extract local part from email', () => {
-      expect(component.getUserDisplayName('amith@bluecypress.io')).toBe('amith');
+      expect(component.getUserDisplayName('alex@northstar.example')).toBe('alex');
     });
 
     it('should return name as-is', () => {

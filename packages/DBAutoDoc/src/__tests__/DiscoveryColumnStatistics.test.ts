@@ -6,7 +6,7 @@ import type { ColumnStatistics } from '../types/discovery';
 /**
  * GetColumnStatisticsForDiscovery must report the table's real row count. It used to estimate it as
  * nullCount + distinctCount, which equals distinctCount for a column with no nulls, so every non-null
- * column looked 100% unique however many duplicates it had (found by @rkihm-BC reviewing #5618).
+ * column looked 100% unique however many duplicates it had (found during review of #5618).
  */
 
 /** Driver statistics as the SQL Server, PostgreSQL and MySQL drivers return them (nullPercentage is 0–100). */

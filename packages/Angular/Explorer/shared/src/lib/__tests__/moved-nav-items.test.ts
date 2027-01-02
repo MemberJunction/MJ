@@ -253,8 +253,11 @@ describe('ResolveMovedNavItem', () => {
 
   it('resolves FromApplicationRetired moves even when the retired app is excluded from active apps', async () => {
     const aiApp = application('7ACD423E-F36B-1410-8DAC-00021F8B792E', 'AI', [
-      navItem('Overview', 'AIMonitorResource', true),
-      navItem('Feedback', 'ConversationFeedbackResource'),
+      navItem('Operate', 'AIOperateResource', true),
+      navItem('Govern', 'AIGovernanceResource'),
+      navItem('Infra', 'AIInfraResource'),
+      navItem('Build', 'AIBuildResource'),
+      navItem('Observe', 'AIObserveResource'),
     ]);
     const adminApp = application('A0000000-0000-4000-8000-0000000000AD', 'Admin', [
       navItem('Identity & Access', 'AdminIdentityAccess', true),
@@ -262,7 +265,8 @@ describe('ResolveMovedNavItem', () => {
 
     const feedbackMove = await ResolveMovedNavItem('Agent Feedback', 'All Feedback', [aiApp]);
     expect(feedbackMove?.App).toBe(aiApp);
-    expect(feedbackMove?.Move.ToNavItem).toBe('Feedback');
+    expect(feedbackMove?.Move.ToNavItem).toBe('Observe');
+    expect(feedbackMove?.Move.ToQueryParams).toEqual({ section: 'feedback' });
 
     const permMove = await ResolveMovedNavItem('Permissions', 'Audit Log', [adminApp]);
     expect(permMove?.App).toBe(adminApp);
@@ -722,5 +726,34 @@ describe('Admin redesign moved nav items and retargetTab resource updates', () =
     expect(resolved?.App).toBe(integrationsApp);
     expect(resolved?.Move.ToNavItem).toBe('Activity');
     expect(resolved?.Move.ToQueryParams).toEqual({ view: 'telemetry' });
+  });
+
+  it('redirects all 9 legacy AI App nav items to the 5-group AI v2 workspace with section query params', async () => {
+    const aiAppV2 = application('7ACD423E-F36B-1410-8DAC-00021F8B792E', 'AI', [
+      navItem('Operate', 'AIOperateResource', true),
+      navItem('Govern', 'AIGovernanceResource'),
+      navItem('Infra', 'AIInfraResource'),
+      navItem('Build', 'AIBuildResource'),
+      navItem('Observe', 'AIObserveResource'),
+    ]);
+
+    const expectedMoves: Array<[string, string, string]> = [
+      ['Overview', 'Operate', 'overview'],
+      ['Agent Requests', 'Operate', 'agent-requests'],
+      ['Agents', 'Build', 'agents'],
+      ['Prompts', 'Build', 'prompts'],
+      ['MCP', 'Build', 'mcp'],
+      ['Models', 'Infra', 'models'],
+      ['Configuration', 'Infra', 'configurations'],
+      ['Analytics', 'Observe', 'executive-summary'],
+      ['Feedback', 'Observe', 'feedback'],
+    ];
+
+    for (const [legacyLabel, targetGroup, targetSection] of expectedMoves) {
+      const resolved = await ResolveMovedNavItem('AI', legacyLabel, [aiAppV2]);
+      expect(resolved?.App).toBe(aiAppV2);
+      expect(resolved?.Move.ToNavItem).toBe(targetGroup);
+      expect(resolved?.Move.ToQueryParams).toEqual({ section: targetSection });
+    }
   });
 });

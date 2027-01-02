@@ -39,7 +39,7 @@ const CONNECTED_ACCOUNT: ConnectedAccountDescriptor = {
   AccountTypeId: 'type-m365',
   ProviderName: 'Microsoft 365',
   ProviderCode: 'microsoft365',
-  IdentitySummary: 'amith@bluecypress.io',
+  IdentitySummary: 'alex.morgan@northstar.example',
   Status: 'Connected',
   AvailableScopes: M365_SCOPES,
 };

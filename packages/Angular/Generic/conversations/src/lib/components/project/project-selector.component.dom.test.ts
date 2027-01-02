@@ -14,7 +14,7 @@ import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test
 import { ProjectSelectorComponent } from './project-selector.component';
 import { DialogService } from '../../services/dialog.service';
 
-const currentUser = { ID: 'u1', Name: 'Amith' } as unknown as UserInfo;
+const currentUser = { ID: 'u1', Name: 'Alex' } as unknown as UserInfo;
 
 const makeProject = (overrides: Partial<MJProjectEntity> & { ID: string; Name: string }): MJProjectEntity =>
   ({

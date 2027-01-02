@@ -8,6 +8,7 @@
  */
 
 import { BaseModel } from './baseModel';
+import { AssertBaseModelPrivacyGuard } from './privacyGuard';
 import { ErrorAnalyzer } from './errorAnalyzer';
 import { BuildCancellationErrorInfo, IsRequestAborted } from './cancellation';
 import {
@@ -93,6 +94,7 @@ export abstract class BaseDecision extends BaseModel {
      * @returns A Promise resolving to a DecisionResult.
      */
     public async Decide(params: DecisionParams): Promise<DecisionResult> {
+        AssertBaseModelPrivacyGuard(this, 'Decide');
         const startTime = new Date();
         try {
             const inputErrors = this.ValidateParams(params);

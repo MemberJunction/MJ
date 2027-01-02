@@ -2562,7 +2562,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
           Messages: [
             {
               DetailID: 'msg-1',
-              UserName: 'Amith',
+              UserName: 'Alex',
               Role: 'User',
               Message: 'Check @{"type":"agent","id":"ag-1","name":"Analyst"} and @{"type":"user","id":"u-2","name":"Alice"}',
               CreatedAt: new Date().toISOString(),
@@ -2626,7 +2626,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       let nextId = 1;
 
       const fakeProvider = {
-        CurrentUser: new UserInfo(undefined, { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@example.com' }),
+        CurrentUser: new UserInfo(undefined, { ID: 'user-alex', Name: 'Alex Morgan', Email: 'alex@example.com' }),
         EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-artifacts-1' } : undefined)),
         PushStatusUpdates: vi.fn(() => statusStream$.asObservable()),
         RunView: vi.fn(async (params: { EntityName?: string }) => {
@@ -2835,7 +2835,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       const deleteSpy = vi.fn(async () => true);
       const notifyErr = vi.fn();
       const fakeProvider = {
-        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Alex' }),
         EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
         RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' })),
         GetEntityObject: vi.fn(async (entityName: string) => {
@@ -3031,7 +3031,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         ID: 'det-ai-1',
         ConversationID: 'conv-forecast-1',
         Role: 'AI',
-        User: 'Amith',
+        User: 'Alex',
         Message: 'Proposed +12% uplift on C2 and +9% on C3.',
         __mj_CreatedAt: now,
       });
@@ -3041,13 +3041,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
         ID: 'det-user-1',
         ConversationID: 'conv-forecast-1',
         Role: 'User',
-        User: 'Amith',
+        User: 'Alex',
         Message: '@{"type":"agent","id":"ag-sage","name":"Sage"} check C2:C3',
         __mj_CreatedAt: now,
       });
 
       const fakeProvider = {
-        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Alex' }),
         EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
         RunView: vi.fn(async (params: { EntityName: string }) => {
           if (params.EntityName === 'MJ: Conversations') {

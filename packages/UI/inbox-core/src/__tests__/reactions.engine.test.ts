@@ -7,15 +7,18 @@ import {
   DeriveCanonicalReactionType,
   EmojiToSlackShortcode,
   GetReactionEmojiLabel,
+  IsValidUnicodeEmoji,
   NormalizeMessageReactions,
   NormalizeReactionCapabilities,
   NormalizeReactionEmoji,
   OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+  ProviderSupportsFullUnicodeReactions,
   ReactionEmojisEqual,
   ResolveEffectiveReactionCapabilities,
   ResolveReactionPickerEmojis,
   SlackShortcodeToEmoji,
   TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
 } from '../engines/reactions.engine.js';
@@ -47,6 +50,17 @@ describe('Inbox Reactions L0 Engine', () => {
       expect(SlackShortcodeToEmoji('tada')).toBe('🎉');
       expect(SlackShortcodeToEmoji('fire')).toBe('🔥');
       expect(SlackShortcodeToEmoji('custom_cheese')).toBe(':custom_cheese:');
+      // Expanded catalog shortcodes round-trip cleanly for Slack reactions
+      expect(EmojiToSlackShortcode('🎯')).toBe('dart');
+      expect(EmojiToSlackShortcode('🥳')).toBe('partying_face');
+      expect(EmojiToSlackShortcode('🤭')).toBe('face_with_hand_over_mouth');
+      expect(EmojiToSlackShortcode('🤩')).toBe('star-struck');
+      expect(SlackShortcodeToEmoji('dart')).toBe('🎯');
+      expect(SlackShortcodeToEmoji('partying_face')).toBe('🥳');
+      expect(SlackShortcodeToEmoji('face_with_hand_over_mouth')).toBe('🤭');
+      expect(SlackShortcodeToEmoji('hand_over_mouth')).toBe('🤭');
+      expect(SlackShortcodeToEmoji('star-struck')).toBe('🤩');
+      expect(SlackShortcodeToEmoji('star_struck')).toBe('🤩');
     });
 
     it('compares reaction emojis across tokens and variation selectors', () => {
@@ -132,6 +146,28 @@ describe('Inbox Reactions L0 Engine', () => {
       expect(ResolveReactionPickerEmojis({ Supported: true, AllowedEmojis: null })).toEqual(
         DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
       );
+      expect(
+        ResolveReactionPickerEmojis({
+          Supported: true,
+          AllowedEmojis: null,
+          SupportsFullUnicodeReactions: true,
+          QuickReactions: TEAMS_QUICK_REACTIONS,
+        }),
+      ).toEqual(['👍', '❤️', '😂', '😮', '😢', '😡']);
+      expect(
+        ProviderSupportsFullUnicodeReactions({
+          Supported: true,
+          AllowedEmojis: null,
+          SupportsFullUnicodeReactions: true,
+          QuickReactions: TEAMS_QUICK_REACTIONS,
+        }),
+      ).toBe(true);
+      expect(
+        ProviderSupportsFullUnicodeReactions({
+          Supported: true,
+          AllowedEmojis: OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+        }),
+      ).toBe(false);
     });
   });
 
@@ -196,6 +232,29 @@ describe('Inbox Reactions L0 Engine', () => {
         Valid: true,
         CanonicalEmoji: '🚀',
       });
+
+      // Teams-style RequireUnicodeEmoji rejects non-emoji ASCII words and unknown shortcodes fail-closed
+      const teamsCaps: InboxReactionCapabilities = {
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        SupportsRemove: true,
+      };
+      expect(IsValidUnicodeEmoji('🎉')).toBe(true);
+      expect(IsValidUnicodeEmoji('❤️‍🔥')).toBe(true);
+      expect(IsValidUnicodeEmoji('foo')).toBe(false);
+      expect(IsValidUnicodeEmoji(':shipit:')).toBe(false);
+      expect(ValidateReactionAgainstCapabilities(teamsCaps, '🎉', 'add')).toEqual({
+        Valid: true,
+        CanonicalEmoji: '🎉',
+      });
+      expect(ValidateReactionAgainstCapabilities(teamsCaps, 'like', 'add')).toEqual({
+        Valid: true,
+        CanonicalEmoji: '👍',
+      });
+      expect(ValidateReactionAgainstCapabilities(teamsCaps, 'foo', 'add').Valid).toBe(false);
+      expect(ValidateReactionAgainstCapabilities(teamsCaps, ':shipit:', 'add').Valid).toBe(false);
     });
   });
 

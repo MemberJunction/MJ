@@ -17,7 +17,8 @@ import {
   ResolveThreadCapabilities,
 } from './channel-capabilities.engine.js';
 
-const PROVIDER_SUFFIX_TRIM_RE = /\s+(?:channels?|spaces?|messages?|chat)$/i;
+const PROVIDER_SUFFIX_TRIM_RE = /\s+(?:channels?|chat|spaces?|messages?)$/i;
+const SPACE_CHANNEL_SUFFIX_TRIM_RE = /\s+(?:channels?|spaces?|messages?)$/i;
 /** Strict single-token `#channel-slug` (starts with a Unicode letter, no whitespace — rejects `#1234` and prose). */
 const SINGLE_SLUG_CHANNEL_RE = /^#[\p{L}][\p{L}\p{N}._-]*$/u;
 /** Channel name inside an explicit `(Team / #Channel)` suffix (starts with a letter, no sentence punctuation). */
@@ -35,7 +36,7 @@ export interface ParsedLegacyChannelSubject {
 export interface InboxResolvedChannelContext {
   /** True when the thread's resolved `ConversationModel` is `'channel-threaded'`. */
   IsChannelThread: boolean;
-  /** Parent Team / Workspace / Space name (e.g. `"Blue Cypress"`), if known. */
+  /** Parent Team / Workspace / Space name (e.g. `"Northstar Industrial"`), if known. */
   ContainerName: string | null;
   /** Sub-container / channel / room name without leading `#` (e.g. `"General"`), if known. */
   SubContainerName: string | null;
@@ -83,6 +84,10 @@ export function NormalizeChannelSubContainerName(raw: unknown): string | null {
 export function FormatProviderShortLabel(channelDisplayName: string | null | undefined): string {
   const raw = cleanText(channelDisplayName);
   if (!raw) return 'Source';
+  const withoutContainerSuffix = raw.replace(SPACE_CHANNEL_SUFFIX_TRIM_RE, '').trim();
+  if (withoutContainerSuffix.toLowerCase() === 'google chat') {
+    return 'Google Chat';
+  }
   const trimmed = raw.replace(PROVIDER_SUFFIX_TRIM_RE, '').trim();
   return trimmed.length > 0 ? trimmed : raw;
 }
@@ -144,10 +149,10 @@ function parseChannelTokenPair(
 
 /**
  * Gracefully parse legacy channel thread subjects such as:
- * - `"Pretty incredible - NVIDIA SceneEverything (Blue Cypress / #General)"`
- * - `"Pretty incredible (v2) (Blue Cypress / #AI Research)"`
+ * - `"Quarterly Architecture Review (Northstar Industrial / #General)"`
+ * - `"Quarterly Architecture Review (v2) (Northstar Industrial / #Engineering)"`
  * - `"Quarterly Review (#Announcements)"`
- * - `"Blue Cypress / #General"`
+ * - `"Northstar Industrial / #General"`
  * - `"#general"`
  *
  * Uses linear-time string scans (zero backtracking regexes) and rejects issue numbers (`#1234`),

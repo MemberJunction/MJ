@@ -514,10 +514,10 @@ can retarget it, scope it, reorder it or disable it from the Deal Type record.
    to the same entity) is a refusal, not a guess.
 4. **Does `Sequence` need to be unique per (EntityID, InvocationType)?** *Recommendation: no* —
    ties break by creation order; forced uniqueness makes inserting a step painful.
-5. ~~**Should `ActionParam.LogValue` default to `0` rather than `1`?**~~ **Resolved (Amith
+5. ~~**Should `ActionParam.LogValue` default to `0` rather than `1`?**~~ **Resolved (Alex
    2026-08-01): keep the `1` default, and flip `Execute Agent`'s content-bearing params explicitly.**
    Done in `metadata/actions/.execute-agent.json` — see §5.5.
-6. ~~**Should `ResultParams` also be written on failure?**~~ **Resolved (Amith 2026-08-01): yes,
+6. ~~**Should `ResultParams` also be written on failure?**~~ **Resolved (Alex 2026-08-01): yes,
    under the same rules as success, for the audit trail.** No new control flow needed — see §5.6.
 7. **Should suppressed values be hashed rather than omitted?** A stable hash would let you prove two
    runs received the same payload without storing it. *Recommendation: not in v1* — it is a real

@@ -48,7 +48,7 @@ describe('DocumentDesignPresets & Frontmatter helpers', () => {
         const md = [
             '---',
             'title: "Q4 Board Memo"',
-            'owner: "Amith"',
+            'owner: "Alex"',
             '---',
             '# Overview',
             '',
@@ -58,7 +58,7 @@ describe('DocumentDesignPresets & Frontmatter helpers', () => {
         const parsed = ParseDocumentFrontmatter(md);
         expect(parsed.HasFrontmatter).toBe(true);
         expect(parsed.Fields['title']).toBe('Q4 Board Memo');
-        expect(parsed.Fields['owner']).toBe('Amith');
+        expect(parsed.Fields['owner']).toBe('Alex');
         expect(parsed.Body.startsWith('# Overview')).toBe(true);
 
         const updated = ApplyDocumentDesignConfigToMarkdown(md, {
@@ -72,7 +72,7 @@ describe('DocumentDesignPresets & Frontmatter helpers', () => {
 
         const parsedAfter = ParseDocumentFrontmatter(updated);
         expect(parsedAfter.Fields['title']).toBe('Q4 Board Memo');
-        expect(parsedAfter.Fields['owner']).toBe('Amith');
+        expect(parsedAfter.Fields['owner']).toBe('Alex');
 
         const extracted = ExtractDocumentDesignConfig(updated);
         expect(extracted.PresetID).toBe('executive-memo');

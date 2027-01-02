@@ -1,5 +1,6 @@
 import { FileCapabilities } from './baseLLM';
 import { BaseModel, ModelUsage } from './baseModel';
+import { AssertBaseModelPrivacyGuard } from './privacyGuard';
 import { AbortableDelay, CreateCancellationError, IsRequestAborted, ThrowIfAborted } from './cancellation';
 import { ChatMessageContent, ChatMessageContentBlock } from './chat.types';
 import { EmbedContentParams, EmbedContentResult, EmbedTextParams, EmbedTextResult, EmbedTextsParams, EmbedTextsResult } from './embed.types';
@@ -221,6 +222,7 @@ export abstract class BaseEmbeddings extends BaseModel {
      * result, since an empty result would read as a model failure. An aborted text is never retried.
      */
     public async EmbedTexts(params: EmbedTextsParams): Promise<EmbedTextsResult> {
+        AssertBaseModelPrivacyGuard(this, 'EmbedTexts');
         ThrowIfAborted(params.CancellationToken, this.constructor.name);
         const result = this.SupportsBatchEmbeddings ? await this.embedBatch(params) : await this.embedPerText(params);
         const expected = (params.texts ?? []).length;
@@ -415,6 +417,7 @@ export abstract class BaseEmbeddings extends BaseModel {
      * Multimodal providers (e.g. GeminiEmbedding) should override this method.
      */
     public async EmbedContent(params: EmbedContentParams): Promise<EmbedContentResult> {
+        AssertBaseModelPrivacyGuard(this, 'EmbedContent');
         // Base (text-only) behavior: reject unsupported media via ValidateContentSupported — caps are
         // null here, so any non-text block throws — then flatten text blocks and delegate to EmbedText.
         ThrowIfAborted(params.CancellationToken, this.constructor.name);

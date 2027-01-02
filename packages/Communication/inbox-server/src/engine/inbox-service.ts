@@ -92,6 +92,9 @@ import {
   type InboxRecipientCandidate,
 } from '@memberjunction/inbox-core';
 import {
+  IsInboxChannelDriverEnabledForOrg,
+} from '../registries/google-chat-channel-provider.js';
+import {
   ClearInboxRecipientSearchCache,
   SearchInboxRecipients,
 } from './inbox-recipient-search.js';
@@ -167,6 +170,12 @@ import {
   INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
   INBOX_SQL_IN_CHUNK_SIZE,
 } from '../registries/collaboration-scope-guard.js';
+import {
+  ClearInboxPersonProfileCache,
+  ResolveInboxPersonProfile,
+  type InboxPersonProfileRequest,
+  type InboxPersonProfileResult,
+} from './inbox-person-profile.js';
 
 /** Shared account + channel provenance metadata used for summary rendering and live driver access enforcement. */
 interface InboxAccountChannelProvenance {
@@ -258,6 +267,7 @@ import {
   ParseSlackThreadProviderId,
   ParseTeamsThreadProviderId,
 } from '../registries/local-json-multisource-helpers.js';
+import { ParseTeamsChannelThreadProviderId } from '../registries/teams-channels-provider.js';
 import {
   CollectResolverParticipants,
   DeterministicT0Resolver,
@@ -339,6 +349,8 @@ import {
   IsCustomTriagePromptID,
   MAX_USER_TRIAGE_STEERING_CHARS,
   NormalizePlainTextField,
+  ResolveDraftSenderIdentity,
+  SanitizeDraftSenderPlaceholders,
   SanitizeSuggestedTags,
   type InboxExecutedAutomationSummary,
   type InboxSmartOverrideOptions,
@@ -1229,6 +1241,28 @@ export interface InboxViewCountsSummary {
   Archive: number;
   Sent: number;
   Attachments: number;
+  /** Count of active threads currently in Deleted (`Status = 'Trash'`). */
+  Trash: number;
+}
+
+/** Per-account outcome entry returned by {@link InboxService.EmptyTrash}. */
+export interface InboxEmptyTrashAccountResult {
+  AccountID: string;
+  DisplayLabel: string;
+  ProviderName: string;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  Success: boolean;
+  ErrorMessage?: string;
+}
+
+/** Aggregated result returned by {@link InboxService.EmptyTrash}. */
+export interface InboxEmptyTrashResult {
+  Success: boolean;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  EmptiedAccounts: InboxEmptyTrashAccountResult[];
+  ErrorMessage?: string;
 }
 
 export interface InboxThreadSummary {
@@ -1263,8 +1297,10 @@ export interface InboxThreadSummary {
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Full provider-metadata-driven capabilities for this thread (zero hardcoded vendor UI branches). */
   Capabilities?: InboxChannelCapabilities;
-  /** Optional channel/chat icon URL provided by Graph/provider metadata. */
+  /** Optional channel/chat icon URL provided by Graph/provider metadata (https:// or raster data URL). */
   ChannelIconUrl?: string | null;
+  /** Canonical alias for custom thread/channel/group-chat avatar icon URL when assigned in the source provider. */
+  ThreadAvatarUrl?: string | null;
   /** Structured parent Team / Workspace / Space name for channel-threaded conversations. */
   ContainerName?: string | null;
   /** Structured sub-container / channel / room name (without leading `#`). */
@@ -1480,6 +1516,14 @@ function normalizeApprovalComposeTarget(
       return null;
     }
     return { Source: 'TeamsChannel', TeamID: teamId, ChannelID: channelId };
+  }
+  if (target.Source === 'GoogleChat') {
+    const spaceId = target.SpaceID.trim();
+    if (!spaceId) {
+      return null;
+    }
+    const threadId = typeof target.ThreadID === 'string' && target.ThreadID.trim() ? target.ThreadID.trim() : null;
+    return { Source: 'GoogleChat', SpaceID: spaceId, ThreadID: threadId };
   }
   return null;
 }
@@ -1705,6 +1749,113 @@ export const PARTICIPANT_AVATAR_CACHE_TTL_MS = 30 * 60 * 1000; // balances Graph
 /** Graph v1.0 base URL for delegated user photo lookups. */
 const GRAPH_AVATAR_BASE_URL = 'https://graph.microsoft.com/v1.0';
 
+/** Maximum downloaded Teams team/chat icon size in bytes (256 KB — accommodates full /photo/$value fallback when /photos/48x48/$value is unavailable). */
+const MAX_THREAD_ICON_BYTES = 256 * 1024; // protects server memory while allowing full Teams logos when 48x48 thumbnail isn't exposed
+
+/** Maximum safe raster data URL length permitted for thread/channel icon metadata. */
+const MAX_THREAD_ICON_DATA_URL_LENGTH = Math.ceil((MAX_THREAD_ICON_BYTES * 4) / 3) + 64; // matches MAX_THREAD_ICON_BYTES base64 expansion plus MIME prefix
+
+/** Fail-soft HTTP timeout in milliseconds for Microsoft Graph team/chat photo lookups. */
+const THREAD_ICON_FETCH_TIMEOUT_MS = 3_000; // prevents slow Graph photo calls from delaying single-thread GetThread responses
+
+/** Overall non-blocking page budget in milliseconds for cold-cache Teams icon resolution during ListThreads. */
+const LIST_THREADS_ICON_BUDGET_MS = 400; // keeps ListThreads snappy on cold cache while in-flight fetches continue warming the cache
+
+/** Short negative-cache backoff TTL (30 seconds) for transient 5xx/network Graph photo errors to prevent retry storms. */
+const TRANSIENT_THREAD_ICON_BACKOFF_MS = 30_000; // avoids hammering Graph on repeated list refreshes during transient outages
+
+/** Default negative-cache backoff TTL (60 seconds) when Graph returns HTTP 429 without a valid Retry-After header. */
+const DEFAULT_THREAD_ICON_RETRY_AFTER_MS = 60_000; // respects Microsoft Graph throttling when Retry-After is omitted
+
+/** Minimum negative-cache backoff TTL (15 seconds) applied to Graph HTTP 429 responses. */
+const MIN_THREAD_ICON_RETRY_AFTER_MS = 15_000; // prevents tight retry loops on small Retry-After values
+
+/** Maximum negative-cache backoff TTL (5 minutes) applied to Graph HTTP 429 responses. */
+const MAX_THREAD_ICON_RETRY_AFTER_MS = 5 * 60 * 1000; // caps throttle backoff so icons recover promptly once throttling clears
+
+/** Bounded parallel Graph photo fetches executed per thread-summary page. */
+const THREAD_ICON_BATCH_CONCURRENCY = 4; // avoids Graph throttling while hydrating distinct Teams logos quickly
+
+/** Strict single-segment allowlist preventing path traversal or query injection in Graph icon URLs. */
+const SAFE_TEAMS_ICON_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
+
+/** Raster data URL allowlist for inline channel/chat icon images. */
+const SAFE_THREAD_ICON_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validate a thread/channel icon URL: accepts strictly safe `https://` URLs or bounded raster
+ * `data:image/*;base64,...` data URLs, rejecting all other schemes (`javascript:`, `http:`, SVG).
+ */
+export function ValidateSafeThreadIconUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= MAX_THREAD_ICON_DATA_URL_LENGTH && SAFE_THREAD_ICON_DATA_URL_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return ValidateSafeHttpsUrl(trimmed) ?? null;
+}
+
+function isSafeTeamsIconSegment(raw: string | null | undefined): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\')
+  ) {
+    return false;
+  }
+  return SAFE_TEAMS_ICON_SEGMENT_RE.test(trimmed);
+}
+
+interface TeamsIconLookupTarget {
+  Kind: 'team' | 'chat';
+  TargetID: string;
+}
+
+function extractTeamsIconLookupFromMetadata(
+  providerThreadId: string | null | undefined,
+  driverClass: string | null | undefined,
+  metadataObjects: ReadonlyArray<Record<string, unknown>>,
+): TeamsIconLookupTarget | null {
+  let teamId: string | null = null;
+  let chatId: string | null = null;
+  let chatType: string | null = null;
+  for (const metaObj of metadataObjects) {
+    if (!teamId && typeof metaObj['teamsTeamId'] === 'string' && isSafeTeamsIconSegment(metaObj['teamsTeamId'])) {
+      teamId = metaObj['teamsTeamId'].trim();
+    }
+    if (!chatId && typeof metaObj['teamsChatId'] === 'string' && isSafeTeamsIconSegment(metaObj['teamsChatId'])) {
+      chatId = metaObj['teamsChatId'].trim();
+    }
+    if (!chatType && typeof metaObj['chatType'] === 'string' && metaObj['chatType'].trim()) {
+      chatType = metaObj['chatType'].trim().toLowerCase();
+    }
+  }
+  if (!teamId) {
+    const parsedChannel = ParseTeamsChannelThreadProviderId(providerThreadId);
+    if (parsedChannel?.TeamID && isSafeTeamsIconSegment(parsedChannel.TeamID)) {
+      teamId = parsedChannel.TeamID;
+    }
+  }
+  if (teamId && (!driverClass || driverClass === 'TeamsDelegatedChannels')) {
+    return { Kind: 'team', TargetID: teamId };
+  }
+  // Only attempt custom chat photo resolution on Teams Group Chats (never 1:1 DMs, which show the peer avatar).
+  if (chatType === 'group' && (!driverClass || driverClass === 'TeamsDelegatedChat')) {
+    const rawThread = (providerThreadId ?? '').trim();
+    const fallbackChatId = rawThread.startsWith('teams-') ? rawThread.slice('teams-'.length).trim() : '';
+    const effectiveChatId = chatId || (isSafeTeamsIconSegment(fallbackChatId) ? fallbackChatId : '');
+    if (effectiveChatId) {
+      return { Kind: 'chat', TargetID: effectiveChatId };
+    }
+  }
+  return null;
+}
+
 /** `MJ: User Settings` key storing optional personal-account plain-English AI Triage Steering. */
 export const INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
 
@@ -1789,7 +1940,13 @@ export class InboxParticipantAvatarCache {
     return { Hit: true, DataUrl: found.DataUrl };
   }
 
-  public Set(accountID: string, userIdentifier: string, dataUrl: string | null, nowMs = Date.now()): void {
+  public Set(
+    accountID: string,
+    userIdentifier: string,
+    dataUrl: string | null,
+    nowMs = Date.now(),
+    ttlOverrideMs?: number,
+  ): void {
     const key = this.buildKey(accountID, userIdentifier);
     if (this.entries.has(key)) {
       this.entries.delete(key);
@@ -1799,7 +1956,11 @@ export class InboxParticipantAvatarCache {
         this.entries.delete(oldestKey);
       }
     }
-    this.entries.set(key, { DataUrl: dataUrl, ExpiresAtMs: nowMs + this.ttlMs });
+    const effectiveTtlMs =
+      typeof ttlOverrideMs === 'number' && Number.isFinite(ttlOverrideMs) && ttlOverrideMs > 0
+        ? ttlOverrideMs
+        : this.ttlMs;
+    this.entries.set(key, { DataUrl: dataUrl, ExpiresAtMs: nowMs + effectiveTtlMs });
   }
 
   public get Size(): number {
@@ -2124,6 +2285,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     string,
     Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }>
   >();
+  private readonly threadIconCache = new InboxParticipantAvatarCache();
+  private readonly threadIconInFlight = new Map<
+    string,
+    Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }>
+  >();
   private readonly thumbnailCache = new InboxAttachmentThumbnailCache();
   public readonly ChannelRegistry = new InboxChannelRegistry();
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
@@ -2206,6 +2372,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { CreatedCount: 0, Accounts: accRes.Success ? accRes.Results : [], Errors: errors };
     }
 
+    const eligibleChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of chRes.Results) {
+      if (await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass)) {
+        eligibleChannelTypes.push(ct);
+      }
+    }
+
     const existingAccounts = [...accRes.Results];
     const existingPairs = new Set<string>(
       existingAccounts
@@ -2213,10 +2386,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         .map((a) => `${a.UserConnectedAccountID!.toLowerCase()}:${a.ChannelTypeID.toLowerCase()}`),
     );
     const channelTypesByUcaType = GroupByUUID(
-      chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
+      eligibleChannelTypes.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
-    const teamsChannelTypes = chRes.Results.filter(
+    const teamsChannelTypes = eligibleChannelTypes.filter(
       (ct) => ct.DriverClass === 'TeamsDelegatedChat' || ct.DriverClass === 'TeamsDelegatedChannels',
     );
     const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
@@ -2250,13 +2423,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             ? `${baseLabel} — Teams`
             : ct.DriverClass === 'TeamsDelegatedChannels'
               ? `${baseLabel} — Teams Channels`
-              : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
+              : ct.DriverClass === 'GoogleChat'
+                ? `${baseLabel} — Google Chat`
+                : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
         if (ct.DriverClass === 'OutlookGraph') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
         } else if (ct.DriverClass === 'GmailOAuth') {
           acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
-        } else if (ct.DriverClass === 'TeamsDelegatedChannels' || ct.DriverClass === 'Slack') {
+        } else if (
+          ct.DriverClass === 'TeamsDelegatedChannels' ||
+          ct.DriverClass === 'Slack' ||
+          ct.DriverClass === 'GoogleChat'
+        ) {
           // Opt-in default: newly auto-provisioned channel accounts start in 'none' mode so
           // org-wide channels are never ingested silently until the user selects a subscription mode.
           acct.SyncPolicyJSON = MergeChannelSubscriptionIntoSyncPolicy(null, {
@@ -2714,6 +2893,251 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Resolve a provider-enriched person profile (Microsoft Graph, Google People, Slack)
+   * plus caller-visible MemberJunction linked records (`MJ: Users` and dynamically discovered
+   * readable email-bearing entities) with per-user TTL caching and strict FLS/RLS enforcement.
+   */
+  public async GetPersonProfile(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    request: InboxPersonProfileRequest,
+  ): Promise<InboxPersonProfileResult> {
+    return ResolveInboxPersonProfile(provider, user, request, {
+      LoadAccount: (p, u, id) => this.loadAccount(p, u, id),
+      LoadChannelType: (p, u, id) => this.loadChannelType(p, u, id),
+      GetParticipantAvatar: (p, u, input) => this.GetParticipantAvatar(p, u, input),
+    });
+  }
+
+  /**
+   * Fetch and cache a Teams Team photo (`GET /teams/{teamId}/photo/$value`) or Teams Group Chat photo
+   * (`GET /chats/{chatId}/photo/$value`), returning a validated raster `data:image/*;base64,...` URL
+   * or failing soft cleanly to `null` when no custom icon is assigned or permissions are absent.
+   * Strictly partitioned per `(userId, accountId, targetKey)` with positive + negative caching and
+   * in-flight request deduplication.
+   */
+  public async GetTeamsThreadIcon(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: { AccountID: string; TeamID?: string | null; ChatID?: string | null },
+  ): Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }> {
+    const accountId = input.AccountID?.trim() ?? '';
+    const rawTeamId = input.TeamID?.trim() ?? '';
+    const rawChatId = input.ChatID?.trim() ?? '';
+    const hasTeam = Boolean(rawTeamId && isSafeTeamsIconSegment(rawTeamId));
+    const hasChat = Boolean(!hasTeam && rawChatId && isSafeTeamsIconSegment(rawChatId));
+    if (!accountId || (!hasTeam && !hasChat)) {
+      return { Success: true, DataUrl: null };
+    }
+
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account || !account.IsActive || !account.UserConnectedAccountID) {
+      return { Success: true, DataUrl: null };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return { Success: true, DataUrl: null };
+    }
+    if (
+      (hasTeam && channelType.DriverClass !== 'TeamsDelegatedChannels') ||
+      (hasChat && channelType.DriverClass !== 'TeamsDelegatedChat')
+    ) {
+      return { Success: true, DataUrl: null };
+    }
+
+    const targetKey = hasTeam ? `team:${rawTeamId.toLowerCase()}` : `chat:${rawChatId.toLowerCase()}`;
+    const userScopedAccountKey = UserScopedCacheKey(user.ID, account.ID);
+    const cached = this.threadIconCache.Get(userScopedAccountKey, targetKey);
+    if (cached.Hit) {
+      return { Success: true, DataUrl: cached.DataUrl, Cached: true };
+    }
+
+    const inFlightKey = `${userScopedAccountKey}::${targetKey}`;
+    const existingInFlight = this.threadIconInFlight.get(inFlightKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const thumbnailPhotoUrl = hasTeam
+      ? `${GRAPH_AVATAR_BASE_URL}/teams/${encodeURIComponent(rawTeamId)}/photos/48x48/$value`
+      : `${GRAPH_AVATAR_BASE_URL}/chats/${encodeURIComponent(rawChatId)}/photos/48x48/$value`;
+    const fullPhotoUrl = hasTeam
+      ? `${GRAPH_AVATAR_BASE_URL}/teams/${encodeURIComponent(rawTeamId)}/photo/$value`
+      : `${GRAPH_AVATAR_BASE_URL}/chats/${encodeURIComponent(rawChatId)}/photo/$value`;
+
+    const fetchPromise = this.fetchAndCacheTeamsThreadIcon(
+      provider,
+      user,
+      account.UserConnectedAccountID,
+      userScopedAccountKey,
+      targetKey,
+      thumbnailPhotoUrl,
+      fullPhotoUrl,
+    ).finally(() => {
+      this.threadIconInFlight.delete(inFlightKey);
+    });
+
+    this.threadIconInFlight.set(inFlightKey, fetchPromise);
+    return fetchPromise;
+  }
+
+  private parseRetryAfterBackoffMs(retryAfterHeader: string | null): number {
+    if (!retryAfterHeader?.trim()) return DEFAULT_THREAD_ICON_RETRY_AFTER_MS;
+    const raw = retryAfterHeader.trim();
+    const numericSeconds = Number(raw);
+    if (Number.isFinite(numericSeconds) && numericSeconds >= 0) {
+      return Math.min(
+        MAX_THREAD_ICON_RETRY_AFTER_MS,
+        Math.max(MIN_THREAD_ICON_RETRY_AFTER_MS, Math.round(numericSeconds * 1000)),
+      );
+    }
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+      const deltaMs = dateMs - Date.now();
+      return Math.min(
+        MAX_THREAD_ICON_RETRY_AFTER_MS,
+        Math.max(MIN_THREAD_ICON_RETRY_AFTER_MS, deltaMs),
+      );
+    }
+    return DEFAULT_THREAD_ICON_RETRY_AFTER_MS;
+  }
+
+  private async readBoundedResponseBytes(
+    res: Response,
+    maxBytes: number,
+  ): Promise<Uint8Array | null> {
+    const rawContentLength = res.headers.get('content-length');
+    if (rawContentLength) {
+      const parsedLen = Number(rawContentLength);
+      if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+        await res.body?.cancel().catch(() => undefined);
+        return null;
+      }
+    }
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > maxBytes) return null;
+      return new Uint8Array(buf);
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (total === 0) return null;
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  private async fetchAndCacheTeamsThreadIcon(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    connectedAccountId: string,
+    userScopedAccountKey: string,
+    targetKey: string,
+    thumbnailPhotoUrl: string,
+    fullPhotoUrl: string,
+  ): Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }> {
+    try {
+      const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+      const token = await tokenResolver.ResolveTokenForCommunicationProvider(
+        'Microsoft Graph',
+        user,
+        provider,
+        {
+          ConnectedAccountID: connectedAccountId,
+          SkipMailboxScopeCheck: true,
+        },
+      );
+      if (!token || !UUIDsEqual(token.ConnectedAccountID, connectedAccountId)) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      const accessToken = token.AccessToken?.trim();
+      if (!accessToken) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      // Request compact 48x48 thumbnail (~1-3 KB) first; fall back to /photo/$value on 400/404/405/501
+      // because Graph may reject sized /photos/{size} segments on /teams or /chats with 400/405/501.
+      let res = await fetch(thumbnailPhotoUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(THREAD_ICON_FETCH_TIMEOUT_MS),
+      });
+      if (res.status === 400 || res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel().catch(() => undefined);
+        res = await fetch(fullPhotoUrl, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(THREAD_ICON_FETCH_TIMEOUT_MS),
+        });
+      }
+      if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      if (res.status === 429) {
+        const retryBackoffMs = this.parseRetryAfterBackoffMs(res.headers.get('retry-after'));
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), retryBackoffMs);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const contentType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+      if (contentType && !/^image\/(jpeg|jpg|png|gif|webp|avif)$/i.test(contentType)) {
+        await res.body?.cancel().catch(() => undefined);
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const bytes = await this.readBoundedResponseBytes(res, MAX_THREAD_ICON_BYTES);
+      if (!bytes) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      const sniffedMime = SniffSafeRasterImageMime(bytes) ?? (contentType || null);
+      if (!sniffedMime || !/^image\/(jpeg|jpg|png|gif|webp|avif)$/i.test(sniffedMime)) {
+        this.threadIconCache.Set(userScopedAccountKey, targetKey, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+
+      const dataUrl = `data:${sniffedMime};base64,${Buffer.from(bytes).toString('base64')}`;
+      this.threadIconCache.Set(userScopedAccountKey, targetKey, dataUrl);
+      return { Success: true, DataUrl: dataUrl, Cached: false };
+    } catch {
+      // Fail soft cleanly with short transient backoff so repeated refreshes don't cause retry storms.
+      this.threadIconCache.Set(userScopedAccountKey, targetKey, null, Date.now(), TRANSIENT_THREAD_ICON_BACKOFF_MS);
+      return { Success: true, DataUrl: null, Cached: false };
+    }
+  }
+
+  /**
    * Resolve live reaction capabilities for a channel driver and channel type from the registered
    * {@link BaseInboxChannelProvider}, failing closed if the driver is unregistered.
    */
@@ -2784,6 +3208,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'Slack',
       'Collaboration',
       'Calendar',
+      'Other',
     ];
     const byChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
     for (const kind of probeChannels) {
@@ -9115,9 +9540,27 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         : ucaRes.Success
           ? ucaRes.Results
           : [];
+    const rawChannelTypes = chRes.Success ? chRes.Results : [];
+    const orgDisabledChannelTypeIds = new UUIDSet();
+    const effectiveChannelTypes: MJInboxChannelTypeEntity[] = [];
+    for (const ct of rawChannelTypes) {
+      const enabledForOrg = await IsInboxChannelDriverEnabledForOrg(provider, user, ct.DriverClass);
+      if (!enabledForOrg) {
+        orgDisabledChannelTypeIds.Add(ct.ID);
+        if (!includeInactive) {
+          continue;
+        }
+      }
+      effectiveChannelTypes.push(ct);
+    }
+
+    const filteredAccounts = includeInactive
+      ? scopedAccounts
+      : scopedAccounts.filter((a) => !orgDisabledChannelTypeIds.Has(a.ChannelTypeID));
+
     return {
-      ChannelTypes: chRes.Success ? chRes.Results : [],
-      Accounts: scopedAccounts,
+      ChannelTypes: effectiveChannelTypes,
+      Accounts: filteredAccounts,
       ConnectedAccounts: scopedConnectedAccounts,
     };
   }
@@ -11465,6 +11908,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Archive: 0,
       Sent: 0,
       Attachments: 0,
+      Trash: 0,
     };
     if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
       return empty;
@@ -11553,6 +11997,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const openClause = buildThreadStatusFilterClause('Open', nowIso);
     const snoozedClause = buildThreadStatusFilterClause('Snoozed', nowIso);
     const archivedClause = buildThreadStatusFilterClause('Archived', nowIso);
+    const trashClause = buildThreadStatusFilterClause('Trash', nowIso);
 
     const viewFilters: ReadonlyArray<{ Key: keyof InboxViewCountsSummary; Extra: string }> = [
       { Key: 'Inbox', Extra: openClause },
@@ -11561,6 +12006,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       { Key: 'Starred', Extra: `IsStarred = 1 AND Status <> 'Trash'` },
       { Key: 'Snoozed', Extra: snoozedClause },
       { Key: 'Archive', Extra: archivedClause },
+      { Key: 'Trash', Extra: trashClause },
     ];
 
     const [rawSentThreadIds, rawAttachmentThreadIds] = await Promise.all([
@@ -12498,6 +12944,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ReactionCapabilities?: InboxReactionCapabilities;
     AudienceRecipients?: InboxRecipient[] | null;
     FrontDoorContext?: InboxDeterministicFrontDoorContext | null;
+    ChannelIconUrl?: string | null;
+    ThreadAvatarUrl?: string | null;
     ErrorCode?: string;
     ErrorMessage?: string;
     BindingDenial?: InboxAgentBindingDenial;
@@ -12910,6 +13358,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ? this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, resolvedChannelKind)
       : { ...UNSUPPORTED_REACTION_CAPABILITIES };
 
+    const resolvedThreadIconUrl = await this.resolveThreadIconForMessages(
+      provider,
+      user,
+      rawThread.AccountID,
+      rawThread.ProviderThreadID,
+      channelType?.DriverClass ?? null,
+      rawMessages,
+    );
+
     return {
       Thread: thread,
       Messages: messages,
@@ -12920,7 +13377,52 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ReactionCapabilities: reactionCapabilities,
       AudienceRecipients: audienceRecipients,
       FrontDoorContext: frontDoorContext,
+      ...(resolvedThreadIconUrl
+        ? { ChannelIconUrl: resolvedThreadIconUrl, ThreadAvatarUrl: resolvedThreadIconUrl }
+        : {}),
     };
+  }
+
+  private async resolveThreadIconForMessages(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string | null | undefined,
+    providerThreadId: string | null | undefined,
+    driverClass: string | null | undefined,
+    messages: ReadonlyArray<{ MetadataJSON?: string | null }>,
+  ): Promise<string | null> {
+    const metadataObjects: Record<string, unknown>[] = [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const rawMeta = messages[i]?.MetadataJSON;
+      if (!rawMeta) continue;
+      try {
+        const parsed: unknown = JSON.parse(rawMeta);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = parsed as Record<string, unknown>;
+          metadataObjects.push(obj);
+          const rawIcon =
+            typeof obj['channelIconUrl'] === 'string'
+              ? obj['channelIconUrl']
+              : typeof obj['chatIconUrl'] === 'string'
+                ? obj['chatIconUrl']
+                : typeof obj['threadAvatarUrl'] === 'string'
+                  ? obj['threadAvatarUrl']
+                  : null;
+          const safeIcon = ValidateSafeThreadIconUrl(rawIcon);
+          if (safeIcon) return safeIcon;
+        }
+      } catch {
+        // ignore malformed metadata JSON
+      }
+    }
+    if (!accountId?.trim()) return null;
+    const lookup = extractTeamsIconLookupFromMetadata(providerThreadId, driverClass, metadataObjects);
+    if (!lookup) return null;
+    const res = await this.GetTeamsThreadIcon(provider, user, {
+      AccountID: accountId,
+      ...(lookup.Kind === 'team' ? { TeamID: lookup.TargetID } : { ChatID: lookup.TargetID }),
+    });
+    return ValidateSafeThreadIconUrl(res.DataUrl);
   }
 
   /**
@@ -13675,6 +14177,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Errors?: string[];
   }> {
     ClearInboxRecipientSearchCache();
+    ClearInboxPersonProfileCache(input.RevokedRoleID ? undefined : user.ID);
     const errors: string[] = [];
     const semanticService = GetInboxSemanticVectorService();
     semanticService.InvalidateUserRevocationCaches(user.ID);
@@ -14068,6 +14571,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Persisting drafts is disabled for NoCache channels to prevent storing uncached message content.',
       };
     }
+    const senderIdentity = ResolveDraftSenderIdentity({
+      User: user,
+      AccountDisplayName: account?.DisplayLabel,
+      AccountEmail: account?.AddressOrHandle,
+      AccountScope: account?.AccountScope,
+    });
     const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
     let draft: {
       Success: boolean;
@@ -14116,8 +14625,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       draft = {
         Success: true,
-        Subject: input.Subject?.trim() || defaultReplySubject,
-        BodyPlainText: directBody,
+        Subject: SanitizeDraftSenderPlaceholders(input.Subject?.trim() || defaultReplySubject, senderIdentity),
+        BodyPlainText: SanitizeDraftSenderPlaceholders(directBody, senderIdentity),
         Cautions: directCautions,
       };
     } else {
@@ -14141,6 +14650,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
         Discrepancies: grounding.Discrepancies,
         UserStylePreferences: userStylePrefs,
+        AccountDisplayName: account?.DisplayLabel ?? null,
+        AccountEmail: account?.AddressOrHandle ?? null,
+        AccountScope: account?.AccountScope ?? null,
+        SenderName: senderIdentity.SenderName,
+        SenderFirstName: senderIdentity.SenderFirstName,
+        SenderEmail: senderIdentity.SenderEmail,
+        SenderTitle: senderIdentity.SenderTitle,
       });
     }
     if (!draft.Success) {
@@ -15675,7 +16191,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           draftComposeTarget &&
             (draftComposeTarget.Source === 'Slack' ||
               draftComposeTarget.Source === 'Teams' ||
-              draftComposeTarget.Source === 'TeamsChannel'),
+              draftComposeTarget.Source === 'TeamsChannel' ||
+              draftComposeTarget.Source === 'GoogleChat'),
         );
         const structuralErr = this.prevalidateCallerRecipientsStructure(
           patch.Recipients,
@@ -19133,6 +19650,48 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    if (thread.DeletionState === 'Purged') {
+      return {
+        Success: false,
+        ErrorMessage: 'Permanently deleted items cannot be modified.',
+      };
+    }
+    if (
+      thread.Status === 'Trash' &&
+      ((patch.Status !== undefined && patch.Status !== 'Trash') ||
+        patch.IsArchived === true ||
+        patch.SnoozedUntil != null)
+    ) {
+      return {
+        Success: false,
+        ErrorMessage: 'Items in Deleted must be restored via RestoreThread before changing status.',
+      };
+    }
+    if (patch.Status === 'Trash' && thread.Status !== 'Trash') {
+      return {
+        Success: false,
+        ErrorMessage: 'Use DeleteThread to move an item to Deleted.',
+      };
+    }
+    if (patch.Status === 'Archived' || patch.IsArchived === true) {
+      const acctForCap = await this.loadAccount(provider, user, thread.AccountID);
+      const ctForCap = acctForCap ? await this.loadChannelType(provider, user, acctForCap.ChannelTypeID) : null;
+      // Enforce provider SupportsArchive fail-closed on all non-LocalJson providers (LocalJson API calls are gated by Inbox.ArchiveOrSnooze).
+      if (ctForCap?.DriverClass !== 'LocalJsonMultiSource') {
+        const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+        const supportsArchive = caps
+          ? typeof caps.SupportsArchive === 'boolean'
+            ? caps.SupportsArchive
+            : caps.Shape !== 'Conversation'
+          : false;
+        if (!supportsArchive) {
+          return {
+            Success: false,
+            ErrorMessage: 'Archiving is not supported by this channel provider.',
+          };
+        }
+      }
+    }
     if (patch.TriageSummary != null && patch.TriageSummary.trim().length > 0) {
       const updatePolicy = await ResolveAccountEffectiveCachePolicy(
         provider,
@@ -19215,6 +19774,583 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         EndLocalReadStatePush(thread.ID, localReadPushToken);
       }
     }
+  }
+
+  /**
+   * Resolve the effective provider capabilities for a thread's owning account & channel type.
+   */
+  public async ResolveCapabilitiesForThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: Pick<MJInboxThreadEntity, 'AccountID' | 'ProviderThreadID'>,
+  ): Promise<InboxChannelCapabilities | null> {
+    const account = await this.loadAccount(provider, user, thread.AccountID);
+    if (!account) return null;
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType) return null;
+    const sourceKind = ResolveSourceChannelKind({
+      ThreadProviderID: thread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+    return this.ResolveProviderCapabilitiesForDriver(channelType.DriverClass, sourceKind);
+  }
+
+  /**
+   * Check whether a thread's provider supports archiving before applying an API Archive/Reopen request.
+   * Fails closed when provider capabilities cannot be resolved or `SupportsArchive !== true`.
+   */
+  public async CanArchiveThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Allowed: boolean; ErrorMessage?: string }> {
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Allowed: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Allowed: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, gated.Thread);
+    const supportsArchive = caps
+      ? typeof caps.SupportsArchive === 'boolean'
+        ? caps.SupportsArchive
+        : caps.Shape !== 'Conversation'
+      : false;
+    if (!supportsArchive) {
+      return { Allowed: false, ErrorMessage: 'Archiving is not supported by this channel provider.' };
+    }
+    return { Allowed: true };
+  }
+
+  /**
+   * Check caller field-level update permissions against `MJ: Inbox Threads` before touching any
+   * external provider or running system-user shared-mailbox writes.
+   */
+  private checkThreadUpdateFieldsAllowed(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    fields: ReadonlyArray<string>,
+  ): { Allowed: boolean; ErrorMessage?: string } {
+    const deniedUpdateFields = this.getDeniedUpdateFields(provider, user, 'MJ: Inbox Threads');
+    for (const fieldName of fields) {
+      if (deniedUpdateFields.has(fieldName.toLowerCase())) {
+        return {
+          Allowed: false,
+          ErrorMessage: `Caller lacks update permission on field '${fieldName}' of MJ: Inbox Threads.`,
+        };
+      }
+    }
+    return { Allowed: true };
+  }
+
+  /**
+   * Soft-delete a thread (moves to Deleted / Trash for trash-capable providers, or marks
+   * `DeletionState = 'Purged'` for delete-only providers) and propagates to the external provider
+   * strictly when the provider declares `SupportsDelete: true`. Fails closed if provider propagation errors.
+   */
+  public async DeleteThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'This item has already been permanently deleted.' };
+    }
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    if (!caps || caps.SupportsDelete !== true) {
+      return { Success: false, ErrorMessage: 'Deleting messages is not supported by this channel provider.' };
+    }
+
+    const supportsTrash = Boolean(caps.SupportsTrash);
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(
+      provider,
+      user,
+      supportsTrash
+        ? ['Status', 'IsArchived', 'SnoozedUntil']
+        : ['Status', 'IsArchived', 'SnoozedUntil', 'DeletionState'],
+    );
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
+    }
+    const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Trash',
+      ExplicitAction: 'Delete',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+    if (!supportsTrash && (prop.SkippedWritebackDisabled || prop.SkippedInactive)) {
+      return {
+        Success: false,
+        ErrorMessage: prop.SkippedWritebackDisabled
+          ? 'Provider writeback is disabled by governance policy; deletion cannot be propagated to the mail provider.'
+          : 'Account or channel is inactive; deletion cannot be propagated to the mail provider.',
+      };
+    }
+
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Trash';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      if (!supportsTrash) {
+        record.DeletionState = 'Purged';
+      }
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    if (isNonOwner || IsSharedGrant) {
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    }
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to delete thread.' };
+  }
+
+  /**
+   * Restore a deleted thread from Trash back to Inbox (`Status = 'Open'`) and propagate
+   * `Restore` to the external provider when `SupportsRestoreFromTrash ?? SupportsTrash` is true.
+   * Requires the thread to currently be in `'Trash'` and fails closed if provider propagation errors.
+   */
+  public async RestoreThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    const canRestore = Boolean(caps && (caps.SupportsRestoreFromTrash ?? caps.SupportsTrash));
+    if (!canRestore) {
+      return { Success: false, ErrorMessage: 'Restoring deleted items is not supported by this channel provider.' };
+    }
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'Permanently deleted items cannot be restored.' };
+    }
+    if (thread.Status !== 'Trash') {
+      return { Success: false, ErrorMessage: 'Only items in Deleted can be restored.' };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, [
+      'Status',
+      'IsArchived',
+      'SnoozedUntil',
+      'DeletionState',
+    ]);
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
+    }
+
+    const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Open',
+      ExplicitAction: 'Restore',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Open';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      record.DeletionState = 'Active';
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    if (isNonOwner || IsSharedGrant) {
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    }
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to restore thread.' };
+  }
+
+  /**
+   * Permanently delete a thread in Deleted (`DeletionState = 'Purged'`) and propagate `PermanentDelete`
+   * to the source provider FIRST. Fails closed without hiding the item locally if provider writeback
+   * is disabled, the account/channel is inactive, or the provider permanent-delete call fails.
+   */
+  public async PermanentDeleteThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    if (gated.Status === 'not_found') {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    if (gated.Status === 'not_bound') {
+      return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
+    }
+    const { Thread: thread, IsSharedGrant } = gated;
+    const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+    if (!caps || (!caps.SupportsTrash && !caps.SupportsDelete)) {
+      return { Success: false, ErrorMessage: 'Permanent deletion is not supported by this channel provider.' };
+    }
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'This item has already been permanently deleted.' };
+    }
+    if (thread.Status !== 'Trash') {
+      return { Success: false, ErrorMessage: 'Only items in Deleted can be permanently deleted.' };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, [
+      'Status',
+      'IsArchived',
+      'SnoozedUntil',
+      'DeletionState',
+    ]);
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
+    }
+
+    const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Trash',
+      ExplicitAction: 'PermanentDelete',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+    if (prop.SkippedWritebackDisabled) {
+      return {
+        Success: false,
+        ErrorMessage: 'Provider writeback is disabled by governance policy; permanent deletion cannot be propagated to the mail provider.',
+      };
+    }
+    if (prop.SkippedInactive) {
+      return {
+        Success: false,
+        ErrorMessage: 'Account or channel is inactive; permanent deletion cannot be propagated to the mail provider.',
+      };
+    }
+
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      record.Status = 'Trash';
+      record.IsArchived = false;
+      record.SnoozedUntil = null;
+      record.DeletionState = 'Purged';
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    if (isNonOwner || IsSharedGrant) {
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+    }
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to permanently delete thread.' };
+  }
+
+  /**
+   * Resolve active accessible accounts matching optional `AccountID`/`ChannelTypeID` filters
+   * whose provider declares the requested capability (`SupportsTrash` or `SupportsEmptyTrash`).
+   */
+  private async resolveTrashCapableAccounts(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      RequireEmptyTrash?: boolean;
+    },
+  ): Promise<
+    Array<{
+      Account: MJInboxAccountEntity;
+      ChannelType: MJInboxChannelTypeEntity;
+      Driver: BaseInboxChannelProvider;
+    }>
+  > {
+    const channelsData = await this.ListChannels(provider, user, false);
+    const channelById = new UUIDMap<MJInboxChannelTypeEntity>();
+    for (const ct of channelsData.ChannelTypes) {
+      if (ct.IsActive) channelById.Set(ct.ID, ct);
+    }
+    const results: Array<{
+      Account: MJInboxAccountEntity;
+      ChannelType: MJInboxChannelTypeEntity;
+      Driver: BaseInboxChannelProvider;
+    }> = [];
+    for (const acct of channelsData.Accounts) {
+      if (!acct.IsActive) continue;
+      if (acct.AgentID && !filters.AccountID) continue;
+      if (filters.AccountID && !UUIDsEqual(acct.ID, filters.AccountID)) continue;
+      if (filters.ChannelTypeID && !UUIDsEqual(acct.ChannelTypeID, filters.ChannelTypeID)) continue;
+      const channelType = channelById.Get(acct.ChannelTypeID);
+      if (!channelType) continue;
+      let driver: BaseInboxChannelProvider;
+      try {
+        driver = this.ChannelRegistry.ResolveDriver(channelType);
+      } catch {
+        continue;
+      }
+      const caps = this.ResolveProviderCapabilitiesForDriver(channelType.DriverClass);
+      const eligible = filters.RequireEmptyTrash
+        ? Boolean(caps?.SupportsEmptyTrash)
+        : Boolean(caps?.SupportsTrash);
+      if (!eligible) continue;
+      // ListChannels strips CredentialID / UserConnectedAccountID on Org Shared accounts for grantees;
+      // rehydrate the authoritative server-side account row here (never returned to the caller).
+      let authoritativeAccount = acct;
+      if (acct.AccountScope === 'Org Shared') {
+        const reloaded = await this.loadAccount(provider, user, acct.ID);
+        if (reloaded) {
+          authoritativeAccount = reloaded;
+        }
+      }
+      results.push({ Account: authoritativeAccount, ChannelType: channelType, Driver: driver });
+    }
+    return results;
+  }
+
+  /**
+   * Aggregate Deleted (`Trash`) items across all active connected accounts whose provider
+   * declares `SupportsTrash: true`, respecting optional `AccountID` and `ChannelTypeID` filters.
+   * Optionally refreshes provider-side Deleted Items / Trash folders before returning the unified list.
+   */
+  public async ListDeletedItems(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+      StartRow?: number;
+      Limit?: number;
+      IncludeViewCounts?: boolean;
+      SyncFromProvider?: boolean;
+    } = {},
+  ): Promise<{
+    Threads: MJInboxThreadEntity[];
+    ThreadSummaries: InboxThreadSummary[];
+    TotalCount: number;
+    ViewCounts?: InboxViewCountsSummary;
+  }> {
+    const eligible = await this.resolveTrashCapableAccounts(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      RequireEmptyTrash: false,
+    });
+    if (eligible.length === 0) {
+      const viewCounts = filters.IncludeViewCounts
+        ? await this.GetViewCounts(provider, user, {
+            AccountID: filters.AccountID,
+            ChannelTypeID: filters.ChannelTypeID,
+          })
+        : undefined;
+      return {
+        Threads: [],
+        ThreadSummaries: [],
+        TotalCount: 0,
+        ...(viewCounts ? { ViewCounts: viewCounts } : {}),
+      };
+    }
+
+    if (filters.SyncFromProvider !== false && (filters.StartRow ?? 0) === 0) {
+      await Promise.all(
+        eligible.map(async ({ Account, ChannelType, Driver }) => {
+          try {
+            const ctx = this.buildChannelContext(provider, user, ChannelType, Account);
+            await Driver.ListDeletedItems(ctx, { Limit: filters.Limit ?? DEFAULT_THREAD_LIMIT });
+          } catch (err) {
+            LogError(
+              `InboxService.ListDeletedItems provider refresh skipped for account '${Account.ID}': ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }),
+      );
+    }
+
+    const eligibleAccountSet = new UUIDSet(eligible.map((e) => e.Account.ID));
+    const listed = await this.ListThreads(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      Status: 'Trash',
+      StartRow: filters.StartRow,
+      Limit: filters.Limit,
+      IncludeViewCounts: filters.IncludeViewCounts,
+    });
+    const trashThreads = listed.Threads.filter((t) => eligibleAccountSet.Has(t.AccountID));
+    const keptIds = new UUIDSet(trashThreads.map((t) => t.ID));
+    const trashSummaries = listed.ThreadSummaries.filter((s) => keptIds.Has(s.ThreadID));
+    const filteredTotal =
+      trashThreads.length < listed.Threads.length
+        ? Math.max(trashThreads.length, listed.TotalCount - (listed.Threads.length - trashThreads.length))
+        : listed.TotalCount;
+    return {
+      Threads: trashThreads,
+      ThreadSummaries: trashSummaries,
+      TotalCount: filteredTotal,
+      ...(listed.ViewCounts ? { ViewCounts: listed.ViewCounts } : {}),
+    };
+  }
+
+  /**
+   * Permanently empty Deleted (`Trash`) items across all active connected accounts matching
+   * optional `AccountID`/`ChannelTypeID` filters whose provider declares `SupportsEmptyTrash: true`.
+   */
+  public async EmptyTrash(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    filters: {
+      AccountID?: string;
+      ChannelTypeID?: string;
+    } = {},
+  ): Promise<InboxEmptyTrashResult> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: 'Caller lacks update permission on Inbox Threads.',
+      };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, ['DeletionState']);
+    if (!flsCheck.Allowed) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: flsCheck.ErrorMessage,
+      };
+    }
+
+    const eligible = await this.resolveTrashCapableAccounts(provider, user, {
+      AccountID: filters.AccountID,
+      ChannelTypeID: filters.ChannelTypeID,
+      RequireEmptyTrash: true,
+    });
+    if (eligible.length === 0) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: 'No connected accounts support emptying Deleted items.',
+      };
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const emptiedAccounts: InboxEmptyTrashAccountResult[] = [];
+    let totalDeleted = 0;
+    let totalProviderDeleted = 0;
+    const errors: string[] = [];
+
+    for (const { Account, ChannelType, Driver } of eligible) {
+      let providerDeletedCount = 0;
+      let providerError: string | undefined;
+
+      const resolvedPolicy =
+        Account.AccountScope === 'Org Shared'
+          ? await LoadAndResolveOrgInboxPolicy(provider, user)
+          : await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        providerError =
+          'Provider writeback is disabled by governance policy; cannot empty Deleted items on the remote mailbox.';
+      } else {
+        try {
+          const ctx = this.buildChannelContext(provider, user, ChannelType, Account);
+          const providerRes = await Driver.EmptyTrash(ctx);
+          providerDeletedCount = providerRes.DeletedCount ?? 0;
+          if (!providerRes.Success) {
+            providerError = providerRes.ErrorMessage || 'Provider failed to empty Deleted items.';
+          } else if (providerRes.HasMore) {
+            providerError =
+              providerRes.ErrorMessage ||
+              'Deleted folder has more items than could be emptied in one pass; run Empty Deleted again to finish.';
+          }
+        } catch (err) {
+          providerError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      let localDeletedCount = 0;
+      // Fail closed: if provider writeback was attempted and failed, do NOT hide un-emptied remote items locally.
+      if (!providerError) {
+        const writeUser =
+          Account.AccountScope === 'Org Shared'
+            ? await this.resolveSystemUser(provider, user)
+            : user;
+        const localTrashRes = await rv.RunView<MJInboxThreadEntity>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            ExtraFilter: `AccountID = '${EscapeSQLString(Account.ID)}' AND Status = 'Trash' AND DeletionState = 'Active'`,
+            IgnoreMaxRows: true,
+            BypassCache: true,
+            ResultType: 'entity_object',
+          },
+          writeUser,
+        );
+        if (!localTrashRes.Success) {
+          const msg = localTrashRes.ErrorMessage || 'Failed to query local Deleted threads.';
+          providerError = providerError ? `${providerError}; ${msg}` : msg;
+        } else if (Array.isArray(localTrashRes.Results)) {
+          for (const thread of localTrashRes.Results) {
+            thread.DeletionState = 'Purged';
+            const saved = await RunInInboxServerWriteScope(writeUser.ID, ['MJ: Inbox Threads'], () => thread.Save());
+            if (saved) {
+              localDeletedCount++;
+            } else {
+              const msg = thread.LatestResult?.CompleteMessage ?? `Failed to delete thread '${thread.ID}'`;
+              providerError = providerError ? `${providerError}; ${msg}` : msg;
+            }
+          }
+        }
+      }
+
+      const effectiveCount = Math.max(localDeletedCount, providerDeletedCount);
+      totalDeleted += effectiveCount;
+      totalProviderDeleted += providerDeletedCount;
+      if (providerError) {
+        errors.push(`${Account.DisplayLabel || ChannelType.DisplayName}: ${providerError}`);
+      }
+      emptiedAccounts.push({
+        AccountID: Account.ID,
+        DisplayLabel: Account.DisplayLabel || Account.AddressOrHandle || ChannelType.DisplayName,
+        ProviderName: ChannelType.DisplayName || ChannelType.Name,
+        DeletedCount: effectiveCount,
+        ProviderDeletedCount: providerDeletedCount,
+        Success: !providerError,
+        ...(providerError ? { ErrorMessage: providerError } : {}),
+      });
+    }
+
+    return {
+      Success: errors.length === 0,
+      DeletedCount: totalDeleted,
+      ProviderDeletedCount: totalProviderDeleted,
+      EmptiedAccounts: emptiedAccounts,
+      ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+    };
   }
 
   /**
@@ -19439,32 +20575,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IsStarred?: boolean;
       SnoozedUntil?: Date | null;
       PreviousStatus?: MJInboxThreadEntity['Status'];
+      ExplicitAction?: 'Delete' | 'Restore' | 'PermanentDelete';
     },
-  ): Promise<void> {
+  ): Promise<{
+    Propagated: boolean;
+    SkippedWritebackDisabled?: boolean;
+    SkippedInactive?: boolean;
+    ErrorMessage?: string;
+  }> {
     const actions: Array<{
-      Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar';
+      Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar' | 'Delete' | 'Restore' | 'PermanentDelete';
       SnoozedUntil?: Date | null;
     }> = [];
-    if (patch.IsRead !== undefined) {
-      actions.push({ Action: patch.IsRead ? 'MarkRead' : 'MarkUnread' });
-    }
-    if (patch.IsStarred !== undefined) {
-      actions.push({ Action: patch.IsStarred ? 'Star' : 'Unstar' });
-    }
-    if (patch.Status === 'Archived' || patch.IsArchived === true) {
-      actions.push({ Action: 'Archive' });
-    } else if (patch.Status === 'Snoozed') {
-      actions.push({ Action: 'Snooze', SnoozedUntil: patch.SnoozedUntil ?? null });
-    } else if (patch.Status === 'Open') {
-      actions.push({ Action: 'Reopen' });
+    if (patch.ExplicitAction) {
+      actions.push({ Action: patch.ExplicitAction });
+    } else {
+      if (patch.IsRead !== undefined) {
+        actions.push({ Action: patch.IsRead ? 'MarkRead' : 'MarkUnread' });
+      }
+      if (patch.IsStarred !== undefined) {
+        actions.push({ Action: patch.IsStarred ? 'Star' : 'Unstar' });
+      }
+      if (patch.Status === 'Archived' || patch.IsArchived === true) {
+        actions.push({ Action: 'Archive' });
+      } else if (patch.Status === 'Snoozed') {
+        actions.push({ Action: 'Snooze', SnoozedUntil: patch.SnoozedUntil ?? null });
+      } else if (patch.Status === 'Trash') {
+        actions.push({ Action: 'Delete' });
+      } else if (patch.Status === 'Open') {
+        actions.push({ Action: patch.PreviousStatus === 'Trash' ? 'Restore' : 'Reopen' });
+      }
     }
     if (actions.length === 0) {
-      return;
+      return { Propagated: false };
     }
 
     try {
       const account = await this.loadAccount(provider, user, thread.AccountID);
-      if (!account) return;
+      if (!account) return { Propagated: false, SkippedInactive: true };
       const isUnsnoozeOnly =
         patch.PreviousStatus === 'Snoozed' && patch.Status === 'Open' && patch.IsArchived !== true;
 
@@ -19501,19 +20649,26 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
 
-      if (!account.IsActive) return;
+      if (!account.IsActive) return { Propagated: false, SkippedInactive: true };
       // Opus R12-M6: Enforce effective governance policy AllowProviderWriteback before propagating archive/star/read/snooze to external mailbox.
       const resolvedPolicy =
         account.AccountScope === 'Org Shared'
           ? await LoadAndResolveOrgInboxPolicy(provider, user)
           : await LoadAndResolveEffectiveInboxPolicy(provider, user);
       if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
-        return;
+        return { Propagated: false, SkippedWritebackDisabled: true };
       }
       const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
-      if (!channelType || !channelType.IsActive) return;
+      if (!channelType || !channelType.IsActive) return { Propagated: false, SkippedInactive: true };
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
-      const messages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant);
+      const msgLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);
+      if (!msgLoad.Success) {
+        return {
+          Propagated: false,
+          ErrorMessage: 'Failed to load thread messages for provider propagation.',
+        };
+      }
+      const messages = msgLoad.Messages;
       const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
       const providerMsgIds = syncedMessages
         .map((m) => m.ProviderMessageID?.trim())
@@ -19525,17 +20680,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       });
       // R2-M7: Outbound-only filtering applies strictly to Email (protecting Sent Items); Slack/Teams
       // conversation-level Archive/Reopen still require all synced message IDs including outbound-only threads.
+      const inboundProviderIds = syncedMessages
+        .filter((m) => m.Direction !== 'Outbound')
+        .map((m) => m.ProviderMessageID?.trim())
+        .filter((id): id is string => Boolean(id));
       const archiveReopenEligibleProviderIds =
-        sourceKind === 'Email'
-          ? syncedMessages
-              .filter((m) => m.Direction !== 'Outbound')
-              .map((m) => m.ProviderMessageID?.trim())
-              .filter((id): id is string => Boolean(id))
-          : providerMsgIds;
+        sourceKind === 'Email' ? inboundProviderIds : providerMsgIds;
+      // Protect Sent Items on Email Delete / Restore / PermanentDelete: operate on inbound copies
+      // when any exist so Restore never moves Sent Items into Inbox and Delete doesn't wipe Sent Items.
+      const deleteRestoreEligibleProviderIds =
+        sourceKind === 'Email' && inboundProviderIds.length > 0 ? inboundProviderIds : providerMsgIds;
       const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
       const unreadCursorTimestamp =
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
+      let anyPropagated = false;
+      const propagationErrors: string[] = [];
 
       for (const act of actions) {
         if (act.Action === 'Snooze') {
@@ -19561,6 +20721,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
             });
           }
+          anyPropagated = true;
           continue;
         }
 
@@ -19577,6 +20738,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
             });
           }
+          anyPropagated = true;
           continue;
         }
 
@@ -19600,14 +20762,31 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
               SnoozeMirrorTargets: nonMirroredTargets,
             });
+            anyPropagated = true;
           }
           continue;
         }
 
-        await driver.ApplyAction(channelCtx, {
+        const isTrashLifecycleAction =
+          act.Action === 'Delete' || act.Action === 'Restore' || act.Action === 'PermanentDelete';
+        const targetIds = isTrashLifecycleAction ? deleteRestoreEligibleProviderIds : providerMsgIds;
+        if (isTrashLifecycleAction && targetIds.length === 0) {
+          // Only fail closed when a provider-backed message (OutboxState 'None' or 'Sent') lacks a usable ProviderMessageID.
+          // Local-only drafts and unsent/failed/cancelled outbox messages do not exist at the provider and can be deleted locally.
+          const hasProviderBackedMessageMissingId = messages.some(
+            (m) => !m.IsDraft && (m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+          );
+          if (hasProviderBackedMessageMissingId) {
+            propagationErrors.push(
+              `Cannot propagate ${act.Action}: thread messages are missing provider message IDs.`,
+            );
+          }
+          continue;
+        }
+        const actionRes = await driver.ApplyAction(channelCtx, {
           Action: act.Action,
           ThreadProviderID: thread.ProviderThreadID,
-          ProviderMessageIDs: providerMsgIds,
+          ProviderMessageIDs: targetIds,
           SourceChannelKind: sourceKind,
           SnoozedUntil: act.SnoozedUntil,
           CursorTimestamp:
@@ -19618,11 +20797,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 : undefined,
           MirrorSnoozeFolder: false,
         });
+        if (actionRes?.PropagatedToSource) {
+          anyPropagated = true;
+        }
+        if (isTrashLifecycleAction && actionRes && !actionRes.Success) {
+          propagationErrors.push(actionRes.ErrorMessage || `Provider failed to apply ${act.Action}.`);
+        }
       }
+      return {
+        Propagated: anyPropagated,
+        ...(propagationErrors.length > 0 ? { ErrorMessage: propagationErrors.join('; ') } : {}),
+      };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       LogError(
-        `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
+        `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${msg}`,
       );
+      return { Propagated: false, ErrorMessage: msg };
     }
   }
 
@@ -22734,7 +23925,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`),
           DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
         );
-        draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
+        const extSenderIdentity = ResolveDraftSenderIdentity({
+          User: user,
+          AccountDisplayName: account?.DisplayLabel,
+          AccountEmail: account?.AddressOrHandle,
+          AccountScope: account?.AccountScope,
+        });
+        draft.BodyPlainText = NormalizeCanonicalText(
+          SanitizeDraftSenderPlaceholders(bodyPlainText, extSenderIdentity),
+        );
         draft.SentAt = null;
         draft.ReceivedAt = new Date();
         draft.IsDraft = true;
@@ -25518,8 +26717,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                   ? metaObj['channelIconUrl']
                   : typeof metaObj['chatIconUrl'] === 'string'
                     ? metaObj['chatIconUrl']
-                    : null;
-                const safeIcon = ValidateSafeHttpsUrl(rawIcon);
+                    : typeof metaObj['threadAvatarUrl'] === 'string'
+                      ? metaObj['threadAvatarUrl']
+                      : null;
+                const safeIcon = ValidateSafeThreadIconUrl(rawIcon);
                 if (safeIcon) channelIconUrl = safeIcon;
               }
             }
@@ -25714,7 +26915,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
         ...(providerCapabilities ? { Capabilities: providerCapabilities } : {}),
-        ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl } : {}),
+        ...(channelIconUrl ? { ChannelIconUrl: channelIconUrl, ThreadAvatarUrl: channelIconUrl } : {}),
         ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerName
           ? { ContainerName: containerName }
           : {}),
@@ -25736,6 +26937,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           : {}),
       };
     });
+
+    await this.enrichThreadSummariesWithTeamsIcons(
+      provider,
+      user,
+      threads,
+      summaries,
+      messagesByThread,
+      provenanceByAccount,
+    );
+
     const projectedThreads = await Promise.all(
       threads.map(async (thread) => {
         const provenance = provenanceByAccount.Get(thread.AccountID);
@@ -25753,6 +26964,109 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }),
     );
     return { Threads: projectedThreads, ThreadSummaries: summaries };
+  }
+
+  /**
+   * Batch-resolve Teams Channel (`GET /teams/{teamId}/photo/$value`) and Teams Group Chat
+   * (`GET /chats/{chatId}/photo/$value`) icons for summaries that did not already carry a
+   * persisted icon URL in message metadata. Deduplicates identical `(AccountID, Kind, TargetID)`
+   * requests per page, bounds concurrency, and fails soft cleanly to `null`.
+   */
+  private async enrichThreadSummariesWithTeamsIcons(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threads: ReadonlyArray<MJInboxThreadEntity>,
+    summaries: InboxThreadSummary[],
+    messagesByThread: UUIDMap<Array<{ MetadataJSON?: string | null }>>,
+    provenanceByAccount: UUIDMap<InboxAccountChannelProvenance>,
+  ): Promise<void> {
+    interface PendingIconJob {
+      Key: string;
+      AccountID: string;
+      Target: TeamsIconLookupTarget;
+      SummaryIndices: number[];
+    }
+    const jobsByKey = new Map<string, PendingIconJob>();
+
+    for (let i = 0; i < threads.length; i++) {
+      const thread = threads[i];
+      const summary = summaries[i];
+      if (!thread || !summary || summary.ChannelIconUrl || summary.ThreadAvatarUrl) continue;
+      const provenance = provenanceByAccount.Get(thread.AccountID);
+      const driverClass = provenance?.ChannelDriverClass ?? summary.ChannelDriverClass ?? null;
+      if (driverClass !== 'TeamsDelegatedChannels' && driverClass !== 'TeamsDelegatedChat') continue;
+
+      const msgs = messagesByThread.Get(thread.ID) ?? [];
+      const metadataObjects: Record<string, unknown>[] = [];
+      for (let mIdx = msgs.length - 1; mIdx >= 0; mIdx--) {
+        const rawMeta = msgs[mIdx]?.MetadataJSON;
+        if (!rawMeta) continue;
+        try {
+          const parsed: unknown = JSON.parse(rawMeta);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            metadataObjects.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // ignore malformed metadata JSON
+        }
+      }
+
+      const target = extractTeamsIconLookupFromMetadata(
+        thread.ProviderThreadID,
+        driverClass,
+        metadataObjects,
+      );
+      if (!target) continue;
+
+      const key = `${thread.AccountID.trim().toLowerCase()}::${target.Kind}:${target.TargetID.toLowerCase()}`;
+      const existing = jobsByKey.get(key);
+      if (existing) {
+        existing.SummaryIndices.push(i);
+      } else {
+        jobsByKey.set(key, {
+          Key: key,
+          AccountID: thread.AccountID,
+          Target: target,
+          SummaryIndices: [i],
+        });
+      }
+    }
+
+    const jobs = [...jobsByKey.values()];
+    if (jobs.length === 0) return;
+
+    // Bound cold-cache Graph icon lookups to LIST_THREADS_ICON_BUDGET_MS so ListThreads stays fast;
+    // any in-flight fetches that finish after the budget still populate threadIconCache for subsequent loads.
+    let budgetExpired = false;
+    let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+    const workPromise = RunWithBoundedConcurrency(jobs, THREAD_ICON_BATCH_CONCURRENCY, async (job) => {
+      const res = await this.GetTeamsThreadIcon(provider, user, {
+        AccountID: job.AccountID,
+        ...(job.Target.Kind === 'team' ? { TeamID: job.Target.TargetID } : { ChatID: job.Target.TargetID }),
+      });
+      if (budgetExpired) return;
+      const safeIcon = ValidateSafeThreadIconUrl(res.DataUrl);
+      if (!safeIcon) return;
+      for (const idx of job.SummaryIndices) {
+        const summary = summaries[idx];
+        if (summary && !summary.ChannelIconUrl) {
+          summary.ChannelIconUrl = safeIcon;
+          summary.ThreadAvatarUrl = safeIcon;
+        }
+      }
+    });
+    const budgetPromise = new Promise<void>((resolve) => {
+      budgetTimer = setTimeout(() => {
+        budgetExpired = true;
+        resolve();
+      }, LIST_THREADS_ICON_BUDGET_MS);
+    });
+    await Promise.race([workPromise, budgetPromise]);
+    if (budgetTimer !== null) {
+      clearTimeout(budgetTimer);
+    }
+    // Suppress unhandled rejection if workPromise settles after budget expiry.
+    void workPromise.catch(() => undefined);
   }
 
   private async loadAccountChannelProvenanceMap(
@@ -28759,7 +30073,10 @@ function isConversationTargetForDriver(
   }
   if (
     composeTarget &&
-    (composeTarget.Source === 'Slack' || composeTarget.Source === 'Teams' || composeTarget.Source === 'TeamsChannel')
+    (composeTarget.Source === 'Slack' ||
+      composeTarget.Source === 'Teams' ||
+      composeTarget.Source === 'TeamsChannel' ||
+      composeTarget.Source === 'GoogleChat')
   ) {
     return true;
   }
@@ -28949,6 +30266,13 @@ function parseComposeTargetFromMetadata(metadataJson: string | null | undefined)
       Source: 'TeamsChannel',
       TeamID: candidate.TeamID.trim(),
       ChannelID: candidate.ChannelID.trim(),
+    };
+  }
+  if (candidate.Source === 'GoogleChat' && typeof candidate.SpaceID === 'string' && candidate.SpaceID.trim()) {
+    return {
+      Source: 'GoogleChat',
+      SpaceID: candidate.SpaceID.trim(),
+      ThreadID: typeof candidate.ThreadID === 'string' && candidate.ThreadID.trim() ? candidate.ThreadID.trim() : null,
     };
   }
   return null;

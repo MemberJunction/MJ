@@ -410,7 +410,7 @@ export class AIPromptParams extends AIModelRunParams {
   /** Overrides the prompt, agent and configuration policy, in that order. */
   piiPolicy?: AIPromptPIIPolicyMode | AIPromptPIIPolicyConfig;  // case-violation-ok-legacy-back-compat: existing AIPromptParams call sites use camelCase
   /** Carry the invoking agent's effective policy even for non-catalog agents. */
-  agent?: Pick<MJAIAgentEntity, 'RedactionModeID'>;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.agent
+  agent?: Partial<Pick<MJAIAgentEntity, 'RedactionModeID' | 'PrivacyRequirementID'>>;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.agent
   conversationId?: string;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.conversationId
 
   /**
@@ -928,6 +928,8 @@ export type AIPromptExecutionScope = Pick<
   | 'CredentialScope'
   | 'OmitResultAndMessagesInRunLog'
   | 'piiPolicy'
+  | 'PrivacyRequirementID'
+  | 'InheritedPrivacyRequirementIDs'
   | 'agentId'
   | 'agent'
   | 'conversationId'
@@ -951,6 +953,8 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     CredentialScope: params.CredentialScope,
     OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
     piiPolicy: params.piiPolicy,
+    PrivacyRequirementID: params.PrivacyRequirementID,
+    InheritedPrivacyRequirementIDs: params.InheritedPrivacyRequirementIDs,
     agentId: params.agentId,
     agent: params.agent,
     conversationId: params.conversationId,

@@ -174,7 +174,7 @@ import type { SessionManager } from '../agentSessions/SessionManager.js';
 
 /** A resolver subclass that supplies a fake authenticated user (GetUserFromPayload is protected). */
 class TestableResolver extends RealtimeBridgeResolver {
-  public user: UserInfo | undefined = { ID: 'U1', Name: 'Amith', Email: 'amith@x.com' } as unknown as UserInfo;
+  public user: UserInfo | undefined = { ID: 'U1', Name: 'Alex', Email: 'alex@x.com' } as unknown as UserInfo;
   protected override GetUserFromPayload(): UserInfo | undefined {
     return this.user;
   }
@@ -207,13 +207,13 @@ describe('RealtimeBridgeResolver', () => {
 
   describe('MintLiveKitClientToken', () => {
     it('derives the participant identity from the user and returns the token', async () => {
-      const input = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'room-1', DisplayName: 'Amith' });
+      const input = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'room-1', DisplayName: 'Alex' });
       const result = await resolver.MintLiveKitClientToken(input, ctx);
       expect(result.Success).toBe(true);
       expect(result.Identity).toBe('user-u1'); // lowercased user-${ID}
       expect(result.Token).toBe('jwt-user-u1');
       expect(result.RoomName).toBe('room-1');
-      expect(h.mintClientToken).toHaveBeenCalledWith('room-1', 'user-u1', 'Amith');
+      expect(h.mintClientToken).toHaveBeenCalledWith('room-1', 'user-u1', 'Alex');
     });
 
     it('fails cleanly when there is no authenticated user', async () => {
@@ -509,7 +509,7 @@ describe('RealtimeBridgeResolver', () => {
       const result = await resolver.StartLiveKitAgentRoomSession(input({ EnableHandoff: true, RealtimeVoice: 'echo' }), ctx);
       expect(result).toMatchObject({ Success: true, SessionBridgeID: 'bridge-h', RoomName: 'room-h', ClientToken: 'jwt-user-u1', Identity: 'user-u1' });
       expect(starter).toHaveBeenCalledWith(
-        expect.objectContaining({ RoomName: 'room-h', AgentID: 'target-agent', AgentName: 'Sage', CallerLabel: 'Amith', RealtimeVoice: 'echo' }),
+        expect.objectContaining({ RoomName: 'room-h', AgentID: 'target-agent', AgentName: 'Sage', CallerLabel: 'Alex', RealtimeVoice: 'echo' }),
       );
       expect(h.startAgentRoomSession).not.toHaveBeenCalled();
     });

@@ -1,7 +1,7 @@
 # Records Region: Single Temporary Tab (VS Code preview-tab behavior)
 
 **Branch:** `records-temporary-tabs` (rebased onto `origin/next` 2026-09-09, tracks `origin/records-temporary-tabs`)
-**Ask:** Amith, 2026-09-01. The Records tabset must behave like the main Golden Layout tabset: at most one temporary (italic) tab, plain opens replace it, shift-click opens a separate tab, double-click and right-click promote. Target: edge.6.
+**Ask:** Alex, 2026-09-01. The Records tabset must behave like the main Golden Layout tabset: at most one temporary (italic) tab, plain opens replace it, shift-click opens a separate tab, double-click and right-click promote. Target: edge.6.
 **Status:** IMPLEMENTED 2026-09-09. Steps 1-6 done; verified live in MJExplorer. Every §5 decision is resolved below — the plan text in §1-§4 is kept as written for the record, with implementation notes where reality differed.
 
 ---
@@ -87,7 +87,7 @@ Replacement must push a history entry so browser back returns to the replaced re
 
 ### Step 6 — Changeset + PR
 
-Patch changeset (no migration/metadata). Packages: `@memberjunction/ng-shared`, `@memberjunction/ng-base-application`, `@memberjunction/ng-explorer-core`. All below MJExplorer (never-modify-apps rule holds). Open Apps get the behavior for free: they run inside the MJ Explorer shell (`packages/OpenApp/README.md:482-486`), so bizapps-orders inherits it with no changes there. Reviewer: rkihm-BC unless Amith wants eyes on the WSM change.
+Patch changeset (no migration/metadata). Packages: `@memberjunction/ng-shared`, `@memberjunction/ng-base-application`, `@memberjunction/ng-explorer-core`. All below MJExplorer (never-modify-apps rule holds). Open Apps get the behavior for free: they run inside the MJ Explorer shell (`packages/OpenApp/README.md:482-486`), so bizapps-orders inherits it with no changes there. Reviewer: mj-maintainer unless Alex wants eyes on the WSM change.
 
 ---
 

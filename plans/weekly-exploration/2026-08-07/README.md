@@ -71,7 +71,7 @@ motivating research lens, not the deliverable's scope.
 Reviewed 2026-08-07. Decision: **Idea 3 (Accessibility-by-Default Framework Layer) is selected
 for implementation** and proceeds in its own follow-up PR — detailed implementation plan plus
 end-to-end build of the CodeGen template fixes and the `AccessibilityOracle`/`check:a11y` gate.
-MattC-BC and CaelebB-BC will test and finalize that PR.
+mj-core and mj-maintainer will test and finalize that PR.
 
 Ideas 1 (Relationship Graph & Engagement Signal Engine) and 2 (Decision Provenance Layer &
 AI-Generated Handoff Briefs) were both well received — idea 2 in particular remains a strong

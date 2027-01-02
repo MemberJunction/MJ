@@ -2,6 +2,7 @@ import { LoadFieldNotesMobileResource } from '@/sample-app/FieldNotesResource';
 import { LoadDataExplorerMobileResources } from './data-explorer-resources';
 import { LoadGenericMobileResources } from './generic-resources';
 import { LoadInboxAndChatMobileResources } from './inbox-and-chat-resources';
+import { LoadLibraryMobileResources } from './library-resources';
 import { LoadMJInboxMobilePlugin } from './plugins/MJInboxMobilePlugin';
 import { LoadMJCalendarMobilePlugin } from './plugins/MJCalendarMobilePlugin';
 import { LoadMJApprovalsMobilePlugin } from './plugins/MJApprovalsMobilePlugin';
@@ -50,6 +51,8 @@ export function LoadHostedMobileResources(): void {
     LoadDataExplorerMobileResources();
     // Inbox & Chat — native mobile surfaces for the Inbox and Chat applications in MJ: Applications.
     LoadInboxAndChatMobileResources();
+    // Library — native mobile Projects, Docs/Artifacts, and Collections/Files surfaces.
+    LoadLibraryMobileResources();
     // Sample application — the worked example behind the authoring guide.
     LoadFieldNotesMobileResource();
     // Extensible Mobile Module Plugins — companion Inbox & Approvals plus reference OpenApp Events plugin.

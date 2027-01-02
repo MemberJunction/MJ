@@ -97,28 +97,28 @@ describe('connected-accounts-helpers', () => {
         expect(
             FormatAccountIdentityBadge(
                 {
-                    ExternalEmail: 'amith@bluecypress.io',
-                    DisplayName: 'Amith',
+                    ExternalEmail: 'alex.morgan@northstar.example',
+                    DisplayName: 'Alex',
                     ExternalAccountID: 'aad-1',
                     Status: 'Connected',
                     ExpiresAt: new Date(now + 54 * 60 * 1000),
                 },
                 now
             )
-        ).toBe('Connected as amith@bluecypress.io · Expires in 54m');
+        ).toBe('Connected as alex.morgan@northstar.example · Expires in 54m');
 
         expect(
             FormatAccountIdentityBadge(
                 {
                     ExternalEmail: null,
-                    DisplayName: 'amith-gh',
-                    ExternalAccountID: 'amith-gh',
+                    DisplayName: 'alex-gh',
+                    ExternalAccountID: 'alex-gh',
                     Status: 'Connected',
                     ExpiresAt: null,
                 },
                 now
             )
-        ).toBe('Connected as amith-gh');
+        ).toBe('Connected as alex-gh');
     });
 
     it('parses and serializes AllowedScopesJSON cleanly (empty -> [] fail-closed, allowAllScopes -> null)', () => {
@@ -140,8 +140,8 @@ describe('connected-accounts-helpers', () => {
                 { name: 'access_token', label: 'Personal Access Token', type: 'password' as const, required: true },
             ],
         };
-        expect(ValidateSecretFormInputs(schema, { username: 'amith' })).toContain('Personal Access Token');
-        expect(ValidateSecretFormInputs(schema, { username: 'amith', access_token: 'ghp_123' })).toBeNull();
+        expect(ValidateSecretFormInputs(schema, { username: 'alex' })).toContain('Personal Access Token');
+        expect(ValidateSecretFormInputs(schema, { username: 'alex', access_token: 'ghp_123' })).toBeNull();
     });
 
     it('groups legacy cards by category order, applies search/category/status filters, and counts enabled bindings', () => {
@@ -156,7 +156,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: M365_TYPE_ID,
                 Type: 'Microsoft 365',
                 Status: 'Connected',
-                ExternalEmail: 'amith@bluecypress.io',
+                ExternalEmail: 'alex.morgan@northstar.example',
                 Label: 'Work',
             } as MJUserConnectedAccountEntity,
         ];
@@ -188,7 +188,7 @@ describe('connected-accounts-helpers', () => {
         expect(connectedOnly[0].Cards[0].Type.Name).toBe('Microsoft 365');
 
         const searchByEmail = GroupConnectedAccountCards(types, accounts, bindings, {
-            SearchText: 'bluecypress',
+            SearchText: 'northstar',
             CategoryFilter: 'all',
             StatusFilter: 'all',
         });
@@ -219,7 +219,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: M365_TYPE_ID,
                 Type: 'Microsoft 365',
                 Status: 'Connected',
-                ExternalEmail: 'amith@bluecypress.io',
+                ExternalEmail: 'alex.morgan@northstar.example',
                 Label: 'Work M365',
                 ExpiresAt: new Date(now + 45 * 60 * 1000),
             } as MJUserConnectedAccountEntity,
@@ -237,7 +237,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: SLACK_TYPE_ID,
                 Type: 'Slack',
                 Status: 'Connected',
-                DisplayName: 'BlueCypress Slack',
+                DisplayName: 'Northstar Slack',
             } as MJUserConnectedAccountEntity,
         ];
         const bindings = [
@@ -326,7 +326,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: M365_TYPE_ID,
                 Type: 'Microsoft 365',
                 Status: 'Disconnected',
-                ExternalEmail: 'amith@bluecypress.io',
+                ExternalEmail: 'alex.morgan@northstar.example',
             } as MJUserConnectedAccountEntity,
             {
                 ID: 'acct-google-fallback',
@@ -340,14 +340,14 @@ describe('connected-accounts-helpers', () => {
                 TypeID: SLACK_TYPE_ID,
                 Type: 'Slack',
                 Status: 'Disconnected',
-                DisplayName: 'BlueCypress Slack',
+                DisplayName: 'Northstar Slack',
             } as MJUserConnectedAccountEntity,
             {
                 ID: 'acct-gh-unconfigured',
                 TypeID: GITHUB_TYPE_ID,
                 Type: 'GitHub',
                 Status: 'Error',
-                DisplayName: 'amith-gh',
+                DisplayName: 'alex-gh',
             } as MJUserConnectedAccountEntity,
         ];
 

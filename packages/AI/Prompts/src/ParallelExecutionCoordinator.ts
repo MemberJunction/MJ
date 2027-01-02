@@ -642,6 +642,9 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // the coordinator's 30s default — exactly the kind of divergence between the two paths we're
       // eliminating.
       const perTaskParams = this.buildPerTaskParams(params, task);
+      if (childPromptRun) {
+        this.AttachPromptRunForPrivacyAudit(perTaskParams, childPromptRun);
+      }
       const effectiveTimeoutMS = this.getEffectiveTimeoutMS(task.prompt, perTaskParams) ?? timeoutMS;
       let taskTimer: ReturnType<typeof setTimeout> | undefined;
       const modelResult = (await Promise.race([

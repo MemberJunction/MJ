@@ -1,4 +1,8 @@
 import {
+    ResolveLinkedInboxChannelsForAccountType,
+    type InboxChannelTypeLite,
+} from '@memberjunction/connected-accounts-core';
+import {
     type ConnectedAccountAuthFlow,
     type ConnectedAccountTypeCategory,
     MJUserConnectedAccountBindingEntity,
@@ -81,6 +85,7 @@ export interface AdminConnectorCardViewModel {
     StatusLabel: 'Ready' | 'Missing OAuth Credentials' | 'Blocked by Org Policy' | 'Disabled for Org';
     PersonalConnectionCount: number;
     ActivePersonalConnectionCount: number;
+    InboxChannels: InboxChannelTypeLite[];
 }
 
 /** Category group rendered in the Owner-only `Organization Connectors` tab. */
@@ -281,6 +286,7 @@ export function GroupAdminAccountTypeCards(
         SearchText: string;
         CategoryFilter: string;
         StatusFilter: AdminConnectorsStatusFilter;
+        InboxChannelTypes?: readonly InboxChannelTypeLite[];
     }
 ): AdminConnectorCategoryGroup[] {
     const accountsByType = GroupByUUID(accounts, (a) => a.TypeID);
@@ -331,6 +337,14 @@ export function GroupAdminAccountTypeCards(
                     ? 'Blocked by Org Policy'
                     : 'Missing OAuth Credentials';
 
+        const linkedInboxChannels = options.InboxChannelTypes
+            ? ResolveLinkedInboxChannelsForAccountType({
+                  AccountTypeId: type.TypeId,
+                  AccountTypeCode: type.Code,
+                  ChannelTypes: options.InboxChannelTypes,
+                  OptInOnly: true,
+              })
+            : [];
         const bucket = cardsByCategory.get(type.Category) ?? [];
         bucket.push({
             Type: type,
@@ -338,6 +352,7 @@ export function GroupAdminAccountTypeCards(
             StatusLabel: statusLabel,
             PersonalConnectionCount: personalAccounts.length,
             ActivePersonalConnectionCount: activePersonalCount,
+            InboxChannels: linkedInboxChannels,
         });
         cardsByCategory.set(type.Category, bucket);
     }

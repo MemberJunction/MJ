@@ -60,7 +60,7 @@ function getFirstTableRow(tables: Record<string, TestRow[]>, entityName: string)
   return row;
 }
 
-function makeUser(email = 'alex@bluecypress.io', name = 'Alex Morgan'): UserInfo {
+function makeUser(email = 'alex@northstar.example', name = 'Alex Morgan'): UserInfo {
   return new UserInfo(undefined, {
     ID: USER_ID,
     Name: name,
@@ -464,15 +464,15 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
   it('reproduces and fixes the exact Teams 1:1 DM cross-domain AudienceHash dispatch mismatch (empty org InternalDomains, UndoWindowSeconds=0)', async () => {
     const chatId = '19:dm-crossdomain@unq.gbl.spaces';
     let liveMembers: MockGraphTeamsMember[] = [
-      { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'u-alex', tenantId: 'tenant-1' },
+      { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'u-alex', tenantId: 'tenant-1' },
       { displayName: 'Jordan Lee', email: 'jordan@memberjunction.com', userId: 'u-jordan', tenantId: 'tenant-1' },
     ];
     const { postedBodies } = stubTeamsSendFetch(() => ({ value: liveMembers }));
     const threadId = '72000000-0000-4000-8000-000000000011';
 
-    // Same M365 tenant colleague whose email domain differs from account domain ('memberjunction.com' vs 'bluecypress.io'):
+    // Same M365 tenant colleague whose email domain differs from account domain ('memberjunction.com' vs 'northstar.example'):
     // SyncAccount stored IsExternal=false (same tenant), while TeamsDelegatedChatInboxProvider.ResolveReplyAudience
-    // evaluates effectiveInternalDomains=['bluecypress.io'] and marks IsExternal=true.
+    // evaluates effectiveInternalDomains=['northstar.example'] and marks IsExternal=true.
     // Previously, SendOrReply hashed with :1 while claimAndDispatchMessageInner skipped ResolveReplyAudience and
     // verified against :0, triggering "Dispatch blocked: AudienceHash missing or does not match current recipients."
     const tables: Record<string, TestRow[]> = {
@@ -487,7 +487,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex — Teams',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         },
@@ -517,7 +517,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           SourceChannelKind: 'Teams',
           SenderName: 'Jordan Lee',
           SenderAddress: 'jordan@memberjunction.com',
-          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
           Subject: 'Jordan Lee',
           BodyPlainText: 'Quick sync on the release?',
           ReceivedAt: new Date('2026-12-28T16:00:00Z'),
@@ -529,7 +529,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             teamsMessageId: '1001',
             chatType: 'oneOnOne',
             chatParticipants: [
-              { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false, TenantID: 'tenant-1' },
+              { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false, TenantID: 'tenant-1' },
               { Name: 'Jordan Lee', Address: 'jordan@memberjunction.com', IsSelf: false, IsExternal: false, TenantID: 'tenant-1' },
             ],
           }),
@@ -616,8 +616,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const chatId = '19:dm-internal@unq.gbl.spaces';
     const { postedBodies } = stubTeamsSendFetch(() => ({
       value: [
-        { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'u-alex' },
-        { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'u-sam' },
+        { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'u-alex' },
+        { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'u-sam' },
       ],
     }));
 
@@ -632,8 +632,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         MessageKind: 'Original',
         SourceChannelKind: 'Teams',
         SenderName: 'Sam Patel',
-        SenderAddress: 'sam@bluecypress.io',
-        RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+        SenderAddress: 'sam@northstar.example',
+        RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
         Subject: 'Sam Patel',
         BodyPlainText: 'Morning!',
         ReceivedAt: new Date('2026-12-28T15:00:00Z'),
@@ -644,8 +644,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           teamsChatId: chatId,
           teamsMessageId: '1000',
           chatParticipants: [
-            { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-            { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+            { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+            { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
           ],
         }),
       },
@@ -662,8 +662,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         MessageKind: 'Reply',
         SourceChannelKind: 'Teams',
         SenderName: 'Alex Morgan',
-        SenderAddress: 'alex@bluecypress.io',
-        RecipientsJSON: JSON.stringify([{ Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }]),
+        SenderAddress: 'alex@northstar.example',
+        RecipientsJSON: JSON.stringify([{ Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }]),
         Subject: 'Sam Patel',
         BodyPlainText: `Follow up #${i}`,
         ReceivedAt: new Date(`2026-12-28T15:0${i}:00Z`),
@@ -686,7 +686,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex — Teams',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         },
@@ -754,8 +754,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       // Exercise Graph @odata.nextLink pagination across multiple member pages (R3-H1)!
       return {
         value: [
-          { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'u-alex', tenantId: 'tenant-1' },
-          { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'u-sam', tenantId: 'tenant-1' },
+          { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'u-alex', tenantId: 'tenant-1' },
+          { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'u-sam', tenantId: 'tenant-1' },
         ],
         '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/chats/${encodeURIComponent(chatId)}/members?skiptoken=page2`,
       };
@@ -766,7 +766,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const syntheticAud = teamsDriver.ResolveReplyAudience(
       [{ Name: 'Teams Chat', Address: `teams-chat:${chatId}`, Role: 'To', IsExternal: false }],
       TEST_SECRET,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(syntheticAud.HasExternalRecipient).toBe(false);
 
@@ -774,7 +774,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       'MJ: Inbox Governance Policies': [
         makePolicyRow({
           UndoWindowSeconds: 0,
-          ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io'], RequireExternalSendConfirm: true }),
+          ConfigJSON: JSON.stringify({ InternalDomains: ['northstar.example'], RequireExternalSendConfirm: true }),
         }),
       ],
       'MJ: Inbox Channel Types': [
@@ -787,7 +787,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex — Teams',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         },
@@ -816,7 +816,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           MessageKind: 'Original',
           SourceChannelKind: 'Teams',
           SenderName: 'Sam Patel',
-          SenderAddress: 'sam@bluecypress.io',
+          SenderAddress: 'sam@northstar.example',
           RecipientsJSON: JSON.stringify([]),
           Subject: 'Partner Launch Group',
           BodyPlainText: 'Welcome everyone!',
@@ -829,8 +829,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             teamsMessageId: '2001',
             chatType: 'group',
             chatParticipants: [
-              { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-              { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+              { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+              { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
               { Name: 'Astrid Lindqvist', Address: '', ExternalUserID: uuidMember, IsSelf: false, IsExternal: false },
               { Name: 'Vendor Guest', Address: 'guest@partner.io', IsSelf: false, IsExternal: true },
             ],
@@ -846,7 +846,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           MessageKind: 'Reply',
           SourceChannelKind: 'Teams',
           SenderName: 'Alex Morgan',
-          SenderAddress: 'alex@bluecypress.io',
+          SenderAddress: 'alex@northstar.example',
           RecipientsJSON: JSON.stringify([]),
           Subject: 'Partner Launch Group',
           BodyPlainText: 'Draft reply for group chat',
@@ -889,7 +889,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     expect(previewEmpty.Recipients.map((r) => r.Address).sort()).toEqual([
       uuidMember,
       'guest@partner.io',
-      'sam@bluecypress.io',
+      'sam@northstar.example',
     ]);
 
     // SendOrReply with matching hash + ack succeeds
@@ -1159,7 +1159,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Native Virtual',
           DisplayLabel: 'MJ Collaboration',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           IsActive: true,
         },
       ],
@@ -1183,10 +1183,10 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         },
       ],
       'MJ: Users': [
-        { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@bluecypress.io', IsActive: true },
-        { ID: samId, Name: 'Sam Patel', Email: 'sam@bluecypress.io', IsActive: true },
-        { ID: noraId, Name: 'Nora Lin', Email: 'nora@bluecypress.io', IsActive: true },
-        { ID: carolId, Name: 'Carol Wu', Email: 'carol@bluecypress.io', IsActive: true },
+        { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@northstar.example', IsActive: true },
+        { ID: samId, Name: 'Sam Patel', Email: 'sam@northstar.example', IsActive: true },
+        { ID: noraId, Name: 'Nora Lin', Email: 'nora@northstar.example', IsActive: true },
+        { ID: carolId, Name: 'Carol Wu', Email: 'carol@northstar.example', IsActive: true },
       ],
       'MJ: Inbox Threads': [
         {
@@ -1248,8 +1248,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     expect(preview.Success).toBe(true);
     expect(preview.Recipients.map((r) => r.Address).sort()).toEqual([
-      'nora@bluecypress.io',
-      'sam@bluecypress.io',
+      'nora@northstar.example',
+      'sam@northstar.example',
     ]);
     // R2-L2: Conversation + Resource Permissions were batched in a single RunViews call.
     expect(
@@ -1272,8 +1272,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     expect(cappedPreview.Success).toBe(true);
     expect(cappedPreview.Recipients.map((r) => r.Address).sort()).toEqual([
-      'nora@bluecypress.io',
-      'sam@bluecypress.io',
+      'nora@northstar.example',
+      'sam@northstar.example',
     ]);
     expect(cappedPreview.AudienceHash).toBe(preview.AudienceHash);
 
@@ -1291,7 +1291,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       AccountID: acctCollabId,
       ThreadID: threadId,
       MessageKind: 'Forward',
-      Recipients: [{ Name: 'Carol Wu', Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+      Recipients: [{ Name: 'Carol Wu', Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
     });
     expect(fwdCollab.Success).toBe(false);
     expect(fwdCollab.ErrorMessage).toMatch(/does not support forwarding/i);
@@ -1323,9 +1323,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       MessageKind: 'Reply',
       SourceChannelKind: 'Collaboration',
       SenderName: 'Alex Morgan',
-      SenderAddress: 'alex@bluecypress.io',
+      SenderAddress: 'alex@northstar.example',
       RecipientsJSON: JSON.stringify([
-        { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false },
+        { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false },
       ]),
       Subject: 'Launch Room',
       BodyPlainText: 'Draft adding Carol',
@@ -1337,9 +1337,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     });
     const updatedDraft = await svc.UpdateDraft(provider, user, collabDraftId, {
       Recipients: [
-        { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false },
-        { Name: 'Nora Lin', Address: 'nora@bluecypress.io', Role: 'To', IsExternal: false },
-        { Name: 'Carol Wu', Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false },
+        { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false },
+        { Name: 'Nora Lin', Address: 'nora@northstar.example', Role: 'To', IsExternal: false },
+        { Name: 'Carol Wu', Address: 'carol@northstar.example', Role: 'To', IsExternal: false },
       ],
     });
     expect(updatedDraft.Success).toBe(true);
@@ -1406,7 +1406,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex Teams',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         },
@@ -1435,8 +1435,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           MessageKind: 'Original',
           SourceChannelKind: 'Teams',
           SenderName: 'Sam Patel',
-          SenderAddress: 'sam@bluecypress.io',
-          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+          SenderAddress: 'sam@northstar.example',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
           Subject: 'Source Chat',
           BodyPlainText: 'Confidential note',
           ReceivedAt: new Date('2026-12-28T16:00:00Z'),
@@ -1457,7 +1457,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       AccountID: ACCOUNT_TEAMS_ID,
       ThreadID: threadId,
       MessageKind: 'Forward',
-      Recipients: [{ Name: 'Other Target', Address: 'other@bluecypress.io', Role: 'To', IsExternal: false }],
+      Recipients: [{ Name: 'Other Target', Address: 'other@northstar.example', Role: 'To', IsExternal: false }],
     });
     expect(previewFwd.Success).toBe(false);
     expect(previewFwd.ErrorMessage).toMatch(/does not support forwarding/i);
@@ -1465,7 +1465,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const sendFwd = await svc.SendOrReply(provider, user, {
       ThreadID: threadId,
       MessageKind: 'Forward',
-      Recipients: [{ Name: 'Other Target', Address: 'other@bluecypress.io', Role: 'To', IsExternal: false }],
+      Recipients: [{ Name: 'Other Target', Address: 'other@northstar.example', Role: 'To', IsExternal: false }],
       Subject: 'Fwd: Source Chat',
       BodyPlainText: 'Forwarding this',
       ExternalAcknowledged: true,
@@ -1486,9 +1486,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     // R3-H7: Display-name collision ("Alex Morgan") with distinct email & userId MUST NOT hide the external guest!
     membersResponse = {
       value: [
-        { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'u1', tenantId: 't1' },
+        { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'u1', tenantId: 't1' },
         { displayName: 'Alex Morgan', email: 'a@guest.test', userId: 'u2', tenantId: 't2' },
-        { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'u3', tenantId: 't1' },
+        { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'u3', tenantId: 't1' },
       ],
     };
     const collisionPreview = await svc.PreviewAudience(provider, user, {
@@ -1501,7 +1501,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     expect(collisionPreview.HasExternalRecipient).toBe(true);
     expect(collisionPreview.Recipients.map((r) => r.Address).sort()).toEqual([
       'a@guest.test',
-      'sam@bluecypress.io',
+      'sam@northstar.example',
     ]);
     expect(postedBodies).toHaveLength(0);
   });
@@ -1523,7 +1523,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         MessageKind: 'Original',
         SourceChannelKind: 'Teams',
         SenderName: 'Sam Patel',
-        SenderAddress: 'sam@bluecypress.io',
+        SenderAddress: 'sam@northstar.example',
         RecipientsJSON: '[]',
         Subject: 'Long Group Chat',
         BodyPlainText: 'Initial message',
@@ -1533,8 +1533,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         OutboxState: 'None',
         MetadataJSON: JSON.stringify({
           chatParticipants: [
-            { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-            { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+            { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+            { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
           ],
         }),
       },
@@ -1549,7 +1549,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         MessageKind: 'Reply',
         SourceChannelKind: 'Teams',
         SenderName: 'Alex Morgan',
-        SenderAddress: 'alex@bluecypress.io',
+        SenderAddress: 'alex@northstar.example',
         RecipientsJSON: '[]',
         Subject: 'Long Group Chat',
         BodyPlainText: `Older turn ${i + 2}`,
@@ -1580,8 +1580,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         OutboxState: 'None',
         MetadataJSON: JSON.stringify({
           chatParticipants: [
-            { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-            { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+            { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+            { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
             { Name: 'Vendor Guest', Address: 'guest@partner.io', IsSelf: false, IsExternal: true },
           ],
         }),
@@ -1597,7 +1597,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         MessageKind: 'Reply',
         SourceChannelKind: 'Teams',
         SenderName: 'Alex Morgan',
-        SenderAddress: 'alex@bluecypress.io',
+        SenderAddress: 'alex@northstar.example',
         RecipientsJSON: '[]',
         Subject: 'Long Group Chat',
         BodyPlainText: `Recent reply ${i + 1}`,
@@ -1621,7 +1621,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex Teams',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           UserConnectedAccountID: 'uca-teams-1',
           IsActive: true,
         },
@@ -1659,7 +1659,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     expect(preview.HasExternalRecipient).toBe(true);
     expect(preview.Recipients.map((r) => r.Address).sort()).toEqual([
       'guest@partner.io',
-      'sam@bluecypress.io',
+      'sam@northstar.example',
     ]);
 
     // Queue/dispatch MUST fail closed while Graph is unavailable (503) — never dispatching from cached DB roster!
@@ -1711,7 +1711,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             OwnerUserID: USER_ID,
             AccountScope: 'Personal',
             DisplayLabel: `Alex ${s.label}`,
-            AddressOrHandle: 'alex@bluecypress.io',
+            AddressOrHandle: 'alex@northstar.example',
             IsActive: true,
           },
         ],
@@ -1739,8 +1739,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Original',
             SourceChannelKind: 'Email',
             SenderName: 'Sam Patel',
-            SenderAddress: 'sam@bluecypress.io',
-            RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+            SenderAddress: 'sam@northstar.example',
+            RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
             Subject: 'Legacy Draft Thread',
             BodyPlainText: 'Hi Alex',
             ReceivedAt: new Date('2026-12-28T15:00:00Z'),
@@ -1759,8 +1759,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Reply',
             SourceChannelKind: 'Email',
             SenderName: 'Alex Morgan',
-            SenderAddress: 'alex@bluecypress.io',
-            RecipientsJSON: JSON.stringify([{ Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: true }]),
+            SenderAddress: 'alex@northstar.example',
+            RecipientsJSON: JSON.stringify([{ Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: true }]),
             Subject: 'Re: Legacy Draft Thread',
             BodyPlainText: 'Saved reply body',
             ReceivedAt: new Date('2026-12-28T15:05:00Z'),
@@ -1785,7 +1785,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
 
       // Normalized recipient sent consistently to PreviewAudience and SendDraft (matching L0 NormalizeRecipientClassification)
       const normalizedRecipients = [
-        { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To' as const, IsExternal: false },
+        { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To' as const, IsExternal: false },
       ];
       const preview = await svc.PreviewAudience(provider, user, {
         AccountID: s.accountId,
@@ -1831,7 +1831,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           OwnerUserID: USER_ID,
           AccountScope: 'Personal',
           DisplayLabel: 'Alex Work Mail',
-          AddressOrHandle: 'alex@bluecypress.io',
+          AddressOrHandle: 'alex@northstar.example',
           IsActive: true,
         },
       ],
@@ -1859,8 +1859,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           MessageKind: 'Original',
           SourceChannelKind: 'Email',
           SenderName: 'Sam Patel',
-          SenderAddress: 'sam@bluecypress.io',
-          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+          SenderAddress: 'sam@northstar.example',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
           Subject: 'Weekly Sync',
           BodyPlainText: 'Agenda attached.',
           ReceivedAt: new Date('2026-12-28T16:00:00Z'),
@@ -1884,7 +1884,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const user = makeUser();
     const detail = await svc.GetThread(provider, user, threadId);
     const expectedHash = ComputeAudienceHash(
-      [{ Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }],
+      [{ Address: 'sam@northstar.example', Role: 'To', IsExternal: false }],
       TEST_SECRET,
     );
     expect(detail.AudienceHash).toBe(expectedHash);
@@ -1893,7 +1893,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const sent = await svc.SendOrReply(provider, user, {
       ThreadID: threadId,
       MessageKind: 'Reply',
-      Recipients: [{ Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }],
+      Recipients: [{ Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }],
       Subject: 'Re: Weekly Sync',
       BodyPlainText: 'Looks great!',
       ExpectedAudienceHash: detail.AudienceHash!,
@@ -1908,7 +1908,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     const queued = await svc.SendOrReply(provider, user, {
       ThreadID: threadId,
       MessageKind: 'Reply',
-      Recipients: [{ Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }],
+      Recipients: [{ Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }],
       Subject: 'Re: Weekly Sync',
       BodyPlainText: 'Queued message',
       ExpectedAudienceHash: detail.AudienceHash!,
@@ -1922,7 +1922,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
     );
     expect(queuedRow).toBeDefined();
     queuedRow!.RecipientsJSON = JSON.stringify([
-      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false },
+      { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false },
       { Name: 'Attacker', Address: 'attacker@evil.io', Role: 'To', IsExternal: true },
     ]);
 
@@ -1950,7 +1950,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       .mockResolvedValue({
         AccessToken: 'fake-teams-token',
         ConnectedAccountID: 'uca-teams-1',
-        ExternalEmail: 'alex@bluecypress.io',
+        ExternalEmail: 'alex@northstar.example',
       } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
     try {
 
@@ -1970,7 +1970,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             OwnerUserID: USER_ID,
             AccountScope: 'Personal',
             DisplayLabel: 'Alex Teams',
-            AddressOrHandle: 'alex@bluecypress.io',
+            AddressOrHandle: 'alex@northstar.example',
             UserConnectedAccountID: 'uca-teams-1',
             IsActive: true,
           },
@@ -1999,12 +1999,12 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Original',
             SourceChannelKind: 'Teams',
             SenderName: 'Sam Patel',
-            SenderAddress: 'sam@bluecypress.io',
+            SenderAddress: 'sam@northstar.example',
             RecipientsJSON: '[]',
             MetadataJSON: JSON.stringify({
               chatParticipants: [
-                { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsExternal: false, IsSelf: true },
-                { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsExternal: false, IsSelf: false },
+                { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsExternal: false, IsSelf: true },
+                { Name: 'Sam Patel', Address: 'sam@northstar.example', IsExternal: false, IsSelf: false },
               ],
             }),
             Subject: 'Pagination Guard Chat',
@@ -2029,8 +2029,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           new Response(
             JSON.stringify({
               value: [
-                { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'uid-alex', tenantId: 't-home' },
-                { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'uid-sam', tenantId: 't-home' },
+                { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'uid-alex', tenantId: 't-home' },
+                { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'uid-sam', tenantId: 't-home' },
               ],
               '@odata.nextLink': badLink,
             }),
@@ -2061,8 +2061,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         new Response(
           JSON.stringify({
             value: [
-              { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'uid-alex', tenantId: 't-home' },
-              { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'uid-sam', tenantId: 't-home' },
+              { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'uid-alex', tenantId: 't-home' },
+              { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'uid-sam', tenantId: 't-home' },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -2110,7 +2110,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             OwnerUserID: USER_ID,
             AccountScope: 'Personal',
             DisplayLabel: 'Alex Teams',
-            AddressOrHandle: 'alex@bluecypress.io',
+            AddressOrHandle: 'alex@northstar.example',
             UserConnectedAccountID: 'uca-teams-1',
             IsActive: true,
           },
@@ -2158,11 +2158,11 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           JSON.stringify({
             value: [
               // Self has verified email + tenantId, NO userId!
-              { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: null, tenantId: 'tenant-home' },
+              { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: null, tenantId: 'tenant-home' },
               // Different-tenant guest sharing exact displayName and NO email (R4-H2)!
               { displayName: 'Alex Morgan', email: null, userId: 'guest-uid-99', tenantId: 'tenant-guest' },
               // Different-tenant guest WITH account-domain email + guest role (R4-H3)!
-              { displayName: 'Contractor Pat', email: 'pat@bluecypress.io', userId: 'guest-uid-100', tenantId: 'tenant-partner', roles: ['guest'] },
+              { displayName: 'Contractor Pat', email: 'pat@northstar.example', userId: 'guest-uid-100', tenantId: 'tenant-partner', roles: ['guest'] },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -2178,7 +2178,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(preview.Success).toBe(true);
         expect(preview.HasExternalRecipient).toBe(true);
-        expect(preview.Recipients.map((r) => r.Address).sort()).toEqual(['guest-uid-99', 'pat@bluecypress.io']);
+        expect(preview.Recipients.map((r) => r.Address).sort()).toEqual(['guest-uid-99', 'pat@northstar.example']);
         expect(preview.Recipients.every((r) => r.IsExternal)).toBe(true);
       } finally {
         vi.unstubAllGlobals();
@@ -2216,7 +2216,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             OwnerUserID: USER_ID,
             AccountScope: 'Personal',
             DisplayLabel: 'Alex Collaboration',
-            AddressOrHandle: 'alex@bluecypress.io',
+            AddressOrHandle: 'alex@northstar.example',
             IsActive: true,
           },
         ],
@@ -2244,7 +2244,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Original',
             SourceChannelKind: 'MJ',
             SenderName: 'Sam Patel',
-            SenderAddress: 'sam@bluecypress.io',
+            SenderAddress: 'sam@northstar.example',
             RecipientsJSON: '[]',
             Subject: 'Launch Plan',
             BodyPlainText: 'Ready',
@@ -2263,9 +2263,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Reply',
             SourceChannelKind: 'MJ',
             SenderName: 'Alex Morgan',
-            SenderAddress: 'alex@bluecypress.io',
+            SenderAddress: 'alex@northstar.example',
             RecipientsJSON: JSON.stringify([
-              { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false },
+              { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false },
             ]),
             Subject: 'Re: Launch Plan',
             BodyPlainText: 'Adding Carol',
@@ -2322,13 +2322,13 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: 'ur-1', UserID: roleUserId, RoleID: roleId },
         ],
         'MJ: Users': [
-          { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@bluecypress.io', IsActive: true },
-          { ID: samId, Name: 'Sam Patel', Email: 'sam@bluecypress.io', IsActive: true },
-          { ID: roleUserId, Name: 'Role Reader', Email: 'role-reader@bluecypress.io', IsActive: true },
-          { ID: expiredUserId, Name: 'Expired User', Email: 'expired@bluecypress.io', IsActive: true },
-          { ID: projOwnerId, Name: 'Project Owner', Email: 'proj-owner@bluecypress.io', IsActive: true },
-          { ID: carolId, Name: 'Carol New', Email: 'carol@bluecypress.io', IsActive: true },
-          { ID: lateJoinerId, Name: 'Late Joiner', Email: 'late@bluecypress.io', IsActive: true },
+          { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@northstar.example', IsActive: true },
+          { ID: samId, Name: 'Sam Patel', Email: 'sam@northstar.example', IsActive: true },
+          { ID: roleUserId, Name: 'Role Reader', Email: 'role-reader@northstar.example', IsActive: true },
+          { ID: expiredUserId, Name: 'Expired User', Email: 'expired@northstar.example', IsActive: true },
+          { ID: projOwnerId, Name: 'Project Owner', Email: 'proj-owner@northstar.example', IsActive: true },
+          { ID: carolId, Name: 'Carol New', Email: 'carol@northstar.example', IsActive: true },
+          { ID: lateJoinerId, Name: 'Late Joiner', Email: 'late@northstar.example', IsActive: true },
         ],
         'MJ: Conversation Details': [
           { ID: 'cd-1', ConversationID: convId.toUpperCase(), Role: 'User', UserID: samId, Message: 'Ready', HiddenToUser: false, Status: 'Complete' },
@@ -2349,9 +2349,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       });
       expect(livePreview.Success).toBe(true);
       expect(livePreview.Recipients.map((r) => r.Address).sort()).toEqual([
-        'proj-owner@bluecypress.io',
-        'role-reader@bluecypress.io',
-        'sam@bluecypress.io',
+        'proj-owner@northstar.example',
+        'role-reader@northstar.example',
+        'sam@northstar.example',
       ]);
 
       // R4-H8: Draft originally saved with only [Sam]; live membership expanded internally ->
@@ -2363,7 +2363,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       // R4-H7: Save Carol as explicit addition via UpdateDraft -> PreviewAudience({ DraftMessageID, Recipients: [] })
       // MUST return [proj-owner, role-reader, sam, carol] + matching hash -> SendDraft succeeds cleanly!
       const upd = await svc.UpdateDraft(provider, user, draftId, {
-        Recipients: [{ Name: 'Carol New', Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+        Recipients: [{ Name: 'Carol New', Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
       });
       expect(upd.Success).toBe(true);
       const draftAwarePreview = await svc.PreviewAudience(provider, user, {
@@ -2375,10 +2375,10 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       });
       expect(draftAwarePreview.Success).toBe(true);
       expect(draftAwarePreview.Recipients.map((r) => r.Address).sort()).toEqual([
-        'carol@bluecypress.io',
-        'proj-owner@bluecypress.io',
-        'role-reader@bluecypress.io',
-        'sam@bluecypress.io',
+        'carol@northstar.example',
+        'proj-owner@northstar.example',
+        'role-reader@northstar.example',
+        'sam@northstar.example',
       ]);
       expect(draftAwarePreview.AudienceHash).toBe(upd.AudienceHash);
 
@@ -2421,7 +2421,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         Recipients: [],
       });
       expect(refreshedPreview.Success).toBe(true);
-      expect(refreshedPreview.Recipients.map((r) => r.Address)).toContain('late@bluecypress.io');
+      expect(refreshedPreview.Recipients.map((r) => r.Address)).toContain('late@northstar.example');
       const sentAfterRefresh = await svc.SendDraft(provider, user, draftId, {
         ExpectedAudienceHash: refreshedPreview.AudienceHash!,
         ExternalAcknowledged: false,
@@ -2471,7 +2471,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             OwnerUserID: USER_ID,
             AccountScope: 'Personal',
             DisplayLabel: 'Alex Mail',
-            AddressOrHandle: 'alex@bluecypress.io',
+            AddressOrHandle: 'alex@northstar.example',
             IsActive: true,
           },
         ],
@@ -2500,7 +2500,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             SourceChannelKind: 'Email',
             SenderName: 'External Partner',
             SenderAddress: 'partner@outside.io',
-            RecipientsJSON: JSON.stringify([{ Name: 'Alex', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
+            RecipientsJSON: JSON.stringify([{ Name: 'Alex', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
             Subject: 'Policy Change Test',
             BodyPlainText: 'Hello',
             ReceivedAt: new Date('2026-12-28T10:00:00Z'),
@@ -2518,8 +2518,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             MessageKind: 'Reply',
             SourceChannelKind: 'Email',
             SenderName: 'Alex',
-            SenderAddress: 'alex@bluecypress.io',
-            RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }]),
+            SenderAddress: 'alex@northstar.example',
+            RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }]),
             Subject: 'Re: Policy Change Test',
             BodyPlainText: 'Internal reply draft',
             ReceivedAt: new Date('2026-12-28T10:05:00Z'),
@@ -2584,7 +2584,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       // R4-M3: UpdateDraft passing legacy same-domain IsExternal: true produces exact same hash as omitted-recipient SendDraft!
       getFirstTableRow(tables, 'MJ: Inbox Governance Policies').UndoWindowSeconds = 0;
       const updSameDomain = await svc.UpdateDraft(provider, user, draftId, {
-        Recipients: [{ Name: 'Sam', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: true }],
+        Recipients: [{ Name: 'Sam', Address: 'sam@northstar.example', Role: 'To', IsExternal: true }],
       });
       expect(updSameDomain.Success).toBe(true);
       const sentSameDomain = await svc.SendDraft(provider, user, draftId, {
@@ -2602,13 +2602,13 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
   });
 
   it('Astra Round 5 server regressions (R5-H1..H3, R5-H5..H11, R5-M1..M4, R5-M9, R5-M11, R5-L3): malformed Graph members, Teams identity collisions & federated self-exclusion, Collaboration revocation/write-boundary/pagination/Agent-Channel/CS_AS, UpdateDraft review preservation, hashless internal drift, corrupt email draft fail-closed, non-boolean ack rejection, and Cancelled recovery', async () => {
-    const user = makeUser('alex@bluecypress.io', 'Alex Morgan');
+    const user = makeUser('alex@northstar.example', 'Alex Morgan');
     const tokenSpy = vi
       .spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider')
       .mockResolvedValue({
         AccessToken: 'mock-graph-token-r5',
         ConnectedAccountID: 'uca-teams-r5',
-        ExternalEmail: 'alex@bluecypress.io',
+        ExternalEmail: 'alex@northstar.example',
       } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
     try {
@@ -2628,14 +2628,14 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         let liveMembers: Array<Record<string, unknown>> = [
           {
             displayName: 'Alex Morgan',
-            email: 'alex@bluecypress.io',
+            email: 'alex@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000001',
             tenantId: 'tenant-home',
             roles: ['owner'],
           },
           {
             displayName: 'Sam Patel',
-            email: 'sam@bluecypress.io',
+            email: 'sam@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000002',
             tenantId: 'tenant-home',
             roles: ['owner'],
@@ -2667,7 +2667,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           'MJ: Inbox Governance Policies': [
             makePolicyRow({
               ConfigJSON: JSON.stringify({
-                InternalDomains: ['bluecypress.io'],
+                InternalDomains: ['northstar.example'],
                 RequireExternalSendConfirm: true,
               }),
             }),
@@ -2688,7 +2688,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               OwnerUserID: USER_ID,
               AccountScope: 'Personal',
               DisplayLabel: 'Alex Teams',
-              AddressOrHandle: 'alex@bluecypress.io',
+              AddressOrHandle: 'alex@northstar.example',
               UserConnectedAccountID: 'uca-teams-r5',
               IsActive: true,
             },
@@ -2717,14 +2717,14 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               MessageKind: 'Original',
               SourceChannelKind: 'Teams',
               SenderName: 'Sam Patel',
-              SenderAddress: 'sam@bluecypress.io',
+              SenderAddress: 'sam@northstar.example',
               RecipientsJSON: JSON.stringify([
-                { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false },
+                { Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false },
               ]),
               MetadataJSON: JSON.stringify({
                 chatParticipants: [
-                  { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-                  { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                  { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+                  { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
                 ],
               }),
               Subject: 'R5 Teams Chat',
@@ -2794,7 +2794,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         // R5-H2 Case A: Cross-tenant guest with distinct userId sharing existing internal member's email!
         liveMembers.push({
           displayName: 'Sam Patel',
-          email: 'sam@bluecypress.io',
+          email: 'sam@northstar.example',
           userId: 'bbbb0000-0000-4000-8000-000000000099',
           tenantId: 'tenant-external-guest',
           roles: ['guest'],
@@ -2815,7 +2815,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         // R5-H2 Case B: Cross-tenant guest with distinct userId sharing the sender's own email!
         liveMembers.push({
           displayName: 'Alex External',
-          email: 'alex@bluecypress.io',
+          email: 'alex@northstar.example',
           userId: 'cccc0000-0000-4000-8000-000000000099',
           tenantId: 'tenant-external-guest',
           roles: ['guest'],
@@ -2880,14 +2880,14 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         liveMembers = [
           {
             displayName: 'Alex Morgan',
-            email: 'alex.alias@bluecypress.io',
+            email: 'alex.alias@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000001',
             tenantId: 'tenant-home',
             roles: ['owner'],
           },
           {
             displayName: 'Sam Patel',
-            email: 'sam@bluecypress.io',
+            email: 'sam@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000002',
             tenantId: 'tenant-home',
             roles: ['owner'],
@@ -2927,21 +2927,21 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         liveMembers = [
           {
             displayName: 'Alex Morgan',
-            email: 'alex@bluecypress.io',
+            email: 'alex@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000001',
             tenantId: 'tenant-home',
             roles: ['owner'],
           },
           {
             displayName: 'Sam Patel',
-            email: 'sam@bluecypress.io',
+            email: 'sam@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000002',
             tenantId: 'tenant-home',
             roles: ['owner'],
           },
           {
             displayName: 'Dana Internal',
-            email: 'dana@bluecypress.io',
+            email: 'dana@northstar.example',
             userId: 'aaaa0000-0000-4000-8000-000000000003',
             tenantId: 'tenant-home',
             roles: ['owner'],
@@ -2989,7 +2989,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
                     ...liveMembers,
                     {
                       displayName: 'Last-Second Joiner',
-                      email: 'late@bluecypress.io',
+                      email: 'late@northstar.example',
                       userId: 'eeee0000-0000-4000-8000-000000000099',
                       tenantId: 'tenant-home',
                       roles: ['owner'],
@@ -3061,7 +3061,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           'MJ: Inbox Governance Policies': [
             makePolicyRow({
               ConfigJSON: JSON.stringify({
-                InternalDomains: ['bluecypress.io'],
+                InternalDomains: ['northstar.example'],
                 RequireExternalSendConfirm: true,
               }),
             }),
@@ -3076,7 +3076,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               OwnerUserID: USER_ID,
               AccountScope: 'Personal',
               DisplayLabel: 'Alex Collab',
-              AddressOrHandle: 'alex@bluecypress.io',
+              AddressOrHandle: 'alex@northstar.example',
               IsActive: true,
             },
           ],
@@ -3104,9 +3104,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               MessageKind: 'Original',
               SourceChannelKind: 'MJ',
               SenderName: 'Sam Patel',
-              SenderAddress: 'sam@bluecypress.io',
+              SenderAddress: 'sam@northstar.example',
               RecipientsJSON: JSON.stringify([
-                { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false },
+                { Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false },
               ]),
               Subject: 'R5 Collab Plan',
               BodyPlainText: 'Kickoff',
@@ -3125,12 +3125,12 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               MessageKind: 'Reply',
               SourceChannelKind: 'MJ',
               SenderName: 'Alex Morgan',
-              SenderAddress: 'alex@bluecypress.io',
+              SenderAddress: 'alex@northstar.example',
               RecipientsJSON: JSON.stringify([
-                { Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false },
+                { Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false },
               ]),
               AudienceHash: ComputeAudienceHash(
-                [{ Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }],
+                [{ Address: 'sam@northstar.example', Role: 'To', IsExternal: false }],
                 TEST_SECRET,
               ),
               Subject: 'Re: R5 Collab Plan',
@@ -3175,12 +3175,12 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           ],
           'MJ: User Roles': [{ ID: 'ur-r5-1', UserID: roleUserId, RoleID: roleId }],
           'MJ: Users': [
-            { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@bluecypress.io', IsActive: true },
-            { ID: samId, Name: 'Sam Patel', Email: 'sam@bluecypress.io', IsActive: true },
-            { ID: roleUserId, Name: 'Role Reader', Email: 'role-reader@bluecypress.io', IsActive: true },
-            { ID: projOwnerId, Name: 'Project Owner', Email: 'proj-owner@bluecypress.io', IsActive: true },
-            { ID: carolId, Name: 'Carol New', Email: 'carol@bluecypress.io', IsActive: true },
-            { ID: sneakyJoinerId, Name: 'Sneaky Joiner', Email: 'sneaky@bluecypress.io', IsActive: true },
+            { ID: USER_ID, Name: 'Alex Morgan', Email: 'alex@northstar.example', IsActive: true },
+            { ID: samId, Name: 'Sam Patel', Email: 'sam@northstar.example', IsActive: true },
+            { ID: roleUserId, Name: 'Role Reader', Email: 'role-reader@northstar.example', IsActive: true },
+            { ID: projOwnerId, Name: 'Project Owner', Email: 'proj-owner@northstar.example', IsActive: true },
+            { ID: carolId, Name: 'Carol New', Email: 'carol@northstar.example', IsActive: true },
+            { ID: sneakyJoinerId, Name: 'Sneaky Joiner', Email: 'sneaky@northstar.example', IsActive: true },
           ],
           'MJ: Conversation Details': [
             { ID: 'collab-r5-1', ConversationID: convIdMixed, Role: 'User', UserID: samId, Message: 'Kickoff', HiddenToUser: false, Status: 'Complete' },
@@ -3204,9 +3204,9 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         });
         expect(livePreview.Success).toBe(true);
         expect(livePreview.Recipients.map((r) => r.Address).sort()).toEqual([
-          'proj-owner@bluecypress.io',
-          'role-reader@bluecypress.io',
-          'sam@bluecypress.io',
+          'proj-owner@northstar.example',
+          'role-reader@northstar.example',
+          'sam@northstar.example',
         ]);
 
         // R5-H5: Revoke Sam after preview, then echo livePreview.Recipients + hash -> MUST fail with 0 perms & 0 details!
@@ -3230,7 +3230,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
 
         // R5-H8: UpdateDraft specifying only Sam when live audience expanded -> hashless SendDraft STILL rejected!
         const updOnlySam = await svc.UpdateDraft(csProvider, user, draftId, {
-          Recipients: [{ Name: 'Sam Patel', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }],
+          Recipients: [{ Name: 'Sam Patel', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }],
         });
         expect(updOnlySam.Success).toBe(true);
         const r5h8Blocked = await svc.SendDraft(csProvider, user, draftId, {});
@@ -3240,7 +3240,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
         // R5-M3: UpdateDraft adds Carol; PreviewAudience({ DraftMessageID, Recipients: [] }) AND
         // SendDraft({ Recipients: [], ExpectedAudienceHash }) BOTH preserve Carol cleanly!
         const updCarol = await svc.UpdateDraft(csProvider, user, draftId, {
-          Recipients: [{ Name: 'Carol New', Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+          Recipients: [{ Name: 'Carol New', Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
         });
         expect(updCarol.Success).toBe(true);
         const previewWithCarol = await svc.PreviewAudience(csProvider, user, {
@@ -3378,12 +3378,12 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           Recipients: [],
         });
         expect(agentPreview.Success).toBe(true);
-        expect(agentPreview.Recipients.map((r) => r.Address)).toEqual(['sam@bluecypress.io']);
+        expect(agentPreview.Recipients.map((r) => r.Address)).toEqual(['sam@northstar.example']);
         const agentAddRejected = await svc.SendOrReply(agentProv, user, {
           AccountID: acctCollabId,
           ThreadID: threadId,
           MessageKind: 'Reply',
-          Recipients: [{ Name: 'Carol New', Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+          Recipients: [{ Name: 'Carol New', Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
           Subject: 'R5-M1 agent add',
           BodyPlainText: 'Must not grant ordinary resource permission on Agent Channel',
         });
@@ -3399,7 +3399,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
             ChannelType: getFirstTableRow(agentTables, 'MJ: Inbox Channel Types') as never,
             Account: getFirstTableRow(agentTables, 'MJ: Inbox Accounts') as never,
             HmacSecret: TEST_SECRET,
-            InternalDomains: ['bluecypress.io'],
+            InternalDomains: ['northstar.example'],
           },
           {
             ThreadProviderID: convIdMixed,
@@ -3409,7 +3409,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           },
         );
         expect(directRes?.Authoritative).toBe(true);
-        expect(directRes?.Recipients.map((r) => r.Address)).toEqual(['sam@bluecypress.io']);
+        expect(directRes?.Recipients.map((r) => r.Address)).toEqual(['sam@northstar.example']);
       }
 
       // =========================================================================
@@ -3424,7 +3424,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           'MJ: Inbox Governance Policies': [
             makePolicyRow({
               ConfigJSON: JSON.stringify({
-                InternalDomains: ['bluecypress.io'],
+                InternalDomains: ['northstar.example'],
                 RequireExternalSendConfirm: false,
               }),
             }),
@@ -3439,7 +3439,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               OwnerUserID: USER_ID,
               AccountScope: 'Personal',
               DisplayLabel: 'Alex Outlook',
-              AddressOrHandle: 'alex@bluecypress.io',
+              AddressOrHandle: 'alex@northstar.example',
               IsActive: true,
             },
           ],
@@ -3469,7 +3469,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               SenderName: 'External Sender',
               SenderAddress: 'stranger@outside.io',
               RecipientsJSON: JSON.stringify([
-                { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false },
+                { Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false },
               ]),
               Subject: 'Confidential',
               BodyPlainText: 'Hello',
@@ -3488,7 +3488,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
               MessageKind: 'Reply',
               SourceChannelKind: 'Email',
               SenderName: 'Alex Morgan',
-              SenderAddress: 'alex@bluecypress.io',
+              SenderAddress: 'alex@northstar.example',
               RecipientsJSON: '{corrupt-json!!!',
               Subject: 'Re: Confidential',
               BodyPlainText: 'Secret BCC note',
@@ -3528,13 +3528,13 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
   });
 
   it('Astra Round 6 probe regressions (R6-1..R6-9): Teams userId replacement & anonymous namesake preservation, Original-on-existing-thread drift block, non-string ExpectedAudienceHash safety, Collaboration empty-email reader block, revoke+UpdateDraft vs direct add, added-user email mutation before save, and CS_AS mixed-case User.Email lookup', async () => {
-    const user = makeUser('alex@bluecypress.io', 'Alex Morgan');
+    const user = makeUser('alex@northstar.example', 'Alex Morgan');
     const tokenSpy = vi
       .spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider')
       .mockResolvedValue({
         AccessToken: 'mock-graph-token-r6',
         ConnectedAccountID: 'uca-teams-r6',
-        ExternalEmail: 'alex@bluecypress.io',
+        ExternalEmail: 'alex@northstar.example',
       } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
     try {
@@ -3544,8 +3544,8 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const chatId = '19:r6-teams@thread.v2';
       const postedBodies: string[] = [];
       const liveMembers: Array<Record<string, unknown>> = [
-        { displayName: 'Alex Morgan', email: 'alex@bluecypress.io', userId: 'aa000000-0000-4000-8000-000000000001', tenantId: 't-home', roles: ['owner'] },
-        { displayName: 'Sam Patel', email: 'sam@bluecypress.io', userId: 'aa000000-0000-4000-8000-000000000002', tenantId: 't-home', roles: ['owner'] },
+        { displayName: 'Alex Morgan', email: 'alex@northstar.example', userId: 'aa000000-0000-4000-8000-000000000001', tenantId: 't-home', roles: ['owner'] },
+        { displayName: 'Sam Patel', email: 'sam@northstar.example', userId: 'aa000000-0000-4000-8000-000000000002', tenantId: 't-home', roles: ['owner'] },
       ];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -3560,15 +3560,15 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       }) as unknown as typeof fetch;
 
       const teamsTables: Record<string, TestRow[]> = {
-        'MJ: Inbox Governance Policies': [makePolicyRow({ ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io'], RequireExternalSendConfirm: true }) })],
+        'MJ: Inbox Governance Policies': [makePolicyRow({ ConfigJSON: JSON.stringify({ InternalDomains: ['northstar.example'], RequireExternalSendConfirm: true }) })],
         'MJ: Inbox Channel Types': [{ ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', IsActive: true }],
-        'MJ: Inbox Accounts': [{ ID: ACCOUNT_TEAMS_ID, ChannelTypeID: CH_TEAMS_ID, OwnerUserID: USER_ID, AccountScope: 'Personal', DisplayLabel: 'Alex Teams', AddressOrHandle: 'alex@bluecypress.io', UserConnectedAccountID: 'uca-teams-r6', IsActive: true }],
+        'MJ: Inbox Accounts': [{ ID: ACCOUNT_TEAMS_ID, ChannelTypeID: CH_TEAMS_ID, OwnerUserID: USER_ID, AccountScope: 'Personal', DisplayLabel: 'Alex Teams', AddressOrHandle: 'alex@northstar.example', UserConnectedAccountID: 'uca-teams-r6', IsActive: true }],
         'MJ: Inbox Threads': [{ ID: threadId, AccountID: ACCOUNT_TEAMS_ID, OwnerUserID: USER_ID, ProviderThreadID: `teams-${chatId}`, Subject: 'R6 Teams', Status: 'Open', DeletionState: 'Active', IsExternalAudience: false, MessageCount: 1 }],
         'MJ: Inbox Messages': [{
           ID: msgId, ThreadID: threadId, AccountID: ACCOUNT_TEAMS_ID, OwnerUserID: USER_ID, ProviderMessageID: 'r6-m1',
-          Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'Teams', SenderName: 'Sam Patel', SenderAddress: 'sam@bluecypress.io',
-          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }]),
-          MetadataJSON: JSON.stringify({ chatParticipants: [{ Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false }, { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false }] }),
+          Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'Teams', SenderName: 'Sam Patel', SenderAddress: 'sam@northstar.example',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alex Morgan', Address: 'alex@northstar.example', Role: 'To', IsExternal: false }]),
+          MetadataJSON: JSON.stringify({ chatParticipants: [{ Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false }, { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false }] }),
           Subject: 'R6 Teams', BodyPlainText: 'Hi', ReceivedAt: new Date('2026-12-28T10:00:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:00:00Z'), IsDraft: false, OutboxState: 'None',
         }],
         'MJ: Inbox Entity Links': [],
@@ -3597,7 +3597,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       liveMembers.splice(2);
 
       // R6-3: MessageKind: 'Original' targeting an existing conversation thread with internal drift MUST reject without ExpectedAudienceHash!
-      liveMembers.push({ displayName: 'Dana', email: 'dana@bluecypress.io', userId: 'aa000000-0000-4000-8000-000000000003', tenantId: 't-home', roles: ['owner'] });
+      liveMembers.push({ displayName: 'Dana', email: 'dana@northstar.example', userId: 'aa000000-0000-4000-8000-000000000003', tenantId: 't-home', roles: ['owner'] });
       const origDrift = await svc.SendOrReply(teamsProv, user, {
         ThreadID: threadId, MessageKind: 'Original', Recipients: prev.Recipients, Subject: 'R6-3', BodyPlainText: 'Must reject',
       });
@@ -3623,13 +3623,13 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       const bobId = '86000000-0000-4000-8000-000000006002';
       const carolId = '86000000-0000-4000-8000-000000006003';
       const makeTables = (): Record<string, TestRow[]> => ({
-        'MJ: Inbox Governance Policies': [makePolicyRow({ ConfigJSON: JSON.stringify({ InternalDomains: ['bluecypress.io'] }) })],
+        'MJ: Inbox Governance Policies': [makePolicyRow({ ConfigJSON: JSON.stringify({ InternalDomains: ['northstar.example'] }) })],
         'MJ: Inbox Channel Types': [{ ID: chCollabId, Name: 'MJ Collaboration', DriverClass: 'MJCollaboration', IsActive: true }],
-        'MJ: Inbox Accounts': [{ ID: acctCollabId, ChannelTypeID: chCollabId, OwnerUserID: USER_ID, AccountScope: 'Personal', DisplayLabel: 'Alex Collab', AddressOrHandle: 'alex@bluecypress.io', IsActive: true }],
+        'MJ: Inbox Accounts': [{ ID: acctCollabId, ChannelTypeID: chCollabId, OwnerUserID: USER_ID, AccountScope: 'Personal', DisplayLabel: 'Alex Collab', AddressOrHandle: 'alex@northstar.example', IsActive: true }],
         'MJ: Inbox Threads': [{ ID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderThreadID: convId, Subject: 'R6 Collab', Status: 'Open', DeletionState: 'Active', IsExternalAudience: false, MessageCount: 1 }],
         'MJ: Inbox Messages': [
-          { ID: cOrigId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-1', Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'MJ', SenderName: 'Sam', SenderAddress: 'sam@bluecypress.io', RecipientsJSON: '[]', Subject: 'R6 Collab', BodyPlainText: 'Hi', ReceivedAt: new Date('2026-12-28T10:00:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:00:00Z'), IsDraft: false, OutboxState: 'None' },
-          { ID: cDraftId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-draft', Direction: 'Outbound', MessageKind: 'Reply', SourceChannelKind: 'MJ', SenderName: 'Alex', SenderAddress: 'alex@bluecypress.io', RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@bluecypress.io', Role: 'To', IsExternal: false }]), Subject: 'Re: R6 Collab', BodyPlainText: 'Draft', ReceivedAt: new Date('2026-12-28T10:05:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:05:00Z'), IsDraft: true, OutboxState: 'None' },
+          { ID: cOrigId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-1', Direction: 'Inbound', MessageKind: 'Original', SourceChannelKind: 'MJ', SenderName: 'Sam', SenderAddress: 'sam@northstar.example', RecipientsJSON: '[]', Subject: 'R6 Collab', BodyPlainText: 'Hi', ReceivedAt: new Date('2026-12-28T10:00:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:00:00Z'), IsDraft: false, OutboxState: 'None' },
+          { ID: cDraftId, ThreadID: cThreadId, AccountID: acctCollabId, OwnerUserID: USER_ID, ProviderMessageID: 'c-r6-draft', Direction: 'Outbound', MessageKind: 'Reply', SourceChannelKind: 'MJ', SenderName: 'Alex', SenderAddress: 'alex@northstar.example', RecipientsJSON: JSON.stringify([{ Name: 'Sam', Address: 'sam@northstar.example', Role: 'To', IsExternal: false }]), Subject: 'Re: R6 Collab', BodyPlainText: 'Draft', ReceivedAt: new Date('2026-12-28T10:05:00Z'), __mj_CreatedAt: new Date('2026-12-28T10:05:00Z'), IsDraft: true, OutboxState: 'None' },
         ],
         'MJ: Conversations': [{ ID: convId, UserID: USER_ID, ApplicationScope: 'Global', ApplicationID: null, ParentID: null, ProjectID: null, Name: 'R6 Collab', IsArchived: false }],
         'MJ: Resource Permissions': [
@@ -3637,10 +3637,10 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           { ID: 'rp-6-2', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: convId, Type: 'User', UserID: bobId, Status: 'Approved' },
         ],
         'MJ: Users': [
-          { ID: USER_ID, Name: 'Alex', Email: 'alex@bluecypress.io', IsActive: true },
-          { ID: samId, Name: 'Sam', Email: 'Sam@BlueCypress.io', IsActive: true },
-          { ID: bobId, Name: 'Bob', Email: 'bob@bluecypress.io', IsActive: true },
-          { ID: carolId, Name: 'Carol', Email: 'carol@bluecypress.io', IsActive: true },
+          { ID: USER_ID, Name: 'Alex', Email: 'alex@northstar.example', IsActive: true },
+          { ID: samId, Name: 'Sam', Email: 'Sam@Northstar.Example', IsActive: true },
+          { ID: bobId, Name: 'Bob', Email: 'bob@northstar.example', IsActive: true },
+          { ID: carolId, Name: 'Carol', Email: 'carol@northstar.example', IsActive: true },
         ],
         'MJ: Conversation Details': [
           { ID: 'c-r6-1', ConversationID: convId, Role: 'User', UserID: samId, Message: 'Hi', HiddenToUser: false, Status: 'Complete' },
@@ -3649,16 +3649,16 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
       });
 
       // R6-6 Case A (direct add): Preview([carol]) -> SendOrReply([carol], ExpectedAudienceHash) succeeds cleanly!
-      // R6-8: Mixed-case Sam@BlueCypress.io also resolves cleanly!
+      // R6-8: Mixed-case Sam@Northstar.Example also resolves cleanly!
       const directTables = makeTables();
       const directProv = createTestProvider(directTables, { CaseSensitiveFilter: true });
       const prevDirect = await svc.PreviewAudience(directProv, user, {
-        AccountID: acctCollabId, ThreadID: cThreadId, MessageKind: 'Reply', Recipients: [{ Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+        AccountID: acctCollabId, ThreadID: cThreadId, MessageKind: 'Reply', Recipients: [{ Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
       });
       expect(prevDirect.Success).toBe(true);
-      expect(prevDirect.Recipients.map((r) => r.Address.toLowerCase()).sort()).toEqual(['bob@bluecypress.io', 'carol@bluecypress.io', 'sam@bluecypress.io']);
+      expect(prevDirect.Recipients.map((r) => r.Address.toLowerCase()).sort()).toEqual(['bob@northstar.example', 'carol@northstar.example', 'sam@northstar.example']);
       const sentDirect = await svc.SendOrReply(directProv, user, {
-        AccountID: acctCollabId, ThreadID: cThreadId, MessageKind: 'Reply', Recipients: [{ Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+        AccountID: acctCollabId, ThreadID: cThreadId, MessageKind: 'Reply', Recipients: [{ Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
         Subject: 'R6-6 direct add', BodyPlainText: 'Welcome Carol', ExpectedAudienceHash: prevDirect.AudienceHash!,
       });
       expect(sentDirect.Success).toBe(true);
@@ -3698,7 +3698,7 @@ describe('Teams, Slack, and Email AudienceHash parity across GetThread, PreviewA
           },
         });
         const updAdd = await svc.UpdateDraft(mutProv, user, cDraftId, {
-          Recipients: [{ Address: 'carol@bluecypress.io', Role: 'To', IsExternal: false }],
+          Recipients: [{ Address: 'carol@northstar.example', Role: 'To', IsExternal: false }],
         });
         expect(updAdd.Success).toBe(true);
         const blockedMut = await svc.SendDraft(mutProv, user, cDraftId, {

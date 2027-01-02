@@ -15,7 +15,7 @@ const OUTLOOK_ACCOUNT: InboxAccountModel = {
   DriverClass: 'OutlookGraph',
   Category: 'FirstParty',
   DisplayLabel: 'Microsoft Outlook',
-  AddressOrHandle: 'amith@bluecypress.io',
+  AddressOrHandle: 'alex.morgan@northstar.example',
   AccountScope: 'Personal',
   HealthStatus: 'Healthy',
   IsActive: true,
@@ -33,7 +33,7 @@ const TEAMS_CHANNELS_ACCOUNT: InboxAccountModel = {
   DriverClass: 'TeamsDelegatedChannels',
   Category: 'FirstParty',
   DisplayLabel: 'Teams Channels',
-  AddressOrHandle: 'amith@bluecypress.io',
+  AddressOrHandle: 'alex.morgan@northstar.example',
   AccountScope: 'Personal',
   HealthStatus: 'Healthy',
   IsActive: true,
@@ -52,7 +52,7 @@ const SLACK_ACCOUNT: InboxAccountModel = {
   DriverClass: 'Slack',
   Category: 'FirstParty',
   DisplayLabel: 'Slack Workspace',
-  AddressOrHandle: 'Blue Cypress · #engineering',
+  AddressOrHandle: 'Northstar Industrial · #engineering',
   AccountScope: 'Personal',
   HealthStatus: 'Healthy',
   IsActive: true,
@@ -82,9 +82,9 @@ describe('MJInboxChannelRegistryController — Master-Detail Connected Accounts 
         Channels:
           accountID === 'acct-teams-ch'
             ? [
-                { ID: 't1::ch-gen', Name: 'General', GroupID: 't1', GroupName: 'Blue Cypress — All Staff' },
-                { ID: 't1::ch-lead', Name: 'Leadership', GroupID: 't1', GroupName: 'Blue Cypress — All Staff', IsPrivate: true },
-                { ID: 't1::ch-bot', Name: 'Random & Social', GroupID: 't1', GroupName: 'Blue Cypress — All Staff' },
+                { ID: 't1::ch-gen', Name: 'General', GroupID: 't1', GroupName: 'Northstar Industrial — All Staff' },
+                { ID: 't1::ch-lead', Name: 'Leadership', GroupID: 't1', GroupName: 'Northstar Industrial — All Staff', IsPrivate: true },
+                { ID: 't1::ch-bot', Name: 'Random & Social', GroupID: 't1', GroupName: 'Northstar Industrial — All Staff' },
               ]
             : [
                 { ID: 'C01ENG', Name: 'engineering', GroupID: 'W1', GroupName: 'Acme Slack' },

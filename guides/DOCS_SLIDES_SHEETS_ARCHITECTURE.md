@@ -365,21 +365,13 @@ All three collaborative artifact viewers share one unified commenting, inline tr
   - **Paired Margin Rail (`DocsMarginCardGroup`)**: Renders each comment thread card directly above its paired suggestion card with `@User` / `@Agent` mention pills (`<mj-comment-mention-text>`), `<mj-comment-composer>`, and calm shimmer working pills (`thread-working-pill-*`). Multi-edit suggestions expand granular word/phrase hunks (`wordDiff.Hunks`) for individual per-hunk Accept/Reject.
   - **Responsive layout**. The 320px review rail shares space with the editor. At 767px and below the two areas stack vertically.
 
-![MJ Docs in-place WYSIWYG inline track-changes with floating margin comment thread and paired suggestion card](./images/docs-comments/docs-wysiwyg-margin.png)
-
-![Calm @Agent working state in MJ Docs showing shimmer working pill and anchored paragraph ring](./images/docs-comments/docs-agent-working.png)
-
 - **MJ Sheets (`SpreadsheetArtifactViewerComponent`)**:
   - Displays in-cell `<del>` / `<ins>` suggestion stacks (`sheet-cell-suggestion-*`) with **numeric delta badges** (`GetSuggestionNumericDeltaBadge`), an active-cell **formula bar suggestion hint** (`sheet-formula-suggestion-hint`), and a **Suggesting / Clean Preview** toggle (`ShowInlineSuggestions`, `data-testid="sheets-redlines-toggle"`).
   - Right anchored `SheetRange` margin card rail groups suggestions and comment threads with `All` / `Open` / `Resolved` status filters, `<mj-comment-composer>`, and `sheet-agent-working-*` shimmer pills.
 
-![MJ Sheets in-cell WYSIWYG suggestion diffs with delta badges, formula bar hint, and anchored Forecast!C2:C3 margin thread](./images/docs-comments/sheets-incell-suggestion.png)
-
 - **MJ Slides (`SlideDeckArtifactViewerComponent`)**:
   - Renders in-place `<ins>` / `<del>` **16:9 stage redlines** on both slide titles (`slide-title-inline-redline`) and content regions (`region-inline-redline-*`) via `ComputeWordLevelDiff`, complete with direct on-stage Accept/Reject buttons (`stage-accept-*` / `stage-reject-*`).
   - Includes a **Suggesting View / Clean Preview** toggle (`ShowInlineRedlines`, `data-testid="slides-redlines-toggle"`) and a manual **Suggest Edit** composer (`region-suggest-composer-*` with draft text and optional rationale) so humans can propose stage edits alongside agents.
-
-![MJ Slides three-column 16:9 stage with in-place Pillar 2 redline and right-rail suggestion card](./images/docs-comments/slides-stage-redline.png)
 
 ### 9.3 Unified Fire-and-Forget `@Agent` Comment Execution (`InvokeAgentInCommentThread`)
 

@@ -1,11 +1,6 @@
-/**
- * Overlapping avatar stack that visualizes which agents took part in a
- * conversation. Purely presentational — it derives every dimension from `size`
- * and renders each agent's `initial` on a disc tinted with its `color`.
- */
-import { StyleSheet, Text, View } from 'react-native';
-import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
-import { ColorForAgent, type MobileColorPalette } from '@/theme/tokens';
+import { StyleSheet, View } from 'react-native';
+import { UseTheme } from '@/theme/ThemeContext';
+import { AgentAvatar } from './AgentAvatar';
 import type { ConversationParticipantAgent } from '@/data/types';
 
 /** Props for {@link AgentAvatarStack}. */
@@ -26,11 +21,9 @@ type Props = {
  */
 export function AgentAvatarStack({ agents, size = 30, borderColor }: Props) {
     const { Colors } = UseTheme();
-    const styles = UseThemedStyles(createStyles);
     const effectiveBorderColor = borderColor ?? Colors.bg;
     // All spacing/typography derive from `size` so the stack scales as one unit.
     const overlap = Math.round(size * 0.32);
-    const fontSize = Math.round(size * 0.36);
     const borderWidth = Math.max(1.5, Math.round(size * 0.06));
 
     return (
@@ -44,7 +37,6 @@ export function AgentAvatarStack({ agents, size = 30, borderColor }: Props) {
                             width: size,
                             height: size,
                             borderRadius: size / 2,
-                            backgroundColor: agent.name ? ColorForAgent(agent.name, Colors) : agent.color,
                             borderColor: effectiveBorderColor,
                             borderWidth,
                             left: idx * (size - overlap),
@@ -52,23 +44,19 @@ export function AgentAvatarStack({ agents, size = 30, borderColor }: Props) {
                         },
                     ]}
                 >
-                    <Text style={[styles.initial, { fontSize }]}>{agent.initial}</Text>
+                    <AgentAvatar agent={agent} size={size - 2 * borderWidth} />
                 </View>
             ))}
         </View>
     );
 }
 
-const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+const styles = StyleSheet.create({
     row: { position: 'relative' },
     disc: {
         position: 'absolute',
         top: 0,
         alignItems: 'center',
         justifyContent: 'center',
-    },
-    initial: {
-        color: Colors.inverse,
-        fontWeight: '700',
     },
 });

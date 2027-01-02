@@ -82,7 +82,7 @@ describe('AgentRunsSessionsPanel (DOM)', () => {
                     ID: 'sess-11112222',
                     AgentID: 'agent-1',
                     Agent: 'Voice Agent',
-                    User: 'Amith',
+                    User: 'Alex',
                     Status: 'Closed',
                     LastActiveAt: '2026-01-01T00:01:00Z',
                     ClosedAt: '2026-01-01T00:02:00Z',

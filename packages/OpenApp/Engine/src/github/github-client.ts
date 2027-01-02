@@ -25,7 +25,7 @@ export interface GitHubClientOptions {
     Token?: string;
     /**
      * Per-repository token overrides. Keys are GitHub repository URLs
-     * (e.g., 'https://github.com/BlueCypress/SaaS'). When a function
+     * (e.g., 'https://github.com/NorthstarOrg/SampleApp'). When a function
      * receives a repo URL, it checks this map first before falling back
      * to the default Token.
      */

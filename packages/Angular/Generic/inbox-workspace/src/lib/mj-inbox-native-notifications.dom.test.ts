@@ -1517,7 +1517,11 @@ describe('MJInboxConnectedWorkspaceComponent — Native Notifications inside 3-P
     });
     vi.spyOn(InboxNotificationAdapter.prototype, 'ListUnifiedFeed').mockResolvedValue({
       NeedsYouItems: [],
+      NeedsYouTotal: 0,
+      NeedsYouHasMore: false,
+      NeedsYouNextCursor: null,
       Items: [customNotif],
+      TotalCount: 1,
       ViewCounts: { ...DEFAULT_COUNTS, Notifications: 1, NotificationsUnread: 1, NeedsYou: 0 },
       HasMore: false,
       NextCursor: null,

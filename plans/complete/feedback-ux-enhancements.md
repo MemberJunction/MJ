@@ -1,7 +1,7 @@
 # Feedback Dialog UX Enhancements
 
 **Status:** All 4 implemented
-**Author:** Matt Chriest
+**Author:** Core Engineer
 **Date:** April 13, 2026
 **Branch:** `bug-reporting`
 **Source:** Manager feedback on PR #2380

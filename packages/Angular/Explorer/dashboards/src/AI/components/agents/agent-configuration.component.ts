@@ -21,6 +21,7 @@ interface AgentFilter {
   executionMode: string;
   exposeAsAction: string;
   categoryId: string;
+  privacyRequirementId: string;
 }
 
 
@@ -117,6 +118,7 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     this.SelectedAgent = value;
   }
   public DetailPanelVisible = false;
+  public DetailTab: 'details' | 'editor' = 'details';
 
   /** @deprecated Use {@link DetailPanelVisible}. */
   public get detailPanelVisible() {
@@ -156,7 +158,8 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     status: 'all',
     executionMode: 'all',
     exposeAsAction: 'all',
-    categoryId: 'all'
+    categoryId: 'all',
+    privacyRequirementId: 'all'
   };
 
   /** @deprecated Use {@link CurrentFilters}. */
@@ -243,14 +246,25 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     return this.AgentViewOptions;
   }
 
+  /** Dynamic privacy-requirement options built from AIEngineBase metadata. */
+  public get PrivacyRequirementOptions(): { text: string; value: string }[] {
+    const reqs = AIEngineBase.Instance?.PrivacyRequirements ?? [];
+    return [
+      { text: 'All Privacy Policies', value: 'all' },
+      { text: 'Inherits Default (None)', value: 'none' },
+      ...reqs.map(r => ({ text: r.Name, value: r.ID })),
+    ];
+  }
+
   /** Field config consumed by the centralized <mj-filter-panel>. */
   public get AgentFilterFields(): FilterFieldConfig[] {
     return [
-      { key: 'agentType',      type: 'dropdown', label: 'Type',            icon: 'fa-solid fa-robot',     options: this.AgentTypeOptions },
-      { key: 'parentAgent',    type: 'dropdown', label: 'Parent',          icon: 'fa-solid fa-sitemap',   options: this.ParentAgentOptions, filterable: this.ParentAgentOptions.length > 10 },
-      { key: 'status',         type: 'dropdown', label: 'Status',          icon: 'fa-solid fa-toggle-on', options: this.StatusOptions },
-      { key: 'executionMode',  type: 'dropdown', label: 'Execution Mode',  icon: 'fa-solid fa-list-ol',   options: this.ExecutionModeOptions },
-      { key: 'exposeAsAction', type: 'dropdown', label: 'Action Exposure', icon: 'fa-solid fa-share',     options: this.ExposeAsActionOptions },
+      { key: 'agentType',            type: 'dropdown', label: 'Type',            icon: 'fa-solid fa-robot',        options: this.AgentTypeOptions },
+      { key: 'parentAgent',          type: 'dropdown', label: 'Parent',          icon: 'fa-solid fa-sitemap',      options: this.ParentAgentOptions, filterable: this.ParentAgentOptions.length > 10 },
+      { key: 'status',               type: 'dropdown', label: 'Status',          icon: 'fa-solid fa-toggle-on',    options: this.StatusOptions },
+      { key: 'executionMode',        type: 'dropdown', label: 'Execution Mode',  icon: 'fa-solid fa-list-ol',      options: this.ExecutionModeOptions },
+      { key: 'exposeAsAction',       type: 'dropdown', label: 'Action Exposure', icon: 'fa-solid fa-share',        options: this.ExposeAsActionOptions },
+      { key: 'privacyRequirementId', type: 'dropdown', label: 'Privacy Policy',  icon: 'fa-solid fa-shield-halved', options: this.PrivacyRequirementOptions },
     ];
   }
 
@@ -313,11 +327,12 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     // Preserve fields the panel doesn't own (searchTerm comes from toolbar, categoryId from tree-dropdown handler)
     this.CurrentFilters = {
       ...this.CurrentFilters,
-      agentType:      (values['agentType']      as string) ?? 'all',
-      parentAgent:    (values['parentAgent']    as string) ?? 'all',
-      status:         (values['status']         as string) ?? 'all',
-      executionMode:  (values['executionMode']  as string) ?? 'all',
-      exposeAsAction: (values['exposeAsAction'] as string) ?? 'all',
+      agentType:            (values['agentType']            as string) ?? 'all',
+      parentAgent:          (values['parentAgent']          as string) ?? 'all',
+      status:               (values['status']               as string) ?? 'all',
+      executionMode:        (values['executionMode']        as string) ?? 'all',
+      exposeAsAction:       (values['exposeAsAction']       as string) ?? 'all',
+      privacyRequirementId: (values['privacyRequirementId'] as string) ?? 'all',
     };
     this.applyFilters();
     this.saveUserPreferencesDebounced();
@@ -338,6 +353,7 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     if (f.executionMode && f.executionMode !== 'all') n++;
     if (f.exposeAsAction && f.exposeAsAction !== 'all') n++;
     if (f.categoryId && f.categoryId !== 'all') n++;
+    if (f.privacyRequirementId && f.privacyRequirementId !== 'all') n++;
     return n;
   }
 
@@ -551,7 +567,8 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
         status: prefs.filters.status || 'all',
         executionMode: prefs.filters.executionMode || 'all',
         exposeAsAction: prefs.filters.exposeAsAction || 'all',
-        categoryId: prefs.filters.categoryId || 'all'
+        categoryId: prefs.filters.categoryId || 'all',
+        privacyRequirementId: prefs.filters.privacyRequirementId || 'all'
       };
     }
   }
@@ -590,6 +607,9 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     if (typeof params['category'] === 'string' && params['category']) {
       this.CurrentFilters = { ...this.CurrentFilters, categoryId: params['category'] };
     }
+    if (typeof params['privacy'] === 'string' && params['privacy']) {
+      this.CurrentFilters = { ...this.CurrentFilters, privacyRequirementId: params['privacy'] };
+    }
     const mode = params['view'];
     if (mode === 'grid' || mode === 'list' || mode === 'tree') {
       this.ViewMode = mode;
@@ -601,6 +621,7 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
       q: this.CurrentFilters.searchTerm.trim() ? this.CurrentFilters.searchTerm : null,
       status: this.CurrentFilters.status !== 'all' ? this.CurrentFilters.status : null,
       category: this.CurrentFilters.categoryId !== 'all' ? this.CurrentFilters.categoryId : null,
+      privacy: this.CurrentFilters.privacyRequirementId !== 'all' ? this.CurrentFilters.privacyRequirementId : null,
       view: this.ViewMode !== 'grid' ? this.ViewMode : null,
     });
   }
@@ -710,7 +731,8 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
       status: 'all',
       executionMode: 'all',
       exposeAsAction: 'all',
-      categoryId: 'all'
+      categoryId: 'all',
+      privacyRequirementId: 'all'
     };
     // Clear the tree-dropdown's bound value too — otherwise the dropdown
     // visually still shows the previous category after Reset (the value
@@ -780,6 +802,15 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
         const agentCatId = agent.CategoryID;
         return agentCatId != null && matchingIds.some(id => UUIDsEqual(id, agentCatId));
       });
+    }
+
+    // Apply privacy requirement filter
+    if (this.CurrentFilters.privacyRequirementId !== 'all') {
+      if (this.CurrentFilters.privacyRequirementId === 'none') {
+        filtered = filtered.filter(agent => !agent.PrivacyRequirementID);
+      } else {
+        filtered = filtered.filter(agent => UUIDsEqual(agent.PrivacyRequirementID, this.CurrentFilters.privacyRequirementId));
+      }
     }
 
     // Apply sorting
@@ -877,7 +908,31 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
       event.stopPropagation();
     }
     this.SelectedAgent = agent;
+    this.DetailTab = 'details';
     this.DetailPanelVisible = true;
+  }
+
+  /** Set the active tab inside the Agent detail slide panel. */
+  public SetDetailTab(tab: 'details' | 'editor'): void {
+    this.DetailTab = tab;
+  }
+
+  /** Resolve the Privacy Requirement name attached directly to an agent, or null if inheriting default. */
+  public GetPrivacyRequirementName(agent: MJAIAgentEntityExtended): string | null {
+    if (!agent.PrivacyRequirementID) {
+      return null;
+    }
+    const req = AIEngineBase.Instance?.PrivacyRequirementsByID?.get(agent.PrivacyRequirementID.trim().toLowerCase());
+    return req?.Name ?? 'Custom Policy';
+  }
+
+  /** Jump straight to the AI Governance Live Policy Simulator pre-populated with this agent. */
+  public OpenAgentInSimulator(agent: MJAIAgentEntityExtended, event?: Event): void {
+    if (event) {
+      event.stopPropagation();
+    }
+    const params = { section: 'simulator', agentId: agent.ID };
+    void this.navigationService.OpenNavItemByName('Govern', params, undefined, { queryParams: params });
   }
 
   /** @deprecated Use {@link ShowAgentDetails}. */

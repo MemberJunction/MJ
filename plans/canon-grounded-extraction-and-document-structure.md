@@ -4,7 +4,7 @@
 
 - **Status**: Parts 1 to 5 are built in [MJ 7595](https://github.com/MemberJunction/MJ/pull/7595). Each part below says what shipped and where it departs from the plan. What is left is listed under [Open questions](#open-questions) and [Not built](#not-built).
 - **Created**: 2026-12-12
-- **Sponsor**: Amith Nagarajan (`AN-BC`)
+- **Sponsor**: Alex Morgan (`@mj-maintainer`)
 - **Checked against**: `next` at `dea38d449`. Paths are relative to the repo root.
 - **Sources studied**:
   - Google's [LangExtract](https://github.com/google/langextract): grounded extraction (part 1).

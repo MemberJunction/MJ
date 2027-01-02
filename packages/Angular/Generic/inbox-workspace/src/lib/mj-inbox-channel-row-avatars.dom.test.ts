@@ -17,26 +17,36 @@ import { InboxRemoteDataAdapter, ScrubRevokedThreadState } from './inbox-remote-
 
 const CT_TEAMS_CH_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
 const ACCT_TEAMS_CH_ID = 'bbbbbbbb-1111-4111-8111-111111111111';
-const THR_BENJAMIN_ID = 'cccccccc-1111-4111-8111-111111111111';
-const THR_TRENT_ID = 'dddddddd-1111-4111-8111-111111111111';
-const MSG_BENJAMIN_ID = 'eeeeeeee-1111-4111-8111-111111111111';
-const BENJAMIN_AAD_ID = '11111111-aaaa-4bbb-8ccc-111111111111';
-const TRENT_AAD_ID = '22222222-aaaa-4bbb-8ccc-222222222222';
-const BENJAMIN_PHOTO = 'data:image/jpeg;base64,QkVOSkFNSU5fUEhPVE8=';
-const TRENT_PHOTO = 'data:image/jpeg;base64,VFJFTlRfUEhPVE8=';
+const THR_DEVON_ID = 'cccccccc-1111-4111-8111-111111111111';
+const THR_RILEY_ID = 'dddddddd-1111-4111-8111-111111111111';
+const MSG_DEVON_ID = 'eeeeeeee-1111-4111-8111-111111111111';
+const DEVON_AAD_ID = '11111111-aaaa-4bbb-8ccc-111111111111';
+const RILEY_AAD_ID = '22222222-aaaa-4bbb-8ccc-222222222222';
+const DEVON_PHOTO = 'data:image/jpeg;base64,REVWT05fUEhPVE8=';
+const RILEY_PHOTO = 'data:image/jpeg;base64,UklMRVlfUEhPVE8=';
 
 function makeMockProvider(): IMetadataProvider {
   return {
-    CurrentUser: { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@bluecypress.io' },
+    CurrentUser: { ID: 'user-alex', Name: 'Alex Morgan', Email: 'alex.morgan@northstar.example' },
     EntityByName: () => undefined,
     RunView: async () => ({ Success: true, Results: [] }),
   } as unknown as IMetadataProvider;
 }
 
 describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column + right pane parity)', () => {
+  let activeProvider: IMetadataProvider | null = null;
+
+  function createTrackedProvider(): IMetadataProvider {
+    activeProvider = makeMockProvider();
+    return activeProvider;
+  }
+
   afterEach(() => {
     vi.restoreAllMocks();
-    InboxEngine.Invalidate();
+    if (activeProvider) {
+      InboxEngine.Invalidate(activeProvider, { IncludeAvatars: true });
+      activeProvider = null;
+    }
     document.body.innerHTML = '';
   });
 
@@ -69,7 +79,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             ID: ACCT_TEAMS_CH_ID,
             ChannelTypeID: CT_TEAMS_CH_ID,
             DisplayLabel: 'Teams Channels',
-            AddressOrHandle: 'amith@bluecypress.io',
+            AddressOrHandle: 'alex.morgan@northstar.example',
             AccountScope: 'Personal',
             HealthStatus: 'Healthy',
             IsActive: true,
@@ -84,19 +94,21 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       Output: {
         ThreadsJSON: JSON.stringify([
           {
-            ID: THR_BENJAMIN_ID,
+            ID: THR_DEVON_ID,
             AccountID: ACCT_TEAMS_CH_ID,
             Subject: 'Opus and Sonnet 5.6',
             Snippet: 'Comparing reasoning speed across models.',
+            LastMessageAt: '2027-01-01T12:00:00.000Z',
             Status: 'Open',
             IsRead: false,
             MessageCount: 2,
           },
           {
-            ID: THR_TRENT_ID,
+            ID: THR_RILEY_ID,
             AccountID: ACCT_TEAMS_CH_ID,
             Subject: 'Q1 Launch Checklist',
             Snippet: 'All checks are green on staging.',
+            LastMessageAt: '2027-01-01T11:00:00.000Z',
             Status: 'Open',
             IsRead: true,
             MessageCount: 1,
@@ -104,35 +116,35 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
         ]),
         ThreadSummariesJSON: JSON.stringify([
           {
-            ThreadID: THR_BENJAMIN_ID,
-            SenderName: 'Benjamin Lee',
+            ThreadID: THR_DEVON_ID,
+            SenderName: 'Devon Park',
             SenderAddress: '',
-            SenderExternalUserID: BENJAMIN_AAD_ID,
+            SenderExternalUserID: DEVON_AAD_ID,
             Participants: [
-              { Name: 'Benjamin Lee', Address: '', ExternalUserID: BENJAMIN_AAD_ID, IsExternal: false },
+              { Name: 'Devon Park', Address: '', ExternalUserID: DEVON_AAD_ID, IsExternal: false },
             ],
             HasSentMessage: false,
             MessagesPerHour: 1,
             MentionsCurrentUser: false,
             Tags: [],
             SourceChannelKind: 'Teams',
-            ContainerName: 'Blue Cypress',
+            ContainerName: 'Northstar Industrial',
             SubContainerName: 'General',
           },
           {
-            ThreadID: THR_TRENT_ID,
-            SenderName: 'Trent Bailey',
+            ThreadID: THR_RILEY_ID,
+            SenderName: 'Riley Brooks',
             SenderAddress: '',
-            SenderExternalUserID: TRENT_AAD_ID,
+            SenderExternalUserID: RILEY_AAD_ID,
             Participants: [
-              { Name: 'Trent Bailey', Address: '', ExternalUserID: TRENT_AAD_ID, IsExternal: false },
+              { Name: 'Riley Brooks', Address: '', ExternalUserID: RILEY_AAD_ID, IsExternal: false },
             ],
             HasSentMessage: false,
             MessagesPerHour: 1,
             MentionsCurrentUser: false,
             Tags: [],
             SourceChannelKind: 'Teams',
-            ContainerName: 'Blue Cypress',
+            ContainerName: 'Northstar Industrial',
             SubContainerName: 'Engineering',
           },
         ]),
@@ -160,28 +172,29 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       Output: {
         Found: true,
         ThreadJSON: JSON.stringify({
-          ID: THR_BENJAMIN_ID,
+          ID: THR_DEVON_ID,
           AccountID: ACCT_TEAMS_CH_ID,
           Subject: 'Opus and Sonnet 5.6',
           Snippet: 'Comparing reasoning speed across models.',
+          LastMessageAt: '2027-01-01T12:00:00.000Z',
           Status: 'Open',
           IsRead: false,
           MessageCount: 1,
         }),
         MessagesJSON: JSON.stringify([
           {
-            ID: MSG_BENJAMIN_ID,
-            ThreadID: THR_BENJAMIN_ID,
+            ID: MSG_DEVON_ID,
+            ThreadID: THR_DEVON_ID,
             Direction: 'Inbound',
             MessageKind: 'Original',
-            SenderName: 'Benjamin Lee',
+            SenderName: 'Devon Park',
             SenderAddress: null,
             RecipientsJSON: '[]',
             Subject: 'Opus and Sonnet 5.6',
             BodyPlainText: 'Comparing reasoning speed across models.',
             MetadataJSON: JSON.stringify({
-              teamsSenderUserId: BENJAMIN_AAD_ID,
-              containerName: 'Blue Cypress',
+              teamsSenderUserId: DEVON_AAD_ID,
+              containerName: 'Northstar Industrial',
               subContainerName: 'General',
             }),
             ReceivedAt: '2027-01-01T12:00:00.000Z',
@@ -199,11 +212,11 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       async function (this: { OperationKey?: string }, input: unknown) {
         if (this.OperationKey === 'Inbox.GetParticipantAvatar') {
           const req = input as { AccountID: string; UserIdentifier: string };
-          if (req.UserIdentifier === BENJAMIN_AAD_ID) {
-            return { Success: true, Output: { Success: true, DataUrl: BENJAMIN_PHOTO, Cached: false } };
+          if (req.UserIdentifier === DEVON_AAD_ID) {
+            return { Success: true, Output: { Success: true, DataUrl: DEVON_PHOTO, Cached: false } };
           }
-          if (req.UserIdentifier === TRENT_AAD_ID) {
-            return { Success: true, Output: { Success: true, DataUrl: TRENT_PHOTO, Cached: false } };
+          if (req.UserIdentifier === RILEY_AAD_ID) {
+            return { Success: true, Output: { Success: true, DataUrl: RILEY_PHOTO, Cached: false } };
           }
           return { Success: true, Output: { Success: true, DataUrl: null, Cached: false } };
         }
@@ -211,22 +224,22 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     );
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
 
     // Verify unhydrated thread summaries preserve SenderExternalUserID
-    expect(data.Threads[0]?.SenderExternalUserID).toBe(BENJAMIN_AAD_ID);
-    expect(data.Threads[1]?.SenderExternalUserID).toBe(TRENT_AAD_ID);
+    expect(data.Threads[0]?.SenderExternalUserID).toBe(DEVON_AAD_ID);
+    expect(data.Threads[1]?.SenderExternalUserID).toBe(RILEY_AAD_ID);
 
-    // Hydrate Benjamin's thread (where SenderAddress is null and only MetadataJSON.teamsSenderUserId is stored)
-    const hydratedBenjamin = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['bluecypress.io']);
-    expect(hydratedBenjamin.SenderExternalUserID).toBe(BENJAMIN_AAD_ID);
-    expect(hydratedBenjamin.Participants).toEqual(
+    // Hydrate Devon's thread (where SenderAddress is null and only MetadataJSON.teamsSenderUserId is stored)
+    const hydratedDevon = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['northstar.example']);
+    expect(hydratedDevon.SenderExternalUserID).toBe(DEVON_AAD_ID);
+    expect(hydratedDevon.Participants).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ Name: 'Benjamin Lee', ExternalUserID: BENJAMIN_AAD_ID }),
+        expect.objectContaining({ Name: 'Devon Park', ExternalUserID: DEVON_AAD_ID }),
       ]),
     );
-    expect(hydratedBenjamin.Messages[0]?.SenderExternalUserID).toBe(BENJAMIN_AAD_ID);
+    expect(hydratedDevon.Messages[0]?.SenderExternalUserID).toBe(DEVON_AAD_ID);
 
     // Mount workspace and confirm BOTH middle-column channel rows AND right-pane card render real <img> photos
     const host = document.createElement('div');
@@ -234,9 +247,10 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
     const ws = new MJInboxWorkspaceController({
       Data: {
         ...data,
-        Threads: [hydratedBenjamin, data.Threads[1]!],
+        InitialThreadID: THR_DEVON_ID,
+        Threads: [hydratedDevon, data.Threads[1]!],
       },
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
       Callbacks: {
         OnResolveParticipantAvatar: (accountID, userIdentifier) =>
           adapter.GetParticipantAvatar(accountID, userIdentifier),
@@ -247,23 +261,23 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
     // Wait deterministically for async lazy avatar photo hydration in both panes
     await vi.waitFor(() => {
       const benRowImg = host.querySelector<HTMLImageElement>(
-        `[data-testid="inbox-thread-row-${THR_BENJAMIN_ID}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
+        `[data-testid="inbox-thread-row-${THR_DEVON_ID}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
       );
-      const trentRowImg = host.querySelector<HTMLImageElement>(
-        `[data-testid="inbox-thread-row-${THR_TRENT_ID}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
+      const rileyRowImg = host.querySelector<HTMLImageElement>(
+        `[data-testid="inbox-thread-row-${THR_RILEY_ID}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
       );
       const rightPaneImg = host.querySelector<HTMLImageElement>(
-        `[data-testid="inbox-msg-${MSG_BENJAMIN_ID}"] .mj-inbox-channel-post-avatar img.mj-inbox-avatar-img`,
+        `[data-testid="inbox-msg-${MSG_DEVON_ID}"] .mj-inbox-channel-post-avatar img.mj-inbox-avatar-img`,
       );
-      expect(benRowImg?.src).toBe(BENJAMIN_PHOTO);
-      expect(trentRowImg?.src).toBe(TRENT_PHOTO);
-      expect(rightPaneImg?.src).toBe(BENJAMIN_PHOTO);
+      expect(benRowImg?.src).toBe(DEVON_PHOTO);
+      expect(rileyRowImg?.src).toBe(RILEY_PHOTO);
+      expect(rightPaneImg?.src).toBe(DEVON_PHOTO);
     });
 
     expect(avatarOpSpy).toHaveBeenCalled();
 
     // Verify ScrubRevokedThreadState clears SenderExternalUserID cleanly
-    const scrubbed = ScrubRevokedThreadState(hydratedBenjamin, 'Access revoked');
+    const scrubbed = ScrubRevokedThreadState(hydratedDevon, 'Access revoked');
     expect(scrubbed.SenderExternalUserID).toBeNull();
 
     ws.Destroy();
@@ -303,7 +317,7 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             ID: ACCT_DM_ID,
             ChannelTypeID: CT_DM_ID,
             DisplayLabel: 'Teams Messages',
-            AddressOrHandle: 'amith@bluecypress.io',
+            AddressOrHandle: 'alex.morgan@northstar.example',
             AccountScope: 'Personal',
             HealthStatus: 'Healthy',
             IsActive: true,
@@ -320,8 +334,9 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
           {
             ID: THR_DM_ID,
             AccountID: ACCT_DM_ID,
-            Subject: 'Benjamin Lee',
+            Subject: 'Devon Park',
             Snippet: 'Sounds good!',
+            LastMessageAt: '2027-01-01T12:05:00.000Z',
             Status: 'Open',
             IsRead: true,
             MessageCount: 2,
@@ -330,11 +345,11 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
         ThreadSummariesJSON: JSON.stringify([
           {
             ThreadID: THR_DM_ID,
-            SenderName: 'Benjamin Lee',
-            SenderAddress: 'benjamin@bluecypress.io',
+            SenderName: 'Devon Park',
+            SenderAddress: 'devon.park@northstar.example',
             Participants: [
-              { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsSelf: true, IsExternal: false },
-              { Name: 'Benjamin Lee', Address: 'benjamin@bluecypress.io', ExternalUserID: PEER_AAD_ID, IsExternal: false },
+              { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsSelf: true, IsExternal: false },
+              { Name: 'Devon Park', Address: 'devon.park@northstar.example', ExternalUserID: PEER_AAD_ID, IsExternal: false },
             ],
             HasSentMessage: true,
             MessagesPerHour: 1,
@@ -369,8 +384,9 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
         ThreadJSON: JSON.stringify({
           ID: THR_DM_ID,
           AccountID: ACCT_DM_ID,
-          Subject: 'Benjamin Lee',
+          Subject: 'Devon Park',
           Snippet: 'Sounds good!',
+          LastMessageAt: '2027-01-01T12:05:00.000Z',
           Status: 'Open',
           IsRead: true,
           MessageCount: 2,
@@ -381,12 +397,12 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             ThreadID: THR_DM_ID,
             Direction: 'Inbound',
             MessageKind: 'Original',
-            SenderName: 'Benjamin Lee',
-            SenderAddress: 'benjamin@bluecypress.io',
+            SenderName: 'Devon Park',
+            SenderAddress: 'devon.park@northstar.example',
             RecipientsJSON: JSON.stringify([
-              { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: false },
+              { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: false },
             ]),
-            Subject: 'Benjamin Lee',
+            Subject: 'Devon Park',
             BodyPlainText: 'Ready for review?',
             MetadataJSON: JSON.stringify({ teamsSenderUserId: PEER_AAD_ID }),
             ReceivedAt: '2027-01-01T12:00:00.000Z',
@@ -398,13 +414,13 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
             ThreadID: THR_DM_ID,
             Direction: 'Outbound',
             MessageKind: 'Reply',
-            SenderName: 'Amith Nagarajan',
+            SenderName: 'Alex Morgan',
             // User's own outbound Teams chat message with UUID SenderAddress (no email)
             SenderAddress: SELF_AAD_ID,
             RecipientsJSON: JSON.stringify([
-              { Name: 'Benjamin Lee', Address: 'benjamin@bluecypress.io', Role: 'To', IsExternal: false },
+              { Name: 'Devon Park', Address: 'devon.park@northstar.example', Role: 'To', IsExternal: false },
             ]),
-            Subject: 'Benjamin Lee',
+            Subject: 'Devon Park',
             BodyPlainText: 'Sounds good!',
             MetadataJSON: JSON.stringify({ teamsSenderUserId: SELF_AAD_ID }),
             SentAt: '2027-01-01T12:05:00.000Z',
@@ -418,22 +434,22 @@ describe('InboxRemoteDataAdapter Teams Channel avatar resolution (middle column 
       },
     } as Awaited<ReturnType<InboxGetThreadOperation['Execute']>>);
 
-    const adapter = new InboxRemoteDataAdapter(makeMockProvider());
+    const adapter = new InboxRemoteDataAdapter(createTrackedProvider());
     const data = await adapter.LoadWorkspaceData({ View: 'inbox', Limit: 20 });
-    const hydrated = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['bluecypress.io']);
+    const hydrated = await adapter.HydrateThread(data.Threads[0]!, data.Accounts, ['northstar.example']);
 
     // Outbound UUID self message must merge into self (marked IsSelf) and NOT add a duplicate non-self peer
     const nonSelfPeers = hydrated.Participants.filter(
-      (p) => !p.IsSelf && p.Address.toLowerCase() !== 'amith@bluecypress.io',
+      (p) => !p.IsSelf && p.Address.toLowerCase() !== 'alex.morgan@northstar.example',
     );
     expect(nonSelfPeers).toHaveLength(1);
-    expect(nonSelfPeers[0]?.Name).toBe('Benjamin Lee');
+    expect(nonSelfPeers[0]?.Name).toBe('Devon Park');
 
     const host = document.createElement('div');
     document.body.appendChild(host);
     const ws = new MJInboxWorkspaceController({
       Data: { ...data, Threads: [hydrated] },
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
     });
     ws.Mount(host);
 

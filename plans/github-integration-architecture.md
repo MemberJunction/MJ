@@ -122,7 +122,7 @@ By lifting RSU's atomic [`gitCommitAndPRViaAPI`](../packages/SchemaEngine/src/Ru
    - `appId` (string, required, `isSecret: false`) — GitHub App ID or Client ID.
    - `installationId` (string, required, `isSecret: false`) — GitHub App Installation ID for the target org/account.
    - `privateKey` (string, required, `isSecret: true`) — RSA Private Key in PEM format (automatically normalizes escaped `\n` literals via [`ReadPrivateKey`](../packages/SchemaEngine/src/GitHubAppAuth.ts#L50) logic).
-   - `allowedRepositories` (string, optional, `isSecret: false`) — Comma-separated list or glob of `owner/repo` targets this credential may access (e.g., `MemberJunction/*,BlueCypress/Skip-Client-Open-App`). Enforced at token-mint time by scoping the installation token request's `repositories` array!
+   - `allowedRepositories` (string, optional, `isSecret: false`) — Comma-separated list or glob of `owner/repo` targets this credential may access (e.g., `MemberJunction/*,NorthstarOrg/Sample-Open-App`). Enforced at token-mint time by scoping the installation token request's `repositories` array!
    - `defaultOwner` (string, optional, `isSecret: false`) — Default GitHub org/owner when not specified in an action call (e.g., `MemberJunction`).
    - `allowMerge` (boolean, optional, default `false`) — Enforces the `app-token-never-merges` rule by default. When `false`, `@memberjunction/github-core` refuses `MergePullRequest` calls using this credential.
    - `defaultPRMode` (`'draft' | 'ready'`, optional, default `'draft'`) — Whether PRs opened by agents using this credential default to draft mode.

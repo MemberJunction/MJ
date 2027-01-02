@@ -153,8 +153,8 @@ class TestableMentionAutocomplete extends MentionAutocomplete {
 
 const CURRENT_USER: UserInfo = {
     ID: '11111111-1111-1111-1111-111111111111',
-    Name: 'Amith Nagarajan',
-    Email: 'amith@bluecypress.io',
+    Name: 'Alex Morgan',
+    Email: 'alex.morgan@northstar.example',
 } as UserInfo;
 
 const OTHER_USER_ID = '22222222-2222-2222-2222-222222222222';
@@ -435,7 +435,7 @@ describe('MentionAutocomplete — Smart @Mention ranking, frecency, filters & au
             const scope: MentionSuggestionScope = {
                 InThreadAgentIDs: [QUERY_BUILDER_ID], // +25
                 DefaultChatAgentID: PEPPER_ID, // +18 + 12 (myAgent) = +30
-                People: [{ ID: 'p-1', Name: 'Sarah Chen', Email: 'sarah@bluecypress.io' }],
+                People: [{ ID: 'p-1', Name: 'Sarah Chen', Email: 'sarah@northstar.example' }],
             };
 
             const list = engine.GetSuggestions('', true, '@', null, scope);
@@ -465,7 +465,7 @@ describe('MentionAutocomplete — Smart @Mention ranking, frecency, filters & au
 
         it('filters populations cleanly for my-agents, shared, and people', () => {
             const scopeBase: MentionSuggestionScope = {
-                People: [{ ID: 'p-1', Name: 'Sarah Chen', Email: 'sarah@bluecypress.io' }],
+                People: [{ ID: 'p-1', Name: 'Sarah Chen', Email: 'sarah@northstar.example' }],
             };
 
             const myOnly = engine.GetSuggestions('', true, '@', null, {

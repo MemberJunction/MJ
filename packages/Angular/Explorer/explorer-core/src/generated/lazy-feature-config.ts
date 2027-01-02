@@ -65,7 +65,7 @@ const loadNgDashboardsActionsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/actions-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (27 entries) ---
+// --- @memberjunction/ng-dashboards → ./ai-dashboards.module (40 entries) ---
 const loadNgDashboardsAiDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/ai-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/ai-dashboards.module').then(() => {})
@@ -224,10 +224,23 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AIAgentRequestsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIAgentsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIAnalyticsResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIBuildResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIConfigResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIExecutionMonitoringResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceAgreementsResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceAuditResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceCredentialsResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceRedactionResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceRequirementsResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIGovernanceSimulatorResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIInfraResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIModelsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIMonitorResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIObserveResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIOperateResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AIPromptsResource': loadNgDashboardsAiDashboardsModule,
+  'BaseResourceComponent::AIRealtimeBridgesResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AnalyticsResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::AutotaggingPipelineResource': loadNgDashboardsAiDashboardsModule,
   'BaseResourceComponent::ChiefOfStaffAgentChannels': loadNgDashboardsAiDashboardsModule,
@@ -457,4 +470,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 209;
+export const LAZY_FEATURE_CONFIG_COUNT = 222;

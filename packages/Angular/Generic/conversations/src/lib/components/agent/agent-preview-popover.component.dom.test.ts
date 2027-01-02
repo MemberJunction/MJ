@@ -83,7 +83,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
           AccountID: 'acct-m365',
           ProviderName: 'Microsoft 365',
           AccountLabel: 'Work',
-          IdentitySummary: 'amith@bluecypress.io',
+          IdentitySummary: 'alex.morgan@northstar.example',
           IconClass: 'fa-brands fa-microsoft',
           LogoURL: null,
           BindingStatus: 'bound',
@@ -215,7 +215,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
     const observedQueries: RunViewParams[] = [];
     let isBoundNow = true;
     const provider = CreateFakeProvider<Record<string, unknown>>({
-      currentUser: { ID: USER_ID, Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'Owner' },
+      currentUser: { ID: USER_ID, Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'Owner' },
       entityByName: (name: string) =>
         new EntityInfo({
           ID: name === 'MJ: AI Agents' ? AI_AGENTS_ENTITY_ID : `ent-${name}`,
@@ -265,7 +265,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
               TypeID: M365_TYPE_ID,
               Type: 'Microsoft 365',
               Label: 'Work',
-              ExternalEmail: 'amith@bluecypress.io',
+              ExternalEmail: 'alex.morgan@northstar.example',
               Status: 'Connected',
             },
             {
@@ -428,7 +428,7 @@ describe('Agent Hover Preview Card — Service, Component, Data Loader & Chat Tr
         Role: 'User',
         Message: `@{"type":"agent","id":"${SAGE_AGENT_ID}","name":"Sage"} please check my inbox`,
       } as Partial<MJConversationDetailEntity>,
-      CurrentUser: { ID: USER_ID, Name: 'Amith' } as UserInfo,
+      CurrentUser: { ID: USER_ID, Name: 'Alex' } as UserInfo,
       Provider: null,
       ConfigureAgentBindings: { emit: (e: AgentPreviewActionEvent) => configured.push(e) },
       OpenEntityRecord: { emit: (e: { entityName: string; compositeKey: CompositeKey }) => openedRecords.push(e) },

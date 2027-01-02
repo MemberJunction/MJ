@@ -28,7 +28,7 @@ Linking is the subject of this specification and of the linking MVP. Registratio
 
 **The workspace tool generates a fixed, small set of files at the members' common parent directory; the tool is their only writer, and none of them is ever committed to any repository.**
 
-The contract is exactly the files below, all written to the common parent (e.g. `~/code/bluecypress/`), all removed at teardown. Nothing inside any member repo changes to make linking work — this is the "nothing committed" property, satisfied by geography rather than by discipline.
+The contract is exactly the files below, all written to the common parent (e.g. `~/code/mj-workspace/`), all removed at teardown. Nothing inside any member repo changes to make linking work — this is the "nothing committed" property, satisfied by geography rather than by discipline.
 
 | File (at the common parent) | Contents the tool MUST generate |
 |---|---|

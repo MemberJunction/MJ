@@ -1,5 +1,7 @@
 import {
   NormalizeMeetingInvite,
+  ShouldCheckMeetingInviteConflicts,
+  type InboxMeetingMessageType,
 } from '@memberjunction/inbox-core';
 import {
   CompositeKey,
@@ -601,6 +603,7 @@ export class InboxCalendarService {
           ExcludeExternalEventID: model.ExternalEventID,
           ExcludeICalUID: model.ICalUID,
           ExcludeOccurrenceStartIso: model.StartIso,
+          ExcludeSubject: model.Subject,
           BlockingSourceIDs: dossierBlockingSources.size > 0 ? dossierBlockingSources : undefined,
         },
         nearbyEvents.Events,
@@ -850,6 +853,20 @@ export class InboxCalendarService {
       if (!invite || !invite.StartIso || !invite.EndIso) {
         return { Success: false, CheckedSourceCount: 0, ErrorMessage: 'Message does not contain a valid meeting invite time window.' };
       }
+      // Meeting Responses (Accepted/Tentative/Declined, including legacy misclassified rows) and Cancellations must NEVER trigger conflict checks.
+      if (
+        !ShouldCheckMeetingInviteConflicts(
+          {
+            MeetingMessageType: invite.MeetingMessageType,
+            CanRespond: invite.CanRespond,
+            Title: invite.Title ?? undefined,
+            ResponseVerb: invite.ResponseVerb ?? undefined,
+          },
+          { Subject: message.Subject },
+        )
+      ) {
+        return { Success: true, CheckedSourceCount: 0 };
+      }
 
       const startMs = new Date(invite.StartIso).getTime();
       const endMs = new Date(invite.EndIso).getTime();
@@ -922,6 +939,7 @@ export class InboxCalendarService {
           ExcludeExternalEventID: invite.ExternalEventID,
           ExcludeICalUID: invite.ICalUID,
           ExcludeOccurrenceStartIso: invite.StartIso,
+          ExcludeSubject: invite.Title ?? message.Subject,
           BlockingSourceIDs: blockingSourceIds.size > 0 ? blockingSourceIds : undefined,
         },
         listRes.Events,
@@ -2152,6 +2170,10 @@ export class InboxCalendarService {
     IsAllDay: boolean;
     ExternalEventID: string | null;
     ICalUID: string | null;
+    Title: string | null;
+    MeetingMessageType: InboxMeetingMessageType;
+    CanRespond: boolean;
+    ResponseVerb: 'Accepted' | 'Tentative' | 'Declined' | null;
   } | null {
     if (!metadataJson) return null;
     try {
@@ -2171,6 +2193,10 @@ export class InboxCalendarService {
           IsAllDay: Boolean(normalized.IsAllDay),
           ExternalEventID: normalized.EventID ?? null,
           ICalUID: normalized.UID ?? null,
+          Title: normalized.Title && normalized.Title !== '(No Subject)' ? normalized.Title : null,
+          MeetingMessageType: normalized.MeetingMessageType,
+          CanRespond: normalized.CanRespond,
+          ResponseVerb: normalized.ResponseVerb ?? null,
         };
       }
 
@@ -2180,12 +2206,25 @@ export class InboxCalendarService {
       const startIso = str('StartISO') ?? str('startIso') ?? str('StartIso');
       const endIso = str('EndISO') ?? str('endIso') ?? str('EndIso');
       if (!startIso || !endIso) return null;
+      const rawMsgType = str('MeetingMessageType') ?? str('meetingMessageType');
+      const meetingMessageType: InboxMeetingMessageType =
+        rawMsgType === 'Response' || rawMsgType === 'Cancellation' || rawMsgType === 'Update'
+          ? rawMsgType
+          : 'Request';
+      const rawCanRespond = rawInv['CanRespond'] ?? rawInv['canRespond'];
+      const rawVerb = str('ResponseVerb') ?? str('responseVerb');
+      const responseVerb =
+        rawVerb === 'Accepted' || rawVerb === 'Tentative' || rawVerb === 'Declined' ? rawVerb : null;
       return {
         StartIso: startIso,
         EndIso: endIso,
         IsAllDay: rawInv['IsAllDay'] === true || rawInv['isAllDay'] === true,
         ExternalEventID: str('EventID') ?? str('eventId'),
         ICalUID: str('UID') ?? str('uid') ?? str('ICalUID') ?? str('icalUid'),
+        Title: str('Title') ?? str('title'),
+        MeetingMessageType: meetingMessageType,
+        CanRespond: rawCanRespond === undefined ? true : Boolean(rawCanRespond),
+        ResponseVerb: responseVerb,
       };
     } catch {
       return null;

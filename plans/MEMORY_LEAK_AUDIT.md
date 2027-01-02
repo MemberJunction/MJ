@@ -7295,7 +7295,7 @@ Round 7's Event-Listener subagent flagged `VonageCallMediaRegistry`/`TwilioCallM
 
 **Scan date:** 2026-07-25 (Round 8). **Scope:** `packages/AI/Providers/**` — Anthropic, Azure, Bedrock, BettyBot, BlackForestLabs, Bundle, Cerebras, Cohere, ElevenLabs, Fireworks, Gemini, Groq, HeyGen, Inception, LMStudio, LlamaCpp, LocalEmbeddings, MiniMax, Mistral, Ollama, OpenAI, OpenRouter, Recommendations-Rex, Vertex, Zhipu, xAI. Builds on Round 7 (2026-07-18).
 
-**Headline:** A single large commit landed between Round 7 and Round 8 — `320304f4e "fix(ai): honor cancellationToken in all 19 LLM drivers; stop BaseLLM swallowing mid-stream errors"` (2026-07-13, author AN-BC) — that resolves BOTH of Round 7's HIGH findings in one sweep: the thinking-accumulator `resetStreamingState()` gap (Cerebras/Groq/Ollama/LMStudio) and the cross-provider `cancellationToken` non-wiring. This is the best single fix commit seen across all 8 rounds of this audit. One side effect of the cancellation-wiring work introduces a genuinely new (lower-severity) finding in Ollama.
+**Headline:** A single large commit landed between Round 7 and Round 8 — `320304f4e "fix(ai): honor cancellationToken in all 19 LLM drivers; stop BaseLLM swallowing mid-stream errors"` (2026-07-13, author maintainer) — that resolves BOTH of Round 7's HIGH findings in one sweep: the thinking-accumulator `resetStreamingState()` gap (Cerebras/Groq/Ollama/LMStudio) and the cross-provider `cancellationToken` non-wiring. This is the best single fix commit seen across all 8 rounds of this audit. One side effect of the cancellation-wiring work introduces a genuinely new (lower-severity) finding in Ollama.
 
 ### A. Status of Round 7 findings
 

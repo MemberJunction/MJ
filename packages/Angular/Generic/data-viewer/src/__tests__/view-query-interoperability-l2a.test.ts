@@ -39,7 +39,7 @@ describe('L2A View <-> Query Interoperability (ng-data-viewer)', () => {
     });
 
     const mockProvider = {
-      CurrentUser: { ID: 'u-1', Name: 'Amith', UserRoles: [] },
+      CurrentUser: { ID: 'u-1', Name: 'Alex', UserRoles: [] },
       Entities: [],
       Queries: [
         {
@@ -164,7 +164,7 @@ describe('L2A View <-> Query Interoperability (ng-data-viewer)', () => {
       GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
     };
     const mockProvider = {
-      CurrentUser: { ID: 'u-1', Name: 'Amith', UserRoles: [] },
+      CurrentUser: { ID: 'u-1', Name: 'Alex', UserRoles: [] },
       Entities: [ordersEntity],
       EntityByName: (name: string) => (name === 'Orders' ? ordersEntity : undefined),
       RunViews: vi.fn().mockResolvedValue([]),

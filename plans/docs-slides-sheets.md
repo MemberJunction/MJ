@@ -23,7 +23,7 @@ Collaboration keeps documents out of its own scope: its notes stay light, and be
 
 **Checked against:** MJ `next` on 2026-11-08 (after [#6214](https://github.com/MemberJunction/MJ/pull/6214), [#6281](https://github.com/MemberJunction/MJ/pull/6281), [#6301](https://github.com/MemberJunction/MJ/pull/6301), and [#6388](https://github.com/MemberJunction/MJ/pull/6388) merged). Paths are under `packages/` unless they start with `plans/`, `guides/`, `metadata/` or `.claude/`.
 
-**Status:** draft for review. D1 to D12 are Amith's decisions from 2026-10-30 and 2026-11-08.
+**Status:** draft for review. D1 to D12 are Alex's decisions from 2026-10-30 and 2026-11-08.
 
 ## Contents
 

@@ -1,7 +1,7 @@
 # Chief of Staff — Extensible Skills Plan (MJ, Tasks, Planning)
 
 **Date:** Nov 20, 2026  
-**Author:** @Amith Nagarajan  
+**Author:** @Alex Morgan  
 **Status:** Re-validated against afternoon `next` merges — in active parallel execution across `MJ`, `bizapps-tasks`, and `bizapps-planning`  
 **Baseline refs audited:**
 - `MemberJunction/MJ` `next` (`68c7b1d873`, Nov 20, 2026) + open PR `#6782`
@@ -530,7 +530,7 @@ sequenceDiagram
 
 ## Phasing & Hard Dependencies
 
-Four execution phases gated by concrete user-visible milestones, ending in Blue Cypress-wide rollout. Sizing happens after the in-flight Tasks UI & open PR cleanups merge and this plan is re-validated.
+Four execution phases gated by concrete user-visible milestones, ending in Northstar Industrial-wide rollout. Sizing happens after the in-flight Tasks UI & open PR cleanups merge and this plan is re-validated.
 
 ```mermaid
 flowchart TD
@@ -598,7 +598,7 @@ Every phase gate is proven by automated integration tests and rubric-scored agen
 
 ### Agent Evals (`MJ: AI Agent Rubrics`, Default + Low-Cost Model)
 
-- *"What's on my plate today?"*, *"add 'send the deck to Amith' to my list"*, *"remind me Wednesday to call Mom"* (asserts `Find Tasks` / `Create Task` / `Schedule Next Agent Wake`, zero SQL/CRUD, zero `MJ: Tasks` confusion).
+- *"What's on my plate today?"*, *"add 'send the deck to Alex' to my list"*, *"remind me Wednesday to call Mom"* (asserts `Find Tasks` / `Create Task` / `Schedule Next Agent Wake`, zero SQL/CRUD, zero `MJ: Tasks` confusion).
 - *"Give me my morning briefing"* (asserts single `Assemble My Briefing` call combining Core + Tasks + Planning).
 - *"How are our OKRs doing?"* and mid-quarter checkpoint wake.
 - Briefing where calendar hours contradict the #1 priority (asserts honest-broker note appears once with concrete evidence).
@@ -627,7 +627,7 @@ Twelve decisions are open (original 10 plus 2 surfaced by codebase validation). 
 - [ ] **6. Marking briefing actions** *(Blocks Phase 1a)* — *Recommended:* Add a **`Role` column** (`'Tool' | 'Briefing' | 'Both'`) on `MJ: AI Skill Actions` (matching `ExposeToModel`), paired with `ExposeToModel = 0` on briefing-only actions so `Assemble My Briefing` invokes them deterministically without cluttering tool schemas.
 - [ ] **7. Override-safe skill grants** *(Blocks Phase 2)* — *Recommended:* Add `AllowMetadataSyncUpdate BIT DEFAULT 1` on `MJ: AI Agent Skills` (or a separate `MJ: AI Agent Skill Overrides` table) so `mj app upgrade` and `mj sync push` never revert a customer's local skill disable/replacement.
 - [ ] **8. Rhythm defaults at rollout** *(Blocks Phase 2c)* — *Recommended:* Offered & **opt-in**, with a 1-click **"Enable recommended rhythms"** onboarding bundle (Daily Triage + Weekly Review + Calendar Guard).
-- [ ] **9. Default `CoordinationMode` for Blue Cypress employees** *(Blocks Phase 2c)* — *Recommended:* **`Coordinator`** (tracks, drafts, proposes via approval queue — immediately useful without the trust anxiety of `Autonomous`).
+- [ ] **9. Default `CoordinationMode` for Northstar Industrial employees** *(Blocks Phase 2c)* — *Recommended:* **`Coordinator`** (tracks, drafts, proposes via approval queue — immediately useful without the trust anxiety of `Autonomous`).
 - [ ] **10. Slack huddle transcripts** *(Blocks Phase 3b)* — *Recommended:* Defer raw Slack huddle audio/transcripts (no public Slack API); confirm whether Slack AI Canvas notes are available on the target Slack tier before committing.
 - [ ] **11. *(New)* CoS Approvals & Wakes vs. `BizAppsTasksHumanTaskProvider` (`MJ #6777` + Tasks `#196`)** *(Blocks Phase 1/2 UX)* — When a host sets `humanTasks.defaultProvider: 'BizAppsTasks'`, should CoS approvals unify into Tasks' Approval Inbox, stay in CoS Approvals & Wakes, or cross-link with deduplicated notifications?
 - [ ] **12. *(New)* CoS delegation to `Query Builder`** *(Blocks Phase 1a)* — Once `Run Ad-hoc Query` is removed from CoS, should CoS still be allowed to delegate analytical questions to `Query Builder` (subject to the new sub-agent policy ceiling 1.8), or should CoS rely purely on typed actions and `Scoped Search`?

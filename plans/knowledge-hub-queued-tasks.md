@@ -1,16 +1,16 @@
 # Knowledge Hub — queued follow-up tasks (do in order, after current PR)
 
-Captured 2026-06-07. These are explicitly queued by Amith to do AFTER the current
+Captured 2026-06-07. These are explicitly queued by Alex to do AFTER the current
 taxonomy-hierarchy + IA-split work is merged. Do not lose.
 
 ## 1. P6 — ViewType Plug-in Architecture (NEXT)
-Full detailed design saved separately in **`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`**.
+Full detailed design saved separately in **`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design.md`**.
 Process: review → update `plans/knowledge-hub-unified-plan.md` Phase 6 → ask questions →
 investigate + propose ONLY the "filtered-view → cluster subset (fast, vector-DB-provider-
-independent)" item first → finalize with Amith → then build.
+independent)" item first → finalize with Alex → then build.
 
 ## 2. Duplicates tab progress is broken ("flashy") — AFTER P6
-Amith's report (verbatim):
+Alex's report (verbatim):
 > the Duplicates tab isn't working I want you to dig into this. Right now I just ran dupe for
 > AI Models and the UI is "flashy" so the status on top shows analyzing/querying/and no %
 > completion and keeps flahins back and forth and never completses. At times it shows 100%

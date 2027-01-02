@@ -28,9 +28,9 @@ describe('GraphQLLiveKitClient', () => {
         MintLiveKitClientToken: { Success: true, ServerUrl: 'wss://x', Token: 'jwt', Identity: 'user-1', RoomName: 'r1' },
       });
       const client = new GraphQLLiveKitClient(provider);
-      const result = await client.MintClientToken({ RoomName: 'r1', DisplayName: 'Amith' });
+      const result = await client.MintClientToken({ RoomName: 'r1', DisplayName: 'Alex' });
 
-      expect(calls[0].variables).toEqual({ input: { RoomName: 'r1', DisplayName: 'Amith' } });
+      expect(calls[0].variables).toEqual({ input: { RoomName: 'r1', DisplayName: 'Alex' } });
       expect(result.Success).toBe(true);
       expect(result.Token).toBe('jwt');
       expect(result.RoomName).toBe('r1');

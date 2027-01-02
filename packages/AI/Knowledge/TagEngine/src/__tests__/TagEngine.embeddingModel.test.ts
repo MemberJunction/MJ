@@ -101,6 +101,12 @@ vi.mock('@memberjunction/core-entities', () => ({
     MJAIPromptRunEntity: class {},
     MJAIModelEntity: class {},
     MJAIVendorEntity: class {},
+    MJAIVendorAgreementEntity: class {},
+    MJAIVendorAgreementTermEntity: class {},
+    MJAIVendorAgreementCredentialEntity: class {},
+    MJAIPrivacyRequirementEntity: class {},
+    MJCredentialEntity: class {},
+    MJApplicationSettingEntity: class {},
     KnowledgeHubMetadataEngine: { Instance: { Config: vi.fn() } },
 }));
 

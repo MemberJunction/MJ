@@ -4,7 +4,7 @@
 - **Status**: Draft (plan only, no code)
 - **Priority**: High
 - **Created**: 2026-11-02
-- **Implementation owner**: `CaelebB-BC`
+- **Implementation owner**: `mj-maintainer`
 - **Reviewer once implemented**: `cadam11`
 - **Receive / intake side**: Standard MJAPI capability in `@memberjunction/diagnostics-server`, enabled on MJC and available to self-hosted enterprise hubs (see [Standard MJAPI intake & MJC deployment](#standard-mjapi-intake--mjc-deployment))
 - **Branch**: `claude/diagnostic-bundles`

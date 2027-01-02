@@ -1,6 +1,6 @@
 # Week of 2026-09-26 — ALL IDEAS REJECTED
 
-> **Status (2026-10-01):** All three ideas proposed this week were reviewed and **rejected** by AN-BC.
+> **Status (2026-10-01):** All three ideas proposed this week were reviewed and **rejected** by maintainer.
 > None of the three proposals (Search Relevance Confidence Standard, Backup & Restore Assurance Layer,
 > Outbound AI Content Assurance Gate) will be implemented. This PR is being closed without merge.
 
@@ -20,7 +20,7 @@ backlog, and 2026 industry/regulatory research — continuing the recurring expl
   Encryption Key Lifecycle Governance, or AI Confidence Disclosure — all sixteen already proposed
   (fifteen from 2026-08-07 through 2026-09-12, plus three more from 2026-09-19's not-yet-merged
   **PR #4612**, read directly off that branch since it hadn't landed on `next` yet).
-- Noted that 2026-09-19's three ideas were reviewed by AN-BC this week and marked **approved for
+- Noted that 2026-09-19's three ideas were reviewed by maintainer this week and marked **approved for
   implementation, now in progress** — the first time this log's proposals have moved past "interesting
   but not a current priority" into active work. Treated as a signal to keep grounding ideas in
   concrete, filed evidence rather than speculative framing, which is also why all three ideas below

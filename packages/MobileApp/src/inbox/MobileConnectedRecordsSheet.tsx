@@ -6,11 +6,15 @@
  * Zero hardcoded colors.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
-import type { InboxLinkedEntity, InboxSemanticLinkKind } from '@/inbox/inbox-triage-state';
+import {
+    DeduplicateInboxLinkedEntities,
+    type InboxLinkedEntity,
+    type InboxSemanticLinkKind,
+} from '@/inbox/inbox-triage-state';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -18,6 +22,7 @@ export interface MobileConnectedRecordsSheetProps {
     readonly Visible: boolean;
     readonly Links: readonly InboxLinkedEntity[];
     readonly InitialSelectedRecordID?: string | null;
+    readonly InitialSelectedEntityName?: string | null;
     readonly OnClose: () => void;
     readonly OnConfirmLink?: (link: InboxLinkedEntity) => void;
     readonly OnDismissLink?: (link: InboxLinkedEntity) => void;
@@ -54,10 +59,37 @@ export function ResolveSemanticLinkColors(
     }
 }
 
+function buildLinkSelectionKey(link: Pick<InboxLinkedEntity, 'EntityName' | 'RecordID'>): string {
+    return `${link.EntityName.trim().toLowerCase()}::${link.RecordID.trim().toLowerCase()}`;
+}
+
+function resolveInitialLinkKey(
+    links: readonly InboxLinkedEntity[],
+    initialRecordId: string | null | undefined,
+    initialEntityName: string | null | undefined,
+): string | null {
+    if (initialRecordId) {
+        const recLower = initialRecordId.trim().toLowerCase();
+        const entLower = (initialEntityName ?? '').trim().toLowerCase();
+        if (entLower) {
+            const exact = links.find(
+                (l) =>
+                    l.EntityName.trim().toLowerCase() === entLower &&
+                    l.RecordID.trim().toLowerCase() === recLower,
+            );
+            if (exact) return buildLinkSelectionKey(exact);
+        }
+        const byRecord = links.find((l) => l.RecordID.trim().toLowerCase() === recLower);
+        if (byRecord) return buildLinkSelectionKey(byRecord);
+    }
+    return links[0] ? buildLinkSelectionKey(links[0]) : null;
+}
+
 export function MobileConnectedRecordsSheet({
     Visible,
     Links,
     InitialSelectedRecordID = null,
+    InitialSelectedEntityName = null,
     OnClose,
     OnConfirmLink,
     OnDismissLink,
@@ -66,20 +98,42 @@ export function MobileConnectedRecordsSheet({
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
 
-    const activeLinks = Links.filter((l) => !l.Dismissed);
-    const [selectedRecordID, setSelectedRecordID] = useState<string | null>(
-        InitialSelectedRecordID ?? activeLinks[0]?.RecordID ?? null,
+    const activeLinks = useMemo(
+        () => DeduplicateInboxLinkedEntities(Links).filter((l) => !l.Dismissed),
+        [Links],
+    );
+    const [selectedLinkKey, setSelectedLinkKey] = useState<string | null>(() =>
+        resolveInitialLinkKey(activeLinks, InitialSelectedRecordID, InitialSelectedEntityName),
+    );
+    const activeLinkKeysSignature = useMemo(
+        () => activeLinks.map((l) => buildLinkSelectionKey(l)).join('|'),
+        [activeLinks],
     );
 
     useEffect(() => {
         if (!Visible) return;
-        setSelectedRecordID(InitialSelectedRecordID ?? activeLinks[0]?.RecordID ?? null);
-    }, [Visible, InitialSelectedRecordID, activeLinks.length]);
+        setSelectedLinkKey(
+            resolveInitialLinkKey(activeLinks, InitialSelectedRecordID, InitialSelectedEntityName),
+        );
+        // Only reset focus when the sheet opens or its initial target props change, not on Confirm/Dismiss re-renders.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [Visible, InitialSelectedRecordID, InitialSelectedEntityName]);
+
+    useEffect(() => {
+        if (!Visible || activeLinks.length === 0) return;
+        setSelectedLinkKey((prev) =>
+            prev && activeLinks.some((l) => buildLinkSelectionKey(l) === prev)
+                ? prev
+                : buildLinkSelectionKey(activeLinks[0]!),
+        );
+        // Re-anchor only when the set of active link keys actually changes (e.g. a record was dismissed).
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [Visible, activeLinkKeysSignature]);
 
     if (!Visible) return null;
 
     const focused =
-        activeLinks.find((l) => l.RecordID === selectedRecordID) ?? activeLinks[0] ?? null;
+        activeLinks.find((l) => buildLinkSelectionKey(l) === selectedLinkKey) ?? activeLinks[0] ?? null;
     const tone = focused ? ResolveSemanticLinkColors(focused.SemanticKind, Colors) : null;
 
     return (
@@ -122,12 +176,13 @@ export function MobileConnectedRecordsSheet({
                         >
                             {activeLinks.map((link) => {
                                 const linkTone = ResolveSemanticLinkColors(link.SemanticKind, Colors);
-                                const selected = focused?.RecordID === link.RecordID;
+                                const key = buildLinkSelectionKey(link);
+                                const selected = focused ? buildLinkSelectionKey(focused) === key : false;
                                 return (
                                     <Pressable
-                                        key={`${link.EntityName}:${link.RecordID}`}
+                                        key={key}
                                         testID={`connected-pill-${link.RecordID}`}
-                                        onPress={() => setSelectedRecordID(link.RecordID)}
+                                        onPress={() => setSelectedLinkKey(key)}
                                         style={[
                                             styles.selectorPill,
                                             {

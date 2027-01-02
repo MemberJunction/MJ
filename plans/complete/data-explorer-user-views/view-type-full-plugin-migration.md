@@ -7,7 +7,7 @@
 - **Persistence:** **ViewTypeID-only.** No legacy `?view=timeline` / `state.viewMode` translation. Selection + per-view-type config persist via `ViewTypeID` + the `viewTypeConfigById` map (the mechanism Cluster already uses).
 
 ## 🔒 LOCKED INTERACTION MODEL (supersedes any "relay/hostAction" idea below)
-Per Amith: **functionality is encapsulated inside each plugin wrapper; nothing bubbles up to *drive* the outer app except navigation.**
+Per Alex: **functionality is encapsulated inside each plugin wrapper; nothing bubbles up to *drive* the outer app except navigation.**
 - **Self-contained in the wrapper (NO upward flow):** each wrapper owns its own features end-to-end using **Generic** dialogs. Export = the grid wrapper hosts `<mj-export-dialog>` itself (confirmed Generic: `@memberjunction/ng-export-service`, `packages/Angular/Generic/export-service`), with a `[Visible]`/`[(Visible)]` property + `Before/After` export events, building its own export data/columns from the records + grid state it holds. Same for add-to-list / delete-confirm. The parent never invokes or listens for these.
 - **Bubbles up — ONLY navigation:** "open entity record" + "open related record (FK)" reach the app because routing lives in Explorer. This is the one legitimate upward signal.
 - **Plugin ↔ generic container coordination (inside the Generic layer, NOT the outer app):** opaque `config` persistence + `dataRequest({sort,page,pageSize,loadAll})` to the container's generic data loader. The container persists the opaque blob + loads data generically; it never interprets feature semantics.

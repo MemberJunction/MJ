@@ -80,7 +80,10 @@ const CURVE_TRIM_SAMPLES = 32; // Uniform chord-length samples for accurate De C
 const CURVE_CLIP_SAMPLES = 32; // Uniform cubic Bézier sampling steps combined with exact extrema and boundary crossings.
 const QUAD_CURVE_SAMPLES = 16; // Uniform quadratic Bézier sampling steps combined with exact extrema and crossings.
 const CURVE_CROSSING_BISECT_STEPS = 20; // Bisection iterations yielding <1e-6 parameter precision at clip boundaries.
-const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const GRAPHEME_SEGMENTER: Intl.Segmenter | null =
+    typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+        ? new Intl.Segmenter('en', { granularity: 'grapheme' })
+        : null;
 const COMBINING_MARK_RE = /^[\p{Mn}\p{Me}]$/u;
 const r2 = (n: number): number => Math.round(n * 100) / 100;
 const ceil2 = (n: number): number => Math.ceil(n * 100 - 1e-9) / 100;
@@ -479,6 +482,7 @@ function isPrintableAscii(text: string): boolean {
 function segmentGraphemes(text: string): string[] {
     if (!text) return [];
     if (isPrintableAscii(text)) return text.split('');
+    if (!GRAPHEME_SEGMENTER) return Array.from(text);
     const clusters: string[] = [];
     for (const seg of GRAPHEME_SEGMENTER.segment(text)) clusters.push(seg.segment);
     return clusters;

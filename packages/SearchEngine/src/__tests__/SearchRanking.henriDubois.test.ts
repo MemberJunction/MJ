@@ -279,7 +279,7 @@ function seedHenriDuboisSchema(): void {
 }
 
 describe('End-to-end Search Ranking, Calibration & User Entity Affinity ("henri dubois" regression)', () => {
-    const userA = { ID: 'user-a-001', Name: 'Amith', Email: 'amith@example.com' } as UserInfo;
+    const userA = { ID: 'user-a-001', Name: 'Alex', Email: 'alex@example.com' } as UserInfo;
     const userB = { ID: 'user-b-002', Name: 'Jordan', Email: 'jordan@example.com' } as UserInfo;
 
     beforeEach(() => {

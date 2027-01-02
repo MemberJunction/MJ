@@ -1,4 +1,22 @@
-# AI Instrumentation Dashboard
+# AI Administration Workspace & Governance Hub
+
+The MemberJunction **AI** application (`packages/Angular/Explorer/dashboards/src/AI/`) is organized into a **5-Group Information Architecture** (`metadata/applications/.ai-application.json`) powered by a pure headless L0 Governance Core (`src/AI/governance/ai-governance-core.ts`) and 5 collapsible, `UserInfoEngine`-persisted workspace containers (`src/AI/workspace/`).
+
+## 5-Group Information Architecture
+
+| Group | DriverClass | Left-Rail Subsections |
+|---|---|---|
+| **Operate** *(default)* | `AIOperateResource` | Command Center (`AIMonitorResource`), Agent Requests (`AIAgentRequestsResource`), Live Executions & Traces (`AIExecutionMonitoringResource`) |
+| **Govern** | `AIGovernanceResource` | Vendor Agreements & Terms (`AIGovernanceAgreementsResource`), Privacy Requirements (`AIGovernanceRequirementsResource`), Credential Bindings (`AIGovernanceCredentialsResource`), Live 6-Step Policy Simulator (`AIGovernanceSimulatorResource`), Redaction Modes (`AIGovernanceRedactionResource`), Compliance Audit (`AIGovernanceAuditResource`) |
+| **Infra** | `AIInfraResource` | Models & Vendors (`AIModelsResource` with Grid/List/Vendor Matrix + Vendors Directory), Configurations & Routing (`AIConfigResource`), Realtime Bridges (`AIRealtimeBridgesResource`), Credentials (`CredentialsListResource`) |
+| **Build** | `AIBuildResource` | Agents (`AIAgentsResource` with Privacy filter/badge + embedded Hierarchy & Editor), Prompts (`AIPromptsResource` with Priority Matrix + embedded Version History), MCP (`MCPResource`) |
+| **Observe** | `AIObserveResource` | Unified single-rail AI Analytics (`AIAnalyticsResource`, all 11 views via shared cached instance) + Testing & Feedback (`ConversationFeedbackResource`) |
+
+All 9 legacy flat AI tabs (`Overview`, `Agents`, `Agent Requests`, `Prompts`, `Models`, `MCP`, `Feedback`, `Analytics`, `Configuration`) redirect cleanly via `MOVED_NAV_ITEMS` in `@memberjunction/ng-shared`. See [`guides/AI_VENDOR_AGREEMENTS_AND_PRIVACY_GUIDE.md`](../../../../../../guides/AI_VENDOR_AGREEMENTS_AND_PRIVACY_GUIDE.md) for the complete Governance & Privacy architecture.
+
+---
+
+## AI Instrumentation Dashboard (Live Executions & Traces)
 
 A comprehensive, real-time AI operations monitoring dashboard built for MemberJunction's AI framework. This dashboard provides deep insights into AI prompt runs, agent executions, cost analysis, and system performance metrics.
 

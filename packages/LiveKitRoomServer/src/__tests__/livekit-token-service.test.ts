@@ -33,7 +33,7 @@ describe('LiveKitTokenService', () => {
 
   it('mints a client token scoped to the room with subscribe + publish grants', async () => {
     const svc = new LiveKitTokenService(CONFIG);
-    const minted = await svc.MintClientToken('room-42', 'user-1', 'Amith');
+    const minted = await svc.MintClientToken('room-42', 'user-1', 'Alex');
 
     expect(minted.ServerUrl).toBe(CONFIG.ServerUrl);
     expect(minted.RoomName).toBe('room-42');

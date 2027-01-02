@@ -96,7 +96,7 @@ export interface NormalizedInternalDomainsResult {
 /**
  * Normalize and validate organization `InternalDomains` entries:
  * - Lowercases, strips leading `@`, converts Unicode labels via IDNA/Punycode (`domainToASCII`)
- * - Allows exact domains (`bluecypress.io`) and explicit subdomain wildcards (`*.bluecypress.io`)
+ * - Allows exact domains (`northstar.example`) and explicit subdomain wildcards (`*.northstar.example`)
  * - Rejects bare `*`, single-label TLDs (`com`), common public suffixes (`co.uk`, `onmicrosoft.com`),
  *   malformed hostname labels, and known consumer/ISP domains (`gmail.com`, `outlook.com`, `comcast.net`, etc.).
  */
@@ -150,8 +150,8 @@ export function NormalizeAndValidateInternalDomains(
 
 /**
  * Parse a string value from `INBOX_INTERNAL_DOMAINS` env or `MJ: Application Settings` (`Inbox.InternalDomains`).
- * Accepts either a JSON array of strings (`["bluecypress.io","memberjunction.com"]`) or a
- * comma/semicolon/whitespace-separated list (`bluecypress.io, memberjunction.com`).
+ * Accepts either a JSON array of strings (`["northstar.example","memberjunction.com"]`) or a
+ * comma/semicolon/whitespace-separated list (`northstar.example, memberjunction.com`).
  */
 export function ParseInternalDomainsSettingValue(raw: string | null | undefined): string[] {
   if (!raw || !raw.trim()) {
@@ -176,7 +176,7 @@ export function ParseInternalDomainsSettingValue(raw: string | null | undefined)
 
 /**
  * Check whether an email domain matches any entry in `internalDomains` (supporting exact
- * domains like `bluecypress.io` and explicit subdomain wildcards like `*.bluecypress.io`).
+ * domains like `northstar.example` and explicit subdomain wildcards like `*.northstar.example`).
  */
 export function IsDomainInInternalSet(
   domain: string | null | undefined,

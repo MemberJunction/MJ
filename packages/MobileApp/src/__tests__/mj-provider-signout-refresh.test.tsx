@@ -219,7 +219,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 async function armPendingInboxAction(
-    commitHandler: (threadKey: string, kind: 'archive' | 'snooze') => Promise<void>,
+    commitHandler: (threadKey: string, kind: 'archive' | 'snooze' | 'delete') => Promise<void>,
 ): Promise<void> {
     MobileInboxStore.Instance.Reset();
     mocks.loadInboxThreadsFromMJ.mockResolvedValueOnce({

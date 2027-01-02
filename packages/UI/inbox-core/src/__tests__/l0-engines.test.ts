@@ -139,6 +139,7 @@ describe('L0 Stream State Engine', () => {
       Archive: 1,
       Sent: 1,
       Attachments: 0,
+      Trash: 1,
     });
 
     // Standard Outlook/Gmail/Superhuman left-rail badge semantics
@@ -999,6 +1000,7 @@ describe('Inbox layout preferences', () => {
       ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
       ShowMyDayRail: false, CalendarViewMode: 'week',
       HiddenCalendarSourceIDs: [], SchedulingOpen: false, SchedulingSubView: 'team',
+      RecentReactionEmojis: [],
     });
     const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 }, old);
     expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 });

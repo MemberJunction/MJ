@@ -22,7 +22,7 @@ This restores correct `Save()` semantics for nullable-no-default columns on the 
 
 ### Why threshold branching, not universal JSON
 
-- **SS has 2100-arg headroom and no functional problem.** Forcing SS onto JSON pays migration cost and dev-UX cost (loss of typed-arg type safety, harder SQL tooling, opaque audit logs) for symmetry alone. Issue 2552 thread (Amith, Rob, Craig) explicitly preferred not hamstringing SS for PG's limitation.
+- **SS has 2100-arg headroom and no functional problem.** Forcing SS onto JSON pays migration cost and dev-UX cost (loss of typed-arg type safety, harder SQL tooling, opaque audit logs) for symmetry alone. Issue 2552 thread (Alex, Rob, Craig) explicitly preferred not hamstringing SS for PG's limitation.
 - **Most entities don't hit the limit.** Only AIPromptRun (180 args under broad rule) and AIAgent (116) actually exceed 100 in v5.33. Forcing every entity onto JSON pays JSON.stringify/parse overhead on every `Save()` to solve a problem that affects two entities.
 - **JSON is an extended-support workaround for edge cases.** Wide entities are not the norm — tables that wide are usually questionable on their own merits. Treating JSON-arg as the exception, not the rule, keeps typed-arg as the privileged path.
 

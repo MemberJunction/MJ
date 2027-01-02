@@ -3,7 +3,7 @@
 ## Status
 - **Status**: Draft — plan-only, no implementation in this PR
 - **Created**: 2026-08-13
-- **Author**: AN-BC
+- **Author**: maintainer
 - **Branch**: `an-bc/conversation-detail-windowing`
 
 ## Overview

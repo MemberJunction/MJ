@@ -2018,6 +2018,19 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     PIIConversationID?: string;
 
     /**
+     * Optional `MJ: AI Privacy Requirements.ID` demanded by this agent run.
+     * Monotonic tighten-only: composes via field-wise strictness lattice join with any
+     * instance, `AIConfiguration`, `BaseAgent`, `AIAgent`, or parent-agent requirements.
+     */
+    PrivacyRequirementID?: string;
+
+    /**
+     * Internal monotonic list of `MJ: AI Privacy Requirements.ID` values inherited from
+     * parent agents during delegation. Tightens only; never loosens.
+     */
+    InheritedPrivacyRequirementIDs?: string[];
+
+    /**
      * Optional history floor for a conversation run: the first moment of the conversation
      * this run may read. Meaningful only with {@link conversationId}.
      *

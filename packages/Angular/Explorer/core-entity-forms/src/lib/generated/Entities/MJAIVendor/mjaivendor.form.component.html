@@ -370,6 +370,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- AI Vendor Agreements Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIVendorAgreements"
+        SectionName="AI Vendor Agreements"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIVendorAgreements')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Vendor Agreements','VendorID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Vendor Agreements','VendorID')"
+                [AllowLoad]="IsSectionExpanded('mJAIVendorAgreements')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIVendorAgreements', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

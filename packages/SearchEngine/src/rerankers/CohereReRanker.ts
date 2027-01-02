@@ -20,7 +20,8 @@
 
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import { LogError, UserInfo } from '@memberjunction/core';
-import { BaseReranker as AIBaseReranker, RerankParams, RerankResult, GetAIAPIKey } from '@memberjunction/ai';
+import { AIEngine } from '@memberjunction/aiengine';
+import { BaseReranker as AIBaseReranker, RerankParams, RerankResult, GetAIAPIKey, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import { BaseReRanker } from '../generic/BaseReRanker';
 import { SearchResultItem } from '../generic/search.types';
 
@@ -184,8 +185,30 @@ export class CohereReRanker extends BaseReRanker {
         config?: Record<string, unknown>,
     ): Promise<SearchResultItem[]> {
         if (topN <= 0 || candidates.length === 0) return [];
+        const modelName = (config?.['model'] as string | undefined) ?? 'rerank-v5.0-fast';
+        const matchedModel = (AIEngine.Instance?.Models ?? []).find(
+            (m) => m.APIName?.toLowerCase() === modelName.toLowerCase() || m.Name?.toLowerCase() === modelName.toLowerCase()
+        );
+        const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
+            ? await AIEngine.Instance.AssertPrivacyCompliance({
+                Model: matchedModel,
+                ModelID: matchedModel?.ID,
+                DriverClass: 'CohereReranker',
+                CredentialSource: 'Environment',
+                Subsystem: 'SearchEngine.CohereReRanker',
+                ContextUser: contextUser,
+            })
+            : { requirement: null, evaluation: null };
+        const privacyReq = privacyResult.requirement;
+        const expiresAtMs = privacyResult.evaluation
+            ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(privacyResult.evaluation.ResolvedTerms)
+            : undefined;
         this.currentAIReranker = null;
-        const apiReranker = this.getAIReranker(config, contextUser) as CohereScopeAIReranker | null;
+        const apiReranker = RunWithAuthorizedPrivacyDriver(
+            privacyReq?.SourceRequirements.map((r) => r.ID),
+            () => this.getAIReranker(config, contextUser) as CohereScopeAIReranker | null,
+            expiresAtMs
+        );
         try {
             if (!apiReranker) {
                 return candidates.slice(0, topN);

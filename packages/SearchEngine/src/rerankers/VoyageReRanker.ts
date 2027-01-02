@@ -18,11 +18,13 @@
 
 import { RegisterClass } from '@memberjunction/global';
 import { LogError, UserInfo } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     BaseReranker as AIBaseReranker,
     RerankParams,
     RerankResult,
     GetAIAPIKey,
+    RunWithAuthorizedPrivacyDriver,
 } from '@memberjunction/ai';
 import { BaseReRanker } from '../generic/BaseReRanker';
 import { SearchResultItem } from '../generic/search.types';
@@ -191,9 +193,31 @@ export class VoyageReRanker extends BaseReRanker {
         config?: Record<string, unknown>,
     ): Promise<SearchResultItem[]> {
         if (topN <= 0 || candidates.length === 0) return [];
+        const requestedModel = (config?.['model'] as string | undefined) ?? 'rerank-2';
+        const matchedModel = (AIEngine.Instance?.Models ?? []).find(
+            (m) => m.APIName?.toLowerCase() === requestedModel.toLowerCase() || m.Name?.toLowerCase() === requestedModel.toLowerCase()
+        );
+        const privacyResult = typeof AIEngine.Instance?.AssertPrivacyCompliance === 'function'
+            ? await AIEngine.Instance.AssertPrivacyCompliance({
+                Model: matchedModel,
+                ModelID: matchedModel?.ID,
+                DriverClass: 'VoyageLLM',
+                CredentialSource: 'Environment',
+                Subsystem: 'SearchEngine.VoyageReRanker',
+                ContextUser: contextUser,
+            })
+            : { requirement: null, evaluation: null };
+        const privacyReq = privacyResult.requirement;
+        const expiresAtMs = privacyResult.evaluation
+            ? AIEngine.Instance?.PrivacyEvaluator?.ComputeTermsExpiryMs?.(privacyResult.evaluation.ResolvedTerms)
+            : undefined;
         // Reset the per-call cache and prime it via getAIReranker. Super will reuse it.
         this.currentAIReranker = null;
-        const apiReranker = this.getAIReranker(config, contextUser) as VoyageScopeAIReranker | null;
+        const apiReranker = RunWithAuthorizedPrivacyDriver(
+            privacyReq?.SourceRequirements.map((r) => r.ID),
+            () => this.getAIReranker(config, contextUser) as VoyageScopeAIReranker | null,
+            expiresAtMs
+        );
         try {
             if (!apiReranker) {
                 // No API key — fall through to a top-N slice without charge.

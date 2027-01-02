@@ -65,7 +65,7 @@ describe('BaseArtifactToolLibrary Execution Context & GovernedRunArtifactSummary
             agentName: null,
         });
 
-        const fakeUser = { ID: 'user-1', Name: 'Amith', Email: 'amith@example.com' } as UserInfo;
+        const fakeUser = { ID: 'user-1', Name: 'Alex', Email: 'alex@example.com' } as UserInfo;
         const fakeProvider = {} as IMetadataProvider;
         const ctx: ArtifactToolExecutionContext = {
             contextUser: fakeUser,

@@ -89,6 +89,7 @@ import {
 import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
@@ -105,6 +106,7 @@ import {
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
   TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
@@ -874,7 +876,7 @@ export type InboxProviderConversationModel = 'email-threaded' | 'chat-stream' | 
 /** Supported reply modes declared by a channel provider. */
 export type InboxProviderReplyMode = 'reply' | 'reply-all' | 'forward';
 
-const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
+export const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
   'outlook',
   'teams',
   'microsoft teams',
@@ -915,7 +917,7 @@ const TRAILING_CHANNEL_LABEL_SUFFIXES: ReadonlyArray<string> = [
   'collaboration',
 ];
 
-function stripTrailingAccountDecorations(rawLabel: string): string {
+export function StripTrailingAccountDecorations(rawLabel: string): string {
   let cleaned = rawLabel.trim();
   // Strip trailing parenthetical email annotation, e.g. "Marco Bellini (marco@example.com)" in O(n).
   if (cleaned.endsWith(')')) {
@@ -965,7 +967,7 @@ export function ResolveOutboundSenderDisplayName(
 
   const rawLabel = (account?.DisplayLabel ?? '').trim();
   if (rawLabel) {
-    const cleaned = stripTrailingAccountDecorations(rawLabel);
+    const cleaned = StripTrailingAccountDecorations(rawLabel);
     if (cleaned && !GENERIC_ACCOUNT_LABELS.has(cleaned.toLowerCase())) {
       return cleaned;
     }
@@ -1154,6 +1156,16 @@ export interface InboxChannelCapabilities {
   SupportsSourceTags?: boolean;
   /** Whether the channel supports stamping MJ correlation metadata onto source messages (e.g. Graph openTypeExtension). */
   SupportsSourceCorrelationMetadata?: boolean;
+  /** Whether threads from this provider can be archived / reopened. */
+  SupportsArchive?: boolean;
+  /** Whether threads/messages from this provider can be deleted (moved to Trash or deleted). */
+  SupportsDelete?: boolean;
+  /** Whether this provider exposes a Deleted Items / Trash folder aggregated in the `Deleted` view. */
+  SupportsTrash?: boolean;
+  /** Whether deleted items from this provider can be restored back to Inbox. */
+  SupportsRestoreFromTrash?: boolean;
+  /** Whether this provider supports permanently emptying its Deleted Items / Trash folder. */
+  SupportsEmptyTrash?: boolean;
   /** Whether the channel supports opt-in mirroring of snoozed emails to an `MJ Snoozed` folder/label. */
   SupportsSnoozeFolderMirror?: boolean;
 }
@@ -1302,11 +1314,13 @@ const EMOJI_TO_TEAMS_REACTION_TYPE: Readonly<Record<string, string>> = {
 /** Map a Microsoft Graph Teams `reactionType` token (or raw emoji) to a display emoji. */
 export function MapTeamsReactionTypeToEmoji(reactionType: string): string {
   const trimmed = reactionType.trim();
+  if (!trimmed) return '👍';
   const mapped = TEAMS_REACTION_TYPE_TO_EMOJI[trimmed.toLowerCase()];
-  return mapped ?? (trimmed || '👍');
+  if (mapped) return mapped;
+  return NormalizeReactionEmoji(trimmed) || trimmed;
 }
 
-/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` string. */
+/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` bucket key. */
 export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): string {
   const trimmed = reactionTypeOrEmoji.trim();
   if (!trimmed) return 'like';
@@ -1316,7 +1330,11 @@ export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): stri
   if (lower in TEAMS_REACTION_TYPE_TO_EMOJI) {
     return lower === 'celebrate' ? '🎉' : lower;
   }
-  return trimmed;
+  const normalizedEmoji = NormalizeReactionEmoji(trimmed);
+  if (normalizedEmoji && normalizedEmoji in EMOJI_TO_TEAMS_REACTION_TYPE) {
+    return EMOJI_TO_TEAMS_REACTION_TYPE[normalizedEmoji]!;
+  }
+  return normalizedEmoji || trimmed;
 }
 
 /**
@@ -1396,7 +1414,8 @@ export type InboxComposeTarget =
   | { Source: 'Email' }
   | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
   | { Source: 'Teams'; ChatID: string }
-  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string };
+  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string }
+  | { Source: 'GoogleChat'; SpaceID: string; ThreadID?: string | null };
 
 /** Explicit Calendar RSVP decision for Calendar event threads. */
 export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
@@ -1715,7 +1734,9 @@ export function ResolveSourceChannelKind(options: {
   ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
 }): MJInboxMessageEntity['SourceChannelKind'] {
   if (options.ComposeTarget) {
-    return options.ComposeTarget.Source === 'TeamsChannel' ? 'Teams' : options.ComposeTarget.Source;
+    if (options.ComposeTarget.Source === 'TeamsChannel') return 'Teams';
+    if (options.ComposeTarget.Source === 'GoogleChat') return 'Other';
+    return options.ComposeTarget.Source;
   }
   if (options.ThreadMessages && options.ThreadMessages.length > 0) {
     const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);
@@ -1944,7 +1965,10 @@ export type InboxChannelActionKind =
   | 'Reopen'
   | 'Snooze'
   | 'Star'
-  | 'Unstar';
+  | 'Unstar'
+  | 'Delete'
+  | 'Restore'
+  | 'PermanentDelete';
 
 /**
  * Input payload passed to {@link BaseInboxChannelProvider.ApplyAction}.
@@ -1975,6 +1999,24 @@ export interface InboxChannelActionResult {
   PropagatedToSource: boolean;
   UpdatedCount?: number;
   SnoozeMirrorOutcomes?: InboxSnoozeMirrorOutcome[];
+  ErrorMessage?: string;
+}
+
+/** Result returned by {@link BaseInboxChannelProvider.ListDeletedItems}. */
+export interface InboxListDeletedItemsProviderResult {
+  Success: boolean;
+  SyncedThreads: number;
+  SyncedMessages: number;
+  ErrorMessage?: string;
+}
+
+/** Result returned by {@link BaseInboxChannelProvider.EmptyTrash}. */
+export interface InboxEmptyTrashProviderResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  DeletedCount: number;
+  /** True when the provider's Deleted/Trash folder contained more items than a single pass could empty. */
+  HasMore?: boolean;
   ErrorMessage?: string;
 }
 
@@ -2214,6 +2256,33 @@ export abstract class BaseInboxChannelProvider {
     _input: InboxChannelActionInput,
   ): Promise<InboxChannelActionResult> {
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  /**
+   * Optional provider hook that refreshes deleted/trashed items from the source provider's
+   * Deleted Items / Trash folder into local `Status = 'Trash'` threads.
+   * Defaults to a clean no-op for providers with `SupportsTrash !== true`.
+   */
+  public async ListDeletedItems(
+    _ctx: InboxChannelProviderContext,
+    _options?: { Limit?: number },
+  ): Promise<InboxListDeletedItemsProviderResult> {
+    return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+  }
+
+  /**
+   * Optional provider hook that permanently empties the provider's Deleted Items / Trash folder.
+   * Defaults fail-closed for providers with `SupportsEmptyTrash !== true`.
+   */
+  public async EmptyTrash(
+    _ctx: InboxChannelProviderContext,
+  ): Promise<InboxEmptyTrashProviderResult> {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      DeletedCount: 0,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support emptying Deleted items.`,
+    };
   }
 
   /**
@@ -3640,6 +3709,7 @@ async function upsertSyncedMessage(
     /** Latest confirmed outbound message observed for this Teams chat for locked override checks. */
     TeamsLatestConfirmedOutbound?: { ID: string | null; TimestampMs: number } | null;
     IsArchived?: boolean;
+    IsDeleted?: boolean;
     /**
      * When true, `Direction === 'Outbound'` comes from a source-verified sent signal (e.g. Teams
      * Entra ID identity, Gmail `SENT` label, or Exchange Sent Items folder) rather than an unverified
@@ -4017,6 +4087,7 @@ async function upsertSyncedMessage(
         !syncBatchMemo?.ReclassifiedEmailThreadIds.has(emailThreadKey);
       const needsThreadCheck =
         isNoCache ||
+        Boolean(data.IsDeleted) ||
         data.AuthoritativeIsExternal !== undefined ||
         isTeamsChannel ||
         needsDirectionBackfill ||
@@ -4043,6 +4114,16 @@ async function upsertSyncedMessage(
         if (existingThr) {
           let threadChanged = false;
           let requiresMandatoryNoCacheThreadScrub = false;
+          if (data.IsDeleted && existingThr.Status !== 'Trash' && (existingThr.MessageCount ?? 0) <= 1) {
+            existingThr.Status = 'Trash';
+            existingThr.IsArchived = false;
+            existingThr.SnoozedUntil = null;
+            threadChanged = true;
+          } else if (!data.IsDeleted && !data.IsArchived && existingThr.Status === 'Trash') {
+            existingThr.Status = 'Open';
+            existingThr.IsArchived = false;
+            threadChanged = true;
+          }
           if (data.AuthoritativeIsExternal !== undefined) {
             const extJson =
               data.ThreadExternalParticipants && data.ThreadExternalParticipants.length > 0
@@ -4292,7 +4373,10 @@ async function upsertSyncedMessage(
       if (data.ThreadExternalParticipants && data.ThreadExternalParticipants.length > 0) {
         thread.ExternalParticipantsJSON = JSON.stringify(data.ThreadExternalParticipants);
       }
-      thread.Status = data.IsArchived ? 'Archived' : 'Open';
+      thread.Status = data.IsDeleted ? 'Trash' : data.IsArchived ? 'Archived' : 'Open';
+      if (data.IsDeleted) {
+        thread.IsArchived = false;
+      }
       if (!(await RunInInboxServerWriteScope(lookupUser.ID, ['MJ: Inbox Threads'], () => thread.Save()))) {
         throw new InboxChannelError(
           `Failed to save synced thread '${data.ProviderThreadID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -4301,6 +4385,12 @@ async function upsertSyncedMessage(
       createdThread = true;
     } else {
       thread = existingThread;
+      if (data.IsDeleted && thread.Status !== 'Trash' && (thread.MessageCount ?? 0) <= 1) {
+        thread.Status = 'Trash';
+        thread.IsArchived = false;
+        thread.SnoozedUntil = null;
+        await RunInInboxServerWriteScope(lookupUser.ID, ['MJ: Inbox Threads'], () => thread.Save());
+      }
     }
 
     const msg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', lookupUser);
@@ -5665,6 +5755,11 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
     SupportsSnoozeFolderMirror: true,
+    SupportsArchive: true,
+    SupportsDelete: true,
+    SupportsTrash: true,
+    SupportsRestoreFromTrash: true,
+    SupportsEmptyTrash: true,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -5856,6 +5951,19 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxChannelActionInput,
   ): Promise<InboxChannelActionResult> {
     return graphApplyAction(ctx, input);
+  }
+
+  public override async ListDeletedItems(
+    ctx: InboxChannelProviderContext,
+    options?: { Limit?: number },
+  ): Promise<InboxListDeletedItemsProviderResult> {
+    return graphListDeletedItems(ctx, this, options?.Limit);
+  }
+
+  public override async EmptyTrash(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxEmptyTrashProviderResult> {
+    return graphEmptyTrash(ctx);
   }
 
   public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
@@ -6440,10 +6548,10 @@ async function graphApplyAction(
     mirrorTargets.filter((t) => t.Direction === 'Outbound').map((t) => t.ProviderMessageID.trim()),
   );
 
-  if (input.Action === 'Reopen' || input.Action === 'Archive') {
+  if (input.Action === 'Reopen' || input.Action === 'Archive' || input.Action === 'Delete') {
     const activeMirrors =
       input.MirrorSnoozeFolder === false ? [] : mirrorTargets.filter((t) => Boolean(t.ExistingMirror));
-    if (activeMirrors.length > 0) {
+    if (activeMirrors.length > 0 && input.Action !== 'Delete') {
       const restoreRes = await RestoreGraphMirroredSnoozedMessages({
         MessagesBaseUrl: resolved.Endpoint.MessagesBaseUrl,
         AccessToken: resolved.Endpoint.AccessToken,
@@ -6485,8 +6593,8 @@ async function graphApplyAction(
   for (const id of remainingIds) {
     try {
       let url = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`;
-      let method: 'PATCH' | 'POST' = 'PATCH';
-      let body: Record<string, unknown>;
+      let method: 'PATCH' | 'POST' | 'DELETE' = 'PATCH';
+      let body: Record<string, unknown> | undefined;
 
       if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
         body = { isRead: input.Action === 'MarkRead' };
@@ -6496,6 +6604,17 @@ async function graphApplyAction(
         method = 'POST';
         url = `${url}/move`;
         body = { destinationId: input.Action === 'Archive' ? 'archive' : 'inbox' };
+      } else if (input.Action === 'Delete') {
+        method = 'POST';
+        url = `${url}/move`;
+        body = { destinationId: 'deleteditems' };
+      } else if (input.Action === 'Restore') {
+        method = 'POST';
+        url = `${url}/move`;
+        body = { destinationId: 'inbox' };
+      } else if (input.Action === 'PermanentDelete') {
+        method = 'DELETE';
+        body = undefined;
       } else {
         continue;
       }
@@ -6504,18 +6623,21 @@ async function graphApplyAction(
         typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
           ? AbortSignal.timeout(SNOOZE_MIRROR_HTTP_TIMEOUT_MS)
           : undefined;
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+        Accept: 'application/json',
+        Prefer: 'IdType="ImmutableId"',
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
       const res = await fetch(url, {
         method,
-        headers: {
-          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Prefer: 'IdType="ImmutableId"',
-        },
-        body: JSON.stringify(body),
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
-      if (!res.ok) {
+      if (!res.ok && !(input.Action === 'PermanentDelete' && res.status === 404)) {
         const errBody = await res.text().catch(() => '');
         errors.push(
           `Microsoft Graph ApplyAction(${input.Action}) failed for '${id}' (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
@@ -6533,6 +6655,293 @@ async function graphApplyAction(
     PropagatedToSource: updatedCount > 0,
     UpdatedCount: updatedCount,
     ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+    ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+  };
+}
+
+/** Maximum deleted items fetched per provider refresh of the `Deleted` view. */
+const GRAPH_DELETED_ITEMS_PAGE_SIZE = 50; // bounded interactive page size for Deleted Items listing
+/** Maximum Graph deleted-item pages walked during `EmptyTrash`. */
+const GRAPH_EMPTY_TRASH_MAX_PAGES = 20; // covers up to 1,000 items per empty-trash call without runaway loops
+/** HTTP timeout in ms for Graph Deleted Items list and batch-delete calls. */
+const GRAPH_TRASH_FETCH_TIMEOUT_MS = 30_000; // prevents hung network calls from stalling Empty Deleted / Trash refresh
+
+interface GraphDeletedMessageRow {
+  id?: string;
+  conversationId?: string;
+  subject?: string;
+  bodyPreview?: string;
+  internetMessageId?: string;
+  receivedDateTime?: string;
+  sentDateTime?: string;
+  isRead?: boolean;
+  from?: { emailAddress?: { name?: string; address?: string } };
+  toRecipients?: Array<{ emailAddress?: { name?: string; address?: string } }>;
+  ccRecipients?: Array<{ emailAddress?: { name?: string; address?: string } }>;
+}
+
+function buildGraphMailFoldersBaseUrl(messagesBaseUrl: string): string {
+  return messagesBaseUrl.replace(/\/messages\/?$/i, '/mailFolders');
+}
+
+function buildGraphBatchSubRequestBasePath(messagesBaseUrl: string): string {
+  try {
+    const parsed = new URL(messagesBaseUrl);
+    return parsed.pathname.replace(/^\/(?:v1\.0|beta)/i, '');
+  } catch {
+    return messagesBaseUrl.replace(/^https?:\/\/[^/]+\/(?:v1\.0|beta)/i, '');
+  }
+}
+
+function buildGraphBatchEndpointUrl(messagesBaseUrl: string): string {
+  try {
+    const parsed = new URL(messagesBaseUrl);
+    const versionMatch = /^\/(v1\.0|beta)\b/i.exec(parsed.pathname);
+    const versionPrefix = versionMatch ? `/${versionMatch[1]}` : '/v1.0';
+    return `${parsed.origin}${versionPrefix}/$batch`;
+  } catch {
+    return `${GRAPH_V1_BASE_URL}/$batch`;
+  }
+}
+
+async function graphListDeletedItems(
+  ctx: InboxChannelProviderContext,
+  driver: BaseInboxChannelProvider,
+  limit = GRAPH_DELETED_ITEMS_PAGE_SIZE,
+): Promise<InboxListDeletedItemsProviderResult> {
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      SyncedThreads: 0,
+      SyncedMessages: 0,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+  const safeLimit = Math.max(1, Math.min(GRAPH_DELETED_ITEMS_PAGE_SIZE, Math.floor(limit || GRAPH_DELETED_ITEMS_PAGE_SIZE)));
+  const foldersBase = buildGraphMailFoldersBaseUrl(resolved.Endpoint.MessagesBaseUrl);
+  const select = 'id,conversationId,subject,bodyPreview,internetMessageId,receivedDateTime,sentDateTime,isRead,from,toRecipients,ccRecipients';
+  const url = `${foldersBase}/deleteditems/messages?$top=${safeLimit}&$orderby=receivedDateTime%20desc&$select=${select}`;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+        Accept: 'application/json',
+        Prefer: 'IdType="ImmutableId"',
+      },
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        ErrorMessage: `Microsoft Graph deleteditems fetch failed (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+      };
+    }
+    const payload = (await res.json()) as { value?: GraphDeletedMessageRow[] };
+    const rows = Array.isArray(payload.value) ? payload.value : [];
+    if (rows.length === 0) {
+      return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+    }
+    const mailboxLower = (ctx.Account.AddressOrHandle ?? '').trim().toLowerCase();
+    const items: NormalizedSyncItem[] = [];
+    for (const row of rows) {
+      const msgId = row.id?.trim();
+      if (!msgId) continue;
+      const senderAddr = row.from?.emailAddress?.address?.trim() ?? '';
+      const senderName = row.from?.emailAddress?.name?.trim() || senderAddr || null;
+      const isOutbound = Boolean(mailboxLower && senderAddr && senderAddr.toLowerCase() === mailboxLower);
+      const recipients: InboxRecipient[] = [];
+      for (const r of row.toRecipients ?? []) {
+        const addr = r.emailAddress?.address?.trim();
+        if (addr) recipients.push({ Name: r.emailAddress?.name?.trim() || undefined, Address: addr, Role: 'To', IsExternal: false });
+      }
+      for (const r of row.ccRecipients ?? []) {
+        const addr = r.emailAddress?.address?.trim();
+        if (addr) recipients.push({ Name: r.emailAddress?.name?.trim() || undefined, Address: addr, Role: 'CC', IsExternal: false });
+      }
+      const receivedAt = row.receivedDateTime ? new Date(row.receivedDateTime) : null;
+      const sentAt = row.sentDateTime ? new Date(row.sentDateTime) : receivedAt;
+      items.push({
+        ProviderThreadID: row.conversationId?.trim() || msgId,
+        ProviderMessageID: msgId,
+        InternetMessageID: row.internetMessageId?.trim() || null,
+        SourceChannelKind: 'Email',
+        Direction: isOutbound ? 'Outbound' : 'Inbound',
+        SenderName: senderName,
+        SenderAddress: senderAddr || null,
+        Recipients: recipients,
+        Subject: row.subject?.trim() || '(No subject)',
+        BodyPlainText: row.bodyPreview?.trim() || '',
+        SentAt: sentAt && !Number.isNaN(sentAt.getTime()) ? sentAt : null,
+        ReceivedAt: receivedAt && !Number.isNaN(receivedAt.getTime()) ? receivedAt : null,
+        IsRead: row.isRead === true,
+        HasExplicitReadState: typeof row.isRead === 'boolean',
+        IsDeleted: true,
+        CursorTimestampMs: receivedAt && !Number.isNaN(receivedAt.getTime()) ? receivedAt.getTime() : null,
+      });
+    }
+    const persisted = await PersistNormalizedSyncItems(
+      { ...ctx, ChannelDriver: driver },
+      items,
+      'OutlookGraph.ListDeletedItems',
+    );
+    return {
+      Success: true,
+      SyncedThreads: persisted.SyncedThreads,
+      SyncedMessages: persisted.SyncedMessages,
+    };
+  } catch (err) {
+    return {
+      Success: false,
+      SyncedThreads: 0,
+      SyncedMessages: 0,
+      ErrorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function graphEmptyTrash(
+  ctx: InboxChannelProviderContext,
+): Promise<InboxEmptyTrashProviderResult> {
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      DeletedCount: 0,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+  const foldersBase = buildGraphMailFoldersBaseUrl(resolved.Endpoint.MessagesBaseUrl);
+  const subReqBase = buildGraphBatchSubRequestBasePath(resolved.Endpoint.MessagesBaseUrl);
+  const batchEndpointUrl = buildGraphBatchEndpointUrl(resolved.Endpoint.MessagesBaseUrl);
+  const messageIds: string[] = [];
+  let nextUrl: string | null = `${foldersBase}/deleteditems/messages?$select=id&$top=${GRAPH_DELETED_ITEMS_PAGE_SIZE}`;
+  const errors: string[] = [];
+
+  for (let page = 0; page < GRAPH_EMPTY_TRASH_MAX_PAGES && nextUrl; page++) {
+    try {
+      const res = await fetch(nextUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        return {
+          Success: false,
+          PropagatedToSource: false,
+          DeletedCount: 0,
+          ErrorMessage: `Microsoft Graph deleteditems enumeration failed (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+        };
+      }
+      const data = (await res.json()) as { value?: Array<{ id?: string }>; '@odata.nextLink'?: string };
+      for (const row of data.value ?? []) {
+        if (row.id?.trim()) messageIds.push(row.id.trim());
+      }
+      nextUrl = typeof data['@odata.nextLink'] === 'string' && data['@odata.nextLink'].trim()
+        ? data['@odata.nextLink'].trim()
+        : null;
+    } catch (err) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        DeletedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  const hasMore = Boolean(nextUrl);
+
+  if (messageIds.length === 0) {
+    return { Success: !hasMore, PropagatedToSource: true, DeletedCount: 0, ...(hasMore ? { HasMore: true } : {}) };
+  }
+
+  let deletedCount = 0;
+  for (let i = 0; i < messageIds.length; i += GRAPH_BATCH_CHUNK_SIZE) {
+    const chunk = messageIds.slice(i, i + GRAPH_BATCH_CHUNK_SIZE);
+    const expectedIds = chunk.map((_id, idx) => String(idx + 1));
+    const batchBody = {
+      requests: chunk.map((id, idx) => ({
+        id: expectedIds[idx]!,
+        method: 'DELETE',
+        url: `${subReqBase}/${encodeURIComponent(id)}`,
+      })),
+    };
+    try {
+      const batchRes = await fetch(batchEndpointUrl, {
+        method: 'POST',
+        signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
+        headers: {
+          Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Prefer: 'IdType="ImmutableId"',
+        },
+        body: JSON.stringify(batchBody),
+      });
+      if (batchRes.ok) {
+        const batchJson = (await batchRes.json()) as {
+          responses?: Array<{ id?: string; status?: number }>;
+        };
+        const responseById = new Map<string, number>();
+        for (const r of batchJson.responses ?? []) {
+          if (typeof r.id === 'string' && typeof r.status === 'number') {
+            responseById.set(r.id, r.status);
+          }
+        }
+        for (const expectedId of expectedIds) {
+          const status = responseById.get(expectedId);
+          if (typeof status === 'number' && ((status >= 200 && status < 300) || status === 404)) {
+            deletedCount++;
+          } else {
+            errors.push(
+              `Graph batch DELETE sub-request ${expectedId} ${status === undefined ? 'was missing from batch response' : `returned HTTP ${status}`}`,
+            );
+          }
+        }
+        continue;
+      }
+      // Fallback to individual DELETE calls when $batch is unavailable
+      for (const id of chunk) {
+        const singleRes = await fetch(`${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
+          headers: {
+            Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+            Accept: 'application/json',
+            Prefer: 'IdType="ImmutableId"',
+          },
+        });
+        if (singleRes.ok || singleRes.status === 404) {
+          deletedCount++;
+        } else {
+          errors.push(`Graph DELETE failed for '${id}' (HTTP ${singleRes.status})`);
+        }
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (hasMore) {
+    errors.push(
+      'Deleted items folder has more items than could be emptied in one pass; run Empty Deleted again to finish.',
+    );
+  }
+  return {
+    Success: errors.length === 0 && !hasMore,
+    PropagatedToSource: deletedCount > 0,
+    DeletedCount: deletedCount,
+    ...(hasMore ? { HasMore: true } : {}),
     ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
   };
 }
@@ -7595,6 +8004,44 @@ function isGraphEventMessageRequestSource(raw: unknown): boolean {
   return lower === '#microsoft.graph.eventmessagerequest' || lower.endsWith('.eventmessagerequest');
 }
 
+function isGraphEventMessageResponseSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawType = (raw as Record<string, unknown>)['@odata.type'];
+  if (typeof rawType === 'string') {
+    const lower = rawType.trim().toLowerCase();
+    if (lower === '#microsoft.graph.eventmessageresponse' || lower.endsWith('.eventmessageresponse')) {
+      return true;
+    }
+  }
+  const mmt = (raw as Record<string, unknown>)['meetingMessageType'];
+  if (typeof mmt === 'string') {
+    const lower = mmt.trim().toLowerCase();
+    return (
+      lower === 'meetingaccepted' ||
+      lower === 'meetingtentativelyaccepted' ||
+      lower === 'meetingtenativelyaccepted' ||
+      lower === 'meetingdeclined'
+    );
+  }
+  return false;
+}
+
+function extractFallbackFromRawEventMessage(
+  rawEventMessage: unknown,
+  rawFrom: string | null | undefined,
+): { Name?: string; Email: string } | undefined {
+  if (rawEventMessage && typeof rawEventMessage === 'object' && !Array.isArray(rawEventMessage)) {
+    const fromObj = (rawEventMessage as { from?: { emailAddress?: { name?: unknown; address?: unknown } | null } | null }).from;
+    const addr = typeof fromObj?.emailAddress?.address === 'string' ? fromObj.emailAddress.address.trim() : '';
+    const name = typeof fromObj?.emailAddress?.name === 'string' ? fromObj.emailAddress.name.trim() : '';
+    if (addr || name) {
+      return { ...(name ? { Name: name } : {}), Email: addr || name };
+    }
+  }
+  const fallbackAddr = (rawFrom ?? '').trim();
+  return fallbackAddr ? { Email: fallbackAddr } : undefined;
+}
+
 async function fetchGraphEventMessageWithFallback(
   endpoint: GraphRestEndpointInfo,
   providerMessageId: string,
@@ -7610,7 +8057,7 @@ async function fetchGraphEventMessageWithFallback(
   if (isGraphEventMessageRequestSource(rawEventMessage)) {
     const requestCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageRequest`;
     const requestExpandedUrl =
-      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
       `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
     const requestExpandedRes = await fetch(requestExpandedUrl, { method: 'GET', headers });
     if (requestExpandedRes.ok) {
@@ -7621,9 +8068,23 @@ async function fetchGraphEventMessageWithFallback(
     }
   }
 
+  if (isGraphEventMessageResponseSource(rawEventMessage)) {
+    const responseCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageResponse`;
+    const responseExpandedUrl =
+      `${responseCastBase}?$select=meetingMessageType,responseType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
+      `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+    const responseExpandedRes = await fetch(responseExpandedUrl, { method: 'GET', headers });
+    if (responseExpandedRes.ok) {
+      return (await responseExpandedRes.json()) as unknown;
+    }
+    if (responseExpandedRes.status !== 400 && responseExpandedRes.status !== 404) {
+      return null;
+    }
+  }
+
   const castBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessage`;
   const expandedUrl =
-    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
     `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
 
   const expandedRes = await fetch(expandedUrl, { method: 'GET', headers });
@@ -7631,7 +8092,7 @@ async function fetchGraphEventMessageWithFallback(
     return (await expandedRes.json()) as unknown;
   }
   if (expandedRes.status === 400 || expandedRes.status === 404) {
-    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location`;
+    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,from,subject`;
     const simpleRes = await fetch(simpleUrl, { method: 'GET', headers });
     if (simpleRes.ok) {
       return (await simpleRes.json()) as unknown;
@@ -7723,16 +8184,24 @@ async function fetchOutlookMeetingInvitesBatch(
           const fetchedEventMsg = endpoint
             ? await fetchGraphEventMessageWithFallback(endpoint, id, sourceMeta.RawEventMessage)
             : null;
+          const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta.RawEventMessage, raw.From);
           invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
             SelfEmail: mailbox,
             FallbackSubject: raw.Subject,
             FallbackBodyText: raw.Body,
+            FallbackFrom: fallbackFrom,
           });
         }
         if (!invite && icsAttachment) {
           const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
           if (icsText) {
-            invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
+            const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta?.RawEventMessage, raw.From);
+            invite = ParseIcsCalendarInvite(icsText, {
+              SelfEmail: mailbox,
+              SenderEmail: fallbackFrom?.Email,
+              SenderName: fallbackFrom?.Name,
+              FallbackSubject: raw.Subject,
+            });
           }
         }
         if (invite) {
@@ -8704,7 +9173,7 @@ export function ParseTeamsGraphReactions(
     const rawType = (r.reactionType ?? '').trim();
     if (!rawType) continue;
     const normalizedType = NormalizeReactionTypeForTeams(rawType);
-    const key = normalizedType.toLowerCase();
+    const key = normalizedType.replace(/\uFE0F/g, '').toLowerCase();
     const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
     let bucket = buckets.get(key);
     if (!bucket) {
@@ -9761,19 +10230,30 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsReactions: true,
     ReactionCapabilities: {
       Supported: true,
-      AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      RequireUnicodeEmoji: true,
+      QuickReactions: [...TEAMS_QUICK_REACTIONS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: false,
+    SupportsArchive: false,
+    SupportsDelete: false,
+    SupportsTrash: false,
+    SupportsRestoreFromTrash: false,
+    SupportsEmptyTrash: false,
   };
 
   public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }
@@ -12128,6 +12608,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (chatId.startsWith('teams-')) chatId = chatId.slice('teams-'.length);
     let teamsTeamId = '';
     let teamsChannelId = '';
+    let teamsRootMsgId = '';
     let teamsMsgId = input.ProviderMessageID.trim();
     const msgPrefix = `teams-${chatId}-`;
     if (chatId && teamsMsgId.startsWith(msgPrefix)) {
@@ -12139,11 +12620,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           teamsChatId?: string;
           teamsTeamId?: string;
           teamsChannelId?: string;
+          teamsRootMessageId?: string;
           teamsMessageId?: string;
         };
         if (meta.teamsChatId?.trim()) chatId = meta.teamsChatId.trim();
         if (meta.teamsTeamId?.trim()) teamsTeamId = meta.teamsTeamId.trim();
         if (meta.teamsChannelId?.trim()) teamsChannelId = meta.teamsChannelId.trim();
+        if (meta.teamsRootMessageId?.trim()) teamsRootMsgId = meta.teamsRootMessageId.trim();
         if (meta.teamsMessageId?.trim()) teamsMsgId = meta.teamsMessageId.trim();
       } catch {
         // use parsed IDs
@@ -12162,9 +12645,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const endpoint = action === 'remove' ? 'unsetReaction' : 'setReaction';
     // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... or /teams/.../channels/... and requires a Unicode emoji reactionType.
     const reactionType = validation.CanonicalEmoji;
-    const url = isChannelMessage
-      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
-      : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const isChannelReply = isChannelMessage && Boolean(teamsRootMsgId) && teamsRootMsgId !== teamsMsgId;
+    const url = isChannelReply
+      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsRootMsgId)}/replies/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+      : isChannelMessage
+        ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+        : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -12311,11 +12797,18 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ReactionCapabilities: {
       Supported: true,
       AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: false,
+    SupportsArchive: false,
+    SupportsDelete: false,
+    SupportsTrash: false,
+    SupportsRestoreFromTrash: false,
+    SupportsEmptyTrash: false,
   };
 
   public override readonly RequiresLiveThreadAccessValidation: boolean = true;
@@ -12325,6 +12818,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
@@ -14336,6 +14831,11 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
     SupportsSnoozeFolderMirror: false,
+    SupportsArchive: true,
+    SupportsDelete: true,
+    SupportsTrash: true,
+    SupportsRestoreFromTrash: true,
+    SupportsEmptyTrash: true,
   };
 
   public override GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
@@ -14524,6 +15024,19 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     return graphApplyAction(ctx, input);
   }
 
+  public override async ListDeletedItems(
+    ctx: InboxChannelProviderContext,
+    options?: { Limit?: number },
+  ): Promise<InboxListDeletedItemsProviderResult> {
+    return graphListDeletedItems(ctx, this, options?.Limit);
+  }
+
+  public override async EmptyTrash(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxEmptyTrashProviderResult> {
+    return graphEmptyTrash(ctx);
+  }
+
   public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
     return OUTLOOK_DECLARED_ACTIONS;
   }
@@ -14678,13 +15191,18 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }
@@ -14743,6 +15261,24 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   private readonly localFolderByKey = new Map<string, string>();
   private readonly localFlagByKey = new Map<string, { FlagStatus: string; DueDateIso: string | null }>();
   private readonly localReactionsByKey = new Map<string, string[]>();
+
+  /**
+   * Optional provider-level hook to empty locally tracked deleted Email items in fixture mode.
+   */
+  public override async EmptyTrash(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxEmptyTrashProviderResult> {
+    const { mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const prefix = `${mailbox.toLowerCase()}::`;
+    let deletedCount = 0;
+    for (const [key, folder] of this.localFolderByKey.entries()) {
+      if (key.startsWith(prefix) && folder === 'Deleted Items') {
+        this.localFolderByKey.delete(key);
+        deletedCount++;
+      }
+    }
+    return { Success: true, PropagatedToSource: true, DeletedCount: deletedCount };
+  }
 
   public override GetDeclaredActions(): ReadonlyArray<ProviderActionDescriptor> {
     return LOCAL_JSON_DECLARED_ACTIONS;
@@ -16247,6 +16783,21 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         const res = driver.SetMessageStarred({ MessageIDs: ids, IsStarred: input.Action === 'Star', ContextData: contextData }, credentials);
         return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
       }
+      case 'Delete':
+      case 'Restore':
+      case 'PermanentDelete': {
+        for (const id of ids) {
+          const key = `${mailbox.toLowerCase()}::${id}`;
+          if (input.Action === 'Delete') {
+            this.localFolderByKey.set(key, 'Deleted Items');
+          } else if (input.Action === 'Restore') {
+            this.localFolderByKey.set(key, 'Inbox');
+          } else {
+            this.localFolderByKey.delete(key);
+          }
+        }
+        return { Success: true, PropagatedToSource: true, UpdatedCount: ids.length };
+      }
       default:
         return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
@@ -16519,6 +17070,8 @@ export interface NormalizedSyncItem {
   IsRead?: boolean;
   HasExplicitReadState?: boolean;
   IsArchived?: boolean;
+  /** When true, persists the synced item's thread directly in `Status = 'Trash'` (Deleted view). */
+  IsDeleted?: boolean;
   OutboundVerified?: boolean;
   TrustState?: MJInboxMessageEntity['TrustState'];
   SanitizerStatus?: MJInboxMessageEntity['SanitizerStatus'];
@@ -16861,6 +17414,7 @@ export async function PersistNormalizedSyncItems(
           IsRead: item.IsRead,
           HasExplicitReadState: item.HasExplicitReadState,
           IsArchived: item.IsArchived,
+          IsDeleted: item.IsDeleted,
           OutboundVerified: item.OutboundVerified,
           TrustState: item.TrustState,
           SanitizerStatus: item.SanitizerStatus,

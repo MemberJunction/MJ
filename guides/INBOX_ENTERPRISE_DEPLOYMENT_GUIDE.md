@@ -121,6 +121,48 @@ Every endpoint below is verified directly against `@memberjunction/inbox-server`
 
 ---
 
+## 3b. Google Workspace & Google Chat Setup (Opt-In)
+
+Unified Inbox supports **Gmail** (`GmailOAuth`) and **Google Chat** (`GoogleChat`) through the same **Google** Connected Account (`MJ: User Connected Account Types.Code = 'google'`). Because the Google Chat REST API v1 (`https://chat.googleapis.com/v1`) requires a **Google Workspace** domain with the Google Chat API enabled (personal `@gmail.com` accounts are not supported by Google), **Google Chat ships disabled by default at the organization level** (gated fail-closed on runtime `MJ: Application Settings` key `Inbox.GoogleChatEnabled` with `ApplicationID IS NULL`, so release metadata syncs never reset an organization's choice).
+
+### Step 1: Enable the Google Chat API in Google Cloud Console
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) in the project hosting your `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` OAuth client.
+2. Navigate to **APIs & Services → Library**, search for **Google Chat API** (`chat.googleapis.com`), and click **Enable**.
+3. Open **APIs & Services → Enabled APIs → Google Chat API → Configuration** and configure the Chat app metadata (App name, avatar URL, description, and visibility within your Google Workspace domain). Even when using user-delegated OAuth only (no incoming webhooks), Google requires the Chat API Configuration screen to be saved once per project.
+4. Confirm your **OAuth consent screen** is set to **Internal** (recommended for Google Workspace orgs) or verified for External Workspace domains, and add the Google Chat scopes below under **Data Access / Scopes**.
+
+### Step 2: Google Chat Delegated OAuth Scopes
+
+All Google Chat scopes are declared in `MJ: User Connected Account Types` (`Code = 'google'`) under `availableScopes` (and intentionally omitted from `defaultScopes` so personal `@gmail.com` users connecting Gmail are unaffected):
+
+| Scope | Required For | Graceful Degradation if Withheld |
+|---|---|---|
+| `https://www.googleapis.com/auth/chat.spaces.readonly` | Listing Google Chat Spaces, Group Chats, and 1:1 Direct Messages (`spaces.list`, `spaces.get`) | Connected Accounts & Channels displays a Missing Scopes callout with 1-click **Reconnect**; Gmail is unaffected. |
+| `https://www.googleapis.com/auth/chat.messages` *(or `chat.messages.readonly` for read-only)* | Reading messages & threaded replies (`spaces.messages.list`) and posting new messages/replies (`spaces.messages.create`) | Read-only mode when only `chat.messages.readonly` is granted; surfaces Reconnect guidance when missing. |
+| `https://www.googleapis.com/auth/chat.messages.create` | Sending new posts and threaded replies (`spaces.messages.create`) if using split read/write scopes | Outbound sends fail with clear missing-scope guidance. |
+| `https://www.googleapis.com/auth/chat.messages.reactions` | Adding and removing full Unicode emoji reactions (`spaces.messages.reactions.create`, `.list`, `.delete`) | Reaction toggles report missing reaction scope; reading & replying continue unaffected. |
+| `https://www.googleapis.com/auth/chat.memberships.readonly` | Resolving Space/Group Chat/DM member rosters, display names, and external audience classification (`spaces.members.list`) | Falls back gracefully to message sender display names and space-level fallback audience addresses. |
+
+### Step 3: Turn On Google Chat at the Organization Level
+
+1. Sign in to MJ Explorer as an organization **Owner** (or a user holding the `"Connected Accounts: Manage Organization Connectors"` authorization).
+2. Open **My Connected Accounts → Organization Connectors**.
+3. Ensure the **Google** connector is **Enabled** (`IsEnabledForOrg = 1`) and configured (`OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET`, or an encrypted `OAuth - Google` `MJ: Credentials` record).
+4. Inside the **Google** connector card under **Unified Inbox Channels**, switch **Google Chat** to **Enabled** (persists runtime-only `MJ: Application Settings` row `Name = 'Inbox.GoogleChatEnabled'`, `ApplicationID IS NULL`, `Value = 'true'` via `POST /oauth/connected-accounts/google/inbox-channels/:channelTypeId/org-enabled` so subsequent metadata syncs never reset the organization setting).
+5. Users connecting or reconnecting their Google Workspace account will now automatically see **Google Chat** alongside **Gmail** in the Connect Account wizard (with Google Chat OAuth scopes pre-selected when connecting from Unified Inbox) and in Unified Inbox's **Connected Accounts & Channels** dialog (starting in explicit opt-in space selection mode with `channel-threaded` Space rendering).
+
+> [!NOTE]
+> **Sync, Governance & Org-Disable Semantics:**
+> - **Poll & Deletion:** Google Chat REST API v1's `spaces.messages.list` filters incrementally by `createTime` (`DeletionSemantics: 'ProbeConfirmed'`, `EditableMessages: false`).
+> - **External Audience & DLP:** Spaces with `externalUserAllowed: true`, cross-domain `domainId` members, consumer `@gmail.com` guests (missing `domainId`), or unverified/failed rosters fail closed — triggering Tier-0 prompt-injection sanitization on inbound messages and `RequireExternalSendConfirm` guardrails on outbound replies.
+> - **Settings Access & Disabling:** The Connected Accounts UI toggle enforces Owner / `"Connected Accounts: Manage Organization Connectors"` authorization (`POST /oauth/connected-accounts/google/inbox-channels/:channelTypeId/org-enabled`). Note that `MJ: Application Settings` itself also grants write access to `Developer` and `Integration` roles in baseline MJ entity permissions. Turning `Inbox.GoogleChatEnabled` off immediately stops discovery, syncing, and outbound dispatch while preserving already-synced historical threads read-only until normal retention cleanup.
+
+> [!NOTE]
+> **Personal `@gmail.com` Accounts:** If a user attempts to use Google Chat on a personal `@gmail.com` or `@googlemail.com` account, `GoogleChatInboxProvider` detects the limitation cleanly and surfaces an actionable notice explaining that Google Chat requires a Google Workspace domain account while keeping their Gmail inbox completely unaffected.
+
+---
+
 ## 4. Environment Variables & Azure Key Vault Mapping
 
 All secrets should be stored in **Azure Key Vault** (or AWS Secrets Manager / Kubernetes Sealed Secrets) and injected as environment variables into MJAPI. **Never** bake secrets into Docker images or commit them to Git.
@@ -136,7 +178,7 @@ All secrets should be stored in **Azure Key Vault** (or AWS Secrets Manager / Ku
 | `MJAPI_PUBLIC_URL` | **Required** | *(Config / App Setting)* | `https://stage.corp.example.com/api` | `https://app.corp.example.com/api` | Identical | External HTTPS URL reaching MJAPI (include path prefix if behind `/api`). If unset, `ApiRoute(..., { absolute: true })` falls back to `baseUrl:graphqlPort + MJAPI_BASE_PATH` (e.g. `http://localhost:4000/...`), causing `AADSTS50011` redirect URI mismatches in Stage/Prod. |
 | `MJAPI_BASE_PATH` | Conditional | *(Config / App Setting)* | `/api` *(if proxy preserves prefix)* or `/` | `/api` or `/` | Identical | Mount prefix for Express routes via `ApiRoute()`. Set to `/api` only when reverse proxy forwards `/api/*` without stripping. |
 | `MJ_EXPLORER_URL` | **Required** *(Stage/Prod)* | *(Config / App Setting)* | `https://stage.corp.example.com` | `https://app.corp.example.com` | Identical | **Critical:** Populates strict credentialed CORS & `postMessage` origin allowlist for `/oauth/connected-accounts/*`. Wildcard `cors.allowedOrigins: ['*']` is deliberately ignored in prod — omitting `MJ_EXPLORER_URL` causes HTTP `403` on Connect Account! |
-| `INBOX_INTERNAL_DOMAINS` | **Recommended** | *(Config / App Setting)* | `bluecypress.io,memberjunction.com` | `bluecypress.io,memberjunction.com` | Identical | Comma-separated or JSON array of corporate email domains (supports `*.domain.tld`). Prevents false amber `External` badges on colleagues across sister domains or `*.onmicrosoft.com` UPNs. |
+| `INBOX_INTERNAL_DOMAINS` | **Recommended** | *(Config / App Setting)* | `northstar.example,memberjunction.com` | `northstar.example,memberjunction.com` | Identical | Comma-separated or JSON array of corporate email domains (supports `*.domain.tld`). Prevents false amber `External` badges on colleagues across sister domains or `*.onmicrosoft.com` UPNs. |
 | `NODE_ENV` | **Required** | *(Config / App Setting)* | `production` | `production` | Identical | Enforces `Secure` OAuth cookies, `>=32`-char OAuth HMAC secrets, and production preflight checks. |
 | `MJ_MULTI_INSTANCE` | Required when `replicas > 1` | *(Config / App Setting)* | `false` *(1 pod)* or `true` | `true` | Identical | Enables cluster-safety enforcement (requires `REDIS_URL` at boot). |
 | `REDIS_URL` | **Required when `MJ_MULTI_INSTANCE=true`** | `mj-redis-url` | `rediss://:pass@stage-redis:6380` | `rediss://:pass@prod-redis:6380` | Identical | Powers cluster-wide OAuth nonce replay protection and 35-second distributed OAuth token refresh leases (preventing rotating refresh-token races across pods). |
@@ -174,16 +216,16 @@ Unified Inbox builds the **Organization baseline `InternalDomains`** as the vali
 
 1. **Environment Variable (Highest Deploy-Time Ergonomics):**
    ```bash
-   INBOX_INTERNAL_DOMAINS="bluecypress.io,memberjunction.com"
+   INBOX_INTERNAL_DOMAINS="northstar.example,memberjunction.com"
    ```
-   Supports comma/semicolon/whitespace separation, JSON arrays, exact domains (`bluecypress.io`), and explicit subdomain wildcards (`*.bluecypress.io`).
+   Supports comma/semicolon/whitespace separation, JSON arrays, exact domains (`northstar.example`), and explicit subdomain wildcards (`*.northstar.example`).
 2. **`MJ: Application Settings` (Owner-Editable, Audited by Record Changes):**
-   Create or update a global row (`ApplicationID = NULL`) with `Name = 'Inbox.InternalDomains'` and `Value = 'bluecypress.io,memberjunction.com'` (or JSON `["bluecypress.io","memberjunction.com"]`).
+   Create or update a global row (`ApplicationID = NULL`) with `Name = 'Inbox.InternalDomains'` and `Value = 'northstar.example,memberjunction.com'` (or JSON `["northstar.example","memberjunction.com"]`).
 3. **Organization Governance Policy (`MJ: Inbox Governance Policies`):**
    Edit `Organization Default Policy` (`ScopeLevel = 'Organization'`) → `ConfigJSON`:
    ```json
    {
-     "InternalDomains": ["bluecypress.io", "memberjunction.com"],
+     "InternalDomains": ["northstar.example", "memberjunction.com"],
      "RequireExternalSendConfirm": true
    }
    ```
@@ -192,7 +234,7 @@ Unified Inbox builds the **Organization baseline `InternalDomains`** as the vali
 
 - **Strict Validation:** Consumer/ISP domains (`gmail.com`, `outlook.com`, `hotmail.com`, `yahoo.com`, `icloud.com`, `comcast.net`, `att.net`, `web.de`, etc.), bare `*`, single-label TLDs (`com`), and public suffixes (`co.uk`, `onmicrosoft.com`) are rejected automatically.
 - **Monotonic Narrowing:** Department, Role, or User policies can only **narrow** (intersect) `InternalDomains` (e.g., Legal setting `InternalDomains: []` to treat all recipients as external). When a lower tier explicitly narrows `InternalDomains`, `InternalDomainsLockedByLowerTier` prevents account-domain inference from ever re-widening it.
-- **Single-Domain Inference & Why Explicit Config Matters:** When Organization `InternalDomains` is unset (and not locked by a lower tier), Inbox infers the connected mailbox's own non-consumer domain (excluding all consumer/ISP domains in `CONSUMER_EMAIL_DOMAINS`). However, **multi-domain enterprises** (e.g. `bluecypress.io` + `memberjunction.com`) or tenants whose Entra UPN differs from their SMTP domain (`user@corp.onmicrosoft.com`) **must** configure `INBOX_INTERNAL_DOMAINS` / `Inbox.InternalDomains` so colleagues are never flagged `External`.
+- **Single-Domain Inference & Why Explicit Config Matters:** When Organization `InternalDomains` is unset (and not locked by a lower tier), Inbox infers the connected mailbox's own non-consumer domain (excluding all consumer/ISP domains in `CONSUMER_EMAIL_DOMAINS`). However, **multi-domain enterprises** (e.g. `northstar.example` + `memberjunction.com`) or tenants whose Entra UPN differs from their SMTP domain (`user@corp.onmicrosoft.com`) **must** configure `INBOX_INTERNAL_DOMAINS` / `Inbox.InternalDomains` so colleagues are never flagged `External`.
 - **Automatic Self-Healing of Stale Threads:** When you configure or update `InternalDomains`, existing email threads heal automatically both on incremental/full sync AND lazily when a user opens a thread (`InboxService.GetThread`), clearing stale `External` badges cleanly while keeping genuinely external threads flagged. Queued/approved sends created before a domain update also dispatch cleanly under the strict de-escalation `AudienceHash` check (never allowing address changes or internal→external escalation).
 
 ---
@@ -213,7 +255,7 @@ Unified Inbox enforces **mandatory native pre-filtering** (`OwnerUserID` / autho
 
 ---
 
-## 7. AIDP Stage & Production Setup Checklist
+## 7. Enterprise Stage & Production Setup Checklist
 
 ### 7.1 Database Bootstrapping & RLS
 

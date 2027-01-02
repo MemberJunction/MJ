@@ -33,8 +33,20 @@ import { ModelManagementComponent } from './AI/components/models/model-managemen
 import { PromptManagementComponent } from './AI/components/prompts/prompt-management.component';
 import { AgentConfigurationComponent } from './AI/components/agents/agent-configuration.component';
 import { AgentEditorComponent } from './AI/components/agents/agent-editor.component';
-import { ExecutionMonitoringComponent } from './AI/components/execution-monitoring.component';
+import { ExecutionMonitoringComponent, LoadExecutionMonitoringResource } from './AI/components/execution-monitoring.component';
 import { SystemConfigurationComponent } from './AI/components/system/system-configuration.component';
+import { AIRealtimeBridgesResourceComponent, LoadAIRealtimeBridgesResource } from './AI/components/system/ai-realtime-bridges-resource.component';
+import { AIOperateContainerComponent, LoadAIOperateContainer } from './AI/workspace/ai-operate-container.component';
+import { AIGovernanceContainerComponent, LoadAIGovernanceContainer } from './AI/workspace/ai-governance-container.component';
+import { AIInfraContainerComponent, LoadAIInfraContainer } from './AI/workspace/ai-infra-container.component';
+import { AIBuildContainerComponent, LoadAIBuildContainer } from './AI/workspace/ai-build-container.component';
+import { AIObserveContainerComponent, LoadAIObserveContainer } from './AI/workspace/ai-observe-container.component';
+import { AIGovernanceAgreementsComponent, LoadAIGovernanceAgreements } from './AI/components/governance/ai-governance-agreements.component';
+import { AIGovernanceRequirementsComponent, LoadAIGovernanceRequirements } from './AI/components/governance/ai-governance-requirements.component';
+import { AIGovernanceCredentialsComponent, LoadAIGovernanceCredentials } from './AI/components/governance/ai-governance-credentials.component';
+import { AIGovernanceSimulatorComponent, LoadAIGovernanceSimulator } from './AI/components/governance/ai-governance-simulator.component';
+import { AIGovernanceRedactionComponent, LoadAIGovernanceRedaction } from './AI/components/governance/ai-governance-redaction.component';
+import { AIGovernanceAuditComponent, LoadAIGovernanceAudit } from './AI/components/governance/ai-governance-audit.component';
 import { ModelPromptPriorityMatrixComponent } from './AI/components/prompts/model-prompt-priority-matrix.component';
 import { PromptVersionControlComponent } from './AI/components/prompts/prompt-version-control.component';
 // AI Instrumentation Widgets (KPICard and TimeSeriesChart are in SharedDashboardWidgetsModule)
@@ -171,6 +183,18 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AgentEditorComponent,
     ExecutionMonitoringComponent,
     SystemConfigurationComponent,
+    AIRealtimeBridgesResourceComponent,
+    AIOperateContainerComponent,
+    AIGovernanceContainerComponent,
+    AIInfraContainerComponent,
+    AIBuildContainerComponent,
+    AIObserveContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceSimulatorComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceAuditComponent,
     ModelPromptPriorityMatrixComponent,
     PromptVersionControlComponent,
     LiveExecutionWidgetComponent,
@@ -314,6 +338,18 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AgentConfigurationComponent,
     ExecutionMonitoringComponent,
     SystemConfigurationComponent,
+    AIRealtimeBridgesResourceComponent,
+    AIOperateContainerComponent,
+    AIGovernanceContainerComponent,
+    AIInfraContainerComponent,
+    AIBuildContainerComponent,
+    AIObserveContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceSimulatorComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceAuditComponent,
     LiveExecutionWidgetComponent,
     AIAgentActivityWidgetComponent,
     PerformanceHeatmapComponent,
@@ -392,6 +428,19 @@ export class AIDashboardsModule {
         LoadRealtimeManagement();
         LoadAnalyticsRealtimeTranscripts();
         LoadAIOverviewHub();
+        LoadExecutionMonitoringResource();
+        LoadAIRealtimeBridgesResource();
+        LoadAIOperateContainer();
+        LoadAIGovernanceContainer();
+        LoadAIInfraContainer();
+        LoadAIBuildContainer();
+        LoadAIObserveContainer();
+        LoadAIGovernanceAgreements();
+        LoadAIGovernanceRequirements();
+        LoadAIGovernanceCredentials();
+        LoadAIGovernanceSimulator();
+        LoadAIGovernanceRedaction();
+        LoadAIGovernanceAudit();
         LoadChiefOfStaffOverview();
         LoadChiefOfStaffApprovals();
         LoadChiefOfStaffAgentChannels();

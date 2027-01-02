@@ -9,7 +9,7 @@
       "IsActive": true
     },
     "primaryKey": {
-      "ID": "5f8a4537-4100-4d05-bbd1-8270bad8c209"
+      "ID": "5F8A4537-4100-4D05-BBD1-8270BAD8C209"
     }
   },
   {
@@ -22,7 +22,7 @@
       "IsActive": true
     },
     "primaryKey": {
-      "ID": "941e4e7c-6a04-455d-8351-db9127395f1f"
+      "ID": "941E4E7C-6A04-455D-8351-DB9127395F1F"
     }
   },
   {
@@ -35,7 +35,7 @@
       "IsActive": true
     },
     "primaryKey": {
-      "ID": "c767ef03-cfdd-46d7-810d-ca5ae6111151"
+      "ID": "C767EF03-CFDD-46D7-810D-CA5AE6111151"
     }
   },
   {
@@ -48,7 +48,7 @@
       "IsActive": true
     },
     "primaryKey": {
-      "ID": "0bc3714c-7d1b-43f9-8573-db6eca9dbccb"
+      "ID": "0BC3714C-7D1B-43F9-8573-DB6ECA9DBCCB"
     }
   },
   {
@@ -61,7 +61,7 @@
       "IsActive": true
     },
     "primaryKey": {
-      "ID": "93e2309f-f456-44f2-af08-f1b2338c8a00"
+      "ID": "93E2309F-F456-44F2-AF08-F1B2338C8A00"
     }
   }
 ]

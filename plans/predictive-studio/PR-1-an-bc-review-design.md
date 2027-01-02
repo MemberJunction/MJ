@@ -8,7 +8,7 @@
 
 ## 1. Goal & Scope
 
-Address all `CHANGES_REQUESTED` review comments from `AN-BC`, both CodeQL security alerts, and all findings from the **Gemini 4 Argon** adversarial architectural and coding-standards review on PR `#5540`:
+Address all `CHANGES_REQUESTED` review comments from `mj-maintainer`, both CodeQL security alerts, and all findings from the **Gemini 4 Argon** adversarial architectural and coding-standards review on PR `#5540`:
 
 1. **Zero Feature Pipeline leakage into foundational primitives**:
    - `@memberjunction/record-set-processor-base`

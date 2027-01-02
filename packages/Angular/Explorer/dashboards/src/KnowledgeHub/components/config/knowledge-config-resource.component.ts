@@ -1376,6 +1376,11 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         }
     }
 
+    /** Deep-link into AI App → Govern → Redaction Modes for full management. */
+    public OpenAIGovernanceRedaction(): void {
+        void this.navigationService.SwitchToAppByNameOrID('AI', 'Govern', { section: 'redaction' });
+    }
+
     private loadEmbeddingModels(records: Record<string, unknown>[]): void {
         this.EmbeddingModels = records
             .filter(m =>

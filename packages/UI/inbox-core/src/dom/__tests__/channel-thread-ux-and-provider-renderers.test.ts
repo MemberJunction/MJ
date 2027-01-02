@@ -88,20 +88,20 @@ function makeChannelThread(overrides: Partial<InboxThreadModel> = {}): InboxThre
     ChannelShape: 'Conversation',
     SourceChannelKind: 'Teams',
     Capabilities: TEAMS_CHANNEL_TYPE.Capabilities,
-    ContainerName: 'Blue Cypress',
+    ContainerName: 'Northstar Industrial',
     SubContainerName: 'General',
     ContainerDeepLinkUrl: 'https://teams.microsoft.com/l/message/19:gen/100',
     Subject: 'Pretty incredible - NVIDIA SceneEverything',
     Snippet: 'Take a look at this real-time 3D reconstruction demo.',
-    SenderName: 'Amith Nagarajan',
-    SenderAddress: 'amith@bluecypress.io',
+    SenderName: 'Alex Morgan',
+    SenderAddress: 'alex.morgan@northstar.example',
     LastMessageDirection: 'Outbound',
-    LastMessageSenderName: 'Amith Nagarajan',
-    LastMessageSenderAddress: 'amith@bluecypress.io',
+    LastMessageSenderName: 'Alex Morgan',
+    LastMessageSenderAddress: 'alex.morgan@northstar.example',
     LastMessageIsCurrentUser: true,
     Participants: [
-      { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false, IsSelf: true },
-      { Name: 'Maya Chen', Address: 'maya@bluecypress.io', IsExternal: false },
+      { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsExternal: false, IsSelf: true },
+      { Name: 'Maya Chen', Address: 'maya@northstar.example', IsExternal: false },
     ],
     LastActivityAt: '2027-01-01T12:15:00.000Z',
     Status: 'Open',
@@ -123,9 +123,9 @@ function makeChannelThread(overrides: Partial<InboxThreadModel> = {}): InboxThre
         MessageKind: 'Original',
         Direction: 'Outbound',
         SourceChannelKind: 'Teams',
-        SenderName: 'Amith Nagarajan',
-        SenderAddress: 'amith@bluecypress.io',
-        Recipients: [{ Name: 'Maya Chen', Address: 'maya@bluecypress.io', IsExternal: false }],
+        SenderName: 'Alex Morgan',
+        SenderAddress: 'alex.morgan@northstar.example',
+        Recipients: [{ Name: 'Maya Chen', Address: 'maya@northstar.example', IsExternal: false }],
         Subject: 'Pretty incredible - NVIDIA SceneEverything',
         BodyPlainText: 'Take a look at this real-time 3D reconstruction demo.',
         BodyHTML: '<p>Take a look at this real-time 3D reconstruction demo.</p>',
@@ -139,8 +139,8 @@ function makeChannelThread(overrides: Partial<InboxThreadModel> = {}): InboxThre
         Direction: 'Inbound',
         SourceChannelKind: 'Teams',
         SenderName: 'Maya Chen',
-        SenderAddress: 'maya@bluecypress.io',
-        Recipients: [{ Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false }],
+        SenderAddress: 'maya@northstar.example',
+        Recipients: [{ Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsExternal: false }],
         Subject: 'Pretty incredible - NVIDIA SceneEverything',
         BodyPlainText: 'Wild how fast it converges on sparse views!',
         BodyHTML: '<p>Wild how fast it converges on sparse views!</p>',
@@ -167,10 +167,10 @@ function makeDmThread(): InboxThreadModel {
     Subject: 'Maya Chen',
     Snippet: 'Quick question on the Q1 slides',
     SenderName: 'Maya Chen',
-    SenderAddress: 'maya@bluecypress.io',
+    SenderAddress: 'maya@northstar.example',
     Participants: [
-      { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false, IsSelf: true },
-      { Name: 'Maya Chen', Address: 'maya@bluecypress.io', IsExternal: false },
+      { Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsExternal: false, IsSelf: true },
+      { Name: 'Maya Chen', Address: 'maya@northstar.example', IsExternal: false },
     ],
     LastActivityAt: '2027-01-01T11:30:00.000Z',
     Status: 'Open',
@@ -193,8 +193,8 @@ function makeDmThread(): InboxThreadModel {
         Direction: 'Inbound',
         SourceChannelKind: 'Teams',
         SenderName: 'Maya Chen',
-        SenderAddress: 'maya@bluecypress.io',
-        Recipients: [{ Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false }],
+        SenderAddress: 'maya@northstar.example',
+        Recipients: [{ Name: 'Alex Morgan', Address: 'alex.morgan@northstar.example', IsExternal: false }],
         Subject: 'Maya Chen',
         BodyPlainText: 'Quick question on the Q1 slides',
         SentOrReceivedAt: '2027-01-01T11:30:00.000Z',
@@ -220,7 +220,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
       ID: 'thread-ch-legacy',
       ContainerName: null,
       SubContainerName: null,
-      Subject: 'Pretty incredible - NVIDIA SceneEverything (Blue Cypress / #General)',
+      Subject: 'Pretty incredible - NVIDIA SceneEverything (Northstar Industrial / #General)',
     });
     const dmThread = makeDmThread();
 
@@ -231,7 +231,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
       UnreadOnly: false,
       Density: 'comfortable',
       ChannelTypes: [TEAMS_CHANNEL_TYPE, TEAMS_DM_TYPE],
-      CurrentUserAddresses: ['amith@bluecypress.io'],
+      CurrentUserAddresses: ['alex.morgan@northstar.example'],
       OnChannelEyebrowClick: onEyebrowClick,
     });
     ctrl.Mount(host);
@@ -245,17 +245,17 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     const eyebrow = chRow?.querySelector<HTMLElement>('[data-testid="inbox-channel-eyebrow"]');
     expect(eyebrow).toBeTruthy();
     expect(chRow?.querySelector('[data-testid="inbox-channel-eyebrow-name"]')?.textContent).toBe('#General');
-    expect(chRow?.querySelector('[data-testid="inbox-channel-eyebrow-container"]')?.textContent).toBe('Blue Cypress');
+    expect(chRow?.querySelector('[data-testid="inbox-channel-eyebrow-container"]')?.textContent).toBe('Northstar Industrial');
     expect(eyebrow?.textContent).toContain('#General');
-    expect(eyebrow?.textContent).toContain('Blue Cypress');
+    expect(eyebrow?.textContent).toContain('Northstar Industrial');
 
     // Instant visual distinction from 1:1 DMs: crisp # badge on avatar
     expect(chRow?.querySelector('[data-testid="inbox-channel-hash-badge"]')?.textContent).toBe('#');
 
-    // Line 2: Clean post title with trailing (Blue Cypress / #General) stripped!
+    // Line 2: Clean post title with trailing (Northstar Industrial / #General) stripped!
     const title = chRow?.querySelector('[data-testid="inbox-channel-row-title"]');
     expect(title?.textContent).toBe('Pretty incredible - NVIDIA SceneEverything');
-    expect(title?.textContent).not.toContain('(Blue Cypress');
+    expect(title?.textContent).not.toContain('(Northstar Industrial');
 
     // No redundant generic "Teams Channels" vendor pill in bottom meta
     expect(chRow?.querySelector('.mj-inbox-chip-vendor')).toBeNull();
@@ -281,8 +281,8 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     const thread = makeChannelThread();
     const ctrl = new MJInboxThreadDetailController({
       Thread: thread,
-      CurrentUserAddress: 'amith@bluecypress.io',
-      AccountAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
+      AccountAddress: 'alex.morgan@northstar.example',
       ChannelTypes: [TEAMS_CHANNEL_TYPE, TEAMS_DM_TYPE],
     });
     ctrl.Mount(host);
@@ -290,7 +290,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     // Breadcrumb bar: Team/Workspace › #ChannelName + Open in Teams ↗
     const breadcrumb = host.querySelector('[data-testid="inbox-channel-breadcrumb"]');
     expect(breadcrumb).toBeTruthy();
-    expect(host.querySelector('[data-testid="inbox-channel-breadcrumb-container"]')?.textContent).toBe('Blue Cypress');
+    expect(host.querySelector('[data-testid="inbox-channel-breadcrumb-container"]')?.textContent).toBe('Northstar Industrial');
     expect(host.querySelector('[data-testid="inbox-channel-breadcrumb-channel"]')?.textContent).toBe('#General');
 
     const deepLink = host.querySelector<HTMLAnchorElement>('[data-testid="inbox-channel-deeplink"]');
@@ -305,7 +305,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     expect(titleEl?.textContent).toBe('Pretty incredible - NVIDIA SceneEverything');
     expect(host.querySelector('.mj-inbox-chat-header-sub')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-channel-header-meta"]')?.textContent).toContain('1 reply');
-    expect(host.querySelector('[data-testid="inbox-channel-header-meta"]')?.textContent).not.toContain('amith@bluecypress.io');
+    expect(host.querySelector('[data-testid="inbox-channel-header-meta"]')?.textContent).not.toContain('alex.morgan@northstar.example');
 
     // Root post card is LEFT-ALIGNED even though authored by the signed-in user (never a right-aligned DM bubble!)
     const rootWrap = host.querySelector('[data-testid="inbox-channel-root-post"]');
@@ -338,13 +338,13 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     const thread = makeChannelThread({
       ContainerName: null,
       SubContainerName: null,
-      Subject: 'Roadmap Update (Blue Cypress / #Product)',
+      Subject: 'Roadmap Update (Northstar Industrial / #Product)',
     });
 
     const composer = new MJInboxComposerController({
       Thread: thread,
       Governance: GOVERNANCE,
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
       ChannelTypes: [TEAMS_CHANNEL_TYPE],
     });
     composer.Mount(host);
@@ -434,7 +434,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
         DraftPromptOptions: [],
         SlotContributions: [],
       },
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
       ProviderRendererRegistry: registry,
     });
     workspace.Mount(workspaceHost);
@@ -531,7 +531,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
         DraftPromptOptions: [],
         SlotContributions: [],
       },
-      CurrentUserAddress: 'amith@bluecypress.io',
+      CurrentUserAddress: 'alex.morgan@northstar.example',
       ProviderRendererRegistry: registry,
     });
     workspace.Mount(host);
@@ -585,27 +585,27 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
   });
 
   it('resolves middle-column channel row avatar <img> photos via AAD user ID, Participants (empty Address), and Messages fallbacks matching the right pane', async () => {
-    const benjaminAadId = '11111111-2222-4333-8444-555555555555';
-    const trentAadId = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const devonAadId = '11111111-2222-4333-8444-555555555555';
+    const rileyAadId = '66666666-7777-4888-8999-aaaaaaaaaaaa';
     const mayaAadId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
-    const benjaminPhoto = 'data:image/jpeg;base64,QkVOSkFNSU4=';
-    const trentPhoto = 'data:image/jpeg;base64,VFJFTlQ=';
+    const devonPhoto = 'data:image/jpeg;base64,REVWT04=';
+    const rileyPhoto = 'data:image/jpeg;base64,UklMRVk=';
     const mayaPhoto = 'data:image/jpeg;base64,TUFZQQ==';
 
     const avatarResolver = vi.fn(async (_accountID: string, userIdentifier: string): Promise<string | null> => {
-      if (userIdentifier === benjaminAadId) return benjaminPhoto;
-      if (userIdentifier === trentAadId) return trentPhoto;
+      if (userIdentifier === devonAadId) return devonPhoto;
+      if (userIdentifier === rileyAadId) return rileyPhoto;
       if (userIdentifier === mayaAadId) return mayaPhoto;
       return null;
     });
 
     // Case 1: Unhydrated Teams Channel thread with empty SenderAddress + SenderExternalUserID (server summary)
-    const benjaminThread = makeChannelThread({
-      ID: 'thread-ch-benjamin',
+    const devonThread = makeChannelThread({
+      ID: 'thread-ch-devon',
       Subject: 'Opus and Sonnet 5.6',
-      SenderName: 'Benjamin Lee',
+      SenderName: 'Devon Park',
       SenderAddress: '',
-      SenderExternalUserID: benjaminAadId,
+      SenderExternalUserID: devonAadId,
       Participants: [],
       Messages: [],
       IsHydrated: false,
@@ -613,14 +613,14 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
 
     // Case 2: Unhydrated Teams Channel thread where SenderExternalUserID is absent,
     // and Participants has empty Address: "" + populated ExternalUserID (guards against `"" ?? fallback` bug!)
-    const trentThread = makeChannelThread({
-      ID: 'thread-ch-trent',
+    const rileyThread = makeChannelThread({
+      ID: 'thread-ch-riley',
       Subject: 'Release Readiness',
-      SenderName: 'Trent Bailey',
+      SenderName: 'Riley Brooks',
       SenderAddress: '',
       SenderExternalUserID: null,
       Participants: [
-        { Name: 'Trent Bailey', Address: '', ExternalUserID: trentAadId, IsExternal: false },
+        { Name: 'Riley Brooks', Address: '', ExternalUserID: rileyAadId, IsExternal: false },
       ],
       Messages: [],
       IsHydrated: false,
@@ -655,17 +655,17 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     });
 
     // Verify helper parity between thread-list and right-pane message lookup
-    expect(ResolveThreadSenderAvatarLookupId(benjaminThread, 'Benjamin Lee')).toBe(benjaminAadId);
-    expect(ResolveThreadSenderAvatarLookupId(trentThread, 'Trent Bailey')).toBe(trentAadId);
+    expect(ResolveThreadSenderAvatarLookupId(devonThread, 'Devon Park')).toBe(devonAadId);
+    expect(ResolveThreadSenderAvatarLookupId(rileyThread, 'Riley Brooks')).toBe(rileyAadId);
     expect(ResolveThreadSenderAvatarLookupId(mayaThread, 'Maya Chen')).toBe(mayaAadId);
     expect(ResolveMessageSenderAvatarLookupId(mayaThread.Messages[0]!, mayaThread)).toBe(mayaAadId);
 
     const listHost = document.createElement('div');
     document.body.appendChild(listHost);
     const listCtrl = new MJInboxThreadListController({
-      Threads: [benjaminThread, trentThread, mayaThread],
+      Threads: [devonThread, rileyThread, mayaThread],
       ActiveView: 'inbox',
-      SelectedThreadID: benjaminThread.ID,
+      SelectedThreadID: devonThread.ID,
       UnreadOnly: false,
       Density: 'comfortable',
       ChannelTypes: [TEAMS_CHANNEL_TYPE],
@@ -675,7 +675,7 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
 
     // Wait deterministically for async AttachLazyAvatarPhoto hydration
     await vi.waitFor(() => {
-      for (const threadId of ['thread-ch-benjamin', 'thread-ch-trent', 'thread-ch-maya']) {
+      for (const threadId of ['thread-ch-devon', 'thread-ch-riley', 'thread-ch-maya']) {
         const img = listHost.querySelector<HTMLImageElement>(
           `[data-testid="inbox-thread-row-${threadId}"] .mj-inbox-channel-author-avatar img.mj-inbox-avatar-img`,
         );
@@ -683,13 +683,13 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
       }
     });
 
-    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', benjaminAadId);
-    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', trentAadId);
+    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', devonAadId);
+    expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', rileyAadId);
     expect(avatarResolver).toHaveBeenCalledWith('acct-teams-1', mayaAadId);
 
     for (const [threadId, expectedSrc, expectedAlt] of [
-      ['thread-ch-benjamin', benjaminPhoto, 'Benjamin Lee'],
-      ['thread-ch-trent', trentPhoto, 'Trent Bailey'],
+      ['thread-ch-devon', devonPhoto, 'Devon Park'],
+      ['thread-ch-riley', rileyPhoto, 'Riley Brooks'],
       ['thread-ch-maya', mayaPhoto, 'Maya Chen'],
     ] as const) {
       const row = listHost.querySelector<HTMLElement>(`[data-testid="inbox-thread-row-${threadId}"]`);
@@ -705,8 +705,8 @@ describe('Channel-Thread UX & Per-Provider Renderer Override Seam', () => {
     }
 
     // Verify fingerprint updates when SenderExternalUserID arrives later (in-place reconciliation triggers avatar load)
-    const fpBefore = ComputeInboxThreadRowFingerprint({ ...benjaminThread, SenderExternalUserID: null });
-    const fpAfter = ComputeInboxThreadRowFingerprint(benjaminThread);
+    const fpBefore = ComputeInboxThreadRowFingerprint({ ...devonThread, SenderExternalUserID: null });
+    const fpAfter = ComputeInboxThreadRowFingerprint(devonThread);
     expect(fpAfter).not.toBe(fpBefore);
 
     listCtrl.Destroy();

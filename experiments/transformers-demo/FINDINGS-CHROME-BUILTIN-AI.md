@@ -41,7 +41,7 @@ Same profile with the flag off = stock Gemini Nano v3, used as the A/B baseline.
 
 ## Against the original ask
 
-| Amith asked for | Status | Where |
+| Alex asked for | Status | Where |
 |-----------------|--------|-------|
 | Reuse the existing experiment rather than start over | Done. His app, routes and Transformers.js modes are untouched; four files added plus wiring. | `src/app/ai/builtin-ai*.ts`, `src/app/builtin-chat/` |
 | "A very simple chat app … running with Gemma 4" | Done and verified to be Gemma 4 (`gemma4-2b-it`), not the stock Nano. The chat is the core; the activity panel, router probe and hybrid toggle are optional layers on it. | Model identity section |
@@ -166,7 +166,7 @@ on-device model service **serialises** requests. One page = one queue; plan on o
 
 ## Hybrid path: local decision → network fetch → local answer
 
-Added after the first round to test Amith's actual shape rather than a pure chat. With **Hybrid research** on, each
+Added after the first round to test Alex's actual shape rather than a pure chat. With **Hybrid research** on, each
 message goes: (1) local router; (2) for `needs_research` / `answer_from_knowledge`, a local planner picks
 `wikipedia`, `github_latest_release` or `none` with a constrained JSON response; (3) the page fetches; (4) the chat
 session answers over the retrieved text, and the UI appends the source URL. Steps 1, 2 and 4 never leave the device;
@@ -253,7 +253,7 @@ Worth a *small* second step, not a big investment yet — and the replay supplie
 
 ## Decision and follow-ups (3 Sep 2026)
 
-Amith's call after reading the findings: **wait and see, re-evaluate every three months.** The initial message routing
+Alex's call after reading the findings: **wait and see, re-evaluate every three months.** The initial message routing
 "could be good but not quite enough there to justify it" yet. Follow-ups agreed:
 
 1. This PR: Gemma 4 in-browser support in the demo, this report, and the recommendations above.

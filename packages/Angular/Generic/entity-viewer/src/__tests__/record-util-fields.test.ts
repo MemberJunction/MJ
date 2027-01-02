@@ -223,7 +223,7 @@ describe('polymorphic foreign key utilities (EntityField.EntityIDFieldName)', ()
         EntityName: inp.EntityName,
         CompositeKey: inp.CompositeKey,
         Success: true,
-        RecordName: inp.CompositeKey.KeyValuePairs[0].Value === '44FA6C2D' ? 'Henri Dubois' : 'Amith Nagarajan',
+        RecordName: inp.CompositeKey.KeyValuePairs[0].Value === '44FA6C2D' ? 'Henri Dubois' : 'Alex Morgan',
       })),
     );
 

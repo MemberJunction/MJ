@@ -1501,7 +1501,7 @@ All new classes, methods, and interfaces must have TSDoc comments explaining:
 - [ ] **2.5** Update scoped search action to validate contextUser has scope access
 - [ ] **2.6** Once PR #2237 merges to `next`, verify `Search Result Set` artifacts are agent-navigable via inherited Data Snapshot + JSON tools. Run an end-to-end test: agent creates a Search Result Set artifact on turn 1, navigates it via `get_rows`/`search_rows`/`aggregate` on turn 3 without re-searching.
 - [ ] **2.7** (Optional) Build `SearchResultSetToolLibrary` extending `DataSnapshotToolLibrary` with search-specific tools: `get_records_above_score(threshold)`, `get_records_by_source(sourceType)`, `get_records_by_scope(scopeID)`, `explain_ranking(recordId)`. Register against the `Search Result Set` ArtifactType. Nice-to-have, not required.
-- [ ] **2.8** Progressive/streaming search results — show per-provider results as they land, RRF-update client-side. (Raised by Amith in the original planning call.)
+- [ ] **2.8** Progressive/streaming search results — show per-provider results as they land, RRF-update client-side. (Raised by Alex in the original planning call.)
 - [ ] **2.9** ReRanker catalog entity + UI for configuring per-scope re-rankers visually (currently config-only, Section 8.3)
 
 ---
@@ -1628,7 +1628,7 @@ erDiagram
 
 Tracks every Phase 2+ task from the active execution plan (`RAG_plan.md` at the
 repo root and `~/.claude/plans/make-a-plan-for-buzzing-sky.md`) against actual
-commits on `amith-nagarajan/search-scopes-rag-plus`.
+commits on `alex-morgan/search-scopes-rag-plus`.
 
 ### Phase 2A — Per-user permission gate
 

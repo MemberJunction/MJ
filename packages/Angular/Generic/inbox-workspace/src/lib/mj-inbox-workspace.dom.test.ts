@@ -4621,7 +4621,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                 { ID: chId, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true },
               ]),
               AccountsJSON: JSON.stringify([
-                { ID: acctId, ChannelTypeID: chId, AccountScope: 'Personal', DisplayLabel: 'Work Mail', AddressOrHandle: 'amith@acme.internal', HealthStatus: 'Healthy', IsActive: true },
+                { ID: acctId, ChannelTypeID: chId, AccountScope: 'Personal', DisplayLabel: 'Work Mail', AddressOrHandle: 'alex@acme.internal', HealthStatus: 'Healthy', IsActive: true },
               ]),
             },
           };
@@ -4696,8 +4696,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                     ThreadID: ghostThreadId,
                     MessageKind: 'Original',
                     Direction: 'Outbound',
-                    SenderName: 'Amith',
-                    SenderAddress: 'amith@acme.internal',
+                    SenderName: 'Alex',
+                    SenderAddress: 'alex@acme.internal',
                     RecipientsJSON: '[]',
                     Subject: 'Ghost Compose Thread',
                     BodyPlainText: 'Discarded draft text',
@@ -5919,7 +5919,7 @@ describe('Connected Inbox layout preferences', () => {
                 ChannelTypeID: 'ch-outlook',
                 AccountScope: 'Personal',
                 DisplayLabel: 'Work Outlook',
-                AddressOrHandle: 'amith@bluecypress.io',
+                AddressOrHandle: 'alex.morgan@northstar.example',
                 HealthStatus: 'Healthy',
                 IsActive: true,
               },
@@ -5928,7 +5928,7 @@ describe('Connected Inbox layout preferences', () => {
                 ChannelTypeID: 'ch-outlook',
                 AccountScope: 'Personal',
                 DisplayLabel: 'Second Account',
-                AddressOrHandle: 'amith2@bluecypress.io',
+                AddressOrHandle: 'alex2@northstar.example',
                 HealthStatus: 'Healthy',
                 IsActive: true,
               },
@@ -6324,7 +6324,7 @@ describe('Connected Inbox layout preferences', () => {
                   ChannelTypeID: 'ch-outlook',
                   AccountScope: 'Personal',
                   DisplayLabel: 'Work',
-                  AddressOrHandle: 'amith@bluecypress.io',
+                  AddressOrHandle: 'alex.morgan@northstar.example',
                   HealthStatus: 'Healthy',
                   IsActive: true,
                 },
@@ -6541,7 +6541,7 @@ describe('Connected Inbox layout preferences', () => {
                   ChannelType: 'TeamsDelegatedChat',
                   AccountScope: 'Personal',
                   DisplayLabel: 'Alex — Teams',
-                  AddressOrHandle: 'alex@bluecypress.io',
+                  AddressOrHandle: 'alex@northstar.example',
                   HealthStatus: 'Healthy',
                   IsActive: true,
                 },
@@ -6574,7 +6574,7 @@ describe('Connected Inbox layout preferences', () => {
                 {
                   ThreadID: thrTeamsId,
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   Participants: [],
                   HasSentMessage: false,
                   MessagesPerHour: 1,
@@ -6614,7 +6614,7 @@ describe('Connected Inbox layout preferences', () => {
                   Direction: 'Inbound',
                   SourceChannelKind: 'Teams',
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   RecipientsJSON: '[]',
                   Subject: 'Partner Sync',
                   BodyPlainText: 'Initial internal kick-off.',
@@ -6622,8 +6622,8 @@ describe('Connected Inbox layout preferences', () => {
                   OutboxState: 'None',
                   MetadataJSON: JSON.stringify({
                     chatParticipants: [
-                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                      { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
                     ],
                   }),
                 },
@@ -6634,7 +6634,7 @@ describe('Connected Inbox layout preferences', () => {
                   Direction: 'Inbound',
                   SourceChannelKind: 'Teams',
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   RecipientsJSON: '[]',
                   Subject: 'Partner Sync',
                   BodyPlainText: 'Welcome Vendor Guest!',
@@ -6642,8 +6642,8 @@ describe('Connected Inbox layout preferences', () => {
                   OutboxState: 'None',
                   MetadataJSON: JSON.stringify({
                     chatParticipants: [
-                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                      { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
                       { Name: 'Vendor Guest', Address: 'guest@partner.io', IsSelf: false, IsExternal: true },
                     ],
                   }),
@@ -6676,7 +6676,7 @@ describe('Connected Inbox layout preferences', () => {
             ResultCode: 'SUCCESS',
             Output: {
               EffectivePolicyJSON: JSON.stringify({
-                InternalDomains: ['bluecypress.io'],
+                InternalDomains: ['northstar.example'],
                 RequireExternalSendConfirm: true,
                 UndoWindowSeconds: 0,
               }),
@@ -6696,14 +6696,14 @@ describe('Connected Inbox layout preferences', () => {
     const hydrated = await adapter.HydrateThread(
       workspaceData.Threads[0]!,
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
 
     // Must extract chatParticipants from the NEWEST message (including Vendor Guest), NOT the oldest message!
     expect(hydrated.Participants.map((p) => p.Address)).toContain('guest@partner.io');
     expect(hydrated.AudienceHash).toBe('hmac-teams-latest-roster');
 
-    const draft = CreateThreadReplyDraft(hydrated, 'reply', 'alex@bluecypress.io', 'alex@bluecypress.io');
+    const draft = CreateThreadReplyDraft(hydrated, 'reply', 'alex@northstar.example', 'alex@northstar.example');
     const unackedVal = ValidateComposerDraft({ ...draft, BodyPlainText: 'Hi everyone!' }, workspaceData.Governance);
     expect(unackedVal.HasExternalRecipients).toBe(true);
     expect(unackedVal.RequiresExternalAck).toBe(true);
@@ -6757,7 +6757,7 @@ describe('Connected Inbox layout preferences', () => {
     const rehydratedNoHash = await new InboxRemoteDataAdapter(providerNoHash).HydrateThread(
       hydrated,
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(rehydratedNoHash.AudienceHash).toBeNull();
 
@@ -6801,7 +6801,7 @@ describe('Connected Inbox layout preferences', () => {
                 MessageKind: 'Original',
                 SourceChannelKind: 'Email',
                 SenderName: 'Alex Morgan',
-                SenderAddress: 'alex@bluecypress.io',
+                SenderAddress: 'alex@northstar.example',
                 // R3-M8: Address-only recipient (no Name property) must normalize safely without crashing!
                 RecipientsJSON: JSON.stringify([
                   { Address: 'queued@outside.io', Role: 'To', IsExternal: true },
@@ -6834,7 +6834,7 @@ describe('Connected Inbox layout preferences', () => {
         Participants: [{ Name: 'Stale Summary', Address: 'queued@outside.io', Role: 'To', IsExternal: true }],
       },
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(hydratedQueued.Participants).toHaveLength(0);
     expect(hydratedQueued.Messages[0]?.Recipients[0]?.Name).toBe('queued@outside.io');
@@ -6941,7 +6941,7 @@ describe('Connected Inbox layout preferences', () => {
         Participants: [{ Name: 'Stale', Address: 'stale@outside.io', Role: 'To', IsExternal: true }],
       },
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(hydratedR4.Participants).toEqual([]);
     expect(hydratedR4.AudienceHash).toBe('hmac-r4-auth');
@@ -7021,11 +7021,11 @@ describe('Connected Inbox layout preferences', () => {
     expect(strBoolPreview.Success).toBe(false);
     expect(strBoolPreview.AudienceHash).toBeNull();
 
-    const failedHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    const failedHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['northstar.example']);
     expect(failedHydrate.AudienceHash).toBeNull();
     expect(failedHydrate.AudienceRecipients).toBeNull();
 
-    const malformedRosterHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    const malformedRosterHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['northstar.example']);
     expect(malformedRosterHydrate.AudienceHash).toBeNull();
     expect(malformedRosterHydrate.AudienceRecipients).toBeNull();
   });

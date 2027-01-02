@@ -142,7 +142,7 @@ describe('BaseRESTIntegrationConnector — discovery-time parent sampling (§sam
     describe('the fix', () => {
         // NOTE: these exercise the SINGLE discovery mechanism — DiscoverFieldsViaFetch → the REST
         // DiscoverySampleRecordStream override → StreamRecordsForDiscovery. (The old FetchChanges-with-
-        // DiscoverySampleParents path was removed as dead code; see rkihm-BC #3049.)
+        // DiscoverySampleParents path was removed as dead code; see PR #3049.)
         it('the child live-samples its parent and yields child records tagged with the parent FK', async () => {
             const c = new TestConnector();
             const ci = { IntegrationID: 'int1' } as unknown as MJCompanyIntegrationEntity;

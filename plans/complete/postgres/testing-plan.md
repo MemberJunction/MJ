@@ -60,7 +60,7 @@ To fix issues, see Test Fix Process section below.
 - All 18 v5 migrations applied successfully
 - Clean backup: `/var/opt/mssql/backup/MJ_Test_SQL_Clean.bak`
 - MJAPI: port 4000, MJExplorer: port 4200
-- Auth0 user: `da-robot-tester@bluecypress.io`
+- Auth0 user: `dev-user@northstar.example`
 - Playwright headless browser in Docker
 
 ## Phase 1 Test Results

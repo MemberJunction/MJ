@@ -3,8 +3,8 @@
 ## Status
 - **Status**: Draft
 - **Created**: 2026-04-21
-- **Author**: Amith Nagarajan + Claude
-- **Branch**: `amith-nagarajan/external-data-sources`
+- **Author**: Alex Morgan + Claude
+- **Branch**: `alex-morgan/external-data-sources`
 
 ## Overview
 

@@ -127,7 +127,7 @@ predicates; check 4 was one-directional; check 5 omitted three columns the sync 
 compared row names only; `push.paths` missed the CodeGen PG provider; the generator accepted any flag;
 the Open App AllowsNull heal had the same virtual-entity defect as the old R__.
 
-## 12. Review round 2 (rkihm-BC)
+## 12. Review round 2 (mj-maintainer)
 
 - Changeset `minor` (precedent #6565). `check:changeset` counts only `migrations/`, so it flags it locally.
 - Why the full refresh: measured on a fresh migrate-only `next` in a rolled-back transaction; the

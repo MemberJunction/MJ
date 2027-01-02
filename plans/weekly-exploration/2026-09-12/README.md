@@ -122,7 +122,7 @@ not re-litigating further.
 
 ## Decision record
 
-**2026-09-14** — Reviewed by AN-BC. All three ideas are noted as interesting but not current
+**2026-09-14** — Reviewed by maintainer. All three ideas are noted as interesting but not current
 priorities. No follow-up implementation PRs are planned at this time. This PR is being merged to
 record both the proposals and this decision in the repository history.
 

@@ -954,6 +954,9 @@ export function NormalizeVendorChannelDisplayName(
   if (driverClass === 'MJCollaboration' || lower === 'mj collaboration') {
     return 'MJ Collaboration';
   }
+  if (driverClass === 'GoogleChat' || lower === 'google chat') {
+    return 'Google Chat';
+  }
   if (lower === 'slack' || sourceChannelKind === 'Slack') {
     return withoutOpenAppTag && lower !== 'local multi-source fixture' ? withoutOpenAppTag : 'Slack';
   }
@@ -1045,6 +1048,19 @@ export function GetChannelDeclaredActions(
       },
     ];
   }
+  if (dc === 'GoogleChat') {
+    return [
+      {
+        ActionKey: 'googlechat.addReaction',
+        DisplayName: 'Emoji Reactions',
+        Description: 'Add or remove Unicode emoji reactions on Google Chat messages.',
+        SemanticAlias: 'React',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
   if (dc === 'LocalJsonMultiSource') {
     return [
       {
@@ -1094,6 +1110,7 @@ export type InboxVendorIconKind =
   | 'outlook'
   | 'teams'
   | 'slack'
+  | 'google-chat'
   | 'calendar'
   | 'collab'
   | 'shared'
@@ -1113,6 +1130,7 @@ export function ResolveVendorIconKind(input: {
   const kind = input.SourceChannelKind;
   if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
   if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
+  if (dc === 'GoogleChat' || label.includes('google chat')) return 'google-chat';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
   if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';
@@ -1197,6 +1215,25 @@ export function CreateVendorChannelIcon(
     case 'slack': {
       svg.append(
         svgNode(doc, 'path', { d: 'M6 2.5L4.8 13.5M11.2 2.5L10 13.5M2.6 6H13.4M2.2 10H13', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' }),
+      );
+      break;
+    }
+    case 'google-chat': {
+      svg.append(
+        svgNode(doc, 'path', {
+          d: 'M3.2 2.6H12.8C13.6 2.6 14.2 3.2 14.2 4V10C14.2 10.8 13.6 11.4 12.8 11.4H6.1L3.3 13.8C2.9 14.1 2.4 13.8 2.4 13.3V4C2.4 3.2 2.8 2.6 3.2 2.6Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.18',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linejoin': 'round',
+        }),
+        svgNode(doc, 'path', {
+          d: 'M5.3 6.2H10.9M5.3 8.5H8.8',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linecap': 'round',
+        }),
       );
       break;
     }
@@ -1506,9 +1543,65 @@ export function ResolveThreadSenderAvatarLookupId(
   return !nameMatchAmbiguous ? matchedByNameId : null;
 }
 
+const SAFE_THREAD_ICON_DATA_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i;
+
+/**
+ * Validate and resolve a thread's custom channel/chat icon URL (`ChannelIconUrl` or `ThreadAvatarUrl`).
+ * Inspects each candidate independently so an empty or unsafe `ChannelIconUrl` still falls back
+ * cleanly to a valid `ThreadAvatarUrl`. Permits only `https://` URLs and safe raster base64 data URLs.
+ */
+export function ResolveSafeThreadIconUrl(
+  thread: Pick<InboxThreadModel, 'ChannelIconUrl' | 'ThreadAvatarUrl'>,
+): string | null {
+  for (const candidate of [thread.ChannelIconUrl, thread.ThreadAvatarUrl]) {
+    const trimmed = (candidate ?? '').trim();
+    if (!trimmed) continue;
+    if (/^https:\/\//i.test(trimmed) || SAFE_THREAD_ICON_DATA_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Render a crisp Teams-style rounded-square channel/team logo thumbnail with automatic
+ * `onerror` fallback to a caller-supplied fallback node (e.g. vendor icon).
+ */
+export function CreateChannelIconThumbnail(
+  doc: Document,
+  iconUrl: string,
+  altText: string,
+  sizePx: number,
+  fallbackFactory: () => Element,
+  testId = 'inbox-channel-eyebrow-icon',
+): HTMLElement {
+  const wrap = CreateEl(doc, 'span', 'mj-inbox-channel-eyebrow-icon');
+  wrap.dataset['testid'] = testId;
+  wrap.dataset['hasPhoto'] = 'true';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.style.width = `${sizePx}px`;
+  wrap.style.height = `${sizePx}px`;
+  const img = doc.createElement('img');
+  img.className = 'mj-inbox-avatar-img';
+  img.src = iconUrl;
+  img.alt = altText;
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.addEventListener(
+    'error',
+    () => {
+      if (!wrap.isConnected) return;
+      wrap.replaceWith(fallbackFactory());
+    },
+    { once: true },
+  );
+  wrap.appendChild(img);
+  return wrap;
+}
+
 /**
  * Build a rich thread avatar element for the thread list and chat header:
- * - Explicit `ChannelIconUrl` when provided by the channel
+ * - Explicit `ChannelIconUrl` / `ThreadAvatarUrl` when provided by the channel (Teams rounded-square framing + fallback)
  * - 1:1 chat DMs: the other participant's actual avatar photo (with crisp initials fallback)
  * - Multi-person chat groups (2, 3, or 4+ non-self peers): Teams-style 2-, 3-, or 4-quadrant composite avatar
  * - Standard email threads: sender's avatar photo (with initials fallback)
@@ -1562,11 +1655,8 @@ export function BuildThreadAvatarElement(
     notifAvatar.appendChild(iconEl);
     return notifAvatar;
   }
-  const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
-  if (
-    rawIconUrl &&
-    (/^https:\/\//i.test(rawIconUrl) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIconUrl))
-  ) {
+  const rawIconUrl = ResolveSafeThreadIconUrl(thread);
+  if (rawIconUrl) {
     const iconAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
     iconAvatar.dataset['hasPhoto'] = 'true';
     iconAvatar.dataset['size'] = size;
@@ -1578,6 +1668,20 @@ export function BuildThreadAvatarElement(
     img.alt = thread.Subject || thread.SenderName;
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
+    img.addEventListener(
+      'error',
+      () => {
+        if (!iconAvatar.isConnected) return;
+        const fallback = BuildThreadAvatarElement(
+          doc,
+          { ...thread, ChannelIconUrl: null, ThreadAvatarUrl: null },
+          resolver,
+          options,
+        );
+        iconAvatar.replaceWith(fallback);
+      },
+      { once: true },
+    );
     iconAvatar.appendChild(img);
     return iconAvatar;
   }

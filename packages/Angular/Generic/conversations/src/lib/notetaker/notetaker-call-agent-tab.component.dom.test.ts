@@ -106,7 +106,7 @@ function createMockRealtimeService(): RealtimeSessionService {
 describe('NotetakerCallAgentTabComponent (DOM)', () => {
     it('renders chained session pills, switches review on click, emits latest chain ID for debrief, and hides the duplicate inner Resume session button', async () => {
         const provider = {
-            CurrentUser: { ID: '99999999-9999-4999-8999-999999999999', Name: 'Amith' } as UserInfo,
+            CurrentUser: { ID: '99999999-9999-4999-8999-999999999999', Name: 'Alex' } as UserInfo,
             RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
                 const filter = params.ExtraFilter ?? '';
                 if (filter.includes(`ID = '${ROOT_SESSION_ID}'`)) {

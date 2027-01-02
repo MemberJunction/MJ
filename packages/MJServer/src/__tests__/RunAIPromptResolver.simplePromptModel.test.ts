@@ -83,8 +83,20 @@ function stubEngine(models: FakeModel[]): void {
       [LLM_TYPE_ID, { ID: LLM_TYPE_ID, Name: 'LLM' }],
       [OTHER_TYPE_ID, { ID: OTHER_TYPE_ID, Name: 'Embeddings' }],
     ]),
+    ModelVendors: models.flatMap((m) => m.ModelVendors),
     ModelVendorsByModelID: byModel,
     IsInferenceProvider: (v: FakeVendor) => v.TypeID === INFERENCE_VENDOR_TYPE,
+    CreateGovernedAIDriver: vi.fn(async (opts: { BaseClass?: typeof BaseLLM; DriverClass: string; APIKey?: string }) => ({
+      driver: MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
+        opts.BaseClass ?? BaseLLM,
+        opts.DriverClass,
+        opts.APIKey ?? 'sk-test'
+      ),
+      credentialId: null,
+      requirement: null,
+      evaluation: null,
+      auditSnapshot: null,
+    })),
   };
   vi.spyOn(AIEngine, 'Instance', 'get').mockReturnValue(fake as unknown as AIEngine);
 }

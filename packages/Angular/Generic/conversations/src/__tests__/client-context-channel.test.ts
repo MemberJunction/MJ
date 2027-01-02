@@ -114,7 +114,7 @@ describe('ClientContextChannel — context streaming', () => {
       App: { Name: 'Knowledge Hub', Description: '' },
       ActiveNavItem: { Name: 'Analytics' },
       OtherNavItems: [],
-      User: { Name: 'Amith', Roles: [] },
+      User: { Name: 'Alex', Roles: [] },
       View: { FreeText: 'on the cluster chart' },
     });
 
@@ -247,7 +247,7 @@ describe('ClientContextChannel — context streaming', () => {
       App: { Name: 'CRM', Description: '' },
       ActiveNavItem: { Name: 'Accounts' },
       OtherNavItems: [{ Name: 'Contacts' }],
-      User: { Name: 'Amith', Roles: [] },
+      User: { Name: 'Alex', Roles: [] },
     };
     const appContext$ = new BehaviorSubject<AppContextSnapshot | null>(base);
     const sendNote = vi.fn();
@@ -288,8 +288,8 @@ describe('ClientContextChannel — context streaming', () => {
 
   it('preserves early spoken turns in RealtimeConversationMemory across 30 ~2,000-char Explorer screen navigations', () => {
     const memory = new RealtimeConversationMemory({ MaxSeedChars: 24_000 });
-    memory.Record({ Kind: 'user', Text: "Remember I'm working on AIDP." });
-    memory.Record({ Kind: 'assistant', Text: "Got it — I'll remember you're working on AIDP." });
+    memory.Record({ Kind: 'user', Text: "Remember I'm working on Platform." });
+    memory.Record({ Kind: 'assistant', Text: "Got it — I'll remember you're working on Platform." });
 
     const makeHeavySnapshot = (screenIdx: number): AppContextSnapshot => ({
       App: { Name: 'MemberJunction Explorer', Description: 'Enterprise AI workspace and data operations portal' },
@@ -341,8 +341,8 @@ describe('ClientContextChannel — context streaming', () => {
     const rendered = RenderRealtimeMemorySeed(memory.Seed())
       .map((turn) => `${turn.Role}: ${turn.Texts.join('\n')}`)
       .join('\n');
-    expect(rendered).toContain("Remember I'm working on AIDP.");
-    expect(rendered).toContain("Got it — I'll remember you're working on AIDP.");
+    expect(rendered).toContain("Remember I'm working on Platform.");
+    expect(rendered).toContain("Got it — I'll remember you're working on Platform.");
     expect(rendered).toContain('Screen 30');
     expect(rendered).toContain('Entity_30');
     expect(rendered).not.toContain('Entity_1\n');

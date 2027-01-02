@@ -35,8 +35,8 @@ function makeChannelThread(overrides: Partial<InboxThreadModel> = {}): InboxThre
     },
     Subject: 'Pretty incredible - NVIDIA SceneEverything',
     Snippet: 'Check out this live demo from SIGGRAPH',
-    SenderName: 'Amith Nagarajan',
-    SenderAddress: 'amith@bluecypress.io',
+    SenderName: 'Alex Morgan',
+    SenderAddress: 'alex.morgan@northstar.example',
     Participants: [],
     LastActivityAt: '2027-01-01T12:00:00.000Z',
     Status: 'Open',
@@ -67,18 +67,18 @@ describe('channel-context.engine', () => {
 
   it('parses legacy (Team / #Channel) and (#Channel) subjects without breaking normal parenthetical titles', () => {
     expect(
-      ParseLegacyChannelSubject('Pretty incredible - NVIDIA SceneEverything (Blue Cypress / #General)'),
+      ParseLegacyChannelSubject('Pretty incredible - NVIDIA SceneEverything (Northstar Industrial / #General)'),
     ).toEqual({
       CleanSubject: 'Pretty incredible - NVIDIA SceneEverything',
-      ContainerName: 'Blue Cypress',
+      ContainerName: 'Northstar Industrial',
       SubContainerName: 'General',
     });
 
     expect(
-      ParseLegacyChannelSubject('Pretty incredible (v2) (Blue Cypress / #AI Research)'),
+      ParseLegacyChannelSubject('Pretty incredible (v2) (Northstar Industrial / #AI Research)'),
     ).toEqual({
       CleanSubject: 'Pretty incredible (v2)',
-      ContainerName: 'Blue Cypress',
+      ContainerName: 'Northstar Industrial',
       SubContainerName: 'AI Research',
     });
 
@@ -88,9 +88,9 @@ describe('channel-context.engine', () => {
       SubContainerName: 'Announcements',
     });
 
-    expect(ParseLegacyChannelSubject('Blue Cypress / #General')).toEqual({
+    expect(ParseLegacyChannelSubject('Northstar Industrial / #General')).toEqual({
       CleanSubject: '',
-      ContainerName: 'Blue Cypress',
+      ContainerName: 'Northstar Industrial',
       SubContainerName: 'General',
     });
 
@@ -178,18 +178,18 @@ describe('channel-context.engine', () => {
     const withIssueNum = ResolveThreadChannelContext(
       makeChannelThread({
         Subject: 'Fix login bug (#1234)',
-        ContainerName: 'Blue Cypress',
+        ContainerName: 'Northstar Industrial',
         SubContainerName: 'General',
       }),
     );
     expect(withIssueNum.CleanSubject).toBe('Fix login bug (#1234)');
-    expect(withIssueNum.ContainerName).toBe('Blue Cypress');
+    expect(withIssueNum.ContainerName).toBe('Northstar Industrial');
     expect(withIssueNum.SubContainerName).toBe('General');
 
     const withHashProse = ResolveThreadChannelContext(
       makeChannelThread({
         Subject: '#1 priority: ship the release',
-        ContainerName: 'Blue Cypress',
+        ContainerName: 'Northstar Industrial',
         SubContainerName: 'General',
       }),
     );
@@ -199,14 +199,14 @@ describe('channel-context.engine', () => {
   it('resolves structured channel metadata AND gracefully upgrades legacy DB rows without re-sync', () => {
     const structured = ResolveThreadChannelContext(
       makeChannelThread({
-        ContainerName: 'Blue Cypress',
+        ContainerName: 'Northstar Industrial',
         SubContainerName: 'General',
         ContainerDeepLinkUrl: 'https://teams.microsoft.com/l/message/19:gen/999',
       }),
     );
     expect(structured).toEqual({
       IsChannelThread: true,
-      ContainerName: 'Blue Cypress',
+      ContainerName: 'Northstar Industrial',
       SubContainerName: 'General',
       ChannelHashtagLabel: '#General',
       CleanSubject: 'Pretty incredible - NVIDIA SceneEverything',
@@ -217,7 +217,7 @@ describe('channel-context.engine', () => {
     // Legacy already-synced row with NO structured ContainerName/SubContainerName
     const legacy = ResolveThreadChannelContext(
       makeChannelThread({
-        Subject: 'Pretty incredible - NVIDIA SceneEverything (Blue Cypress / #General)',
+        Subject: 'Pretty incredible - NVIDIA SceneEverything (Northstar Industrial / #General)',
         ContainerName: null,
         SubContainerName: null,
         ContainerDeepLinkUrl: null,
@@ -225,7 +225,7 @@ describe('channel-context.engine', () => {
     );
     expect(legacy).toEqual({
       IsChannelThread: true,
-      ContainerName: 'Blue Cypress',
+      ContainerName: 'Northstar Industrial',
       SubContainerName: 'General',
       ChannelHashtagLabel: '#General',
       CleanSubject: 'Pretty incredible - NVIDIA SceneEverything',

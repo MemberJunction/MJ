@@ -1,6 +1,11 @@
 import { StyleSheet } from 'react-native';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
+/** Shared horizontal geometry constants aligning Week-mode day headers with timeline event columns. */
+export const WEEK_TIMELINE_LEFT_GUTTER_PX = 52; // Matches hour-label axis width in timelineCanvas
+export const WEEK_TIMELINE_RIGHT_GUTTER_PX = 6; // Matches right inset of weekColumnsLayer
+export const WEEK_TIMELINE_COLUMN_GAP_PX = 2; // Matches gap between day columns in weekColumnsLayer
+
 export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         container: { flex: 1, backgroundColor: Colors.bg },
@@ -26,6 +31,15 @@ export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
             paddingVertical: 8,
             borderRadius: Radius.pill,
         },
+        newIconBtn: {
+            width: 32,
+            height: 32,
+            borderRadius: 16,
+            backgroundColor: Colors.brand,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+        },
         newBtnText: { color: Colors.inverse, fontSize: 12.5, fontWeight: Type.semibold },
         todayBtn: {
             paddingHorizontal: 11,
@@ -42,24 +56,26 @@ export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
             justifyContent: 'space-between',
             paddingHorizontal: Spacing.lg,
             paddingVertical: Spacing.xs,
+            gap: 6,
         },
         segmented: {
             flexDirection: 'row',
             backgroundColor: Colors.surface2,
             borderRadius: Radius.pill,
-            padding: 3,
+            padding: 2,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
+            flexShrink: 1,
         },
-        segBtn: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: Radius.pill },
+        segBtn: { paddingHorizontal: 9, paddingVertical: 6, borderRadius: Radius.pill },
         segBtnActive: { backgroundColor: Colors.surface },
-        segLabel: { fontSize: 12.5, fontWeight: Type.medium, color: Colors.ink3 },
+        segLabel: { fontSize: 12, fontWeight: Type.medium, color: Colors.ink3 },
         segLabelActive: { color: Colors.ink, fontWeight: Type.semibold },
-        navArrows: { flexDirection: 'row', gap: 6 },
+        navArrows: { flexDirection: 'row', gap: 4, flexShrink: 0 },
         arrowBtn: {
-            width: 30,
-            height: 30,
-            borderRadius: 15,
+            width: 28,
+            height: 28,
+            borderRadius: 14,
             backgroundColor: Colors.surface,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
@@ -70,6 +86,27 @@ export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
             flexDirection: 'row',
             paddingHorizontal: Spacing.lg,
             paddingVertical: Spacing.xs,
+            gap: Spacing.xs,
+        },
+        weekStripAligned: {
+            gap: 0,
+        },
+        weekStripLeftGutter: {
+            width: WEEK_TIMELINE_LEFT_GUTTER_PX,
+            flexShrink: 0,
+        },
+        weekStripRightGutter: {
+            width: WEEK_TIMELINE_RIGHT_GUTTER_PX,
+            flexShrink: 0,
+        },
+        weekStripColumnsRow: {
+            flex: 1,
+            flexDirection: 'row',
+            gap: WEEK_TIMELINE_COLUMN_GAP_PX,
+        },
+        weekStripPlainRow: {
+            flex: 1,
+            flexDirection: 'row',
             gap: Spacing.xs,
         },
         dayPill: {
@@ -249,10 +286,10 @@ export const CreateMobileCalendarStyles = (Colors: MobileColorPalette) =>
             position: 'absolute',
             top: 0,
             bottom: 0,
-            left: 52,
-            right: 6,
+            left: WEEK_TIMELINE_LEFT_GUTTER_PX,
+            right: WEEK_TIMELINE_RIGHT_GUTTER_PX,
             flexDirection: 'row',
-            gap: 2,
+            gap: WEEK_TIMELINE_COLUMN_GAP_PX,
         },
         weekDayColumn: {
             flex: 1,
