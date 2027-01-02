@@ -745,5 +745,89 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
       expect((await service.PermanentDeleteThread(restrictedProvider, user, '70000000-0000-4000-8000-000000000010')).Success).toBe(false);
       expect((await service.EmptyTrash(restrictedProvider, user)).Success).toBe(false);
     });
+
+    it('enforces FLS field update denials, blocks UpdateAccessibleThread bypass on Trash/Purged, and fails closed when message load fails', async () => {
+      const { Provider, Tables } = createInMemoryInboxProvider({
+        ChannelTypes: [
+          { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true },
+        ],
+        Accounts: [
+          { ID: ACCT_OUTLOOK_ID, ChannelTypeID: CH_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice Outlook', AddressOrHandle: 'alice@contoso.test', IsActive: true },
+        ],
+        Threads: [
+          { ID: '70000000-0000-4000-8000-000000000020', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Trashed FLS Thread', Status: 'Trash', DeletionState: 'Active', IsArchived: false, IsRead: true, LastMessageAt: '2026-12-30T10:00:00.000Z' },
+          { ID: '70000000-0000-4000-8000-000000000021', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Purged Thread', Status: 'Trash', DeletionState: 'Purged', IsArchived: false, IsRead: true, LastMessageAt: '2026-12-30T10:00:00.000Z' },
+        ],
+        Messages: [
+          { ID: '80000000-0000-4000-8000-000000000020', ThreadID: '70000000-0000-4000-8000-000000000020', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'o-fls-1', Direction: 'Inbound', SourceChannelKind: 'Email', SenderName: 'Bob', SenderAddress: 'bob@contoso.test', IsRead: true, IsDraft: false, OutboxState: 'None' },
+        ],
+      });
+
+      const user = makeAliceUser();
+      const service = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
+
+      // 1. P1-A: FLS denying 'DeletionState' blocks Restore, PermanentDelete, and EmptyTrash BEFORE touching provider
+      const applySpy = vi
+        .spyOn(OutlookGraphInboxProvider.prototype, 'ApplyAction')
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, UpdatedCount: 1 });
+      const emptySpy = vi
+        .spyOn(OutlookGraphInboxProvider.prototype, 'EmptyTrash')
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, DeletedCount: 1 });
+
+      const flsDeniedProvider = {
+        ...Provider,
+        EntityByName: (name: string) => ({
+          ...(Provider.EntityByName(name) as unknown as Record<string, unknown>),
+          FieldLevelSecurityApplies: true,
+          GetDeniedUpdateFields: () => new Set(['deletionstate']),
+        }),
+      } as unknown as IMetadataProvider;
+
+      const flsRestore = await service.RestoreThread(flsDeniedProvider, user, '70000000-0000-4000-8000-000000000020');
+      expect(flsRestore.Success).toBe(false);
+      expect(flsRestore.ErrorMessage).toContain('DeletionState');
+
+      const flsPerm = await service.PermanentDeleteThread(flsDeniedProvider, user, '70000000-0000-4000-8000-000000000020');
+      expect(flsPerm.Success).toBe(false);
+      expect(flsPerm.ErrorMessage).toContain('DeletionState');
+
+      const flsEmpty = await service.EmptyTrash(flsDeniedProvider, user);
+      expect(flsEmpty.Success).toBe(false);
+      expect(flsEmpty.ErrorMessage).toContain('DeletionState');
+      expect(applySpy).not.toHaveBeenCalled();
+      expect(emptySpy).not.toHaveBeenCalled();
+
+      // 2. P1-B: UpdateAccessibleThread MUST NOT reopen/archive/snooze a Trash thread or mutate a Purged thread
+      expect(
+        (await service.UpdateAccessibleThread(Provider, user, '70000000-0000-4000-8000-000000000020', { Status: 'Open' })).Success,
+      ).toBe(false);
+      expect(
+        (await service.UpdateAccessibleThread(Provider, user, '70000000-0000-4000-8000-000000000020', { Status: 'Archived', IsArchived: true })).Success,
+      ).toBe(false);
+      expect(
+        (await service.UpdateAccessibleThread(Provider, user, '70000000-0000-4000-8000-000000000021', { Status: 'Open' })).Success,
+      ).toBe(false);
+      expect((await service.RestoreThread(Provider, user, '70000000-0000-4000-8000-000000000021')).Success).toBe(false);
+
+      // 3. P1-C: PermanentDeleteThread fails closed when MJ: Inbox Messages query fails
+      const failingMsgProvider = {
+        ...Provider,
+        RunView: async (params: RunViewParams) => {
+          if (params.EntityName === 'MJ: Inbox Messages') {
+            return { Success: false, Results: [], TotalRowCount: 0, ErrorMessage: 'DB read timeout' };
+          }
+          return (Provider as unknown as { RunView: (p: RunViewParams) => Promise<unknown> }).RunView(params);
+        },
+      } as unknown as IMetadataProvider;
+
+      const msgFailPerm = await service.PermanentDeleteThread(
+        failingMsgProvider,
+        user,
+        '70000000-0000-4000-8000-000000000020',
+      );
+      expect(msgFailPerm.Success).toBe(false);
+      expect(msgFailPerm.ErrorMessage).toContain('Failed to load thread messages');
+      expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000020')?.DeletionState).toBe('Active');
+    });
   });
 });

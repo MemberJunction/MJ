@@ -2823,7 +2823,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     let deletedCount = 0;
     const errors: string[] = [];
     const batchSize = 500; // Gmail messages.batchDelete allows up to 1,000 IDs per call; 500 keeps payload sizes modest
-    for (let i = 0; i < allIds.length; i += batchSize) {
+    let scopeDenied = false;
+    for (let i = 0; i < allIds.length && !scopeDenied; i += batchSize) {
       const chunk = allIds.slice(i, i + batchSize);
       try {
         await gmailFetchJson<void>(
@@ -2838,6 +2839,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           errors.push(
             "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
           );
+          scopeDenied = true;
           break;
         }
         for (const msgId of chunk) {
@@ -2856,6 +2858,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
               errors.push(
                 "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
               );
+              scopeDenied = true;
               break;
             } else {
               errors.push(delErr instanceof Error ? delErr.message : String(delErr));

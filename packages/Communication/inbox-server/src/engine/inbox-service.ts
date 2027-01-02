@@ -19158,6 +19158,29 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    if (thread.DeletionState === 'Purged') {
+      return {
+        Success: false,
+        ErrorMessage: 'Permanently deleted items cannot be modified.',
+      };
+    }
+    if (
+      thread.Status === 'Trash' &&
+      ((patch.Status !== undefined && patch.Status !== 'Trash') ||
+        patch.IsArchived === true ||
+        patch.SnoozedUntil != null)
+    ) {
+      return {
+        Success: false,
+        ErrorMessage: 'Items in Deleted must be restored via RestoreThread before changing status.',
+      };
+    }
+    if (patch.Status === 'Trash' && thread.Status !== 'Trash') {
+      return {
+        Success: false,
+        ErrorMessage: 'Use DeleteThread to move an item to Deleted.',
+      };
+    }
     if (patch.Status === 'Archived' || patch.IsArchived === true) {
       const acctForCap = await this.loadAccount(provider, user, thread.AccountID);
       const ctForCap = acctForCap ? await this.loadChannelType(provider, user, acctForCap.ChannelTypeID) : null;
@@ -19309,6 +19332,27 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Check caller field-level update permissions against `MJ: Inbox Threads` before touching any
+   * external provider or running system-user shared-mailbox writes.
+   */
+  private checkThreadUpdateFieldsAllowed(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    fields: ReadonlyArray<string>,
+  ): { Allowed: boolean; ErrorMessage?: string } {
+    const deniedUpdateFields = this.getDeniedUpdateFields(provider, user, 'MJ: Inbox Threads');
+    for (const fieldName of fields) {
+      if (deniedUpdateFields.has(fieldName.toLowerCase())) {
+        return {
+          Allowed: false,
+          ErrorMessage: `Caller lacks update permission on field '${fieldName}' of MJ: Inbox Threads.`,
+        };
+      }
+    }
+    return { Allowed: true };
+  }
+
+  /**
    * Soft-delete a thread (moves to Deleted / Trash for trash-capable providers, or marks
    * `DeletionState = 'Purged'` for delete-only providers) and propagates to the external provider
    * strictly when the provider declares `SupportsDelete: true`. Fails closed if provider propagation errors.
@@ -19329,12 +19373,25 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'This item has already been permanently deleted.' };
+    }
     const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
     if (!caps || caps.SupportsDelete !== true) {
       return { Success: false, ErrorMessage: 'Deleting messages is not supported by this channel provider.' };
     }
 
     const supportsTrash = Boolean(caps.SupportsTrash);
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(
+      provider,
+      user,
+      supportsTrash
+        ? ['Status', 'IsArchived', 'SnoozedUntil']
+        : ['Status', 'IsArchived', 'SnoozedUntil', 'DeletionState'],
+    );
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
+    }
     const previousStatus = thread.Status;
     const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
       Status: 'Trash',
@@ -19398,8 +19455,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!canRestore) {
       return { Success: false, ErrorMessage: 'Restoring deleted items is not supported by this channel provider.' };
     }
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'Permanently deleted items cannot be restored.' };
+    }
     if (thread.Status !== 'Trash') {
       return { Success: false, ErrorMessage: 'Only items in Deleted can be restored.' };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, [
+      'Status',
+      'IsArchived',
+      'SnoozedUntil',
+      'DeletionState',
+    ]);
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
     }
 
     const previousStatus = thread.Status;
@@ -19454,8 +19523,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!caps || (!caps.SupportsTrash && !caps.SupportsDelete)) {
       return { Success: false, ErrorMessage: 'Permanent deletion is not supported by this channel provider.' };
     }
+    if (thread.DeletionState === 'Purged') {
+      return { Success: false, ErrorMessage: 'This item has already been permanently deleted.' };
+    }
     if (thread.Status !== 'Trash') {
       return { Success: false, ErrorMessage: 'Only items in Deleted can be permanently deleted.' };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, [
+      'Status',
+      'IsArchived',
+      'SnoozedUntil',
+      'DeletionState',
+    ]);
+    if (!flsCheck.Allowed) {
+      return { Success: false, ErrorMessage: flsCheck.ErrorMessage };
     }
 
     const previousStatus = thread.Status;
@@ -19658,6 +19739,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ProviderDeletedCount: 0,
         EmptiedAccounts: [],
         ErrorMessage: 'Caller lacks update permission on Inbox Threads.',
+      };
+    }
+    const flsCheck = this.checkThreadUpdateFieldsAllowed(provider, user, ['DeletionState']);
+    if (!flsCheck.Allowed) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage: flsCheck.ErrorMessage,
       };
     }
 
@@ -20075,7 +20166,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (!channelType || !channelType.IsActive) return { Propagated: false, SkippedInactive: true };
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
-      const messages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant);
+      const msgLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);
+      if (!msgLoad.Success) {
+        return {
+          Propagated: false,
+          ErrorMessage: 'Failed to load thread messages for provider propagation.',
+        };
+      }
+      const messages = msgLoad.Messages;
       const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
       const providerMsgIds = syncedMessages
         .map((m) => m.ProviderMessageID?.trim())
@@ -20178,6 +20276,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           act.Action === 'Delete' || act.Action === 'Restore' || act.Action === 'PermanentDelete';
         const targetIds = isTrashLifecycleAction ? deleteRestoreEligibleProviderIds : providerMsgIds;
         if (isTrashLifecycleAction && targetIds.length === 0) {
+          const hasNonDraftMessages = syncedMessages.length > 0 || messages.some((m) => !m.IsDraft);
+          if (hasNonDraftMessages) {
+            propagationErrors.push(
+              `Cannot propagate ${act.Action}: thread messages are missing provider message IDs.`,
+            );
+          }
           continue;
         }
         const actionRes = await driver.ApplyAction(channelCtx, {
