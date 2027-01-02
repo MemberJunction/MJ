@@ -199,7 +199,7 @@ export function FormatTrayNotificationPreview(
         return '';
     }
     const stripped = rawText
-        .replace(/<[^>]*>/g, ' ')
+        .replace(/<[^<>]*>/g, ' ')
         .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
         .replace(/[`*_~#>]+/g, ' ')
