@@ -1,5 +1,11 @@
-import { CommunicationEngine, ProcessedMessageServer } from "@memberjunction/communication-engine";
-import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
+import {
+    CommunicationEngine,
+    EvaluatePrincipalEligibilityBatch,
+    FormatPrincipalEligibilityErrorDetail,
+    PrincipalRecordKey,
+    ProcessedMessageServer,
+} from "@memberjunction/communication-engine";
+import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, PrincipalRecordRef, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
 import { EntityInfo, FieldSecurityError, IMetadataProvider, IRunViewProvider, IsClientSafeRefusal, LogError, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { MJListDetailEntityType, MJListEntityType, MJTemplateEntityExtended, MJTemplateParamEntity } from "@memberjunction/core-entities";
@@ -83,7 +89,72 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                 return await this.runEntityCommunicationWithCompliancePipeline(params, entityInfo, entityMessageType, records, contextUser, provider);
             }
 
-            const recipients = await this.PopulateRecipientContextData(entityInfo, entityMessageType, params.Message, records, contextUser, provider);
+            // Default path (UseCompliancePipeline: false): enforce BaseCommunicationPrincipal.CheckEligibility
+            // in one batch before loading related template data or calling SendMessages (including PreviewOnly).
+            const ineligibleByIndex = new Map<number, string>();
+            const eligibleRecords: EntityCommunicationRecord[] = [];
+            const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: recipient key is single-column PK (matches PopulateRecipientContextData and compliance pipeline)
+            if (records.length > 0 && pkField) {
+                const pkName = pkField.Name;
+                const refsWithIndex: Array<{ index: number; ref: PrincipalRecordRef }> = [];
+                for (let i = 0; i < records.length; i++) {
+                    const rawPk = records[i][pkName];
+                    if (rawPk !== null && rawPk !== undefined && String(rawPk).trim().length > 0) {
+                        refsWithIndex.push({
+                            index: i,
+                            ref: { EntityID: entityInfo.ID, RecordID: String(rawPk) },
+                        });
+                    }
+                }
+                if (refsWithIndex.length > 0) {
+                    const eligibility = await EvaluatePrincipalEligibilityBatch(
+                        refsWithIndex.map(x => x.ref),
+                        {
+                            ChannelID: entityMessageType.BaseMessageTypeID,
+                            MessageClass: params.Message.MessageClass ?? 'Operational',
+                        },
+                        contextUser,
+                        provider,
+                    );
+                    const entityErr = eligibility.EntityErrors.get(entityInfo.ID.toLowerCase());
+                    if (entityErr) {
+                        throw new Error(FormatPrincipalEligibilityErrorDetail(entityErr));
+                    }
+                    for (const { index, ref } of refsWithIndex) {
+                        const dec = eligibility.Decisions.get(PrincipalRecordKey(ref, provider));
+                        if (dec && !dec.Eligible) {
+                            ineligibleByIndex.set(
+                                index,
+                                dec.Detail ?? dec.ReasonCode ?? 'Principal is not eligible to receive communications',
+                            );
+                        }
+                    }
+                }
+                for (let i = 0; i < records.length; i++) {
+                    if (!ineligibleByIndex.has(i)) {
+                        eligibleRecords.push(records[i]);
+                    }
+                }
+            } else {
+                eligibleRecords.push(...records);
+            }
+
+            const populatedEligible = eligibleRecords.length > 0
+                ? await this.PopulateRecipientContextData(entityInfo, entityMessageType, params.Message, eligibleRecords, contextUser, provider)
+                : [];
+            const recipients: EntityCommunicationRecipient[] = [];
+            let nextPopulated = 0;
+            for (let i = 0; i < records.length; i++) {
+                const skipReason = ineligibleByIndex.get(i);
+                if (skipReason) {
+                    recipients.push({
+                        Recipient: { To: undefined, ContextData: {} } as MessageRecipient,
+                        SkipReason: skipReason,
+                    });
+                } else {
+                    recipients.push(populatedEligible[nextPopulated++]);
+                }
+            }
             return await this.SendToRecipients(params, recipients, contextUser);
         }
         catch (e) {

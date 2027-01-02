@@ -64,12 +64,19 @@ vi.mock('@memberjunction/core', () => {
 });
 
 vi.mock('@memberjunction/communication-types', () => ({
-  BaseCommunicationPrincipal: class {},
+  BaseCommunicationPrincipal: class {
+    public async CheckEligibility() {
+      return new Map();
+    }
+  },
   CommunicationEngineBase: {
     Instance: {
+      Loaded: true,
+      Principals: [],
       BaseMessageTypes: [],
       ProviderToUse: undefined,
       ContextUser: undefined,
+      Config: vi.fn().mockResolvedValue(undefined),
     },
   },
   MessageRecipient: class {

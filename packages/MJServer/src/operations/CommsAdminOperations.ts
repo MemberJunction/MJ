@@ -93,7 +93,10 @@ import {
   CommsActivityWorker,
   CommunicationEngine,
   ComplianceGate,
+  EvaluatePrincipalEligibilityBatch,
+  FormatPrincipalEligibilityErrorDetail,
   JurisdictionResolver,
+  PrincipalRecordKey,
   type ComplianceMetadataSource,
 } from '@memberjunction/communication-engine';
 import {
@@ -838,6 +841,45 @@ export class CommsSimulateComplianceGateServerOperation extends CommunicationsSi
       input.MessageClass === 'Operational' || input.MessageClass === 'Transactional'
         ? input.MessageClass
         : 'Marketing';
+
+    if (principal && input.RecordID?.trim()) {
+      const principalRef = { EntityID: principal.EntityID, RecordID: input.RecordID.trim() };
+      const eligibility = await EvaluatePrincipalEligibilityBatch(
+        [principalRef],
+        {
+          ChannelID: channelId,
+          SenderID: sender.ID,
+          PreferenceID: preference?.ID,
+          MessageClass: messageClass,
+        },
+        user,
+        provider,
+      );
+      const entityErr = eligibility.EntityErrors.get(principal.EntityID.toLowerCase());
+      if (entityErr) {
+        return {
+          Success: false,
+          ErrorMessage: FormatPrincipalEligibilityErrorDetail(entityErr),
+        };
+      }
+      const decision = eligibility.Decisions.get(PrincipalRecordKey(principalRef, provider));
+      if (decision && !decision.Eligible) {
+        const detail = decision.Detail ?? decision.ReasonCode ?? 'Principal is not eligible to receive communications';
+        const simResult = {
+          Decision: 'Blocked' as const,
+          Reason: 'PrincipalIneligible',
+          ReasonCode: decision.ReasonCode,
+          Detail: detail,
+        };
+        return {
+          Success: true,
+          Decision: simResult.Decision,
+          Reason: simResult.Reason,
+          Detail: simResult.Detail,
+          ResultJSON: JSON.stringify(simResult, null, 2),
+        };
+      }
+    }
 
     const mockEndpoint = {
       ID: '00000000-0000-0000-0000-000000000000',

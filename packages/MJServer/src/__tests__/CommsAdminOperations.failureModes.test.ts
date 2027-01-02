@@ -24,7 +24,17 @@ import type {
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
-import type { BaseMessageResult, CreateDomainAuthResult, DomainDNSRecord, VerifyDomainAuthResult } from '@memberjunction/communication-types';
+import {
+  BaseCommunicationPrincipal,
+  CommunicationEngineBase,
+  type BaseMessageResult,
+  type CreateDomainAuthResult,
+  type DomainDNSRecord,
+  type PrincipalEligibilityDecision,
+  type PrincipalRecordRef,
+  type VerifyDomainAuthResult,
+} from '@memberjunction/communication-types';
+import { RegisterClass } from '@memberjunction/global';
 import { CommsFakes, FakeMetadataProvider, FakeViews, FilterValue, MakeFakeEntity, type FakeEntity, type FakeEntityBehaviour } from './commsTestFakes.js';
 import { COMMS_ADMIN_AUTHORIZATION_ID, DEVELOPER_ROLE_ID, MakeAuthorization, MakeGrant, MakeUser, UI_ROLE_ID } from './commsTestUsers.js';
 
@@ -1310,6 +1320,65 @@ describe('Communications.SimulateComplianceGate', () => {
     expect(views.CallsFor('MJ: Communication Suppressions')).toHaveLength(1);
     expect(res.Output?.Success ?? res.Success).toBe(false);
     expect(res.Output?.Decision).toBeUndefined();
+  });
+
+  it('blocks with PrincipalIneligible when the principal driver declares the record ineligible', async () => {
+    const SIM_DRIVER_KEY = 'TestSimulateGateEligibilityDriver';
+    let driverThrow: Error | null = null;
+    @RegisterClass(BaseCommunicationPrincipal, SIM_DRIVER_KEY)
+    class TestSimulateGateEligibilityDriver extends BaseCommunicationPrincipal {
+      public override async CheckEligibility(records: PrincipalRecordRef[]): Promise<Map<string, PrincipalEligibilityDecision>> {
+        if (driverThrow) throw driverThrow;
+        const m = new Map<string, PrincipalEligibilityDecision>();
+        for (const r of records) {
+          m.set(`${r.EntityID.toLowerCase()}:${r.RecordID}`, {
+            Eligible: false,
+            ReasonCode: 'PrincipalArchived',
+            Detail: 'Archived in source system',
+          });
+        }
+        return m;
+      }
+      public async ResolveEndpoints() { return new Map(); }
+      public async ResolveJurisdiction() { return new Map(); }
+      public async ResolveAttributes() { return new Map(); }
+    }
+    void TestSimulateGateEligibilityDriver;
+
+    const loadedSpy = vi.spyOn(CommunicationEngineBase.Instance, 'Loaded', 'get').mockReturnValue(true);
+    const principalsSpy = vi.spyOn(CommunicationEngineBase.Instance, 'Principals', 'get').mockReturnValue([
+      { ID: 'principal-1', EntityID: 'entity-contacts', Status: 'Active', DriverClass: SIM_DRIVER_KEY } as never,
+    ]);
+    try {
+      views.Serve('MJ: Communication Senders', [SENDER]);
+      views.Serve('MJ: Communication Suppressions', []);
+      views.Serve('MJ: Communication Principals', [{ ID: 'principal-1', EntityID: 'entity-contacts' }]);
+
+      const blockedRes = await simulate({
+        SenderID: 'sender-1',
+        MessageClass: 'Operational',
+        PrincipalID: 'principal-1',
+        RecordID: 'contact-archived',
+      });
+      expect(blockedRes.Output?.Success).toBe(true);
+      expect(blockedRes.Output?.Decision).toBe('Blocked');
+      expect(blockedRes.Output?.Reason).toBe('PrincipalIneligible');
+      expect(blockedRes.Output?.Detail).toBe('Archived in source system');
+
+      driverThrow = new Error('raw database stack details');
+      const errRes = await simulate({
+        SenderID: 'sender-1',
+        MessageClass: 'Operational',
+        PrincipalID: 'principal-1',
+        RecordID: 'contact-archived',
+      });
+      expect(errRes.Output?.Success).toBe(false);
+      expect(errRes.Output?.ErrorMessage).toBe('Principal eligibility check could not be completed');
+      expect(errRes.Output?.ErrorMessage).not.toContain('raw database stack details');
+    } finally {
+      loadedSpy.mockRestore();
+      principalsSpy.mockRestore();
+    }
   });
 });
 

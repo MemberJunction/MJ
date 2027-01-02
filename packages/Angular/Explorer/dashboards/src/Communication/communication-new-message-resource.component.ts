@@ -46,7 +46,11 @@ import {
 type MessageClassValue = ComposeMessageClass;
 type DeliveryGuaranteeOption = '' | NonNullable<MJCommunicationProviderEntity['DeliveryGuarantee']>;
 type RecipientMode = 'audience' | 'single';
-type AudienceSkipReason = 'MISSING_RECIPIENT_FIELD' | 'INVALID_RECIPIENT_FIELD' | 'EXCLUDED_BY_SOURCE';
+type AudienceSkipReason =
+  | 'MISSING_RECIPIENT_FIELD'
+  | 'INVALID_RECIPIENT_FIELD'
+  | 'EXCLUDED_BY_SOURCE'
+  | 'PRINCIPAL_INELIGIBLE';
 
 type SenderRow = Pick<
   MJCommunicationSenderEntity,
@@ -1060,6 +1064,7 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     const parsed = this.parseArrayField(raw);
     const validReasons: ReadonlySet<string> = new Set([
       'EXCLUDED_BY_SOURCE',
+      'PRINCIPAL_INELIGIBLE',
       'MISSING_RECIPIENT_FIELD',
       'INVALID_RECIPIENT_FIELD',
     ]);
@@ -1082,10 +1087,16 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
     }
     const labels: Readonly<Record<AudienceSkipReason, string>> = {
       EXCLUDED_BY_SOURCE: 'Excluded by holdout source',
+      PRINCIPAL_INELIGIBLE: 'Principal ineligible',
       MISSING_RECIPIENT_FIELD: `Missing ${this.RecipientField || 'recipient'}`,
       INVALID_RECIPIENT_FIELD: `Invalid ${this.RecipientField || 'recipient'}`,
     };
-    const order: AudienceSkipReason[] = ['EXCLUDED_BY_SOURCE', 'MISSING_RECIPIENT_FIELD', 'INVALID_RECIPIENT_FIELD'];
+    const order: AudienceSkipReason[] = [
+      'EXCLUDED_BY_SOURCE',
+      'PRINCIPAL_INELIGIBLE',
+      'MISSING_RECIPIENT_FIELD',
+      'INVALID_RECIPIENT_FIELD',
+    ];
     return order
       .filter((r) => (counts.get(r) ?? 0) > 0)
       .map((r) => ({ Reason: r, Label: labels[r], Count: counts.get(r) ?? 0 }));

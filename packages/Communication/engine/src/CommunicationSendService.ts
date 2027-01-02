@@ -19,6 +19,9 @@ import {
   MessageClass,
   MessagePayload,
   PrincipalAttributes,
+  PrincipalEligibilityContext,
+  PrincipalEligibilityDecision,
+  PrincipalEligibilityErrorKind,
   PrincipalMessageContext,
   PrincipalRecordRef,
   ProviderCredentialsBase,
@@ -65,6 +68,13 @@ import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUI
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
 import { RenderPayloadTemplate, TEMPLATE_RENDER_FAILED_REASON } from './PayloadTemplateRenderer';
+import {
+  AssertNoFatalPrincipalEligibilityError,
+  EvaluatePrincipalEligibilityBatch,
+  FormatPrincipalEligibilityErrorDetail,
+  PRINCIPAL_ELIGIBILITY_ERROR_DETAIL,
+  type PrincipalEligibilityEntityError,
+} from './PrincipalEligibility';
 import { CreatePrincipalDriver, PrincipalDriverClass } from './PrincipalDriver';
 import { ComplianceGate } from './compliance/ComplianceGate';
 import {
@@ -345,6 +355,13 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 const CACHE_TTL_MS = 60_000;
 
 /**
+ * How far forward `ProcessDueScheduledLogs` moves `ScheduledAt` when re-deferring an Agent-owner
+ * message whose owner principal driver is not registered on this server, so stuck rows do not
+ * starve later due logs on every sweep.
+ */
+const UNREGISTERED_OWNER_DRIVER_REDEFER_DELAY_MS = 5 * CACHE_TTL_MS;
+
+/**
  * `CommunicationSendResult.ErrorMessage` when a send names no usable sender: the envelope's
  * `SenderID` does not resolve to an active sender, or it is omitted and no active default exists.
  */
@@ -431,6 +448,24 @@ export class CommunicationSendService {
   }
 
   /**
+   * Batch-checks principal eligibility via {@link EvaluatePrincipalEligibilityBatch}.
+   * Returns both matched decisions and per-entity errors (never crashing unrelated entity groups).
+   */
+  private async checkPrincipalEligibility(
+    records: PrincipalRecordRef[],
+    context: PrincipalEligibilityContext,
+    contextUser: UserInfo,
+    metadataProvider: IMetadataProvider,
+  ): Promise<{
+    Decisions: Map<string, PrincipalEligibilityDecision>;
+    EntityErrors: Map<string, PrincipalEligibilityEntityError>;
+  }> {
+    return EvaluatePrincipalEligibilityBatch(records, context, contextUser, metadataProvider, {
+      EnsureEngineLoaded: false,
+    });
+  }
+
+  /**
    * Resolves endpoints for principal records by calling each entity's principal driver. Returns a
    * map keyed by `<EntityID lower-cased>:<RecordID>`.
    */
@@ -498,11 +533,60 @@ export class CommunicationSendService {
     const principalRefs = params.Recipients.map((r) => r.Principal).filter(
       (p): p is PrincipalRecordRef => Boolean(p),
     );
-    const resolvedMap = await this.ResolveEndpoints(principalRefs, params.Envelope.ChannelID, contextUser);
-    const attrMap = await this.resolveAllAttributes(principalRefs, contextUser);
-    const jurMap = await this.resolveAllJurisdictions(principalRefs, contextUser);
+    const eligibilityContext: PrincipalEligibilityContext = {
+      ChannelID: params.Envelope.ChannelID,
+      SenderID: sender.ID,
+      PreferenceID: params.Envelope.PreferenceID,
+      MessageClass: params.Envelope.MessageClass,
+    };
 
-    const endpointIds = this.collectEndpointIds(resolvedMap, params.Recipients);
+    // Check principal eligibility BEFORE endpoint resolution, attribute/jurisdiction loading,
+    // consent bridges, and compliance gate evaluation so ineligible principals create zero
+    // endpoints, trigger zero bridge reads, and hard-block across Enforce/Shadow/Off modes.
+    const eligibilityResult = await this.checkPrincipalEligibility(
+      principalRefs,
+      eligibilityContext,
+      contextUser,
+      metadataProvider,
+    );
+    const eligibilityMap = eligibilityResult.Decisions;
+    const eligibilityEntityErrors = eligibilityResult.EntityErrors;
+    const blockedEligibilityByIndex = new Map<
+      number,
+      { Reason: string; Detail: string; EligibilityErrorKind?: PrincipalEligibilityErrorKind }
+    >();
+    const eligibleRecipients: EvaluateEligibilityParams['Recipients'] = [];
+    const eligiblePrincipalRefs: PrincipalRecordRef[] = [];
+    for (let i = 0; i < params.Recipients.length; i++) {
+      const rec = params.Recipients[i];
+      if (rec.Principal) {
+        const entityErr = eligibilityEntityErrors.get(rec.Principal.EntityID.toLowerCase());
+        if (entityErr) {
+          blockedEligibilityByIndex.set(i, {
+            Reason: 'PrincipalEligibilityError',
+            Detail: FormatPrincipalEligibilityErrorDetail(entityErr),
+            EligibilityErrorKind: entityErr.Kind,
+          });
+          continue;
+        }
+        const dec = eligibilityMap.get(PrincipalRecordKey(rec.Principal, metadataProvider));
+        if (dec && !dec.Eligible) {
+          blockedEligibilityByIndex.set(i, {
+            Reason: 'PrincipalIneligible',
+            Detail: dec.Detail ?? dec.ReasonCode ?? 'Principal is not eligible to receive communications',
+          });
+          continue;
+        }
+        eligiblePrincipalRefs.push(rec.Principal);
+      }
+      eligibleRecipients.push(rec);
+    }
+
+    const resolvedMap = await this.ResolveEndpoints(eligiblePrincipalRefs, params.Envelope.ChannelID, contextUser);
+    const attrMap = await this.resolveAllAttributes(eligiblePrincipalRefs, contextUser);
+    const jurMap = await this.resolveAllJurisdictions(eligiblePrincipalRefs, contextUser);
+
+    const endpointIds = this.collectEndpointIds(resolvedMap, eligibleRecipients);
     const endpointIdSet = new UUIDSet(endpointIds);
     const loadedEndpointIdSet = new UUIDSet();
     const allEndpointEntities: MJCommunicationEndpointEntity[] = [];
@@ -516,7 +600,7 @@ export class CommunicationSendService {
     }
     const missingResolvedEndpointIds = endpointIds.filter((id) => !loadedEndpointIdSet.Has(id));
     const adHocEndpointMap = await this.batchLoadAdHocEndpoints(
-      params.Recipients,
+      eligibleRecipients,
       params.Envelope.ChannelID,
       contextUser,
       missingResolvedEndpointIds,
@@ -542,13 +626,40 @@ export class CommunicationSendService {
       }
     }
 
-    // Collect owning principals of Agent endpoints so owner opt-outs and suppressions are inherited.
-    const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities, metadataProvider);
-    const preloadedPrincipalKeys = new Set<string>(compliancePrincipals.map((p) => PrincipalRecordKey(p, metadataProvider)));
-    const suppressions = await this.loadSuppressions(endpointIds, compliancePrincipals, contextUser);
+    // Collect owning principals of Agent endpoints so owner opt-outs, suppressions, and eligibility
+    // are inherited. Check any newly discovered owner principals before consent-bridge evaluation.
+    const compliancePrincipals = collectPrincipalsWithAgentOwners(eligiblePrincipalRefs, allEndpointEntities, metadataProvider);
+    const checkedPrincipalKeys = new Set<string>(principalRefs.map((p) => PrincipalRecordKey(p, metadataProvider)));
+    const uncheckedOwners = compliancePrincipals.filter(
+      (p) => !checkedPrincipalKeys.has(PrincipalRecordKey(p, metadataProvider)),
+    );
+    if (uncheckedOwners.length > 0) {
+      const ownerEligibility = await this.checkPrincipalEligibility(
+        uncheckedOwners,
+        eligibilityContext,
+        contextUser,
+        metadataProvider,
+      );
+      for (const [k, v] of ownerEligibility.Decisions.entries()) {
+        eligibilityMap.set(k, v);
+      }
+      for (const [k, v] of ownerEligibility.EntityErrors.entries()) {
+        eligibilityEntityErrors.set(k, v);
+      }
+      for (const owner of uncheckedOwners) {
+        checkedPrincipalKeys.add(PrincipalRecordKey(owner, metadataProvider));
+      }
+    }
+    const eligibleCompliancePrincipals = compliancePrincipals.filter((p) => {
+      if (eligibilityEntityErrors.has(p.EntityID.toLowerCase())) return false;
+      const dec = eligibilityMap.get(PrincipalRecordKey(p, metadataProvider));
+      return !(dec && !dec.Eligible);
+    });
+    const preloadedPrincipalKeys = new Set<string>(eligibleCompliancePrincipals.map((p) => PrincipalRecordKey(p, metadataProvider)));
+    const suppressions = await this.loadSuppressions(endpointIds, eligibleCompliancePrincipals, contextUser);
     const loadedSuppressionIds = new UUIDSet(suppressions.map((s) => s.ID));
     const prefMap = preference
-      ? await this.loadPrincipalPreferences(compliancePrincipals, preference.ID, senderChain, contextUser)
+      ? await this.loadPrincipalPreferences(eligibleCompliancePrincipals, preference.ID, senderChain, contextUser)
       : new Map<string, MJCommunicationPrincipalPreferenceEntity>();
 
     const gate = new ComplianceGate(new JurisdictionResolver());
@@ -557,9 +668,9 @@ export class CommunicationSendService {
     const now = new Date();
 
     // Discover registered consent bridges once per EvaluateEligibility/Send call (cached by entity)
-    // and evaluate all known recipients/owners concurrently with bounded concurrency.
+    // and evaluate all known eligible recipients/owners concurrently with bounded concurrency.
     const bridgeDiscoveryCache = new ConsentBridgeDiscoveryCache();
-    const bridgeEvalContexts: ExternalConsentEvalContext[] = compliancePrincipals.map((ref) => ({
+    const bridgeEvalContexts: ExternalConsentEvalContext[] = eligibleCompliancePrincipals.map((ref) => ({
       Principal: ref,
       ChannelID: params.Envelope.ChannelID,
       PreferenceID: params.Envelope.PreferenceID,
@@ -577,7 +688,19 @@ export class CommunicationSendService {
       },
     );
 
-    for (const rec of params.Recipients) {
+    for (let i = 0; i < params.Recipients.length; i++) {
+      const rec = params.Recipients[i];
+      const blockedPre = blockedEligibilityByIndex.get(i);
+      if (blockedPre) {
+        blocked.push({
+          Principal: rec.Principal,
+          Reason: blockedPre.Reason,
+          Detail: blockedPre.Detail,
+          ...(blockedPre.EligibilityErrorKind ? { EligibilityErrorKind: blockedPre.EligibilityErrorKind } : {}),
+        });
+        continue;
+      }
+
       const endpoint = await this.pickEndpointForRecipient(
         rec,
         params.Envelope.ChannelID,
@@ -623,6 +746,42 @@ export class CommunicationSendService {
           : undefined;
       if (ownerPrincipal) {
         const ownerKey = PrincipalRecordKey(ownerPrincipal, metadataProvider);
+        if (!checkedPrincipalKeys.has(ownerKey)) {
+          checkedPrincipalKeys.add(ownerKey);
+          const ownerEligibility = await this.checkPrincipalEligibility(
+            [ownerPrincipal],
+            eligibilityContext,
+            contextUser,
+            metadataProvider,
+          );
+          for (const [k, v] of ownerEligibility.Decisions.entries()) {
+            eligibilityMap.set(k, v);
+          }
+          for (const [k, v] of ownerEligibility.EntityErrors.entries()) {
+            eligibilityEntityErrors.set(k, v);
+          }
+        }
+        const ownerEntityErr = eligibilityEntityErrors.get(ownerPrincipal.EntityID.toLowerCase());
+        if (ownerEntityErr) {
+          blocked.push({
+            Principal: rec.Principal,
+            Endpoint: resolvedEndpoint,
+            Reason: 'PrincipalEligibilityError',
+            Detail: FormatPrincipalEligibilityErrorDetail(ownerEntityErr),
+            EligibilityErrorKind: ownerEntityErr.Kind,
+          });
+          continue;
+        }
+        const ownerDecision = eligibilityMap.get(ownerKey);
+        if (ownerDecision && !ownerDecision.Eligible) {
+          blocked.push({
+            Principal: rec.Principal,
+            Endpoint: resolvedEndpoint,
+            Reason: 'PrincipalIneligible',
+            Detail: ownerDecision.Detail ?? ownerDecision.ReasonCode ?? 'Owner principal is not eligible to receive communications',
+          });
+          continue;
+        }
         if (!preloadedPrincipalKeys.has(ownerKey)) {
           preloadedPrincipalKeys.add(ownerKey);
           const ownerSuppressions = await this.loadSuppressions([], [ownerPrincipal], contextUser);
@@ -1015,6 +1174,13 @@ export class CommunicationSendService {
       { Envelope: params.Envelope, Recipients: params.Recipients },
       contextUser,
     );
+
+    // Transient eligibility driver failures, malformed returns, and direct-principal unregistered
+    // drivers throw PrincipalEligibilityCheckError out of Send() just like ResolveEndpoints
+    // failures so work-queue chunks retry instead of silently dropping messages. An Agent endpoint
+    // whose OwnerPrincipal driver is unregistered stays Blocked fail-closed without crashing
+    // unrelated recipients in the batch.
+    AssertNoFatalPrincipalEligibilityError(eligibility.Blocked);
 
     const outcomes: SendRecipientOutcome[] = eligibility.Blocked.map((b) => ({
       Principal: b.Principal,
@@ -3726,6 +3892,34 @@ export class CommunicationSendService {
         );
         if (eligibility.Blocked.length > 0 || eligibility.Sendable.length === 0) {
           const block = eligibility.Blocked[0];
+          if (block?.Reason === 'PrincipalEligibilityError') {
+            if (block.EligibilityErrorKind === 'UnregisteredDriver') {
+              // Unregistered Agent owner driver (direct principals are already excluded by
+              // entitiesWithoutPrincipalDriver): leave Pending with DeferredPayload intact and push
+              // ScheduledAt forward so stuck rows cannot starve later due logs on every sweep while
+              // a server with the driver registered can still claim and deliver them (#7922).
+              const ownerEntityId = block.Endpoint?.EndpointEntity?.OwnerPrincipalEntityID;
+              if (ownerEntityId && !this.missingPrincipalDriverLogged.Has(ownerEntityId)) {
+                this.missingPrincipalDriverLogged.Add(ownerEntityId);
+                LogError(
+                  `CommunicationSendService: deferred message ${log.ID} for Agent owner entity ${ownerEntityId} stays Pending because its principal driver is not registered on this server.`,
+                );
+              }
+              log.Status = 'Pending';
+              log.ScheduledAt = new Date((asOfUtc ?? new Date()).getTime() + UNREGISTERED_OWNER_DRIVER_REDEFER_DELAY_MS);
+              await saveLogChecked(log, 'redefer-unregistered-driver');
+              redeferred++;
+              continue;
+            }
+            // Eligibility driver error: mark Failed while keeping DeferredPayload content intact.
+            // The sweep only claims Pending rows, so this log is not automatically retried
+            // (matching any other error thrown during a sweep today).
+            log.Status = 'Failed';
+            log.ErrorMessage = block.Detail ?? PRINCIPAL_ELIGIBILITY_ERROR_DETAIL;
+            await saveLogChecked(log, 'eligibility-error');
+            failed++;
+            continue;
+          }
           log.Status = 'Failed';
           log.ErrorMessage = block?.Detail ?? block?.Reason ?? 'Blocked during scheduled dispatch';
           log.DeferredPayload = null;

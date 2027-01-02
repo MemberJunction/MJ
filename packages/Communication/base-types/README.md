@@ -302,7 +302,7 @@ Each is registered with `@RegisterClass(<base>, '<DriverClass>')` and named in a
 | Base class | Named in | Implement |
 |------------|----------|-----------|
 | `BaseComplianceRule<TMerged>` | `MJ: Communication Compliance Rule Types`.`DriverClass` | `MergeStrictest(parameterSets)`, `Evaluate(merged, ctx)` |
-| `BaseCommunicationPrincipal` | `MJ: Communication Principals`.`DriverClass` | `ResolveEndpoints`, `ResolveJurisdiction`, `ResolveAttributes`; optional `PreProcess`, `PostProcess`, `OnActivity` |
+| `BaseCommunicationPrincipal` | `MJ: Communication Principals`.`DriverClass` | `ResolveEndpoints`, `ResolveJurisdiction`, `ResolveAttributes`; optional `CheckEligibility`, `PreProcess`, `PostProcess`, `OnActivity` |
 | `BaseCommunicationSender` | `MJ: Communication Sender Types`.`DriverClass` | Optional `ResolveTemplateContext` |
 | `BaseCommunicationSuppressionPolicy` | `MJ: Communication Suppression Policies`.`DriverClass` | `Evaluate(events, parameters, contextUser)` |
 | `BaseCommunicationConsentBridge` | Discovered dynamically via `MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge)` | `BridgeKey`, `AppliesToEntity(entityID, entityName?)`, `EvaluateExternalConsent(ctx, contextUser)`, `OnConsentChanged(event, contextUser)` |

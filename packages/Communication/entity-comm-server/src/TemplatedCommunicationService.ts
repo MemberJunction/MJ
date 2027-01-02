@@ -1,4 +1,8 @@
-import { CommunicationEngine, CommunicationSendService } from '@memberjunction/communication-engine';
+import {
+  AssertNoFatalPrincipalEligibilityError,
+  CommunicationEngine,
+  CommunicationSendService,
+} from '@memberjunction/communication-engine';
 import {
   CommunicationEngineBase,
   ComplianceObligations,
@@ -206,6 +210,11 @@ export class TemplatedCommunicationService
       user,
     );
 
+    // Fail closed identically to CommunicationSendService.Send(): driver throws, malformed
+    // returns, and direct-principal unregistered drivers throw PrincipalEligibilityCheckError
+    // instead of returning Success: true and dropping recipients.
+    AssertNoFatalPrincipalEligibilityError(eligibility.Blocked);
+
     const blockedOutcomes = this.mapBlockedOutcomes(eligibility);
     if (eligibility.Sendable.length === 0) {
       return {
@@ -405,6 +414,8 @@ export class TemplatedCommunicationService
       },
       user,
     );
+
+    AssertNoFatalPrincipalEligibilityError(eligibility.Blocked);
 
     if (eligibility.Sendable.length === 0) {
       return {
