@@ -314,6 +314,84 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
     expect(runViewsSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('7b. GetViewCounts with IncludeAccountUnreadCounts batches authoritative per-account unread counts for active personal accounts only', async () => {
+    const svc = new InboxService({ HmacSecret: 'test-wave3-hmac-secret-0123456789abcdef' });
+    const acctOutlook = '11111111-1111-4111-8111-111111111111';
+    const acctTeams = '22222222-2222-4222-8222-222222222222';
+    const acctMuted = '33333333-3333-4333-8333-333333333333';
+    const acctAgent = '44444444-4444-4444-8444-444444444444';
+
+    vi.spyOn(svc as unknown as { canReadEntity: () => boolean }, 'canReadEntity').mockReturnValue(true);
+    vi.spyOn(
+      svc as unknown as { evaluateAgentListScope: () => Promise<unknown> },
+      'evaluateAgentListScope',
+    ).mockResolvedValue({ Status: 'ok', AllowedAccountIDs: null });
+    vi.spyOn(
+      svc as unknown as { loadSharedAccountPartition: () => Promise<unknown> },
+      'loadSharedAccountPartition',
+    ).mockResolvedValue({ AuthorizedIDs: [], UnauthorizedIDs: [], AllIDs: [] });
+    vi.spyOn(
+      svc as unknown as { loadInactiveAccountIds: () => Promise<unknown> },
+      'loadInactiveAccountIds',
+    ).mockResolvedValue({ Size: 0, Has: () => false, [Symbol.iterator]: function* () {} });
+    vi.spyOn(
+      svc as unknown as { findSentThreadIds: () => Promise<string[]> },
+      'findSentThreadIds',
+    ).mockResolvedValue([]);
+    vi.spyOn(
+      svc as unknown as { findAttachmentThreadIds: () => Promise<string[]> },
+      'findAttachmentThreadIds',
+    ).mockResolvedValue([]);
+    vi.spyOn(
+      svc as unknown as { resolveDriverAccessExclusions: () => Promise<unknown> },
+      'resolveDriverAccessExclusions',
+    ).mockResolvedValue({
+      ProvenanceByAccount: { Get: () => undefined, [Symbol.iterator]: function* () {} },
+      ExcludedAccountIds: { Size: 0, Has: () => false },
+      ExcludedThreadIds: { Size: 0, Has: () => false },
+      Clauses: [],
+      AllCandidateAccountsExcluded: false,
+    });
+
+    const { RunView } = await import('@memberjunction/core');
+    const runViewSpy = vi.fn(async () => ({
+      Success: true,
+      Results: [
+        { ID: acctOutlook, IsActive: true, AgentID: null },
+        { ID: acctTeams, IsActive: true, AgentID: null },
+        { ID: acctMuted, IsActive: false, AgentID: null },
+        { ID: acctAgent, IsActive: true, AgentID: '99999999-9999-4999-8999-999999999999' },
+      ],
+    }));
+    const runViewsSpy = vi.fn(async (specs: Array<{ ExtraFilter?: string; ResultType?: string }>) =>
+      specs.map((spec) => {
+        expect(spec.ResultType).toBe('count_only');
+        const f = spec.ExtraFilter ?? '';
+        if (f.includes(`AccountID = '${acctOutlook}'`)) return { Success: true, Results: [], TotalRowCount: 9 };
+        if (f.includes(`AccountID = '${acctTeams}'`)) return { Success: true, Results: [], TotalRowCount: 4 };
+        if (f.includes('IsRead = 0')) return { Success: true, Results: [], TotalRowCount: 13 };
+        return { Success: true, Results: [], TotalRowCount: 20 };
+      }),
+    );
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: runViewSpy,
+      RunViews: runViewsSpy,
+    } as unknown as InstanceType<typeof RunView>);
+
+    const user = { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Name: 'Claire', Email: 'claire@icf.example' } as UserInfo;
+    const counts = await svc.GetViewCounts({} as IMetadataProvider, user, {
+      IncludeAccountUnreadCounts: true,
+    });
+
+    expect(counts.AccountUnreadCounts).toEqual({
+      [acctOutlook]: 9,
+      [acctTeams]: 4,
+    });
+    expect(counts.AccountUnreadCounts?.[acctMuted]).toBeUndefined();
+    expect(counts.AccountUnreadCounts?.[acctAgent]).toBeUndefined();
+    expect(runViewsSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('9. GetParticipantAvatar requests 48x48 first, deduplicates concurrent fetches, negative-caches 404s, and isolates users', async () => {
     const fetchUrls: string[] = [];
     const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);

@@ -274,6 +274,7 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
 export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
   HasAttachmentsOnly?: boolean;
   IncludeViewCounts?: boolean;
+  IncludeAccountUnreadCounts?: boolean;
   IncludeAgentAccounts?: boolean;
 }
 
@@ -308,6 +309,7 @@ export interface InboxGetViewCountsInput {
   ChannelTypeID?: string;
   IncludeInactiveAccounts?: boolean;
   IncludeAgentAccounts?: boolean;
+  IncludeAccountUnreadCounts?: boolean;
 }
 
 export interface InboxGetViewCountsOutput {
@@ -333,6 +335,7 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
       ChannelTypeID: input.ChannelTypeID,
       IncludeInactiveAccounts: input.IncludeInactiveAccounts,
       IncludeAgentAccounts: input.IncludeAgentAccounts,
+      IncludeAccountUnreadCounts: input.IncludeAccountUnreadCounts,
     });
     return {
       Success: true,
@@ -2506,6 +2509,7 @@ export interface InboxListDeletedItemsOpInput {
   StartRow?: number;
   Limit?: number;
   IncludeViewCounts?: boolean;
+  IncludeAccountUnreadCounts?: boolean;
   SyncFromProvider?: boolean;
 }
 

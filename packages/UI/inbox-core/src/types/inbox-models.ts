@@ -679,6 +679,68 @@ export interface InboxWorkspaceLayoutPrefs {
   SchedulingSubView?: InboxSchedulingSubViewMode;
   /** Recently used reaction emojis persisted per user via `UserInfoEngine` (MRU order, default `[]`). */
   RecentReactionEmojis?: string[];
+  /**
+   * Persisted expanded/collapsed state for every node in the left navigation rail hierarchy
+   * (`views`, `moreViews`, `projects`, `channels`, `agentInboxes`, `account:<email-or-id>`, `folders:<accountId>`).
+   */
+  LeftRailExpanded?: InboxLeftRailExpandedState;
+}
+
+/** Top-level section node keys in the left-rail expansion hierarchy. */
+export type InboxLeftRailSectionKey = 'views' | 'moreViews' | 'projects' | 'channels' | 'agentInboxes';
+
+/** Persisted map of left-rail hierarchy node keys to their expanded (`true`) / collapsed (`false`) states. */
+export type InboxLeftRailExpandedState = Record<string, boolean>;
+
+/** Maximum safe character length accepted for any single persisted left-rail node key. */
+const MAX_LEFT_RAIL_NODE_KEY_LENGTH = 256; // accommodates email/UUID node keys while rejecting malformed payloads
+
+const CANONICAL_LEFT_RAIL_SECTION_KEYS: Readonly<Record<string, InboxLeftRailSectionKey>> = {
+  views: 'views',
+  moreviews: 'moreViews',
+  projects: 'projects',
+  channels: 'channels',
+  agentinboxes: 'agentInboxes',
+};
+
+/** Normalize a left-rail hierarchy node key to its canonical persistence key. */
+export function NormalizeLeftRailNodeKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed.length > MAX_LEFT_RAIL_NODE_KEY_LENGTH) {
+    return '';
+  }
+  const lower = trimmed.toLowerCase();
+  const section = CANONICAL_LEFT_RAIL_SECTION_KEYS[lower];
+  if (section) {
+    return section;
+  }
+  if (lower.startsWith('account:') && lower.length > 'account:'.length) {
+    return lower;
+  }
+  if (lower.startsWith('folders:') && lower.length > 'folders:'.length) {
+    return lower;
+  }
+  return '';
+}
+
+/** Sanitize and deterministically sort a persisted left-rail expansion map (retaining valid boolean entries only). */
+export function NormalizeLeftRailExpandedState(raw: unknown): InboxLeftRailExpandedState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const entries: Array<[string, boolean]> = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'boolean') continue;
+    const canonical = NormalizeLeftRailNodeKey(k);
+    if (!canonical) continue;
+    entries.push([canonical, v]);
+  }
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  const out: InboxLeftRailExpandedState = {};
+  for (const [k, v] of entries) {
+    out[k] = v;
+  }
+  return out;
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -855,6 +917,11 @@ export function NormalizeInboxLayoutPrefs(
   const recentReactionEmojis = Array.isArray(rawRecentEmojis)
     ? normalizeRecentReactionEmojiList(rawRecentEmojis)
     : [...(previous?.RecentReactionEmojis ?? [])];
+  const hasLeftRailExpanded =
+    raw !== null && raw !== undefined && ('LeftRailExpanded' in raw || 'leftRailExpanded' in raw);
+  const leftRailExpanded = hasLeftRailExpanded
+    ? NormalizeLeftRailExpandedState(raw?.LeftRailExpanded ?? raw?.leftRailExpanded)
+    : NormalizeLeftRailExpandedState(previous?.LeftRailExpanded);
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -898,6 +965,7 @@ export function NormalizeInboxLayoutPrefs(
     SchedulingOpen: schedulingOpen,
     SchedulingSubView: schedulingSubView,
     RecentReactionEmojis: recentReactionEmojis,
+    LeftRailExpanded: leftRailExpanded,
   };
 }
 
@@ -1009,6 +1077,7 @@ export interface InboxUserSettings {
     BumpOnOwnReply: InboxBumpOnOwnReplyMode;
     ShowMyDayRail: boolean;
     CalendarViewMode: InboxCalendarViewMode;
+    LeftRailExpanded?: InboxLeftRailExpandedState;
   };
   Stream: {
     UnreadOnly: boolean;
@@ -1198,6 +1267,10 @@ function parseLayoutSection(layout: Record<string, unknown>, base: InboxUserSett
   if (isCalendarViewMode(layout['CalendarViewMode'])) {
     base.Layout.CalendarViewMode = layout['CalendarViewMode'];
     base.Calendar.ViewMode = layout['CalendarViewMode'];
+  }
+  const normalizedExpanded = NormalizeLeftRailExpandedState(layout['LeftRailExpanded']);
+  if (Object.keys(normalizedExpanded).length > 0) {
+    base.Layout.LeftRailExpanded = normalizedExpanded;
   }
 }
 
@@ -1493,6 +1566,7 @@ export function InboxUserSettingsToLayoutPrefs(
     AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
     RecentReactionEmojis: [...(settings.Reactions?.RecentEmojis ?? [])],
+    LeftRailExpanded: NormalizeLeftRailExpandedState(settings.Layout.LeftRailExpanded),
   });
 }
 
@@ -1523,6 +1597,13 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       BumpOnOwnReply: prefs.BumpOnOwnReply ?? current.Layout.BumpOnOwnReply,
       ShowMyDayRail: showMyDay,
       CalendarViewMode: calendarViewMode,
+      ...(() => {
+        const nextExpanded =
+          prefs.LeftRailExpanded !== undefined
+            ? NormalizeLeftRailExpandedState(prefs.LeftRailExpanded)
+            : NormalizeLeftRailExpandedState(current.Layout.LeftRailExpanded);
+        return Object.keys(nextExpanded).length > 0 ? { LeftRailExpanded: nextExpanded } : {};
+      })(),
     },
     Stream: {
       UnreadOnly: prefs.UnreadOnly ?? current.Stream?.UnreadOnly ?? false,
@@ -2697,6 +2778,11 @@ export interface InboxWorkspaceViewCounts {
   Trash?: number;
   /** Optional per-custom-view counts keyed by lowercase `MJ: User Views.ID`. */
   CustomViews?: Record<string, number>;
+  /**
+   * Authoritative per-account unread open thread counts keyed by lowercase `AccountID`,
+   * computed across all active personal accounts independently of the active view/page slice.
+   */
+  AccountUnreadCounts?: Record<string, number>;
 }
 
 /** Complete input state passed into `MJInboxWorkspaceController`. */

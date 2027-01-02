@@ -377,7 +377,8 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
 
-    // Left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
+    // Expand More and verify left rail hides Archive/Sent/Attachments badges and 0-count badges (Snoozed)
+    fireEvent.click(getByTestId('inbox-views-more-toggle'));
     const attachmentsNav = getByTestId('inbox-view-attachments');
     expect(attachmentsNav.querySelector('.mj-inbox-rail-count')).toBeNull();
     expect(getByTestId('inbox-view-archive').querySelector('.mj-inbox-rail-count')).toBeNull();

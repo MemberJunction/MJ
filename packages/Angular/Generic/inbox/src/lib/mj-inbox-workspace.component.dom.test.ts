@@ -213,6 +213,7 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       const root = fixture.nativeElement as HTMLElement;
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-att"]')?.textContent?.trim()).toBe('2');
       expect(root.querySelector('[data-testid="inbox-thread-attachment-badge-thr-no-att"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
       const attNav = root.querySelector<HTMLButtonElement>('[data-testid="inbox-view-attachments"]');
       expect(attNav?.querySelector('.mj-inbox-rail-count')).toBeNull();
       expect(root.querySelector('[data-testid="inbox-view-archive"] .mj-inbox-rail-count')).toBeNull();
@@ -715,8 +716,11 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       vi.useRealTimers();
     });
     const now = new Date();
-    const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0).toISOString();
-    const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 0, 0, 0).toISOString();
+    const dayOfWeek = now.getDay();
+    const workWeekOffset = dayOfWeek === 6 ? -1 : dayOfWeek === 0 ? -2 : 0;
+    const workDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + workWeekOffset);
+    const eventStart = new Date(workDay.getFullYear(), workDay.getMonth(), workDay.getDate(), 10, 0, 0, 0).toISOString();
+    const eventEnd = new Date(workDay.getFullYear(), workDay.getMonth(), workDay.getDate(), 11, 0, 0, 0).toISOString();
     const userASource = {
       SourceID: 'acct-a::primary',
       AccountID: 'acct-a',

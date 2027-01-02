@@ -361,6 +361,7 @@ describe('Phase 1 & Phase 2 UI — Deterministic Front Door, Disambiguation, Dis
     });
     ws.Mount(host);
 
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
     const advBtn = host.querySelector('[data-testid="inbox-views-advanced-btn"]') as HTMLButtonElement;
     expect(advBtn).not.toBeNull();
     advBtn.click();

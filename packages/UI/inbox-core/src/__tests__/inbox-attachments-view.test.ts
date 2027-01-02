@@ -356,7 +356,8 @@ describe('Inbox Thread List Attachment Badge + Built-In Attachments View (L0 + L
     ctrl.Mount(host);
 
     try {
-      // Left rail omits noisy badges on Archive/Sent/Attachments and hides 0-count badges (Snoozed)
+      // Expand More to inspect secondary views; left rail omits noisy badges on Archive/Sent/Attachments and hides 0-count badges (Snoozed)
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-views-more-toggle"]')!.click();
       const attNavBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-attachments"]');
       expect(attNavBtn).not.toBeNull();
       expect(attNavBtn?.querySelector('.mj-inbox-rail-count')).toBeNull();

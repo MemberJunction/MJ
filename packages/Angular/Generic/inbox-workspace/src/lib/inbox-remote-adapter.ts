@@ -1072,7 +1072,12 @@ class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
 
 /** Lightweight client proxy for `Inbox.GetViewCounts` server operation. */
 class InboxGetViewCountsClientOperation extends BaseRemotableOperation<
-  { AccountID?: string; ChannelTypeID?: string; IncludeInactiveAccounts?: boolean },
+  {
+    AccountID?: string;
+    ChannelTypeID?: string;
+    IncludeInactiveAccounts?: boolean;
+    IncludeAccountUnreadCounts?: boolean;
+  },
   { Success: boolean; ViewCountsJSON: string; ErrorMessage?: string }
 > {
   public readonly OperationKey = 'Inbox.GetViewCounts';
@@ -1086,6 +1091,7 @@ class InboxListDeletedItemsClientOperation extends BaseRemotableOperation<
     StartRow?: number;
     Limit?: number;
     IncludeViewCounts?: boolean;
+    IncludeAccountUnreadCounts?: boolean;
     SyncFromProvider?: boolean;
   },
   {
@@ -1826,6 +1832,7 @@ export class InboxRemoteDataAdapter {
     const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
     } = {
       ...this.buildListThreadsInput(
         view,
@@ -1836,6 +1843,7 @@ export class InboxRemoteDataAdapter {
         options?.AccountID ?? null,
       ),
       IncludeViewCounts: true,
+      IncludeAccountUnreadCounts: true,
     };
 
     const [
@@ -1945,7 +1953,10 @@ export class InboxRemoteDataAdapter {
   ): Promise<InboxWorkspaceViewCounts | null> {
     try {
       const res = await new InboxGetViewCountsClientOperation().Execute(
-        { ChannelTypeID: channelTypeID ?? undefined },
+        {
+          ChannelTypeID: channelTypeID ?? undefined,
+          IncludeAccountUnreadCounts: true,
+        },
         { provider: this.provider },
       );
       if (!res.Success || !res.Output || res.Output.Success === false) {
@@ -1962,6 +1973,17 @@ export class InboxRemoteDataAdapter {
     try {
       const parsed = JSON.parse(raw) as Partial<InboxWorkspaceViewCounts>;
       if (!parsed || typeof parsed !== 'object') return null;
+      let accountUnreadCounts: Record<string, number> | undefined;
+      if (parsed.AccountUnreadCounts && typeof parsed.AccountUnreadCounts === 'object') {
+        const normalized: Record<string, number> = {};
+        for (const [acctKey, count] of Object.entries(parsed.AccountUnreadCounts)) {
+          const cleanKey = acctKey.trim().toLowerCase();
+          if (cleanKey && typeof count === 'number' && Number.isFinite(count)) {
+            normalized[cleanKey] = Math.max(0, Math.floor(count));
+          }
+        }
+        accountUnreadCounts = normalized;
+      }
       return {
         Inbox: typeof parsed.Inbox === 'number' && Number.isFinite(parsed.Inbox) ? Math.max(0, parsed.Inbox) : 0,
         ...(typeof parsed.InboxUnread === 'number' && Number.isFinite(parsed.InboxUnread)
@@ -1979,6 +2001,7 @@ export class InboxRemoteDataAdapter {
         ...(typeof parsed.Trash === 'number' && Number.isFinite(parsed.Trash)
           ? { Trash: Math.max(0, parsed.Trash) }
           : {}),
+        ...(accountUnreadCounts ? { AccountUnreadCounts: accountUnreadCounts } : {}),
       };
     } catch {
       return null;
@@ -2004,7 +2027,9 @@ export class InboxRemoteDataAdapter {
           AccountID: accountID ?? undefined,
           StartRow: startRow > 0 ? startRow : undefined,
           Limit: limit,
-          ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
+          ...(includeViewCounts
+            ? { IncludeViewCounts: true, IncludeAccountUnreadCounts: true }
+            : {}),
           SyncFromProvider: startRow === 0,
         },
         { provider: this.provider },
@@ -2026,9 +2051,12 @@ export class InboxRemoteDataAdapter {
     const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
       HasAttachmentsOnly?: boolean;
       IncludeViewCounts?: boolean;
+      IncludeAccountUnreadCounts?: boolean;
     } = {
       ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly, accountID),
-      ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
+      ...(includeViewCounts
+        ? { IncludeViewCounts: true, IncludeAccountUnreadCounts: true }
+        : {}),
     };
     const res = await new InboxListThreadsOperation().Execute(baseInput, { provider: this.provider });
     if (!res.Success || !res.Output) {
@@ -2226,10 +2254,12 @@ export class InboxRemoteDataAdapter {
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
     channelTypeID?: string | null,
+    accountID?: string | null,
   ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
     const res = await new InboxListThreadsByUserViewClientOperation().Execute(
       {
         UserViewID: userViewID,
+        AccountID: accountID ?? undefined,
         ChannelTypeID: channelTypeID ?? undefined,
         StartRow: startRow,
         Limit: limit,
