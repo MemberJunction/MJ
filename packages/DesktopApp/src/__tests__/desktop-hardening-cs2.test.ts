@@ -1019,7 +1019,7 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
             expect(shell.CurrentNavigation).toMatchObject({
                 Route: 'explorer',
                 AppSlug: 'inbox',
-                WebPath: '/app/inbox/thread-99',
+                WebPath: '/app/inbox?thread=thread-99',
                 InboxThreadKey: 'thread-99',
             });
 

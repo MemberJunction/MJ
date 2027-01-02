@@ -7,6 +7,7 @@
  * contracts while keeping zero Angular or DOM runtime dependencies.
  */
 
+import type { JsonObject } from '@memberjunction/interactive-component-types';
 import { ValidateTearOffRelativePath } from '../preload/desktop-preload-bridge.js';
 import type { QuickSummonSubmitPayload } from './desktop-app-shell.js';
 import type { CompanionRecentItem } from './desktop-companion-windows.js';
@@ -218,6 +219,46 @@ export function FormatTrayNotificationPreview(
 }
 
 /**
+ * Projects a {@link CompanionRecentItem} into a plain {@link JsonObject} for companion summary IPC
+ * without dropping rich visual metadata (`IconClass`, `AccentColor`, `SourceLabel`, `CategoryLabel`,
+ * `ChannelLabel`, `Priority`) or exact target routing fields (`ResourceConfiguration`, `ResourceTypeName`,
+ * `TargetWebPath`, etc.).
+ */
+export function ProjectCompanionRecentNotification(item: CompanionRecentItem): JsonObject {
+    return {
+        Id: item.Id,
+        Kind: item.Kind,
+        Title: item.Title,
+        ...(item.Subtitle ? { Subtitle: item.Subtitle } : {}),
+        ...(item.EntityName ? { EntityName: item.EntityName } : {}),
+        ...(item.RecordKey ? { RecordKey: item.RecordKey } : {}),
+        ...(item.ConversationId ? { ConversationId: item.ConversationId } : {}),
+        ...(item.MessageId ? { MessageId: item.MessageId } : {}),
+        ...(item.DashboardId ? { DashboardId: item.DashboardId } : {}),
+        ...(item.ApprovalId ? { ApprovalId: item.ApprovalId } : {}),
+        ...(item.AppSlug ? { AppSlug: item.AppSlug } : {}),
+        ...(item.InboxThreadKey ? { InboxThreadKey: item.InboxThreadKey } : {}),
+        ...(item.DeepLinkUrl ? { DeepLinkUrl: item.DeepLinkUrl } : {}),
+        ...(item.NotificationId ? { NotificationId: item.NotificationId } : {}),
+        ...(typeof item.NeedsAction === 'boolean' ? { NeedsAction: item.NeedsAction } : {}),
+        ...(item.Priority ? { Priority: item.Priority } : {}),
+        ...(typeof item.IsUnread === 'boolean' ? { IsUnread: item.IsUnread } : {}),
+        ...(item.CreatedAt ? { CreatedAt: item.CreatedAt } : {}),
+        ...(item.InboxPath ? { InboxPath: item.InboxPath } : {}),
+        ...(item.TargetWebPath ? { TargetWebPath: item.TargetWebPath } : {}),
+        ...(item.IconClass ? { IconClass: item.IconClass } : {}),
+        ...(item.AccentColor ? { AccentColor: item.AccentColor } : {}),
+        ...(item.CategoryLabel ? { CategoryLabel: item.CategoryLabel } : {}),
+        ...(item.SourceLabel ? { SourceLabel: item.SourceLabel } : {}),
+        ...(item.ChannelLabel ? { ChannelLabel: item.ChannelLabel } : {}),
+        ...(item.ResourceTypeId ? { ResourceTypeId: item.ResourceTypeId } : {}),
+        ...(item.ResourceTypeName ? { ResourceTypeName: item.ResourceTypeName } : {}),
+        ...(item.ResourceRecordId ? { ResourceRecordId: item.ResourceRecordId } : {}),
+        ...(item.ResourceConfiguration ? { ResourceConfiguration: item.ResourceConfiguration } : {}),
+    };
+}
+
+/**
  * Resolves the exact {@link QuickSummonSubmitPayload} for clicking a notification item in the
  * Electron Tray Popover so the main window focuses and navigates straight to the target resource
  * (Conversation + Message, Entity Record, Agent Request/Approval, Dashboard, View/Artifact/Query,
@@ -239,6 +280,9 @@ export function ResolveTrayNotificationNavigation(item: CompanionRecentItem): Qu
 
     const config = parseConfigObject(item.ResourceConfiguration);
 
+    // Check specialized resource handlers BEFORE generic entity record resolution so
+    // Conversations, Agent Requests/Approvals, Dashboards, Artifacts, Meetings, User Views,
+    // Queries, User Routines, and Inbox Threads are never intercepted as generic records.
     const fromConversation = resolveConversationTarget(item, config, notificationId);
     if (fromConversation) {
         return fromConversation;
@@ -254,25 +298,24 @@ export function ResolveTrayNotificationNavigation(item: CompanionRecentItem): Qu
         return fromDashboard;
     }
 
-    const fromRecord = resolveEntityRecordTarget(item, config, notificationId);
-    if (fromRecord) {
-        return fromRecord;
-    }
-
     const fromSpecializedResource = resolveSpecializedResourceTarget(item, config, notificationId);
     if (fromSpecializedResource) {
         return fromSpecializedResource;
     }
 
-    const inboxThreadKey = readTrimmed(item.InboxThreadKey);
-    if (inboxThreadKey) {
-        return {
-            Route: 'explorer',
-            AppSlug: 'inbox',
-            InboxThreadKey: inboxThreadKey,
-            WebPath: `/app/inbox/${encodeURIComponent(inboxThreadKey)}`,
-            ...(notificationId ? { NotificationId: notificationId } : {}),
-        };
+    const fromInboxThread = resolveInboxThreadTarget(item, config, notificationId);
+    if (fromInboxThread) {
+        return fromInboxThread;
+    }
+
+    const fromRecord = resolveEntityRecordTarget(item, config, notificationId);
+    if (fromRecord) {
+        return fromRecord;
+    }
+
+    const fromFallbackConversation = resolveFallbackConversationTarget(config, notificationId);
+    if (fromFallbackConversation) {
+        return fromFallbackConversation;
     }
 
     const appSlug = readTrimmed(item.AppSlug);
@@ -337,7 +380,9 @@ function resolveFromDeepLinkUrl(
         case 'approval':
             return {
                 Route: 'explorer',
+                AppSlug: 'ai',
                 ApprovalId: parsed.ApprovalId,
+                WebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(parsed.ApprovalId)}`,
                 ...(notificationId ? { NotificationId: notificationId } : {}),
             };
         case 'notetaker':
@@ -358,13 +403,7 @@ function resolveFromDeepLinkUrl(
             };
         case 'inbox':
             if (parsed.ThreadKey) {
-                return {
-                    Route: 'explorer',
-                    AppSlug: 'inbox',
-                    InboxThreadKey: parsed.ThreadKey,
-                    WebPath: `/app/inbox/${encodeURIComponent(parsed.ThreadKey)}`,
-                    ...(notificationId ? { NotificationId: notificationId } : {}),
-                };
+                return buildInboxThreadPayload(parsed.ThreadKey, undefined, notificationId);
             }
             return null;
         case 'open':
@@ -427,6 +466,7 @@ function resolveApprovalOrAgentRequestTarget(
             return {
                 Route: 'explorer',
                 AppSlug: 'ai',
+                ApprovalId: requestId,
                 WebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(requestId)}`,
                 ...(notificationId ? { NotificationId: notificationId } : {}),
             };
@@ -440,7 +480,9 @@ function resolveApprovalOrAgentRequestTarget(
     }
     return {
         Route: 'explorer',
+        AppSlug: 'ai',
         ApprovalId: approvalId,
+        WebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(approvalId)}`,
         ...(notificationId ? { NotificationId: notificationId } : {}),
     };
 }
@@ -540,23 +582,20 @@ function resolveSpecializedResourceTarget(
 ): QuickSummonSubmitPayload | null {
     const typeKey = (readConfigString(config, 'type') ?? '').toLowerCase();
     const rtKey = (readTrimmed(item.ResourceTypeName) ?? readConfigString(config, 'ResourceTypeName') ?? '').toLowerCase();
+    const entityKey = (readTrimmed(item.EntityName) ?? readConfigString(config, 'Entity', 'EntityName', 'entityName', 'entity') ?? '').toLowerCase();
+    const categoryKey = (readTrimmed(item.CategoryLabel) ?? '').toLowerCase();
     const recordId =
         readTrimmed(item.ResourceRecordId) ??
         readTrimmed(item.RecordKey) ??
         readConfigString(config, 'ResourceRecordID', 'RecordID', 'recordId');
 
-    if (typeKey === 'user-view' || rtKey === 'user views' || rtKey === 'mj: user views' || rtKey === 'views') {
-        const viewId = readConfigString(config, 'viewId', 'ViewID') ?? recordId;
-        if (viewId) {
-            return {
-                Route: 'explorer',
-                WebPath: `/resource/view/${encodeURIComponent(viewId)}`,
-                ...(notificationId ? { NotificationId: notificationId } : {}),
-            };
-        }
-    }
-
-    if (rtKey === 'artifacts' || rtKey === 'artifact') {
+    if (
+        rtKey === 'artifacts' ||
+        rtKey === 'artifact' ||
+        entityKey === 'mj: artifacts' ||
+        entityKey === 'artifacts' ||
+        entityKey === 'artifact'
+    ) {
         const artifactId = readConfigString(config, 'artifactId', 'ArtifactID') ?? recordId;
         if (artifactId) {
             const anchorParams = extractCommentAnchorQueryParams(config);
@@ -564,29 +603,6 @@ function resolveSpecializedResourceTarget(
             return {
                 Route: 'explorer',
                 WebPath: `/resource/artifact/${encodeURIComponent(artifactId)}${suffix}`,
-                ...(notificationId ? { NotificationId: notificationId } : {}),
-            };
-        }
-    }
-
-    if (rtKey === 'queries' || rtKey === 'query') {
-        const queryId = readConfigString(config, 'queryId', 'QueryID') ?? recordId;
-        if (queryId) {
-            return {
-                Route: 'explorer',
-                WebPath: `/resource/query/${encodeURIComponent(queryId)}`,
-                ...(notificationId ? { NotificationId: notificationId } : {}),
-            };
-        }
-    }
-
-    if (typeKey === 'userroutine') {
-        const routineId = readConfigString(config, 'routineId', 'RoutineID');
-        if (routineId) {
-            return {
-                Route: 'explorer',
-                AppSlug: 'routines',
-                WebPath: `/app/Routines/My%20Routines?routine=${encodeURIComponent(routineId)}`,
                 ...(notificationId ? { NotificationId: notificationId } : {}),
             };
         }
@@ -603,7 +619,17 @@ function resolveSpecializedResourceTarget(
         };
     }
 
-    if (typeKey === 'meeting' || typeKey === 'meeting-invitation') {
+    if (
+        typeKey === 'meeting' ||
+        typeKey === 'meeting-invitation' ||
+        rtKey === 'meetings' ||
+        rtKey === 'meeting' ||
+        rtKey === 'mj: meetings' ||
+        entityKey === 'mj: meetings' ||
+        entityKey === 'meetings' ||
+        entityKey === 'meeting' ||
+        categoryKey === 'meeting invitation'
+    ) {
         const meetingId = readConfigString(config, 'meetingId', 'MeetingID') ?? recordId;
         const suffix = meetingId ? `?meeting=${encodeURIComponent(meetingId)}` : '';
         return {
@@ -614,18 +640,116 @@ function resolveSpecializedResourceTarget(
         };
     }
 
-    const fallbackConversationId = readConfigString(config, 'conversationId', 'ConversationID');
-    if (fallbackConversationId) {
-        const messageId = readConfigString(config, 'messageId', 'ConversationDetailID', 'conversationDetailId');
-        return {
-            Route: 'chat',
-            ConversationId: fallbackConversationId,
-            ...(messageId ? { MessageId: messageId } : {}),
-            ...(notificationId ? { NotificationId: notificationId } : {}),
-        };
+    if (
+        typeKey === 'user-view' ||
+        rtKey === 'user views' ||
+        rtKey === 'mj: user views' ||
+        rtKey === 'views' ||
+        entityKey === 'mj: user views' ||
+        entityKey === 'user views'
+    ) {
+        const viewId = readConfigString(config, 'viewId', 'ViewID') ?? recordId;
+        if (viewId) {
+            return {
+                Route: 'explorer',
+                WebPath: `/resource/view/${encodeURIComponent(viewId)}`,
+                ...(notificationId ? { NotificationId: notificationId } : {}),
+            };
+        }
+    }
+
+    if (rtKey === 'queries' || rtKey === 'query' || entityKey === 'mj: queries' || entityKey === 'queries') {
+        const queryId = readConfigString(config, 'queryId', 'QueryID') ?? recordId;
+        if (queryId) {
+            return {
+                Route: 'explorer',
+                WebPath: `/resource/query/${encodeURIComponent(queryId)}`,
+                ...(notificationId ? { NotificationId: notificationId } : {}),
+            };
+        }
+    }
+
+    if (
+        typeKey === 'userroutine' ||
+        rtKey === 'user routines' ||
+        rtKey === 'mj: user routines' ||
+        entityKey === 'mj: user routines'
+    ) {
+        const routineId = readConfigString(config, 'routineId', 'RoutineID') ?? recordId;
+        if (routineId) {
+            return {
+                Route: 'explorer',
+                AppSlug: 'routines',
+                WebPath: `/app/Routines/My%20Routines?routine=${encodeURIComponent(routineId)}`,
+                ...(notificationId ? { NotificationId: notificationId } : {}),
+            };
+        }
+    }
+
+    if (
+        rtKey === 'inbox threads' ||
+        rtKey === 'mj: inbox threads' ||
+        entityKey === 'mj: inbox threads' ||
+        entityKey === 'inbox threads'
+    ) {
+        const threadId = readTrimmed(item.InboxThreadKey) ?? readConfigString(config, 'threadId', 'ThreadID') ?? recordId;
+        if (threadId) {
+            const messageId = readTrimmed(item.MessageId) ?? readConfigString(config, 'messageId', 'MessageID');
+            return buildInboxThreadPayload(threadId, messageId, notificationId);
+        }
     }
 
     return null;
+}
+
+function resolveInboxThreadTarget(
+    item: CompanionRecentItem,
+    config: Record<string, unknown>,
+    notificationId: string | undefined
+): QuickSummonSubmitPayload | null {
+    const threadKey = readTrimmed(item.InboxThreadKey) ?? readConfigString(config, 'threadId', 'ThreadID');
+    if (!threadKey) {
+        return null;
+    }
+    const messageId = readTrimmed(item.MessageId) ?? readConfigString(config, 'messageId', 'MessageID');
+    return buildInboxThreadPayload(threadKey, messageId, notificationId);
+}
+
+function buildInboxThreadPayload(
+    threadId: string,
+    messageId: string | undefined,
+    notificationId: string | undefined
+): QuickSummonSubmitPayload {
+    const params = new URLSearchParams();
+    params.set('thread', threadId);
+    if (messageId) {
+        params.set('message', messageId);
+    }
+    return {
+        Route: 'explorer',
+        AppSlug: 'inbox',
+        InboxThreadKey: threadId,
+        ...(messageId ? { MessageId: messageId } : {}),
+        WebPath: `/app/inbox?${params.toString()}`,
+        ...(notificationId ? { NotificationId: notificationId } : {}),
+    };
+}
+
+function resolveFallbackConversationTarget(
+    config: Record<string, unknown>,
+    notificationId: string | undefined
+): QuickSummonSubmitPayload | null {
+    const fallbackConversationId = readConfigString(config, 'conversationId', 'ConversationID');
+    if (!fallbackConversationId) {
+        return null;
+    }
+    const messageId = readConfigString(config, 'messageId', 'ConversationDetailID', 'conversationDetailId');
+    return {
+        Route: 'chat',
+        ConversationId: fallbackConversationId,
+        ...(messageId ? { MessageId: messageId } : {}),
+        ...(notificationId ? { NotificationId: notificationId } : {}),
+    };
 }
 
 function buildInboxFallbackPayload(
@@ -661,10 +785,6 @@ function mapWellKnownResourceTypeToEntity(rtKey: string): string | undefined {
         case 'projects':
         case 'project':
             return 'MJ: Projects';
-        case 'mj: meetings':
-        case 'meetings':
-        case 'meeting':
-            return 'MJ: Meetings';
         case 'space':
         case 'spaces':
             return 'MJ_BizApps_Collaboration: Spaces';
@@ -848,6 +968,14 @@ function validateSafeRelativePath(rawPath: string | undefined): string | null {
 }
 
 function isGenericInboxNotificationFallbackPath(path: string): boolean {
-    const lower = path.toLowerCase();
-    return lower === '/app/inbox' || lower.startsWith('/app/inbox?');
+    try {
+        const parsed = new URL(path, 'https://mj-local.invalid');
+        if (parsed.pathname.replace(/\/+$/, '').toLowerCase() !== '/app/inbox') {
+            return false;
+        }
+        return !parsed.searchParams.has('thread') && !parsed.searchParams.has('message');
+    } catch {
+        const lower = path.toLowerCase();
+        return lower === '/app/inbox' || (lower.startsWith('/app/inbox?') && !lower.includes('thread=') && !lower.includes('message='));
+    }
 }

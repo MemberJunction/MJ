@@ -1520,18 +1520,23 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             return;
         }
         if (payload.ApprovalId) {
+            const agentRequestPath = `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(payload.ApprovalId)}`;
             await this.NavigateMain({
                 Route: 'explorer',
+                AppSlug: 'ai',
+                WebPath: agentRequestPath,
                 ApprovalId: payload.ApprovalId,
                 ...(notifId ? { NotificationId: notifId } : {}),
             });
             return;
         }
         if (payload.EntityName && payload.RecordKey) {
+            const validatedWebPath = payload.WebPath ? ValidateTearOffRelativePath(payload.WebPath) : undefined;
             await this.NavigateMain({
                 Route: 'explorer',
                 EntityName: payload.EntityName,
                 RecordKey: payload.RecordKey,
+                ...(validatedWebPath ? { WebPath: validatedWebPath } : {}),
                 ...(notifId ? { NotificationId: notifId } : {}),
             });
             return;
@@ -1556,6 +1561,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 AppSlug: isInboxPath ? 'inbox' : payload.AppSlug,
                 WebPath: validatedWebPath,
                 ...(payload.InboxThreadKey ? { InboxThreadKey: payload.InboxThreadKey } : {}),
+                ...(payload.MessageId ? { MessageId: payload.MessageId } : {}),
                 ...(payload.EntityName ? { EntityName: payload.EntityName } : {}),
                 ...(payload.RecordKey ? { RecordKey: payload.RecordKey } : {}),
                 ...(notifId ? { NotificationId: notifId } : {}),
@@ -1563,7 +1569,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             return;
         }
         if (payload.InboxThreadKey) {
-            await this.OpenInbox(payload.InboxThreadKey, notifId);
+            await this.OpenInbox(payload.InboxThreadKey, notifId, payload.MessageId);
             return;
         }
         if (payload.AppSlug && payload.AppSlug !== 'inbox') {
@@ -1601,22 +1607,32 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         });
     }
 
-    /** Routes the focused main window to the Unified Inbox (optionally focused on a specific thread key or notification ID). */
-    public async OpenInbox(threadKey?: string, notificationId?: string): Promise<void> {
+    /** Routes the focused main window to the Unified Inbox (optionally focused on a specific thread key, message ID, or notification ID). */
+    public async OpenInbox(threadKey?: string, notificationId?: string, messageId?: string): Promise<void> {
         this.HideQuickSummon();
         this.trayController?.HidePopover();
         const trimmedKey = typeof threadKey === 'string' && threadKey.trim().length > 0 ? threadKey.trim() : undefined;
         const trimmedNotifId =
             typeof notificationId === 'string' && notificationId.trim().length > 0 ? notificationId.trim() : undefined;
-        const basePath = trimmedKey ? `/app/inbox/${encodeURIComponent(trimmedKey)}` : '/app/inbox';
-        const webPath = trimmedNotifId
-            ? `${basePath}?notification=${encodeURIComponent(trimmedNotifId)}`
-            : basePath;
+        const trimmedMsgId = typeof messageId === 'string' && messageId.trim().length > 0 ? messageId.trim() : undefined;
+        const params = new URLSearchParams();
+        if (trimmedKey) {
+            params.set('thread', trimmedKey);
+        }
+        if (trimmedMsgId) {
+            params.set('message', trimmedMsgId);
+        }
+        if (trimmedNotifId) {
+            params.set('notification', trimmedNotifId);
+        }
+        const query = params.toString();
+        const webPath = query ? `/app/inbox?${query}` : '/app/inbox';
         await this.NavigateMain({
             Route: 'explorer',
             AppSlug: 'inbox',
             WebPath: webPath,
             ...(trimmedKey ? { InboxThreadKey: trimmedKey } : {}),
+            ...(trimmedMsgId ? { MessageId: trimmedMsgId } : {}),
             ...(trimmedNotifId ? { NotificationId: trimmedNotifId } : {}),
         });
     }
@@ -1900,7 +1916,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             case 'approval':
                 await this.NavigateMain({
                     Route: 'explorer',
-                    EntityName: 'MJ: Approvals',
+                    AppSlug: 'ai',
+                    WebPath: `/app/AI/Agent%20Requests?requestId=${encodeURIComponent(link.ApprovalId)}`,
+                    EntityName: 'MJ: AI Agent Requests',
                     RecordKey: link.ApprovalId,
                     ApprovalId: link.ApprovalId,
                 });

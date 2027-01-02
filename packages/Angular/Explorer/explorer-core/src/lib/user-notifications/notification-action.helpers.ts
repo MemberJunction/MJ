@@ -910,6 +910,24 @@ async function openRoutineById(routineId: string, deps: NotificationNavigationDe
   return true;
 }
 
+/**
+ * Navigates to an agent approval / feedback request using Explorer's standard Agent Requests
+ * view (AI app -> Agent Requests -> Chat Conversations fallback -> `MJ: AI Agent Requests` record).
+ */
+export async function NavigateToAgentRequestById(
+  requestId: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const trimmed = requestId.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (await openApprovalRequest(trimmed, deps)) {
+    return true;
+  }
+  return openEntityRecordByDeepLink('MJ: AI Agent Requests', trimmed, deps);
+}
+
 async function openApprovalRequest(requestId: string, deps: NotificationNavigationDeps): Promise<boolean> {
   const aiApp = deps.AppManager.GetAppByName('AI') ?? deps.AppManager.GetAppByPath?.('ai');
   if (aiApp) {

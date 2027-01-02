@@ -17,6 +17,7 @@ import { DesktopTrayController, PinnedDesktopWidgetsManager } from '../main/tray
 import {
     FormatTrayNotificationPreview,
     NormalizeTrayNotificationIconClass,
+    ProjectCompanionRecentNotification,
     ResolveTrayNotificationBadges,
     ResolveTrayNotificationIcon,
     ResolveTrayNotificationNavigation,
@@ -280,8 +281,42 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             ).toEqual({
                 Route: 'explorer',
                 AppSlug: 'ai',
+                ApprovalId: 'req-55',
                 WebPath: '/app/AI/Agent%20Requests?requestId=req-55',
                 NotificationId: 'notif-agent-req',
+            });
+
+            // Direct approval item and mj://approval deep link route via Agent Requests (never nonexistent MJ: Approvals)
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-approval-direct',
+                    Kind: 'approval',
+                    Title: 'Approve deployment',
+                    NotificationId: 'notif-approval-direct',
+                    ApprovalId: 'req-99',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-99',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-99',
+                NotificationId: 'notif-approval-direct',
+            });
+
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-approval-dl',
+                    Kind: 'notification',
+                    Title: 'Approval deep link',
+                    NotificationId: 'notif-approval-dl',
+                    DeepLinkUrl: 'mj://approval/req-108',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-108',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-108',
+                NotificationId: 'notif-approval-dl',
             });
 
             expect(
@@ -330,7 +365,132 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             });
         });
 
-        it('routes Inbox Thread items directly to that thread and falls back to Inbox ONLY when no specific resource exists', () => {
+        it('gives specialized handlers (Artifacts, Meetings, Views, Queries, Routines, Inbox Threads) precedence over generic entity record routing', () => {
+            // Artifact item carrying BOTH ResourceTypeName and EntityName ('MJ: Artifacts') MUST open /resource/artifact/...
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-art-1',
+                    Kind: 'notification',
+                    Title: 'Comment on Q4 Brief',
+                    NotificationId: 'notif-art-1',
+                    EntityName: 'MJ: Artifacts',
+                    RecordKey: 'art-42',
+                    ResourceTypeName: 'Artifacts',
+                    ResourceRecordId: 'art-42',
+                    ResourceConfiguration: JSON.stringify({
+                        conversationId: 'conv-art-1',
+                        conversationDetailId: 'msg-art-9',
+                    }),
+                })
+            ).toEqual({
+                Route: 'explorer',
+                WebPath: '/resource/artifact/art-42?conversationId=conv-art-1&conversationDetailId=msg-art-9',
+                NotificationId: 'notif-art-1',
+            });
+
+            // Meeting item carrying BOTH ResourceTypeName ('Meetings') / EntityName ('MJ: Meetings') and RecordKey MUST open Meet Meetings
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-mtg-1',
+                    Kind: 'notification',
+                    Title: 'Design Review Invitation',
+                    NotificationId: 'notif-mtg-1',
+                    EntityName: 'MJ: Meetings',
+                    RecordKey: 'mtg-9',
+                    ResourceTypeName: 'Meetings',
+                    ResourceRecordId: 'mtg-9',
+                    ResourceConfiguration: JSON.stringify({ type: 'meeting-invitation', meetingId: 'mtg-9' }),
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'meet',
+                WebPath: '/app/Meet/Meetings?meeting=mtg-9',
+                NotificationId: 'notif-mtg-1',
+            });
+
+            // Meeting with only ResourceTypeName: 'MJ: Meetings' (no type: 'meeting') still routes to Meet Meetings
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-mtg-2',
+                    Kind: 'notification',
+                    Title: 'Quarterly Sync',
+                    NotificationId: 'notif-mtg-2',
+                    ResourceTypeName: 'MJ: Meetings',
+                    ResourceRecordId: 'mtg-11',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'meet',
+                WebPath: '/app/Meet/Meetings?meeting=mtg-11',
+                NotificationId: 'notif-mtg-2',
+            });
+
+            // User View, Query, User Routine, and Inbox Thread carrying EntityName + RecordKey still route to specialized surfaces
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-view-prec',
+                    Kind: 'notification',
+                    Title: 'Shared View',
+                    NotificationId: 'notif-view-prec',
+                    EntityName: 'MJ: User Views',
+                    RecordKey: 'view-5',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                WebPath: '/resource/view/view-5',
+                NotificationId: 'notif-view-prec',
+            });
+
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-query-prec',
+                    Kind: 'notification',
+                    Title: 'Shared Query',
+                    NotificationId: 'notif-query-prec',
+                    EntityName: 'MJ: Queries',
+                    RecordKey: 'q-3',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                WebPath: '/resource/query/q-3',
+                NotificationId: 'notif-query-prec',
+            });
+
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-routine-prec',
+                    Kind: 'notification',
+                    Title: 'Routine completed',
+                    NotificationId: 'notif-routine-prec',
+                    EntityName: 'MJ: User Routines',
+                    RecordKey: 'rt-2',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'routines',
+                WebPath: '/app/Routines/My%20Routines?routine=rt-2',
+                NotificationId: 'notif-routine-prec',
+            });
+
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-inbox-thread-prec',
+                    Kind: 'notification',
+                    Title: 'Inbox Thread',
+                    NotificationId: 'notif-inbox-thread-prec',
+                    EntityName: 'MJ: Inbox Threads',
+                    RecordKey: 'thr-5',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'inbox',
+                InboxThreadKey: 'thr-5',
+                WebPath: '/app/inbox?thread=thr-5',
+                NotificationId: 'notif-inbox-thread-prec',
+            });
+        });
+
+        it('routes Inbox Thread items via ?thread= (and optional &message=) and falls back to Inbox ONLY when no specific resource exists', () => {
             expect(
                 ResolveTrayNotificationNavigation({
                     Id: 'notif-thread',
@@ -343,8 +503,59 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 Route: 'explorer',
                 AppSlug: 'inbox',
                 InboxThreadKey: 'thread-abc-123',
-                WebPath: '/app/inbox/thread-abc-123',
+                WebPath: '/app/inbox?thread=thread-abc-123',
                 NotificationId: 'notif-thread',
+            });
+
+            // Thread + specific MessageId encodes both ?thread= and &message=
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-thread-msg',
+                    Kind: 'notification',
+                    Title: 'Reply in thread',
+                    NotificationId: 'notif-thread-msg',
+                    InboxThreadKey: 'thread-abc-123',
+                    MessageId: 'msg-456',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'inbox',
+                InboxThreadKey: 'thread-abc-123',
+                MessageId: 'msg-456',
+                WebPath: '/app/inbox?thread=thread-abc-123&message=msg-456',
+                NotificationId: 'notif-thread-msg',
+            });
+
+            // mj://inbox/<threadKey> deep link uses ?thread=<threadKey>
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-thread-dl',
+                    Kind: 'notification',
+                    Title: 'Inbox deep link',
+                    NotificationId: 'notif-thread-dl',
+                    DeepLinkUrl: 'mj://inbox/thread-77',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                AppSlug: 'inbox',
+                InboxThreadKey: 'thread-77',
+                WebPath: '/app/inbox?thread=thread-77',
+                NotificationId: 'notif-thread-dl',
+            });
+
+            // Explicit TargetWebPath with ?thread= is treated as a specific target (NOT discarded as generic inbox fallback)
+            expect(
+                ResolveTrayNotificationNavigation({
+                    Id: 'notif-thread-twp',
+                    Kind: 'notification',
+                    Title: 'Direct thread target',
+                    NotificationId: 'notif-thread-twp',
+                    TargetWebPath: '/app/inbox?thread=thread-88',
+                })
+            ).toEqual({
+                Route: 'explorer',
+                WebPath: '/app/inbox?thread=thread-88',
+                NotificationId: 'notif-thread-twp',
             });
 
             // Generic notification with no specific resource target falls back to Inbox notification detail
@@ -378,6 +589,42 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 NotificationId: 'notif-unsafe',
                 WebPath: '/app/inbox?notification=notif-unsafe',
             });
+        });
+
+        it('preserves all rich metadata and routing fields in ProjectCompanionRecentNotification for bundled renderer summary projection', () => {
+            const richItem: CompanionRecentItem = {
+                Id: 'n-rich-1',
+                Kind: 'notification',
+                Title: 'Agent completed review',
+                Subtitle: 'See attached artifact',
+                EntityName: 'Accounts',
+                RecordKey: 'ACC-1',
+                ConversationId: 'conv-1',
+                MessageId: 'msg-1',
+                DashboardId: 'dash-1',
+                ApprovalId: 'req-1',
+                AppSlug: 'ai',
+                InboxThreadKey: 'thr-1',
+                DeepLinkUrl: 'mj://record/Accounts/ACC-1',
+                NotificationId: 'n-rich-1',
+                NeedsAction: true,
+                Priority: 'High',
+                IsUnread: true,
+                CreatedAt: '2027-01-02T11:00:00.000Z',
+                InboxPath: '/app/inbox?notification=n-rich-1',
+                TargetWebPath: '/resource/artifact/art-1',
+                IconClass: 'fa-solid fa-robot',
+                AccentColor: '#2563EB',
+                CategoryLabel: 'Agent Completion',
+                SourceLabel: 'Sage',
+                ChannelLabel: 'Email',
+                ResourceTypeId: 'rt-1',
+                ResourceTypeName: 'Artifacts',
+                ResourceRecordId: 'art-1',
+                ResourceConfiguration: JSON.stringify({ type: 'agent-request', requestId: 'req-1' }),
+            };
+
+            expect(ProjectCompanionRecentNotification(richItem)).toEqual(richItem);
         });
     });
 
@@ -527,10 +774,12 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 MessageId: 'msg-505',
             });
 
-            // Hide main window first to prove tray click shows & focuses it
+            // Hide and unfocus main window first to prove tray click shows & focuses it
             const mainWin = shell.MainWindow!;
+            mainWin.Focused = false;
             mainWin.Hide();
             expect(mainWin.IsVisible()).toBe(false);
+            expect(mainWin.Focused).toBe(false);
 
             // 1. Clicking conversation notification focuses main window and navigates directly to chat + messageId
             await router.InvokeChannel(
@@ -538,6 +787,7 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 { ...ResolveTrayNotificationNavigation(richItems[0]!) }
             );
             expect(mainWin.IsVisible()).toBe(true);
+            expect(mainWin.Focused).toBe(true);
             expect(shell.CurrentNavigation).toMatchObject({
                 Route: 'chat',
                 ChatConversationId: 'conv-101',
@@ -559,7 +809,71 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             });
             expect(shell.CurrentNavigation.AppSlug).toBeUndefined();
 
-            // 3. Clicking inbox thread notification navigates directly to that specific inbox thread
+            // 2b. Anchored record notification preserves WebPath + comment anchor query params through SubmitQuickSummon
+            const anchoredRecordItem: CompanionRecentItem = {
+                Id: 'n-anchored-rec',
+                Kind: 'notification',
+                Title: 'Comment on Account',
+                NotificationId: 'n-anchored-rec',
+                ResourceTypeName: 'Records',
+                ResourceRecordId: 'ACC-7',
+                ResourceConfiguration: JSON.stringify({
+                    Entity: 'Accounts',
+                    conversationId: 'conv-c1',
+                    conversationDetailId: 'msg-c9',
+                    anchorType: 'field',
+                    anchorKey: 'Description',
+                }),
+            };
+            await router.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon,
+                { ...ResolveTrayNotificationNavigation(anchoredRecordItem) }
+            );
+            expect(shell.CurrentNavigation).toMatchObject({
+                Route: 'explorer',
+                EntityName: 'Accounts',
+                RecordKey: 'ACC-7',
+                WebPath: '/resource/record/Accounts/ACC-7?conversationId=conv-c1&conversationDetailId=msg-c9&anchorType=field&anchorKey=Description',
+                NotificationId: 'n-anchored-rec',
+            });
+
+            // 2c. Approval notification & mj://approval deep link route via Agent Requests (never nonexistent MJ: Approvals)
+            await router.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon,
+                {
+                    ...ResolveTrayNotificationNavigation({
+                        Id: 'n-appr-1',
+                        Kind: 'approval',
+                        Title: 'Approve agent run',
+                        NotificationId: 'n-appr-1',
+                        ApprovalId: 'req-77',
+                    }),
+                }
+            );
+            expect(shell.CurrentNavigation).toMatchObject({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-77',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-77',
+                NotificationId: 'n-appr-1',
+            });
+            expect(shell.CurrentNavigation.EntityName).not.toBe('MJ: Approvals');
+
+            await shell.HandleDeepLink({
+                Kind: 'approval',
+                RawUrl: 'mj://approval/req-88',
+                ApprovalId: 'req-88',
+            });
+            expect(shell.CurrentNavigation).toMatchObject({
+                Route: 'explorer',
+                AppSlug: 'ai',
+                ApprovalId: 'req-88',
+                EntityName: 'MJ: AI Agent Requests',
+                RecordKey: 'req-88',
+                WebPath: '/app/AI/Agent%20Requests?requestId=req-88',
+            });
+
+            // 3. Clicking inbox thread notification navigates directly to /app/inbox?thread=<id>
             await router.InvokeChannel(
                 DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon,
                 { ...ResolveTrayNotificationNavigation(richItems[2]!) }
@@ -568,7 +882,18 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
                 Route: 'explorer',
                 AppSlug: 'inbox',
                 InboxThreadKey: 'thread-board-9',
-                WebPath: '/app/inbox/thread-board-9',
+                WebPath: '/app/inbox?thread=thread-board-9',
+            });
+
+            // 3b. OpenInbox with thread + message + notification builds exact query params
+            await shell.OpenInbox('thread-board-9', 'n-thread', 'msg-31');
+            expect(shell.CurrentNavigation).toMatchObject({
+                Route: 'explorer',
+                AppSlug: 'inbox',
+                InboxThreadKey: 'thread-board-9',
+                MessageId: 'msg-31',
+                NotificationId: 'n-thread',
+                WebPath: '/app/inbox?thread=thread-board-9&message=msg-31&notification=n-thread',
             });
 
             // 4. Clicking notification without a specific resource falls back cleanly to Inbox
@@ -587,10 +912,14 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             shell.Dispose();
         });
 
-        it('wires rich icon badge tokens, source/category pills, exact resource routing, and Open Inbox footer in tray popover template', () => {
+        it('wires rich icon badge tokens, source/category pills, exact resource routing, Open Inbox footer, and bundled renderer rich projection', () => {
             const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
             const popoverSrc = readFileSync(
                 resolve(pkgRoot, 'renderer-app', 'app', 'desktop-tray-popover.component.ts'),
+                'utf8'
+            );
+            const shellAppSrc = readFileSync(
+                resolve(pkgRoot, 'renderer-app', 'app', 'desktop-shell-app.component.ts'),
                 'utf8'
             );
 
@@ -601,6 +930,7 @@ describe('Tray Rich Notifications & Exact Resource Deep-Link Routing', () => {
             expect(popoverSrc).toContain('ResolveTrayNotificationNavigation(item)');
             expect(popoverSrc).toContain('data-testid="tray-inbox-btn"');
             expect(popoverSrc).toContain('<span>Open Inbox</span>');
+            expect(shellAppSrc).toContain('ProjectCompanionRecentNotification');
         });
     });
 });

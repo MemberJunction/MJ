@@ -11,7 +11,8 @@ import type {
 } from '@memberjunction/ng-auth-services';
 import type { MeetActiveSessionSnapshot } from '@memberjunction/ng-base-application';
 import { CompositeKey } from '@memberjunction/core';
-import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
+import { UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
   BuildDesktopDeepLinkDedupKey,
@@ -47,6 +48,7 @@ function createNavTargets(): {
   openEntityRecord: ReturnType<typeof vi.fn>;
   switchAppBySlug: ReturnType<typeof vi.fn>;
   navigateByUrl: ReturnType<typeof vi.fn>;
+  openApprovalRequest: ReturnType<typeof vi.fn>;
 } {
   const openChat = vi.fn(async () => true);
   const openDashboard = vi.fn();
@@ -54,6 +56,7 @@ function createNavTargets(): {
   const openEntityRecord = vi.fn(() => true);
   const switchAppBySlug = vi.fn(async () => true);
   const navigateByUrl = vi.fn(async () => true);
+  const openApprovalRequest = vi.fn(async () => true);
   return {
     targets: {
       OpenChat: openChat,
@@ -62,6 +65,7 @@ function createNavTargets(): {
       OpenEntityRecord: openEntityRecord,
       SwitchAppBySlug: switchAppBySlug,
       NavigateByUrl: navigateByUrl,
+      OpenApprovalRequest: openApprovalRequest,
     },
     openChat,
     openDashboard,
@@ -69,6 +73,7 @@ function createNavTargets(): {
     openEntityRecord,
     switchAppBySlug,
     navigateByUrl,
+    openApprovalRequest,
   };
 }
 
@@ -305,9 +310,25 @@ describe('ShellComponent desktop wiring helpers', () => {
       expect(h.tearOffDashboard).toHaveBeenCalledWith('dash-2');
       expect(h.openEntityRecord).toHaveBeenCalledWith('MJ: Users', 'user-9');
       expect(h.switchAppBySlug).toHaveBeenCalledWith('crm');
-      expect(h.openEntityRecord).toHaveBeenCalledWith('MJ: Approvals', 'appr-7');
+      expect(h.openApprovalRequest).toHaveBeenCalledWith('appr-7');
+      expect(h.openEntityRecord).not.toHaveBeenCalledWith('MJ: Approvals', expect.anything());
       expect(h.openEntityRecord).toHaveBeenCalledWith('MJ: Notetaker Sessions', 'nt-5');
       expect(h.navigateByUrl).toHaveBeenCalledWith('/app/AI/Prompts?filter=active');
+
+      // When OpenApprovalRequest is omitted, approval falls back to Agent Requests URL (never nonexistent MJ: Approvals)
+      const fallbackTargets: DesktopNavigationDispatchTargets = {
+        OpenChat: h.openChat,
+        OpenDashboard: h.openDashboard,
+        TearOffDashboard: h.tearOffDashboard,
+        OpenEntityRecord: h.openEntityRecord,
+        SwitchAppBySlug: h.switchAppBySlug,
+        NavigateByUrl: h.navigateByUrl,
+      };
+      expect(
+        await DispatchDesktopDeepLinkIntent({ Kind: 'approval', ApprovalId: 'appr-fallback' }, fallbackTargets)
+      ).toBe(true);
+      expect(h.navigateByUrl).toHaveBeenCalledWith('/app/AI/Agent%20Requests?requestId=appr-fallback');
+      expect(h.openEntityRecord).not.toHaveBeenCalledWith('MJ: Approvals', expect.anything());
     });
 
     it('rejects unsafe WebPath values on open intents', async () => {
@@ -338,7 +359,26 @@ describe('ShellComponent desktop wiring helpers', () => {
       expect(
         await DispatchDesktopMainNavigateEvent({ Route: 'explorer', ApprovalId: 'appr-12' }, h.targets)
       ).toBe(true);
-      expect(h.openEntityRecord).toHaveBeenCalledWith('MJ: Approvals', 'appr-12');
+      expect(h.openApprovalRequest).toHaveBeenCalledWith('appr-12');
+      expect(h.openEntityRecord).not.toHaveBeenCalledWith('MJ: Approvals', expect.anything());
+
+      // Specific Inbox thread URL (?thread=...&message=...) must navigate directly and NEVER be hijacked by OpenNotificationTarget
+      const threadOpenNotif = vi.fn(async () => true);
+      expect(
+        await DispatchDesktopMainNavigateEvent(
+          {
+            Route: 'explorer',
+            AppSlug: 'inbox',
+            InboxThreadKey: 'thr-55',
+            MessageId: 'msg-9',
+            WebPath: '/app/inbox?thread=thr-55&message=msg-9',
+            NotificationId: 'n-thr-55',
+          },
+          { ...h.targets, OpenNotificationTarget: threadOpenNotif }
+        )
+      ).toBe(true);
+      expect(threadOpenNotif).not.toHaveBeenCalled();
+      expect(h.navigateByUrl).toHaveBeenCalledWith('/app/inbox?thread=thr-55&message=msg-9');
 
       expect(
         await DispatchDesktopMainNavigateEvent({ Route: 'dashboards', DashboardId: 'dash-9' }, h.targets)
@@ -526,9 +566,108 @@ describe('ShellComponent desktop wiring helpers', () => {
           Id: 'n-req-1',
           NeedsAction: true,
           Priority: 'High',
+          ApprovalId: 'req-9',
           TargetWebPath: '/app/AI/Agent%20Requests?requestId=req-9',
         }),
       ]);
+    });
+
+    it('distinguishes Inbox ThreadID vs SourceInboxMessageID, preserves record comment anchors, and keeps artifact/meeting specialized targets', () => {
+      const items = MapUserNotificationsToCompanionItems([
+        {
+          ID: 'n-inbox-msg-only',
+          Title: 'New email received',
+          Message: 'From Alice',
+          ResourceRecordID: null,
+          SourceInboxMessageID: 'inbox-msg-77',
+        },
+        {
+          ID: 'n-inbox-thread-and-msg',
+          Title: 'Reply in thread',
+          Message: 'From Bob',
+          ResourceRecordID: null,
+          SourceInboxMessageID: 'inbox-msg-88',
+          ResourceConfiguration: JSON.stringify({ threadId: 'inbox-thr-12' }),
+        },
+        {
+          ID: 'n-anchored-rec',
+          Title: 'Comment on Acme',
+          Message: 'Check margin',
+          ResourceType: 'Records',
+          ResourceRecordID: 'acc-9',
+          ResourceConfiguration: JSON.stringify({
+            Entity: 'Accounts',
+            conversationId: 'conv-c1',
+            conversationDetailId: 'msg-c2',
+          }),
+        },
+        {
+          ID: 'n-art-1',
+          Title: 'Comment on Q4 Brief',
+          Message: 'Great chart',
+          ResourceType: 'Artifacts',
+          ResourceRecordID: 'art-42',
+          ResourceConfiguration: JSON.stringify({
+            conversationId: 'conv-a1',
+            conversationDetailId: 'msg-a2',
+          }),
+        },
+        {
+          ID: 'n-mtg-1',
+          Title: 'Design Review',
+          Message: 'Starts in 5m',
+          ResourceType: 'Meetings',
+          ResourceRecordID: 'mtg-9',
+        },
+      ]);
+
+      // Message-only inbox notification MUST NOT masquerade as InboxThreadKey — routes via MJ: Inbox Messages opener
+      expect(items[0]).toMatchObject({
+        Id: 'n-inbox-msg-only',
+        EntityName: 'MJ: Inbox Messages',
+        RecordKey: 'inbox-msg-77',
+      });
+      expect(items[0]?.InboxThreadKey).toBeUndefined();
+
+      // Thread + message carries both InboxThreadKey and MessageId
+      expect(items[1]).toMatchObject({
+        Id: 'n-inbox-thread-and-msg',
+        InboxThreadKey: 'inbox-thr-12',
+        MessageId: 'inbox-msg-88',
+      });
+
+      // Anchored record preserves TargetWebPath with comment anchors alongside EntityName/RecordKey
+      expect(items[2]).toMatchObject({
+        Id: 'n-anchored-rec',
+        EntityName: 'Accounts',
+        RecordKey: 'acc-9',
+        TargetWebPath: '/resource/record/Accounts/acc-9?conversationId=conv-c1&conversationDetailId=msg-c2',
+      });
+
+      // Artifact & Meeting resolve directly to their specialized URLs (never intercepted as generic records)
+      expect(items[3]).toMatchObject({
+        Id: 'n-art-1',
+        TargetWebPath: '/resource/artifact/art-42?conversationId=conv-a1&conversationDetailId=msg-a2',
+      });
+      expect(items[3]?.EntityName).toBeUndefined();
+
+      expect(items[4]).toMatchObject({
+        Id: 'n-mtg-1',
+        TargetWebPath: '/app/Meet/Meetings?meeting=mtg-9',
+      });
+      expect(items[4]?.EntityName).toBeUndefined();
+    });
+
+    it('computes matching approval dedup keys across DeepLinkIntent$ and MainNavigate$ even when WebPath is present', () => {
+      expect(BuildDesktopDeepLinkDedupKey({ Kind: 'approval', ApprovalId: 'req-42' })).toBe('approval:req-42');
+      expect(
+        BuildDesktopMainNavigateDedupKey({
+          Route: 'explorer',
+          AppSlug: 'ai',
+          ApprovalId: 'req-42',
+          WebPath: '/app/AI/Agent%20Requests?requestId=req-42',
+        })
+      ).toBe('approval:req-42');
     });
 
     it('computes matching dedup keys across DeepLinkIntent$ and MainNavigate$ while keeping Quick Summon prompts distinct', () => {
@@ -789,6 +928,60 @@ describe('ShellComponent desktop lifecycle & template integration', () => {
 
     fromUrlSpy.mockRestore();
     warnSpy.mockRestore();
+  });
+
+  it('routes openApprovalRequestForDesktop through Explorer Agent Requests handler (AI app -> Chat fallback -> MJ: AI Agent Requests)', async () => {
+    const openNavItemByName = vi.fn(async () => true);
+    const openEntityRecord = vi.fn();
+    const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+    Reflect.set(shell, 'sharedService', {});
+    Reflect.set(shell, 'navigationService', { OpenNavItemByName: openNavItemByName, OpenEntityRecord: openEntityRecord });
+    Reflect.set(shell, 'appManager', {
+      GetAppByName: (name: string) => (name === 'AI' ? { ID: 'app-ai-id' } : null),
+      GetAppByPath: () => null,
+    });
+    Reflect.set(shell, 'getProviderSafe', () => null);
+
+    const opened = await Reflect.apply(
+      Reflect.get(shell, 'openApprovalRequestForDesktop') as (requestId: string) => Promise<boolean>,
+      shell,
+      ['req-500']
+    );
+    expect(opened).toBe(true);
+    expect(openNavItemByName).toHaveBeenCalledWith('Agent Requests', { requestId: 'req-500' }, 'app-ai-id');
+    expect(openEntityRecord).not.toHaveBeenCalledWith('MJ: Approvals', expect.anything());
+  });
+
+  it('persists markCompanionNotificationRead and rolls back Unread when Save returns false or throws', async () => {
+    const updateObsSpy = vi.spyOn(MJNotificationService, 'UpdateNotificationObservables').mockImplementation(() => undefined);
+    const dismissSpy = vi.fn();
+    const shell = Object.create(ShellComponent.prototype) as ShellComponent;
+    Reflect.set(shell, 'osNotificationService', { Dismiss: dismissSpy });
+
+    const successNotif = { ID: 'n-ok', Unread: true, Save: vi.fn(async () => true) };
+    const failNotif = { ID: 'n-fail', Unread: true, Save: vi.fn(async () => false) };
+    const throwNotif = { ID: 'n-throw', Unread: true, Save: vi.fn(async () => { throw new Error('DB unavailable'); }) };
+
+    const engineSpy = vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      UserNotificationsIfPermitted: [successNotif, failNotif, throwNotif],
+    } as unknown as UserInfoEngine);
+
+    const markRead = Reflect.get(shell, 'markCompanionNotificationRead') as (id: string) => Promise<void>;
+
+    await Reflect.apply(markRead, shell, ['n-ok']);
+    expect(successNotif.Unread).toBe(false);
+    expect(successNotif.Save).toHaveBeenCalledTimes(1);
+
+    await Reflect.apply(markRead, shell, ['n-fail']);
+    expect(failNotif.Unread).toBe(true);
+    expect(failNotif.Save).toHaveBeenCalledTimes(1);
+
+    await Reflect.apply(markRead, shell, ['n-throw']);
+    expect(throwNotif.Unread).toBe(true);
+    expect(throwNotif.Save).toHaveBeenCalledTimes(1);
+
+    engineSpy.mockRestore();
+    updateObsSpy.mockRestore();
   });
 
   it('catches TearOffUrl IPC rejections cleanly inside TabContainerComponent.OnContextMenuTearOff', async () => {
