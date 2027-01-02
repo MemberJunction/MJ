@@ -646,6 +646,10 @@ jobs:
           DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
+          # The metadata makes more entities sensitive, and MJAPI refuses to start without their policies.
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js rls reconcile --mode=sensitive --skip-classify
           # The mssql-tools image's sqlcmd corrupts -Q text over about 1,000 characters, so pipe this
           # script to the newer sqlcmd in the SQL Server container. -I turns on QUOTED_IDENTIFIER.
           docker exec -i sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' -b -I <<'SQL'
