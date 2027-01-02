@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
@@ -81,11 +81,74 @@ describe('RoleDialogComponent (DOM)', () => {
   });
 
   it('shows the system-role warning alert for a known system role', () => {
-    const role = { Name: 'Administrator', Description: '', DirectoryID: null } as RoleDialogData['role'];
+    const role = { Name: 'Integration', Description: '', DirectoryID: null } as RoleDialogData['role'];
     const fixture = render({ mode: 'edit', role });
     const alerts = queryAll(fixture, '.stub-alert');
     expect(alerts.length).toBeGreaterThan(0);
     expect(fixture.componentInstance.isSystemRole).toBe(true);
+  });
+
+  it('treats a role MemberJunction does not ship as custom, whatever it is called', () => {
+    const role = { Name: 'Administrator', Description: '', DirectoryID: null } as RoleDialogData['role'];
+    const fixture = render({ mode: 'edit', role });
+    expect(fixture.componentInstance.IsSystemRole).toBe(false);
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('sends the administrator to the Security Center for permissions', () => {
+    const role = { Name: 'Sales Manager', Description: '' } as RoleDialogData['role'];
+    const fixture = render({ mode: 'edit', role });
+    const note = queryAll(fixture, '.stub-alert').map(a => a.textContent ?? '').find(t => t.includes('permissions'));
+    expect(note).toContain('Security Center');
+    expect(note).not.toContain('settings dashboard');
+  });
+
+  it('does not carry a refused save over to the next role opened', async () => {
+    const refused = {
+      Name: 'Sales', Description: '', DirectoryID: null, SQLName: null,
+      Save: vi.fn().mockResolvedValue(false),
+      Revert: vi.fn(),
+      LatestResult: { Message: 'Sales was refused' },
+    } as unknown as RoleDialogData['role'];
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fixture = render({ mode: 'edit', role: refused });
+    await fixture.componentInstance.OnSubmit();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.error).toBe('Sales was refused');
+
+    // The parent closes the dialog, then opens it for another role.
+    fixture.componentRef.setInput('data', null);
+    fixture.componentRef.setInput('visible', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('data', { mode: 'edit', role: { Name: 'Marketing', Description: '' } as RoleDialogData['role'] });
+    fixture.componentRef.setInput('visible', true);
+    fixture.detectChanges();
+
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).value).toBe('Marketing');
+    expect(fixture.componentInstance.error).toBeNull();
+  });
+
+  it('patches the form when bound through [Data] and [Visible]', () => {
+    const role = { Name: 'Sales Manager', Description: 'Handles sales' } as RoleDialogData['role'];
+    const fixture = renderComponentFixture(RoleDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [RoleDialogComponent],
+      inputs: { Data: { mode: 'edit', role }, Visible: true },
+    });
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).value).toBe('Sales Manager');
+  });
+
+  it('resets the form when reopened to create a role through [Data] and [Visible]', () => {
+    const fixture = renderComponentFixture(RoleDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [RoleDialogComponent],
+      inputs: { Data: CREATE, Visible: false },
+    });
+    fixture.componentInstance.RoleForm.patchValue({ name: 'left over' });
+
+    fixture.componentRef.setInput('Visible', true);
+    fixture.detectChanges();
+    expect((query(fixture, 'input[formControlName="name"]') as HTMLInputElement).value).toBe('');
   });
 
   it('re-enables Name for a custom role edited after a system role', () => {
