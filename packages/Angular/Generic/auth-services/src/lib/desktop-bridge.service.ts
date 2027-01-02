@@ -26,11 +26,14 @@ export interface DesktopShellNavigateEvent {
   Route: DesktopBridgePrimaryRoute;
   WebPath?: string;
   ChatConversationId?: string;
+  MessageId?: string;
   DashboardId?: string;
   EntityName?: string;
   RecordKey?: string;
   ApprovalId?: string;
   AppSlug?: string;
+  InboxThreadKey?: string;
+  NotificationId?: string;
   VoiceSessionActive?: boolean;
   PromptText?: string;
   AgentId?: string;
@@ -559,11 +562,14 @@ function parseNavigatePayload(
     Route: route,
     WebPath: readOptionalString(payload, 'WebPath'),
     ChatConversationId: readOptionalString(payload, 'ChatConversationId'),
+    MessageId: readOptionalString(payload, 'MessageId'),
     DashboardId: readOptionalString(payload, 'DashboardId'),
     EntityName: readOptionalString(payload, 'EntityName'),
     RecordKey: readOptionalString(payload, 'RecordKey'),
     ApprovalId: readOptionalString(payload, 'ApprovalId'),
     AppSlug: readOptionalString(payload, 'AppSlug'),
+    InboxThreadKey: readOptionalString(payload, 'InboxThreadKey'),
+    NotificationId: readOptionalString(payload, 'NotificationId'),
     VoiceSessionActive: typeof payload['VoiceSessionActive'] === 'boolean' ? payload['VoiceSessionActive'] : undefined,
     PromptText: readOptionalString(payload, 'PromptText'),
     AgentId: readOptionalString(payload, 'AgentId'),

@@ -1493,12 +1493,14 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
     return {
         Route: route,
         ChatConversationId: expectOptionalString(source, 'ChatConversationId', 'ChatConversationId'),
+        MessageId: expectOptionalString(source, 'MessageId', 'MessageId'),
         DashboardId: expectOptionalString(source, 'DashboardId', 'DashboardId'),
         EntityName: expectOptionalString(source, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
         AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
         InboxThreadKey: expectOptionalString(source, 'InboxThreadKey', 'InboxThreadKey'),
+        NotificationId: expectOptionalString(source, 'NotificationId', 'NotificationId'),
         ...(webPath !== undefined ? { WebPath: webPath } : {}),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
@@ -1925,6 +1927,9 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
         AgentName: expectOptionalString(payload, 'AgentName', 'AgentName'),
         StartVoice: expectOptionalBoolean(payload, 'StartVoice', 'StartVoice'),
         ConversationId: expectOptionalString(payload, 'ConversationId', 'ConversationId'),
+        MessageId: expectOptionalString(payload, 'MessageId', 'MessageId'),
+        DashboardId: expectOptionalString(payload, 'DashboardId', 'DashboardId'),
+        ApprovalId: expectOptionalString(payload, 'ApprovalId', 'ApprovalId'),
         EntityName: expectOptionalString(payload, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(payload, 'RecordKey', 'RecordKey'),
         AppSlug: expectOptionalString(payload, 'AppSlug', 'AppSlug'),
@@ -2150,6 +2155,8 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
             rawPriority === 'Low' || rawPriority === 'Normal' || rawPriority === 'High'
                 ? rawPriority
                 : undefined;
+        const rawTargetWebPath = expectOptionalString(item, 'TargetWebPath', `${label}[${idx}].TargetWebPath`);
+        const targetWebPath = rawTargetWebPath !== undefined ? ValidateTearOffRelativePath(rawTargetWebPath) : undefined;
         return {
             Id: expectNonEmptyString(Reflect.get(item, 'Id'), `${label}[${idx}].Id`),
             Kind: kind,
@@ -2158,6 +2165,11 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
             EntityName: expectOptionalString(item, 'EntityName', `${label}[${idx}].EntityName`),
             RecordKey: expectOptionalString(item, 'RecordKey', `${label}[${idx}].RecordKey`),
             ConversationId: expectOptionalString(item, 'ConversationId', `${label}[${idx}].ConversationId`),
+            MessageId: expectOptionalString(item, 'MessageId', `${label}[${idx}].MessageId`),
+            DashboardId: expectOptionalString(item, 'DashboardId', `${label}[${idx}].DashboardId`),
+            ApprovalId: expectOptionalString(item, 'ApprovalId', `${label}[${idx}].ApprovalId`),
+            AppSlug: expectOptionalString(item, 'AppSlug', `${label}[${idx}].AppSlug`),
+            InboxThreadKey: expectOptionalString(item, 'InboxThreadKey', `${label}[${idx}].InboxThreadKey`),
             DeepLinkUrl: expectOptionalString(item, 'DeepLinkUrl', `${label}[${idx}].DeepLinkUrl`),
             NotificationId: expectOptionalString(item, 'NotificationId', `${label}[${idx}].NotificationId`),
             NeedsAction: expectOptionalBoolean(item, 'NeedsAction', `${label}[${idx}].NeedsAction`),
@@ -2165,6 +2177,20 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
             IsUnread: expectOptionalBoolean(item, 'IsUnread', `${label}[${idx}].IsUnread`),
             CreatedAt: expectOptionalString(item, 'CreatedAt', `${label}[${idx}].CreatedAt`),
             InboxPath: expectOptionalString(item, 'InboxPath', `${label}[${idx}].InboxPath`),
+            ...(targetWebPath !== undefined ? { TargetWebPath: targetWebPath } : {}),
+            IconClass: expectOptionalString(item, 'IconClass', `${label}[${idx}].IconClass`),
+            AccentColor: expectOptionalString(item, 'AccentColor', `${label}[${idx}].AccentColor`),
+            CategoryLabel: expectOptionalString(item, 'CategoryLabel', `${label}[${idx}].CategoryLabel`),
+            SourceLabel: expectOptionalString(item, 'SourceLabel', `${label}[${idx}].SourceLabel`),
+            ChannelLabel: expectOptionalString(item, 'ChannelLabel', `${label}[${idx}].ChannelLabel`),
+            ResourceTypeId: expectOptionalString(item, 'ResourceTypeId', `${label}[${idx}].ResourceTypeId`),
+            ResourceTypeName: expectOptionalString(item, 'ResourceTypeName', `${label}[${idx}].ResourceTypeName`),
+            ResourceRecordId: expectOptionalString(item, 'ResourceRecordId', `${label}[${idx}].ResourceRecordId`),
+            ResourceConfiguration: expectOptionalString(
+                item,
+                'ResourceConfiguration',
+                `${label}[${idx}].ResourceConfiguration`
+            ),
         };
     });
 }

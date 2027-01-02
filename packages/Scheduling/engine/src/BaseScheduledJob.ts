@@ -120,11 +120,17 @@ export abstract class BaseScheduledJob {
      * Loads, or re-reads when older than `maxAgeMs`, the state {@link NextWorkDueAt} answers from.
      * The engine calls it when polling starts, on each poll and when a job is activated; the
      * age check keeps those calls free when nothing is stale. `maxAgeMs` is the engine's
-     * safety-net cadence for changes another server made without a cache event. No-op by default.
+     * safety-net cadence for changes another server made without a cache event. Generic drivers
+     * may use the active schedules to skip preparation when their gated job is absent.
      */
-    public async PrepareWorkGate(_contextUser: UserInfo, _provider: IMetadataProvider, _maxAgeMs: number): Promise<void> {
+    public async PrepareWorkGate(
+        _contextUser: UserInfo, _provider: IMetadataProvider, _maxAgeMs: number, _jobs?: readonly MJScheduledJobEntity[]
+    ): Promise<void> {
         // not gated
     }
+
+    /** Recheck work consumed by a successful run on the gate instance, separate from the execution instance. */
+    public RefreshWorkGateAfterRun?(job: MJScheduledJobEntity, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
 
     /**
      * Fires when the state behind {@link NextWorkDueAt} changes, so the engine re-arms its poll

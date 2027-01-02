@@ -103,7 +103,9 @@ jobs:
     name: Full-Stack Release Certification (${{ inputs.profile || 'critical-chain' }})
     needs: [resolve-candidate, mj-unit-tests]
     timeout-minutes: 180
-    runs-on: ubuntu-latest
+    # Playwright 1.58 can't install Chromium on Ubuntu 26.04, which ubuntu-latest now points to.
+    # Go back to ubuntu-latest once the repo's Playwright version supports it.
+    runs-on: ubuntu-24.04
     env:
       TURBO_CACHE_DIR: .turbo/cache
       RELCERT_SQL_HOST: 127.0.0.1

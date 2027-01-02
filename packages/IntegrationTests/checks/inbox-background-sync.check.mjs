@@ -221,11 +221,11 @@ async function main() {
     const persistedJob = jobRes.Results[0];
     assert.equal(persistedJob.Status, 'Active', 'Persistent org-wide Unified Inbox Background Sync job must ship Active');
 
-    // Lookup OutlookGraph and TeamsDelegatedChat channel types
+    // Lookup the OutlookGraph, TeamsDelegatedChat and TeamsDelegatedChannels channel types
     const chRes = await rv.RunView(
       {
         EntityName: 'MJ: Inbox Channel Types',
-        ExtraFilter: `DriverClass IN ('OutlookGraph', 'TeamsDelegatedChat')`,
+        ExtraFilter: `DriverClass IN ('OutlookGraph', 'TeamsDelegatedChat', 'TeamsDelegatedChannels')`,
         ResultType: 'simple',
       },
       systemUser,
@@ -234,6 +234,8 @@ async function main() {
     const teamsCh = chRes.Results.find((c) => c.DriverClass === 'TeamsDelegatedChat');
     assert.ok(outlookCh, 'OutlookGraph channel type must exist');
     assert.ok(teamsCh, 'TeamsDelegatedChat channel type must exist');
+    const teamsChannelsCh = chRes.Results.find((c) => c.DriverClass === 'TeamsDelegatedChannels');
+    assert.ok(teamsChannelsCh, 'TeamsDelegatedChannels channel type must exist');
 
     // Lookup Microsoft User Connected Account Type
     const ucaTypeRes = await rv.RunView(
@@ -473,7 +475,7 @@ async function main() {
     origResolveDriver = svc.ChannelRegistry.ResolveDriver.bind(svc.ChannelRegistry);
     svc.ChannelRegistry.ResolveDriver = (channelType) => {
       const realDriver = origResolveDriver(channelType);
-      if (channelType.DriverClass === 'OutlookGraph' || channelType.DriverClass === 'TeamsDelegatedChat') {
+      if (['OutlookGraph', 'TeamsDelegatedChat', 'TeamsDelegatedChannels'].includes(channelType.DriverClass)) {
         return Object.assign(Object.create(realDriver), {
           SyncAccount: async (ctx) => {
             // H14: Strictly reject any non-fixture account entering test harness!
@@ -866,17 +868,47 @@ async function main() {
     // =========================================================================
     // BONUS: Work Surface Poll deduplication
     // =========================================================================
-    const coverage = await DiscoverInboxCoveredWorkSurfaces({
-      ContextUser: systemUser,
-      Provider: provider,
-      EligibleUserIDs: [alice.ID],
-    });
-    assert.equal(coverage.Status, 'active', 'Coverage status must be active');
-    assert.equal(coverage.InboxBackgroundSyncActive, true, 'InboxBackgroundSyncActive must be true');
-    const aliceCovered = coverage.CoveredSurfacesByUser.Get(alice.ID);
-    assert.ok(aliceCovered, 'Alice must appear in inbox-covered work surfaces map');
+    const discoverAliceCoverage = async () => {
+      const coverage = await DiscoverInboxCoveredWorkSurfaces({
+        ContextUser: systemUser,
+        Provider: provider,
+        EligibleUserIDs: [alice.ID],
+      });
+      assert.equal(coverage.Status, 'active', 'Coverage status must be active');
+      assert.equal(coverage.InboxBackgroundSyncActive, true, 'InboxBackgroundSyncActive must be true');
+      const covered = coverage.CoveredSurfacesByUser.Get(alice.ID);
+      assert.ok(covered, 'Alice must appear in inbox-covered work surfaces map');
+      return covered;
+    };
+
+    // The TeamsChat surface polls chats AND channels, so an Inbox account for chats alone must not stop it.
+    const chatOnlyCoverage = await discoverAliceCoverage();
+    assert.equal(chatOnlyCoverage.has('teamschat'), false, 'TeamsChat must keep polling while Inbox BG Sync covers only Teams chats');
+
+    // The briefing action in Criterion 6 discovers Alice's connected accounts, which created her Teams channels
+    // account. Subscribe it to every channel.
+    const channelsAccountRes = await rv.RunView(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `UserConnectedAccountID = '${aliceUca.ID}' AND ChannelTypeID = '${teamsChannelsCh.ID}'`,
+        Fields: ['ID'],
+        ResultType: 'simple',
+        BypassCache: true,
+      },
+      alice,
+    );
+    assert.equal(channelsAccountRes.Success, true, `Alice Teams channels account query failed: ${channelsAccountRes.ErrorMessage}`);
+    assert.equal(channelsAccountRes.Results.length, 1, 'Alice must have one Teams channels account');
+    const aliceTeamsChannels = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
+    assert.equal(await aliceTeamsChannels.Load(channelsAccountRes.Results[0].ID), true, 'Alice Teams channels account must load');
+    aliceTeamsChannels.IsActive = true;
+    aliceTeamsChannels.SyncPolicyJSON = JSON.stringify({ channelSubscription: { Mode: 'all_except_suppressed', FilterMode: 'all_messages' } });
+    assert.equal(await aliceTeamsChannels.Save(), true, `Failed to subscribe Alice's Teams channels: ${aliceTeamsChannels.LatestResult?.CompleteMessage}`);
+    fixtureAccountIds.push(aliceTeamsChannels.ID);
+
+    const aliceCovered = await discoverAliceCoverage();
     assert.equal(aliceCovered.has('microsoftmail'), true, 'MicrosoftMail must be skipped by Work Surface Poll when Inbox BG Sync is active');
-    assert.equal(aliceCovered.has('teamschat'), true, 'TeamsChat must be skipped by Work Surface Poll when Inbox BG Sync is active');
+    assert.equal(aliceCovered.has('teamschat'), true, 'TeamsChat must be skipped by Work Surface Poll when Inbox BG Sync covers Teams chats and channels');
     assert.equal(aliceCovered.has('microsoftcalendar'), false, 'MicrosoftCalendar must remain handled by Work Surface Poll');
     assert.equal(aliceCovered.has('googlechat'), false, 'GoogleChat must remain handled by Work Surface Poll');
     assert.equal(aliceCovered.has('slack'), false, 'H10: Slack must remain handled by Work Surface Poll until live inbound Slack sync exists');

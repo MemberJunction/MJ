@@ -24,7 +24,9 @@ permissions:
 jobs:
   s0-core-gates:
     name: Build, UI-Layers, Unit/Parity Tests, and Gates G1-G7
-    runs-on: ubuntu-latest
+    # Playwright 1.58 can't install Chromium on Ubuntu 26.04, which ubuntu-latest now points to.
+    # Go back to ubuntu-latest once the repo's Playwright version supports it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout repository

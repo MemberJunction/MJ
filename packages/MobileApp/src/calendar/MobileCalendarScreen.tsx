@@ -47,6 +47,11 @@ import {
     MobileCalendarEventSheet,
 } from '@/calendar/MobileCalendarEventSheet';
 import { MobileCreateEventModal } from '@/calendar/MobileCreateEventModal';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import type { MobileColorPalette } from '@/theme/tokens';
 
@@ -145,6 +150,8 @@ export function MobileCalendarScreen({
 }: MobileCalendarScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(CreateMobileCalendarStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const store = UseMobileCalendarStore();
     const isFixtureMode = InitialEvents !== undefined || InitialSources !== undefined;
 
@@ -599,16 +606,24 @@ export function MobileCalendarScreen({
     return (
         <View style={styles.container} testID="mobile-calendar-screen">
             {ShowHeader ? (
-                <View style={styles.header}>
+                <View
+                    style={[
+                        styles.header,
+                        viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX, paddingTop: 0, paddingBottom: 0 },
+                        horizPad,
+                    ]}
+                >
                     <View style={styles.headerLeft}>
-                        <Text style={styles.title}>Calendar</Text>
-                        <Text style={styles.subtitle}>
-                            {ParseCalendarDateKey(anchorDateKey).toLocaleDateString('en-US', {
-                                weekday: 'long',
-                                month: 'short',
-                                day: 'numeric',
-                            })}
-                        </Text>
+                        <Text style={[styles.title, viewport.IsLandscape && { fontSize: 17 }]}>Calendar</Text>
+                        {!viewport.IsLandscape ? (
+                            <Text style={styles.subtitle}>
+                                {ParseCalendarDateKey(anchorDateKey).toLocaleDateString('en-US', {
+                                    weekday: 'long',
+                                    month: 'short',
+                                    day: 'numeric',
+                                })}
+                            </Text>
+                        ) : null}
                     </View>
                     <View style={styles.headerActions}>
                         {canCreateEvent ? (
@@ -637,7 +652,7 @@ export function MobileCalendarScreen({
                 </View>
             ) : null}
 
-            <View style={styles.controlsRow}>
+            <View style={[styles.controlsRow, horizPad]}>
                 {!ShowHeader && canCreateEvent ? (
                     <Pressable
                         testID="calendar-new-event-btn"
@@ -706,7 +721,7 @@ export function MobileCalendarScreen({
             </View>
 
             <View
-                style={[styles.weekStrip, viewMode === 'week' && styles.weekStripAligned]}
+                style={[styles.weekStrip, viewMode === 'week' && styles.weekStripAligned, horizPad]}
                 testID="calendar-workweek-strip"
             >
                 {viewMode === 'week' ? (
@@ -756,7 +771,7 @@ export function MobileCalendarScreen({
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     style={styles.sourceRail}
-                    contentContainerStyle={styles.sourceRailContent}
+                    contentContainerStyle={[styles.sourceRailContent, horizPad]}
                 >
                     {sources.map((src) => {
                         const visible = !hiddenSourceIds.includes(src.SourceID);
@@ -779,14 +794,14 @@ export function MobileCalendarScreen({
             ) : null}
 
             {!isFixtureMode && store.Error && visibleEvents.length > 0 ? (
-                <View style={styles.warningBanner} testID="calendar-error-banner">
+                <View style={[styles.warningBanner, { marginLeft: horizPad.paddingLeft, marginRight: horizPad.paddingRight }]} testID="calendar-error-banner">
                     <Icons.AlertTriangle size={14} color={Colors.danger} />
                     <Text style={styles.warningText}>{store.Error}</Text>
                 </View>
             ) : null}
 
             {deepLinkError ? (
-                <View style={styles.warningBanner} testID="calendar-deeplink-error">
+                <View style={[styles.warningBanner, { marginLeft: horizPad.paddingLeft, marginRight: horizPad.paddingRight }]} testID="calendar-deeplink-error">
                     <Icons.AlertTriangle size={14} color={Colors.warn} />
                     <Text style={styles.warningText}>{deepLinkError}</Text>
                     <Pressable
@@ -800,7 +815,7 @@ export function MobileCalendarScreen({
             ) : null}
 
             {incompleteSources.length > 0 ? (
-                <View style={styles.warningBanner} testID="calendar-incomplete-banner">
+                <View style={[styles.warningBanner, { marginLeft: horizPad.paddingLeft, marginRight: horizPad.paddingRight }]} testID="calendar-incomplete-banner">
                     <Icons.AlertTriangle size={14} color={Colors.warn} />
                     <Text style={styles.warningText}>
                         Coverage incomplete — unable to refresh:{' '}
@@ -809,7 +824,14 @@ export function MobileCalendarScreen({
                 </View>
             ) : null}
 
-            <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+            <ScrollView
+                style={styles.scroll}
+                contentContainerStyle={[
+                    styles.scrollContent,
+                    horizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 16, 32) },
+                ]}
+            >
                 {spotlight ? (
                     <Pressable
                         testID="calendar-spotlight-card"

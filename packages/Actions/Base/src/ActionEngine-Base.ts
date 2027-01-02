@@ -2,6 +2,7 @@ import { BaseEngine, BaseEntity, IMetadataProvider, UserInfo, RunView, BaseEngin
 import { EntityChangeContext } from './EntityChangeContext';
 import { MJActionCategoryEntity, MJActionEntity, MJActionEntity_IActionConfiguration, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJEntityActionEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
 import { MJActionEntityExtended } from "./MJActionEntityExtended";
+import type { MJAIPromptRunEntity } from "@memberjunction/core-entities";
 import type { ActionRunAudience } from "./ActionAudience";
 import type {
    ActionChatReceipt,
@@ -121,10 +122,34 @@ export interface ActionErrorRecovery {
 }
 
 /**
+ * A prompt run created by a class-based action. Construct this only from the runner's
+ * own promptRun, never from action arguments or model output. A Prompt step grants its
+ * owner read access to the run, so ordinary data (including Output params) cannot claim it.
+ * The full execution log stays private to the server. JSON carries only the run ID.
+ */
+export class ActionPromptRun {
+   readonly #run: MJAIPromptRunEntity;
+   public readonly ID: string;
+
+   public constructor(run: MJAIPromptRunEntity) {
+      this.#run = run;
+      this.ID = run.ID;
+   }
+
+   /** The local runner's log for recording step timing and usage while its save is queued. */
+   public get Run(): MJAIPromptRunEntity {
+      return this.#run;
+   }
+}
+
+/**
  * Class that has the result of the individual action execution and used by the engine or other caller
  */
 
 export class ActionResultSimple {
+   /** One reference per top-level prompt executed by this action, including failed runs. */
+   public PromptRuns?: readonly ActionPromptRun[];
+
    /**
     * Indicates if the action was successful or not.
     */
@@ -175,6 +200,9 @@ export class ActionResultSimple {
  * Class that has the result of a complete action execution, returned by the Run method of the ActionEngine.
  */
 export class ActionResult {
+   /** Server-provided lineage from the action driver, separate from its input and output params. */
+   public PromptRuns?: readonly ActionPromptRun[];
+
    /**
     * Contains the parameters that were used to run the action as a convenience.
     */

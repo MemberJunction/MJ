@@ -69,7 +69,7 @@
 
 .permissions-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
   gap: 12px;
   margin: 16px 0;
 }
@@ -298,4 +298,41 @@
   padding: 16px 20px;
   border-top: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-sunken);
+  position: sticky;
+  bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .share-modal-content {
+    padding: 14px;
+    gap: 16px;
+  }
+
+  .permissions-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .permission-item {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .permission-user {
+    flex-wrap: wrap;
+  }
+
+  .permission-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--mj-border-subtle);
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
+  }
+
+  .modal-actions {
+    padding: 12px 14px;
+  }
 }

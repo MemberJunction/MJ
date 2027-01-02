@@ -64,7 +64,7 @@ const mocks = vi.hoisted(() => {
         { ID: 'agent-fin', Name: 'Acme Finance', Status: 'Active' },
         { ID: 'agent-old', Name: 'Legacy Disabled', Status: 'Disabled' },
     ];
-    let mockNotifications: Array<{
+    type MockNotificationFixture = {
         ID: string;
         Title: string | null;
         Message: string | null;
@@ -72,8 +72,11 @@ const mocks = vi.hoisted(() => {
         ResourceType?: string | null;
         NotificationType?: string | null;
         ResourceRecordID?: string | null;
+        ResourceConfiguration?: string | null;
+        SourceInboxMessageID?: string | null;
         __mj_CreatedAt?: Date;
-    }> = [
+    };
+    const defaultMockNotifications: MockNotificationFixture[] = [
         {
             ID: 'notif-1',
             Title: 'Approval Needed',
@@ -95,6 +98,7 @@ const mocks = vi.hoisted(() => {
             __mj_CreatedAt: new Date('2026-12-17T11:00:00Z'),
         },
     ];
+    let mockNotifications: MockNotificationFixture[] = [...defaultMockNotifications];
 
     class MockPermissionConstrainedError extends Error {
         constructor(message = 'Permission constrained') {
@@ -269,6 +273,9 @@ const mocks = vi.hoisted(() => {
         },
         setEditableDashboardIds: (ids: string[]) => {
             editableDashboardIds = new Set(ids);
+        },
+        setMockNotifications: (list?: MockNotificationFixture[]) => {
+            mockNotifications = list ? [...list] : [...defaultMockNotifications];
         },
         MockPermissionConstrainedError,
         createEngineFactory,
@@ -1256,6 +1263,77 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
             expect(browserRes.Error).toMatch(/browser preview mode/i);
             expect(service.Snapshot.ErrorMessage).toMatch(/browser preview mode/i);
         } finally {
+            service.ngOnDestroy();
+        }
+    });
+
+    it('maps bundled record comment anchors using configured Entity (never literal Records) and preserves SourceInboxMessageID routing', async () => {
+        mocks.setMockNotifications([
+            {
+                ID: 'notif-rec-anchor',
+                Title: 'Comment on Acme',
+                Message: 'Check margin',
+                ResourceType: 'Records',
+                ResourceRecordID: 'acc-9',
+                ResourceConfiguration: JSON.stringify({
+                    Entity: 'Accounts',
+                    conversationId: 'conv-c1',
+                    conversationDetailId: 'msg-c2',
+                }),
+                Unread: true,
+                __mj_CreatedAt: new Date('2026-10-15T12:00:00.000Z'),
+            },
+            {
+                ID: 'notif-inbox-msg',
+                Title: 'Email from Alice',
+                Message: 'Contract update',
+                ResourceType: null,
+                ResourceRecordID: null,
+                SourceInboxMessageID: 'inbox-msg-55',
+                Unread: true,
+                __mj_CreatedAt: new Date('2026-10-15T11:55:00.000Z'),
+            },
+            {
+                ID: 'notif-inbox-thread',
+                Title: 'Reply in thread',
+                Message: 'See attached',
+                ResourceType: null,
+                ResourceRecordID: null,
+                SourceInboxMessageID: 'inbox-msg-66',
+                ResourceConfiguration: JSON.stringify({ threadId: 'inbox-thr-12' }),
+                Unread: true,
+                __mj_CreatedAt: new Date('2026-10-15T11:50:00.000Z'),
+            },
+        ]);
+
+        const service = new DesktopShellStateService();
+        try {
+            await service.Initialize();
+            await service.SignInWithBearerToken('https://api.northstar.example/graphql', 'tok-user-a');
+
+            expect(service.Snapshot.RecentNotifications[0]).toMatchObject({
+                Id: 'notif-rec-anchor',
+                EntityName: 'Accounts',
+                RecordKey: 'acc-9',
+                ResourceTypeName: 'Records',
+                ResourceRecordId: 'acc-9',
+            });
+            expect(service.Snapshot.RecentNotifications[0]?.EntityName).not.toBe('Records');
+
+            expect(service.Snapshot.RecentNotifications[1]).toMatchObject({
+                Id: 'notif-inbox-msg',
+                EntityName: 'MJ: Inbox Messages',
+                RecordKey: 'inbox-msg-55',
+            });
+            expect(service.Snapshot.RecentNotifications[1]?.InboxThreadKey).toBeUndefined();
+
+            expect(service.Snapshot.RecentNotifications[2]).toMatchObject({
+                Id: 'notif-inbox-thread',
+                InboxThreadKey: 'inbox-thr-12',
+                MessageId: 'inbox-msg-66',
+            });
+        } finally {
+            mocks.setMockNotifications();
             service.ngOnDestroy();
         }
     });

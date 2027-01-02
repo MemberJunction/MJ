@@ -1226,7 +1226,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
             seen.add(driver);
             try {
-                await driver.PrepareWorkGate(contextUser, this.Base.ProviderToUse, this.WorkGateRefreshMs);
+                await driver.PrepareWorkGate(contextUser, this.Base.ProviderToUse, this.WorkGateRefreshMs, this.ScheduledJobs);
             } catch (error) {
                 this.logError(`Preparing the work gate for job ${job.Name} failed`, error);
             }
@@ -1800,6 +1800,14 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
             // Update job statistics and re-arm the poll timer for the advanced NextRunAt
             await this.recordRunOutcome(job, result.Success, run.ID, execution, isScheduledRun);
+            if (result.Success && plugin.RefreshWorkGateAfterRun) {
+                try {
+                    const gate = this.gateDrivers.get(this.driverClassOf(job));
+                    await gate?.RefreshWorkGateAfterRun?.(job, contextUser, this.Base.ProviderToUse);
+                } catch (error) {
+                    this.logError(`Refreshing the work gate after job ${job.Name} failed`, error);
+                }
+            }
             this.UpdatePollingInterval();
             this.rearmPollingTimer();
 

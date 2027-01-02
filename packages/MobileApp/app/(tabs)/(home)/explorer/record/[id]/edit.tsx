@@ -6,6 +6,13 @@ import { Icons } from '@/components/Icon';
 import { RecordForm } from '@/components/RecordForm';
 import { OfflineQueueBadge } from '@/components/OfflineQueueBadge';
 import { useRecordEditor } from '@/hooks/useExplorer';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -27,16 +34,19 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function RecordEditScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { id, entity } = useLocalSearchParams<{ id: string; entity: string }>();
     const { load, values, errors, loading, saving, error, canUpdate, setValue, save } = useRecordEditor(entity, id);
     const [saveError, setSaveError] = useState<string | null>(null);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     /** Run validation + save; on success return to the detail screen, else surface the error. */
     const onSave = async () => {
         setSaveError(null);
         const result = await save();
         if (result.success) {
-            router.back();
+            NavigateBackOrFallback();
         } else if (result.Error) {
             setSaveError(result.Error);
         }
@@ -47,8 +57,14 @@ export default function RecordEditScreen() {
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <View style={styles.headerCenter}>
@@ -71,16 +87,25 @@ export default function RecordEditScreen() {
                     errors={errors}
                     saving={saving}
                     onChange={setValue}
+                    horizontalPadding={bodyHorizPad}
+                    isLandscape={viewport.IsLandscape}
+                    bottomInset={viewport.Insets.bottom}
                 />
             </KeyboardAvoidingView>
 
             {hasFields ? (
-                <View style={styles.actionBar}>
+                <View
+                    style={[
+                        styles.actionBar,
+                        bodyHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom, 14) },
+                    ]}
+                >
                     <OfflineQueueBadge />
                     <Pressable style={[styles.saveBtn, !canSave && styles.btnDisabled]} onPress={onSave} disabled={!canSave}>
                         {saving ? <ActivityIndicator color={Colors.inverse} /> : <Text style={styles.saveText}>Save</Text>}
                     </Pressable>
-                    <Pressable style={styles.cancelBtn} onPress={() => router.back()} disabled={saving}>
+                    <Pressable style={styles.cancelBtn} onPress={() => NavigateBackOrFallback()} disabled={saving}>
                         <Text style={styles.cancelText}>Cancel</Text>
                     </Pressable>
                 </View>
@@ -102,6 +127,9 @@ type EditBodyProps = {
     errors: React.ComponentProps<typeof RecordForm>['Errors'];
     saving: boolean;
     onChange: React.ComponentProps<typeof RecordForm>['OnChange'];
+    horizontalPadding: ReturnType<typeof ComputeHorizontalSafePadding>;
+    isLandscape: boolean;
+    bottomInset: number;
 };
 
 /** Renders the correct body state: loading, error, not-found, no-fields, or the form. */
@@ -124,7 +152,21 @@ function EditBody(props: EditBodyProps) {
     }
 
     return (
-        <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        <ScrollView
+            contentContainerStyle={[
+                styles.body,
+                props.horizontalPadding,
+                { paddingBottom: Math.max(props.bottomInset + 96, 120) },
+            ]}
+            keyboardShouldPersistTaps="handled"
+        >
+            <View
+                style={
+                    props.isLandscape
+                        ? { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center', gap: 14 }
+                        : { gap: 14 }
+                }
+            >
             {!canUpdate ? (
                 <View style={styles.banner}>
                     <Text style={styles.bannerText}>You don&apos;t have permission to update this record. Changes can&apos;t be saved.</Text>
@@ -142,6 +184,7 @@ function EditBody(props: EditBodyProps) {
                 OnChange={props.onChange}
                 Disabled={props.saving || !canUpdate}
             />
+            </View>
         </ScrollView>
     );
 }

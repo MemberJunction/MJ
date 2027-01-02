@@ -1,7 +1,7 @@
 .mj-transfer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--mj-z-dialog, 1200);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10,8 +10,8 @@
 }
 
 .mj-transfer-modal {
-  width: min(620px, 100%);
-  max-height: 90vh;
+  width: min(94vw, 620px);
+  max-height: 90dvh;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
@@ -61,4 +61,23 @@
   min-height: 0;
   flex: 1 1 auto;
   overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .mj-transfer-backdrop {
+    padding: 10px;
+  }
+
+  .mj-transfer-modal-header {
+    padding: 12px 14px;
+  }
+
+  .mj-transfer-close-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mj-transfer-modal-body {
+    padding: 14px;
+  }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
     Image,
+    Keyboard,
     KeyboardAvoidingView,
     Platform,
     Pressable,
@@ -11,10 +12,13 @@ import {
     TextInput,
     View,
 } from 'react-native';
+import { Metadata } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
+import { IsEmailSourceChannel, PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
+import { MobileHtmlEmailBody } from '@/inbox/MobileHtmlEmailBody';
 import {
     LoadInboxThreadMessagesFromMJ,
     SendInboxThreadReplyToMJ,
@@ -37,7 +41,6 @@ import {
     CanArchiveInboxThread,
     CanDeleteInboxThread,
     DeduplicateInboxLinkedEntities,
-    DeduplicateInboxParticipants,
     FormatCompactParticipantSummary,
     INBOX_CHANNEL_LABELS,
     MAX_INLINE_HEADER_LINK_PILLS,
@@ -57,7 +60,14 @@ import {
     MobileThreadAttachments,
     MobileThreadInviteCard,
 } from '@/inbox/MobileThreadInviteAndAttachments';
-import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseHideBottomTabBar,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
+import { DeriveMobileTheme, UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Props for {@link MobileInboxThreadDetail}. */
@@ -74,6 +84,7 @@ export interface MobileInboxThreadDetailProps {
     readonly OnDelete?: (threadKey: string) => void;
     /** Optional handler for opening linked MJ entity records. */
     readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
+    readonly CurrentUserEmail?: string | null;
     /** Optional injected messages (for fixture mode / deterministic tests). */
     readonly InitialMessages?: readonly InboxMessageItem[];
     /** Optional message-loader override (defaults to {@link LoadInboxThreadMessagesFromMJ}). */
@@ -179,6 +190,7 @@ export function MobileInboxThreadDetail({
     OnArchive,
     OnDelete,
     OnOpenEntityRecord,
+    CurrentUserEmail = Metadata.Provider?.CurrentUser?.Email, // global-provider-ok: single-provider mobile client
     InitialMessages,
     OnLoadMessages,
     OnSendReply,
@@ -195,7 +207,21 @@ export function MobileInboxThreadDetail({
 }: MobileInboxThreadDetailProps) {
     const { Colors, IsDark } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    UseHideBottomTabBar(true, 'inbox-thread-detail');
     const isUnifiedThread = Thread.Source !== 'notifications';
+    const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+    useEffect(() => {
+        const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+        const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+        const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+        const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, []);
 
     const [messages, setMessages] = useState<readonly InboxMessageItem[]>(() => {
         if (InitialMessages !== undefined) return InitialMessages;
@@ -350,7 +376,7 @@ export function MobileInboxThreadDetail({
                 : liveParticipants.length > 0
                   ? liveParticipants
                   : messageSenders;
-        return FormatCompactParticipantSummary(DeduplicateInboxParticipants(rawParticipants));
+        return FormatCompactParticipantSummary(rawParticipants);
     }, [Thread.Participants, liveParticipants, messages]);
     const rawEffectiveInvite = Thread.MeetingInvite ?? liveMeetingInvite;
     const effectiveMeetingInvite = useMemo(() => {
@@ -539,6 +565,15 @@ export function MobileInboxThreadDetail({
     }, [replyText, sendingReply, OnSendReply, Thread]);
 
     const channelColor = ResolveInboxChannelAccent(Thread.Channel, Colors);
+    // Normalization also maps unsupported channels to email. Require a positive raw kind
+    // before inferring self by address, otherwise keep the normal two-peer header.
+    const rawSourceChannelKind = Thread.RawSourceChannelKind?.trim() ||
+        messages.find(m => UUIDsEqual(m.ThreadID, Thread.ThreadKey) && m.RawSourceChannelKind?.trim())?.RawSourceChannelKind;
+    const currentEmail = CurrentUserEmail?.trim().toLowerCase();
+    const isDirectEmail = rawSourceChannelKind && IsEmailSourceChannel(Thread.Channel, rawSourceChannelKind) &&
+        participantSummary.AllParticipants.length <= 2 &&
+        participantSummary.AllParticipants.some(p => p.IsSelf || (currentEmail && p.Address?.trim().toLowerCase() === currentEmail));
+    const showParticipants = participantSummary.TotalCount >= 2 && !isDirectEmail;
     const priorityColors = Thread.Priority
         ? ResolveInboxPriorityColors(Thread.Priority, Colors)
         : null;
@@ -546,6 +581,33 @@ export function MobileInboxThreadDetail({
     const [selectedLinkRecordId, setSelectedLinkRecordId] = useState<string | null>(null);
     const [selectedLinkEntityName, setSelectedLinkEntityName] = useState<string | null>(null);
     const canSendReply = replyText.trim().length > 0 && !sendingReply;
+
+    // Pre-sanitize eligible HTML emails ONCE per message/theme change (never on reply keystrokes).
+    const preparedHtmlByMessageId = useMemo(() => {
+        const lightInk = DeriveMobileTheme('light').Colors.ink;
+        const darkInk = DeriveMobileTheme('dark').Colors.ink;
+        const map = new Map<string, string>();
+        for (const msg of messages) {
+            if (!msg.BodyHTML) continue;
+            const surfaceColor = msg.Direction === 'Outbound' ? Colors.brandSoft : Colors.surface;
+            const sanitized = PrepareRenderableEmailHtml(
+                msg.BodyHTML,
+                msg.SourceChannelKind,
+                msg.RawSourceChannelKind,
+                {
+                    IsDark,
+                    BaseSurfaceColor: surfaceColor,
+                    OnLightInk: lightInk,
+                    OnDarkInk: darkInk,
+                    BrandColor: Colors.brand,
+                },
+            );
+            if (sanitized) {
+                map.set(msg.ID, sanitized);
+            }
+        }
+        return map;
+    }, [messages, IsDark, Colors.brand, Colors.brandSoft, Colors.surface]);
 
     const handleProposeNewTime = useCallback((slots: readonly CalendarSuggestedTimeSlot[]) => {
         const best = slots[0];
@@ -555,13 +617,26 @@ export function MobileInboxThreadDetail({
         setReplyText((prev) => (prev.trim().length > 0 ? `${prev}\n${proposal}` : proposal));
     }, []);
 
+    const topBarHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.md);
+    const scrollHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
+    const replyBottomPad = keyboardVisible
+        ? Spacing.sm
+        : Math.max(viewport.Insets.bottom, Spacing.sm);
+
     return (
         <KeyboardAvoidingView
             style={styles.container}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             testID="mobile-inbox-thread-detail"
         >
-            <View style={styles.topBar} testID="inbox-detail-topbar">
+            <View
+                style={[
+                    styles.topBar,
+                    viewport.IsLandscape && styles.topBarLandscape,
+                    topBarHorizPad,
+                ]}
+                testID="inbox-detail-topbar"
+            >
                 <Pressable
                     testID="inbox-detail-back"
                     accessibilityRole="button"
@@ -640,9 +715,14 @@ export function MobileInboxThreadDetail({
 
             <ScrollView
                 style={styles.scroll}
-                contentContainerStyle={styles.scrollContent}
+                contentContainerStyle={[
+                    styles.scrollContent,
+                    scrollHorizPad,
+                    !isUnifiedThread && { paddingBottom: Math.max(viewport.Insets.bottom + 16, Spacing.xxl) },
+                ]}
                 showsVerticalScrollIndicator={false}
             >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                 <View style={styles.headerCard}>
                     <View style={styles.headerTitleRow}>
                         {effectiveChannelIconUrl && !iconLoadFailed ? (
@@ -677,7 +757,7 @@ export function MobileInboxThreadDetail({
                         </View>
                     </View>
 
-                    {participantSummary.TotalCount >= 2 ? (
+                    {showParticipants ? (
                         <Pressable
                             testID="inbox-detail-participants-trigger"
                             accessibilityRole="button"
@@ -901,18 +981,41 @@ export function MobileInboxThreadDetail({
                                             ) : null}
                                         </View>
                                     </View>
-                                    <Text style={styles.messageBody} selectable>
-                                        {msg.BodyText?.trim() || '(Empty message)'}
-                                    </Text>
+                                    {preparedHtmlByMessageId.has(msg.ID) && msg.BodyHTML ? (
+                                        <MobileHtmlEmailBody
+                                            Html={msg.BodyHTML}
+                                            PreSanitizedHtml={preparedHtmlByMessageId.get(msg.ID)}
+                                            FallbackPlainText={
+                                                msg.BodyText?.trim() || '(Empty message)'
+                                            }
+                                            SurfaceBackground={
+                                                isOutbound ? Colors.brandSoft : Colors.surface
+                                            }
+                                            TestID={`inbox-message-html-${msg.ID}`}
+                                        />
+                                    ) : (
+                                        <Text style={styles.messageBody} selectable>
+                                            {msg.BodyText?.trim() || '(Empty message)'}
+                                        </Text>
+                                    )}
                                 </View>
                             );
                         })}
                     </View>
                 )}
+                </View>
             </ScrollView>
 
             {isUnifiedThread ? (
-                <View style={styles.replyContainer} testID="inbox-reply-composer">
+                <View
+                    style={[
+                        styles.replyContainer,
+                        topBarHorizPad,
+                        { paddingBottom: replyBottomPad },
+                    ]}
+                    testID="inbox-reply-composer"
+                >
+                    <View style={viewport.IsLandscape ? styles.landscapeColumn : undefined}>
                     {Thread.IsExternal ? (
                         <View style={styles.externalNotice}>
                             <Icons.Shield size={12} color={Colors.warn} />
@@ -968,6 +1071,7 @@ export function MobileInboxThreadDetail({
                                 />
                             )}
                         </Pressable>
+                    </View>
                     </View>
                 </View>
             ) : null}
@@ -1087,12 +1191,21 @@ const createStyles = (Colors: MobileColorPalette) =>
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
-            paddingHorizontal: Spacing.md,
             paddingVertical: Spacing.sm,
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: Colors.line2,
             backgroundColor: Colors.bg,
             gap: Spacing.sm,
+        },
+        topBarLandscape: {
+            height: COMPACT_HEADER_HEIGHT_PX,
+            paddingVertical: 0,
+        },
+        landscapeColumn: {
+            width: '100%',
+            maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+            alignSelf: 'center',
+            gap: Spacing.md,
         },
         backBtn: {
             flexDirection: 'row',
@@ -1130,7 +1243,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderColor: Colors.danger,
         },
         scroll: { flex: 1 },
-        scrollContent: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
+        scrollContent: { paddingTop: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
         headerCard: {
             backgroundColor: Colors.surface,
             borderRadius: Radius.lg,
@@ -1439,8 +1552,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderTopWidth: StyleSheet.hairlineWidth,
             borderTopColor: Colors.line2,
             backgroundColor: Colors.surface,
-            paddingHorizontal: Spacing.md,
-            paddingVertical: Spacing.sm,
+            paddingTop: Spacing.sm,
             gap: Spacing.xs,
         },
         externalNotice: {
