@@ -15,7 +15,7 @@ import {
     type MJConversationArtifactEntity,
     type MJConversationArtifactVersionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { ParseChartSpec, type ChartSpec } from '@/components/charts/chart-spec';
 import { ToInteractiveSpec } from '@/data/services/interactive-components';
@@ -30,17 +30,58 @@ import {
 
 /** The renderer the UI should use for an artifact's content, chosen by {@link classify}. */
 export type ArtifactRenderKind =
+    | 'user-view'
     | 'json-table'
     | 'json'
     | 'markdown'
     | 'code'
     | 'html'
+    | 'svg'
     | 'chart'
     | 'interactive'
     | 'text'
     | 'desktop-fallback';
 
-/** A fully-loaded artifact: metadata, latest-version content, and any parsed payload the chosen renderer needs. */
+/** Live User View reference carried by a `User View` or `Data` (`source: 'view'`) artifact. */
+export interface UserViewArtifactRef {
+    readonly ViewID?: string;
+    readonly EntityName?: string;
+    readonly ExtraFilter?: string;
+    readonly ViewType?: string;
+    readonly Title?: string;
+}
+
+/** One persisted version entry on a loaded artifact, enabling instant version switching. */
+export interface ArtifactVersionItem {
+    readonly ID: string;
+    readonly VersionNumber: number;
+    readonly Name: string | null;
+    readonly Description: string | null;
+    readonly Content: string;
+    /** False when only version metadata was loaded; content is fetched on demand on switch. */
+    readonly ContentLoaded?: boolean;
+    readonly MimeType: string | null;
+    readonly ContentMode: MJArtifactVersionEntity['ContentMode'] | null;
+    readonly FileName: string | null;
+    readonly FileID: string | null;
+    readonly ContentSizeBytes: number | null;
+    readonly CreatedAt: Date | null;
+}
+
+/** Lightweight message-linked artifact summary rendered as an inline card under a chat turn. */
+export interface ConversationMessageArtifactRef {
+    readonly ArtifactID: string;
+    readonly ArtifactVersionID: string | null;
+    readonly Name: string;
+    readonly TypeName: string;
+    readonly VersionNumber: number;
+    readonly Source: ArtifactSource;
+    readonly Description: string | null;
+    readonly MimeType: string | null;
+    readonly ContentMode: MJArtifactVersionEntity['ContentMode'] | null;
+}
+
+/** A fully-loaded artifact: metadata, active-version content, version history, and any parsed payload the chosen renderer needs. */
 export type LoadedArtifact = {
     id: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
@@ -48,6 +89,12 @@ export type LoadedArtifact = {
     TypeName: string;
     Version: number;
     VersionCount: number;
+    /** Active version record ID, when known. */
+    VersionID?: string | null;
+    /** Backing entity source (`'artifact'` vs legacy `'conversation-artifact'`). */
+    Source?: ArtifactSource;
+    /** All loaded versions ordered newest-first for the version switcher. */
+    Versions?: readonly ArtifactVersionItem[];
     /** Raw version content. */
     content: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /**
@@ -60,6 +107,8 @@ export type LoadedArtifact = {
     ContentType: string | null;
     /** How the UI should render `content`. */
     kind: ArtifactRenderKind;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+    /** When kind is user-view, the live view reference (ViewID / EntityName / ExtraFilter / ViewType). */
+    UserViewRef?: UserViewArtifactRef;
     /** When kind is json-table, parsed rows. */
     Rows?: Record<string, unknown>[];
     /** When kind is json (object), parsed object. */
@@ -85,12 +134,56 @@ export type LoadedArtifact = {
 /** Classified content: the render kind plus any parsed payload the UI needs. */
 type Classification = {
     kind: ArtifactRenderKind;
+    userViewRef?: UserViewArtifactRef;
     rows?: Record<string, unknown>[];
     json?: unknown;
     chart?: ChartSpec;
     spec?: ComponentSpec;
     language?: string;
 };
+
+/** True when the trimmed content looks like an SVG document/element. */
+function looksLikeSvg(trimmed: string): boolean {
+    return /^<svg\b[\s\S]*<\/svg>\s*$/i.test(trimmed);
+}
+
+/**
+ * Extracts a live {@link UserViewArtifactRef} from parsed artifact JSON when the payload
+ * represents a `User View` artifact (matching Explorer's `DataArtifactViewerComponent` contract:
+ * `userViewId` / `viewId` / `ViewID` or `source === 'view'` with an entity name).
+ */
+export function ExtractUserViewArtifactRef(typeName: string, parsed: unknown): UserViewArtifactRef | null {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const readStr = (...keys: string[]): string | undefined => {
+        for (const k of keys) {
+            const v = obj[k];
+            if (typeof v === 'string' && v.trim().length > 0) {
+                return v.trim();
+            }
+        }
+        return undefined;
+    };
+
+    const viewId = readStr('userViewId', 'viewId', 'ViewID', 'UserViewID');
+    const source = readStr('source', 'Source')?.toLowerCase();
+    const entityName = readStr('userViewEntityName', 'entityName', 'EntityName');
+    // ExtraFilter is forwarded to MJAPI RunView where the server-side SQL filter validator/sanitizer enforces safety.
+    const extraFilter = readStr('userViewExtraFilter', 'extraFilter', 'ExtraFilter', 'whereClause', 'WhereClause');
+    const viewType = readStr('userViewType', 'viewType', 'ViewType', 'defaultMode');
+    const title = readStr('title', 'Title', 'name', 'Name');
+    const isUserViewType = typeName.trim().toLowerCase().includes('user view');
+
+    if (viewId) {
+        return { ViewID: viewId, EntityName: entityName, ExtraFilter: extraFilter, ViewType: viewType, Title: title };
+    }
+    if ((source === 'view' || isUserViewType) && entityName) {
+        return { EntityName: entityName, ExtraFilter: extraFilter, ViewType: viewType, Title: title };
+    }
+    return null;
+}
 
 /** True when the trimmed content looks like an HTML document/fragment. */
 function looksLikeHtml(trimmed: string): boolean {
@@ -113,16 +206,18 @@ function languageFromTypeName(typeName: string): string | undefined {
 
 /**
  * Classify raw artifact content into a render kind + any parsed payload.
- * Order: chart/json (structured JSON) → HTML → code → markdown → text.
+ * Order: user-view / chart / interactive / json (structured JSON) → SVG → HTML → code → markdown → text.
  */
 function classify(typeName: string, content: string): Classification {
     const trimmed = content.trim();
     const t = typeName.toLowerCase();
 
-    // Structured JSON first (charts, record tables, generic objects).
+    // Structured JSON first (User Views, charts, interactive components, record tables, generic objects).
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         try {
             const parsed: unknown = JSON.parse(trimmed);
+            const userViewRef = ExtractUserViewArtifactRef(typeName, parsed);
+            if (userViewRef) return { kind: 'user-view', userViewRef, json: parsed };
             const chart = ParseChartSpec(parsed);
             if (chart) return { kind: 'chart', chart, json: parsed };
             // Interactive react-runtime component specs carry both a `name` and a
@@ -139,6 +234,7 @@ function classify(typeName: string, content: string): Classification {
         }
     }
 
+    if (t.includes('svg') || looksLikeSvg(trimmed)) return { kind: 'svg' };
     if (t.includes('html') || looksLikeHtml(trimmed)) return { kind: 'html' };
     if (t.includes('chart')) return { kind: 'chart' };
     if (t.includes('code') || t.includes('sql') || t.includes('script')) {
@@ -146,6 +242,75 @@ function classify(typeName: string, content: string): Classification {
     }
     if (t.includes('markdown') || t.includes('report') || t.includes('document') || /[#*`]/.test(trimmed)) return { kind: 'markdown' };
     return { kind: 'text' };
+}
+
+/**
+ * Projects a different version from `artifact.Versions` into an active {@link LoadedArtifact}
+ * snapshot, re-running classification so the mobile artifact viewer can switch versions
+ * instantaneously without re-querying MJAPI.
+ */
+export function SelectArtifactVersion(artifact: LoadedArtifact, versionNumber: number): LoadedArtifact {
+    const version = artifact.Versions?.find((v) => v.VersionNumber === versionNumber);
+    if (!version) {
+        return artifact;
+    }
+    const isFileBacked = version.ContentMode === 'File';
+    const rawContent = version.Content ?? '';
+    const hasInlineContent = rawContent.trim().length > 0;
+
+    if (artifact.Source === 'artifact' && (isFileBacked || !hasInlineContent)) {
+        const fallbackReason = buildStandaloneFallbackReason(
+            {
+                FileName: version.FileName,
+                MimeType: version.MimeType,
+            },
+            isFileBacked,
+        );
+        return {
+            ...artifact,
+            name: version.Name || artifact.name,
+            description: version.Description ?? artifact.description,
+            ContentType: version.MimeType,
+            Version: version.VersionNumber,
+            VersionID: version.ID,
+            content: '',
+            kind: 'desktop-fallback',
+            UserViewRef: undefined,
+            Rows: undefined,
+            Json: undefined,
+            chart: undefined,
+            Spec: undefined,
+            Language: undefined,
+            ContentMode: version.ContentMode,
+            FileName: version.FileName,
+            FileID: version.FileID,
+            ContentSizeBytes: version.ContentSizeBytes,
+            FallbackReason: fallbackReason,
+        };
+    }
+
+    const classified = classify(artifact.TypeName, rawContent);
+    return {
+        ...artifact,
+        name: version.Name || artifact.name,
+        description: version.Description ?? artifact.description,
+        ContentType: version.MimeType,
+        Version: version.VersionNumber,
+        VersionID: version.ID,
+        content: rawContent,
+        kind: classified.kind,
+        UserViewRef: classified.userViewRef,
+        Rows: classified.rows,
+        Json: classified.json,
+        chart: classified.chart,
+        Spec: classified.spec,
+        Language: classified.language,
+        ContentMode: version.ContentMode ?? 'Text',
+        FileName: version.FileName,
+        FileID: version.FileID,
+        ContentSizeBytes: version.ContentSizeBytes,
+        FallbackReason: undefined,
+    };
 }
 
 /** Which backing MJ entity stores an artifact row (`MJ: Artifacts` vs legacy `MJ: Conversation Artifacts`). */
@@ -168,21 +333,39 @@ export async function LoadArtifact(
     artifactId: string,
     contextUser?: UserInfo,
     sourceHint?: ArtifactSource,
+    versionId?: string | null,
 ): Promise<LoadedArtifact | null> {
     const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
     const currentUser = contextUser ?? md.CurrentUser;
 
     if (sourceHint === 'artifact') {
-        return loadStandaloneArtifact(md, artifactId, currentUser);
+        return loadStandaloneArtifact(md, artifactId, currentUser, versionId);
     }
 
     const artifact = await md.GetEntityObject<MJConversationArtifactEntity>('MJ: Conversation Artifacts', currentUser);
     const loaded = await artifact.Load(artifactId);
     if (loaded) {
         const versions = await loadVisibleVersions(artifact, currentUser);
-        const latest = versions[0];
-        const content = latest?.Content ?? '';
-        const { kind, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
+        const versionItems: ArtifactVersionItem[] = versions.map((v, idx) => ({
+            ID: v.ID,
+            // Assign distinct descending fallback numbers when legacy rows carry null Version.
+            VersionNumber: v.Version ?? Math.max(1, versions.length - idx),
+            Name: null,
+            Description: null,
+            Content: v.Content ?? '',
+            ContentLoaded: true,
+            MimeType: null,
+            ContentMode: 'Text',
+            FileName: null,
+            FileID: null,
+            ContentSizeBytes: null,
+            CreatedAt: v.__mj_CreatedAt ? new Date(v.__mj_CreatedAt) : null,
+        }));
+        const active =
+            (versionId ? versionItems.find((v) => UUIDsEqual(v.ID, versionId)) : undefined) ??
+            versionItems[0];
+        const content = active?.Content ?? '';
+        const { kind, userViewRef, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
 
         return {
             id: artifact.ID,
@@ -194,10 +377,14 @@ export async function LoadArtifact(
             // registered renderer matches on EITHER, and the newer `MJ: Artifact Versions` model does
             // record a MIME type.
             ContentType: null,
-            Version: latest?.Version ?? 1,
-            VersionCount: versions.length,
+            Version: active?.VersionNumber ?? 1,
+            VersionCount: versionItems.length,
+            VersionID: active?.ID ?? null,
+            Source: 'conversation-artifact',
+            Versions: versionItems,
             content,
             kind,
+            UserViewRef: userViewRef,
             Rows: rows,
             Json: json,
             chart,
@@ -206,29 +393,103 @@ export async function LoadArtifact(
         };
     }
 
-    return loadStandaloneArtifact(md, artifactId, currentUser);
+    return loadStandaloneArtifact(md, artifactId, currentUser, versionId);
+}
+
+interface StandaloneVersionMetaRow {
+    readonly ID: string;
+    readonly VersionNumber: number | null;
+    readonly Name?: string | null;
+    readonly Description?: string | null;
+    readonly Content?: string | null;
+    readonly MimeType?: string | null;
+    readonly ContentMode?: MJArtifactVersionEntity['ContentMode'] | null;
+    readonly FileName?: string | null;
+    readonly FileID?: string | null;
+    readonly ContentSizeBytes?: number | null;
+    readonly __mj_CreatedAt?: Date | string | null;
+}
+
+/**
+ * Loads the raw text `Content` of a single artifact version on demand when the user
+ * switches to a version whose metadata was loaded without the `Content` LOB column.
+ */
+export async function LoadArtifactVersionContent(
+    versionId: string,
+    source: ArtifactSource = 'artifact',
+    contextUser?: UserInfo,
+): Promise<string> {
+    const trimmed = versionId.trim();
+    if (!trimmed) return '';
+    const md = new Metadata(); // global-provider-ok: single-provider mobile client
+    const currentUser = contextUser ?? md.CurrentUser;
+    const rv = new RunView();
+    const escapedId = EscapeSQLString(trimmed);
+    const res =
+        source === 'conversation-artifact'
+            ? await rv.RunView<{ ID: string; Content?: string | null }>(
+                  {
+                      EntityName: 'MJ: Conversation Artifact Versions',
+                      ExtraFilter: `ID='${escapedId}'`,
+                      Fields: ['ID', 'Content'],
+                      MaxRows: 1,
+                      ResultType: 'simple',
+                  },
+                  currentUser,
+              )
+            : await rv.RunView<{ ID: string; Content?: string | null }>(
+                  {
+                      EntityName: 'MJ: Artifact Versions',
+                      ExtraFilter: `ID='${escapedId}'`,
+                      Fields: ['ID', 'Content'],
+                      MaxRows: 1,
+                      ResultType: 'simple',
+                  },
+                  currentUser,
+              );
+    if (!res.Success) {
+        throw new Error(res.ErrorMessage || `Could not load content for artifact version "${trimmed}".`);
+    }
+    return res.Results?.[0]?.Content ?? '';
 }
 
 /**
  * Fallback loader for modern workspace artifacts stored in `MJ: Artifacts` + `MJ: Artifact Versions`
- * (the entity powering top-level workspace artifact lists in MJ v5+).
+ * (the entity powering top-level workspace artifact lists and modern conversation artifacts in MJ v5+).
+ *
+ * Fetches version metadata without the `Content` LOB column first (avoiding multi-megabyte payloads
+ * on versioned artifacts) and fetches `Content` only for the active selected version.
  */
 async function loadStandaloneArtifact(
     md: Metadata,
     artifactId: string,
     currentUser: UserInfo,
+    versionId?: string | null,
 ): Promise<LoadedArtifact | null> {
     const standalone = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
     const loaded = await standalone.Load(artifactId);
     if (!loaded) return null;
+    // Match message-card visibility: internal System Only artifacts are not exposed on mobile.
+    if (standalone.Visibility === 'System Only') return null;
 
-    const versionsResult = await new RunView().RunView<MJArtifactVersionEntity>(
+    const versionsResult = await new RunView().RunView<StandaloneVersionMetaRow>(
         {
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${EscapeSQLString(standalone.ID)}'`,
             OrderBy: 'VersionNumber DESC',
-            MaxRows: 50,
-            ResultType: 'entity_object',
+            Fields: [
+                'ID',
+                'VersionNumber',
+                'Name',
+                'Description',
+                'MimeType',
+                'ContentMode',
+                'FileName',
+                'FileID',
+                'ContentSizeBytes',
+                '__mj_CreatedAt',
+            ],
+            ResultType: 'simple',
         },
         currentUser,
     );
@@ -238,59 +499,103 @@ async function loadStandaloneArtifact(
                 `Could not load versions for artifact "${standalone.Name || artifactId}".`,
         );
     }
-    const versions: MJArtifactVersionEntity[] = versionsResult.Results ?? [];
-    const latest = versions[0];
+    const versions: StandaloneVersionMetaRow[] = versionsResult.Results ?? [];
+    const versionItems: ArtifactVersionItem[] = versions.map((v, idx) => {
+        const hasInlineField = Object.prototype.hasOwnProperty.call(v, 'Content');
+        return {
+            ID: v.ID,
+            VersionNumber: v.VersionNumber ?? Math.max(1, versions.length - idx),
+            Name: v.Name ?? null,
+            Description: v.Description ?? null,
+            Content: typeof v.Content === 'string' ? v.Content : '',
+            ContentLoaded: hasInlineField || v.ContentMode === 'File',
+            MimeType: v.MimeType ?? null,
+            ContentMode: v.ContentMode ?? null,
+            FileName: v.FileName ?? null,
+            FileID: v.FileID ?? null,
+            ContentSizeBytes: v.ContentSizeBytes ?? null,
+            CreatedAt: v.__mj_CreatedAt ? new Date(v.__mj_CreatedAt) : null,
+        };
+    });
+
+    const activeIdx = versionId
+        ? versionItems.findIndex((v) => UUIDsEqual(v.ID, versionId))
+        : 0;
+    const resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
+    let active = versionItems[resolvedIdx];
+
+    if (active && active.ContentMode !== 'File' && !active.ContentLoaded) {
+        const loadedContent = await LoadArtifactVersionContent(active.ID, 'artifact', currentUser);
+        active = { ...active, Content: loadedContent, ContentLoaded: true };
+        versionItems[resolvedIdx] = active;
+    }
+
     const typeName = standalone.Type ?? 'Artifact';
-    const rawContent = latest?.Content ?? '';
-    const isFileBacked = latest?.ContentMode === 'File';
+    const rawContent = active?.Content ?? '';
+    const isFileBacked = active?.ContentMode === 'File';
     const hasInlineContent = rawContent.trim().length > 0;
 
     if (isFileBacked || !hasInlineContent) {
-        const fallbackReason = buildStandaloneFallbackReason(latest, isFileBacked);
+        const fallbackReason = buildStandaloneFallbackReason(
+            active
+                ? {
+                      FileName: active.FileName,
+                      MimeType: active.MimeType,
+                  }
+                : undefined,
+            isFileBacked,
+        );
         return {
             id: standalone.ID,
-            name: latest?.Name || standalone.Name,
-            description: latest?.Description ?? standalone.Description,
+            name: active?.Name || standalone.Name,
+            description: active?.Description ?? standalone.Description,
             TypeName: typeName,
-            ContentType: latest?.MimeType ?? null,
-            Version: latest?.VersionNumber ?? 1,
-            VersionCount: versions.length,
+            ContentType: active?.MimeType ?? null,
+            Version: active?.VersionNumber ?? 1,
+            VersionCount: versionItems.length,
+            VersionID: active?.ID ?? null,
+            Source: 'artifact',
+            Versions: versionItems,
             content: '',
             kind: 'desktop-fallback',
-            ContentMode: latest?.ContentMode ?? null,
-            FileName: latest?.FileName ?? null,
-            FileID: latest?.FileID ?? null,
-            ContentSizeBytes: latest?.ContentSizeBytes ?? null,
+            ContentMode: active?.ContentMode ?? null,
+            FileName: active?.FileName ?? null,
+            FileID: active?.FileID ?? null,
+            ContentSizeBytes: active?.ContentSizeBytes ?? null,
             FallbackReason: fallbackReason,
         };
     }
 
-    const { kind, rows, json, chart, spec, language } = classify(typeName, rawContent);
+    const { kind, userViewRef, rows, json, chart, spec, language } = classify(typeName, rawContent);
 
     return {
         id: standalone.ID,
-        name: latest?.Name || standalone.Name,
-        description: latest?.Description ?? standalone.Description,
+        name: active?.Name || standalone.Name,
+        description: active?.Description ?? standalone.Description,
         TypeName: typeName,
-        ContentType: latest?.MimeType ?? null,
-        Version: latest?.VersionNumber ?? 1,
-        VersionCount: versions.length,
+        ContentType: active?.MimeType ?? null,
+        Version: active?.VersionNumber ?? 1,
+        VersionCount: versionItems.length,
+        VersionID: active?.ID ?? null,
+        Source: 'artifact',
+        Versions: versionItems,
         content: rawContent,
         kind,
+        UserViewRef: userViewRef,
         Rows: rows,
         Json: json,
         chart,
         Spec: spec,
         Language: language,
-        ContentMode: latest?.ContentMode ?? 'Text',
-        FileName: latest?.FileName ?? null,
-        FileID: latest?.FileID ?? null,
-        ContentSizeBytes: latest?.ContentSizeBytes ?? null,
+        ContentMode: active?.ContentMode ?? 'Text',
+        FileName: active?.FileName ?? null,
+        FileID: active?.FileID ?? null,
+        ContentSizeBytes: active?.ContentSizeBytes ?? null,
     };
 }
 
 function buildStandaloneFallbackReason(
-    latest: MJArtifactVersionEntity | undefined,
+    latest: Pick<ArtifactVersionItem, 'FileName' | 'MimeType'> | undefined,
     isFileBacked: boolean,
 ): string {
     if (isFileBacked) {
@@ -360,16 +665,195 @@ export type ArtifactSummary = {
     AgentId: string | null;
     /** Attributed agent display name, if known. */
     AgentName: string | null;
+    /** Backing entity source so tapping the dock row opens the exact entity without probing. */
+    Source?: ArtifactSource;
+    /** Latest linked version number, when known. */
+    VersionNumber?: number;
+    /** Latest linked version ID, when known. */
+    VersionID?: string | null;
 };
+
+interface DetailArtifactJunctionRow {
+    readonly ID: string;
+    readonly ConversationDetailID: string;
+    readonly ArtifactVersionID: string;
+    readonly Direction: 'Input' | 'Output';
+    readonly __mj_CreatedAt?: Date | string | null;
+}
+
+interface ModernArtifactVersionMetaRow {
+    readonly ID: string;
+    readonly ArtifactID: string;
+    readonly VersionNumber: number;
+    readonly Name: string | null;
+    readonly Description: string | null;
+    readonly MimeType: string | null;
+    readonly ContentMode: MJArtifactVersionEntity['ContentMode'] | null;
+    readonly __mj_CreatedAt?: Date | string | null;
+}
+
+interface ModernArtifactMetaRow {
+    readonly ID: string;
+    readonly Name: string;
+    readonly Type: string | null;
+    readonly Description: string | null;
+    readonly Visibility: MJArtifactEntity['Visibility'] | null;
+}
+
+/** Maximum IDs per SQL `IN (...)` batch to avoid query-parser limits on large threads. */
+const SQL_IN_CHUNK_SIZE = 200; // Keeps batched IN(...) filters safely under SQL Server & PostgreSQL clause limits
+
+function chunkIds(ids: readonly string[], size: number = SQL_IN_CHUNK_SIZE): string[][] {
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += size) {
+        chunks.push(ids.slice(i, i + size));
+    }
+    return chunks;
+}
+
+/**
+ * Loads modern `MJ: Conversation Detail Artifacts` → `MJ: Artifact Versions` → `MJ: Artifacts`
+ * links for a batch of conversation message IDs using batched `RunView` queries (chunked by
+ * {@link SQL_IN_CHUNK_SIZE}, never N+1), mirroring MJ Explorer's `ConversationEngine.buildWindowArtifactMap`.
+ *
+ * Excludes the heavy `Content` LOB column when building inline message cards and omits
+ * `Visibility === 'System Only'` internal artifacts. Tolerant of query failures so a
+ * permission-restricted artifact table never prevents the chat thread from loading.
+ */
+export async function LoadConversationDetailArtifactsMap(
+    detailIds: readonly string[],
+    contextUser?: UserInfo,
+): Promise<UUIDMap<ConversationMessageArtifactRef[]>> {
+    const byDetailId = new UUIDMap<ConversationMessageArtifactRef[]>();
+    const uniqueDetailIds = [...new UUIDSet(detailIds.map((id) => id?.trim() ?? '').filter(Boolean))];
+    if (uniqueDetailIds.length === 0) {
+        return byDetailId;
+    }
+
+    const md = new Metadata(); // global-provider-ok: single-provider mobile client
+    const currentUser = contextUser ?? md.CurrentUser;
+    const rv = new RunView();
+
+    try {
+        const junctions: DetailArtifactJunctionRow[] = [];
+        for (const chunk of chunkIds(uniqueDetailIds)) {
+            const junctionResult = await rv.RunView<DetailArtifactJunctionRow>(
+                {
+                    EntityName: 'MJ: Conversation Detail Artifacts',
+                    ExtraFilter: `ConversationDetailID IN (${quotedIdList(chunk)}) AND Direction='Output'`,
+                    OrderBy: '__mj_CreatedAt ASC',
+                    Fields: ['ID', 'ConversationDetailID', 'ArtifactVersionID', 'Direction', '__mj_CreatedAt'],
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (junctionResult.Success && junctionResult.Results?.length) {
+                junctions.push(...junctionResult.Results);
+            }
+        }
+        if (junctions.length === 0) {
+            return byDetailId;
+        }
+
+        const versionIds = [...new UUIDSet(junctions.map((j) => j.ArtifactVersionID).filter(Boolean))];
+        if (versionIds.length === 0) {
+            return byDetailId;
+        }
+
+        const versionById = new UUIDMap<ModernArtifactVersionMetaRow>();
+        const artifactIdSet = new UUIDSet();
+        for (const chunk of chunkIds(versionIds)) {
+            const versionResult = await rv.RunView<ModernArtifactVersionMetaRow>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ID IN (${quotedIdList(chunk)})`,
+                    Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', 'MimeType', 'ContentMode', '__mj_CreatedAt'],
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (versionResult.Success && versionResult.Results?.length) {
+                for (const v of versionResult.Results) {
+                    if (!v?.ID) continue;
+                    versionById.Set(v.ID, v);
+                    if (v.ArtifactID) artifactIdSet.Add(v.ArtifactID);
+                }
+            }
+        }
+
+        const artifactIds = [...artifactIdSet];
+        if (artifactIds.length === 0) {
+            return byDetailId;
+        }
+
+        const artifactById = new UUIDMap<ModernArtifactMetaRow>();
+        for (const chunk of chunkIds(artifactIds)) {
+            const artifactResult = await rv.RunView<ModernArtifactMetaRow>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID IN (${quotedIdList(chunk)})`,
+                    Fields: ['ID', 'Name', 'Type', 'Description', 'Visibility'],
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (artifactResult.Success && artifactResult.Results?.length) {
+                for (const a of artifactResult.Results) {
+                    if (!a?.ID) continue;
+                    if (a.Visibility === 'System Only') continue;
+                    artifactById.Set(a.ID, a);
+                }
+            }
+        }
+
+        const seenPerDetail = new UUIDMap<UUIDSet>();
+        for (const junction of junctions) {
+            const version = versionById.Get(junction.ArtifactVersionID);
+            const artifact = version ? artifactById.Get(version.ArtifactID) : undefined;
+            if (!version || !artifact) {
+                continue;
+            }
+            let detailSeen = seenPerDetail.Get(junction.ConversationDetailID);
+            if (!detailSeen) {
+                detailSeen = new UUIDSet();
+                seenPerDetail.Set(junction.ConversationDetailID, detailSeen);
+            }
+            // Deduplicate identical artifact-version pairs on the same message.
+            if (detailSeen.Has(version.ID)) {
+                continue;
+            }
+            detailSeen.Add(version.ID);
+
+            const ref: ConversationMessageArtifactRef = {
+                ArtifactID: artifact.ID,
+                ArtifactVersionID: version.ID,
+                Name: version.Name?.trim() || artifact.Name?.trim() || 'Artifact',
+                TypeName: artifact.Type?.trim() || 'Artifact',
+                VersionNumber: version.VersionNumber ?? 1,
+                Source: 'artifact',
+                Description: version.Description ?? artifact.Description ?? null,
+                MimeType: version.MimeType ?? null,
+                ContentMode: version.ContentMode ?? null,
+            };
+            const list = byDetailId.Get(junction.ConversationDetailID) ?? [];
+            list.push(ref);
+            byDetailId.Set(junction.ConversationDetailID, list);
+        }
+    } catch (err) {
+        console.warn('Modern conversation detail artifacts could not be read:', err);
+    }
+
+    return byDetailId;
+}
 
 /** Bucket an artifact into a dock category using its type + latest content. */
 function categorize(typeName: string, content: string): ArtifactTypeCategory {
     const kind = classify(typeName, content).kind;
     if (kind === 'chart') return 'chart';
-    if (kind === 'json-table') return 'table';
+    if (kind === 'json-table' || kind === 'user-view') return 'table';
     const t = typeName.toLowerCase();
     if (t.includes('chart') || t.includes('graph')) return 'chart';
-    if (t.includes('table') || t.includes('grid') || t.includes('data')) return 'table';
+    if (t.includes('table') || t.includes('grid') || t.includes('data') || t.includes('view')) return 'table';
     return 'document';
 }
 
@@ -403,7 +887,7 @@ export async function LoadConversationArtifacts(conversationId: string, contextU
     const rv = new RunView();
 
     const scope = ConversationEngine.TrunkScope(conversationId);
-    const [artifactsResult, inScopeLinks, anyPathLinks] = await rv.RunViews(
+    const [artifactsResult, inScopeLinks, anyPathLinks, mainDetailsResult] = await rv.RunViews(
         [
             {
                 // Every artifact row of the conversation; the message links decide which are visible.
@@ -414,22 +898,78 @@ export async function LoadConversationArtifacts(conversationId: string, contextU
                 ResultType: 'entity_object',
             },
             ...ArtifactLinkQueries(scope),
+            {
+                EntityName: 'MJ: Conversation Details',
+                ExtraFilter: ConversationEngine.LiveRowsFilter(ConversationEngine.ScopeFilter(scope)),
+                OrderBy: 'Sequence ASC',
+                Fields: ['ID', 'AgentID'],
+                MaxRows: 500,
+                ResultType: 'simple',
+            },
         ],
         currentUser,
     );
     const links = BuildArtifactLinks(inScopeLinks, anyPathLinks);
     const rows: MJConversationArtifactEntity[] = artifactsResult.Success ? (artifactsResult.Results ?? []) : [];
-    const artifacts = rows.filter((a) => IsArtifactVisible(links, a.ID));
-    if (artifacts.length === 0) return [];
+    const legacyArtifacts = rows.filter((a) => IsArtifactVisible(links, a.ID));
 
-    const contentByArtifact = await loadLatestContent(rv, artifacts.map((a) => a.ID), links, currentUser);
-    const agentNameById = await loadAgentNames(rv, currentUser);
+    const mainDetails = (mainDetailsResult?.Success
+        ? ((mainDetailsResult.Results ?? []) as Array<{ ID?: string; AgentID?: string | null }>)
+        : []
+    ).filter((d): d is { ID: string; AgentID?: string | null } => typeof d?.ID === 'string' && d.ID.length > 0);
 
-    return artifacts.map((artifact) => {
+    const detailAgentById = new UUIDMap<string | null>();
+    for (const d of mainDetails) {
+        detailAgentById.Set(d.ID, d.AgentID ?? null);
+    }
+
+    const modernByDetail = await LoadConversationDetailArtifactsMap(
+        mainDetails.map((d) => d.ID),
+        currentUser,
+    );
+
+    const modernList: Array<{ Ref: ConversationMessageArtifactRef; AgentId: string | null }> = [];
+    const seenIds = new UUIDSet();
+    for (const d of mainDetails) {
+        const refs = modernByDetail.Get(d.ID) ?? [];
+        for (const ref of refs) {
+            if (seenIds.Has(ref.ArtifactID)) continue;
+            seenIds.Add(ref.ArtifactID);
+            modernList.push({ Ref: ref, AgentId: detailAgentById.Get(d.ID) ?? null });
+        }
+    }
+
+    if (legacyArtifacts.length === 0 && modernList.length === 0) return [];
+
+    const [contentByArtifact, agentNameById] = await Promise.all([
+        legacyArtifacts.length > 0
+            ? loadLatestContent(rv, legacyArtifacts.map((a) => a.ID), links, currentUser)
+            : Promise.resolve(new Map<string, string>()),
+        loadAgentNames(rv, currentUser),
+    ]);
+
+    const modernSummaries: ArtifactSummary[] = modernList.map(({ Ref, AgentId }) => ({
+        id: Ref.ArtifactID,
+        name: Ref.Name,
+        description: Ref.Description,
+        TypeName: Ref.TypeName,
+        Category: categorize(Ref.TypeName, ''),
+        Preview: previewOf(Ref.Description, ''),
+        AgentId: AgentId,
+        AgentName: AgentId ? (agentNameById.get(AgentId) ?? null) : null,
+        Source: 'artifact',
+        VersionNumber: Ref.VersionNumber,
+        VersionID: Ref.ArtifactVersionID,
+    }));
+
+    const legacySummaries: ArtifactSummary[] = [];
+    for (const artifact of legacyArtifacts) {
+        if (seenIds.Has(artifact.ID)) continue;
+        seenIds.Add(artifact.ID);
         const content = contentByArtifact.get(artifact.ID) ?? '';
         const agentId = ArtifactAgentInScope(links, artifact.ID);
         const typeName = artifact.ArtifactType ?? 'Artifact';
-        return {
+        legacySummaries.push({
             id: artifact.ID,
             name: artifact.Name,
             description: artifact.Description,
@@ -438,8 +978,11 @@ export async function LoadConversationArtifacts(conversationId: string, contextU
             Preview: previewOf(artifact.Description, content),
             AgentId: agentId,
             AgentName: agentId ? (agentNameById.get(agentId) ?? null) : null,
-        } satisfies ArtifactSummary;
-    });
+            Source: 'conversation-artifact',
+        });
+    }
+
+    return [...modernSummaries, ...legacySummaries];
 }
 
 /** Load the content of each artifact's newest version visible in scope. */

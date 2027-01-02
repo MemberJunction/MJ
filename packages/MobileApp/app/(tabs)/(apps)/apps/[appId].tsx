@@ -29,7 +29,7 @@ import { useMJ } from '@/providers/mj-provider';
 export default function AppShellScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { appId } = useLocalSearchParams<{ appId: string }>();
+    const { appId, navItem } = useLocalSearchParams<{ appId: string; navItem?: string }>();
     const router = useRouter();
     const { status } = useMJ();
     const [app, setApp] = useState<MobileApplication | null>(null);
@@ -51,13 +51,21 @@ export default function AppShellScreen() {
             if (cancelled) return;
             const found = apps.find((a) => a.ID.toLowerCase() === (appId ?? '').toLowerCase()) ?? null;
             setApp(found);
-            setActiveItem(found ? DefaultNavItem(found) : null);
+            const requestedNav =
+                found && navItem?.trim()
+                    ? found.NavItems.find(
+                          (item) =>
+                              item.Label.trim().toLowerCase() === navItem.trim().toLowerCase() ||
+                              (item.DriverClass ?? '').trim().toLowerCase() === navItem.trim().toLowerCase(),
+                      ) ?? null
+                    : null;
+            setActiveItem(requestedNav ?? (found ? DefaultNavItem(found) : null));
             setLoading(false);
         })();
         return () => {
             cancelled = true;
         };
-    }, [appId, status]);
+    }, [appId, navItem, status]);
 
     // One resolution path for both kinds of nav item: a `Custom` item is resolved by the driver
     // class the application declares, a generic one (`Dashboards`, …) by its resource type, which

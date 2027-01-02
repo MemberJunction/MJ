@@ -1,50 +1,81 @@
-import { ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { SvgXml } from 'react-native-svg';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
 import { Chart } from '@/components/charts/Chart';
+import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import type { LoadedArtifact } from '@/data/services/artifacts';
 import { DesktopFallback } from '@/interactive/InteractiveComponentRenderer';
 import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ResolveMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
+import { HtmlWebViewRenderer, ShouldUseHtmlWebView } from '@/artifacts/HtmlWebViewRenderer';
+import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
- * @fileoverview Rendering an artifact's CONTENT, wherever it is being shown.
+ * @fileoverview Rendering an artifact's CONTENT, wherever it is being shown (full-screen
+ * Mobile Artifact Viewer modal, `/artifact/[id]` route, or dashboard panels).
  *
- * Extracted from the artifact detail route because a dashboard panel needs the same thing. A
- * dashboard whose artifact part renders "Open artifact" as a link is not showing you the artifact —
- * it is showing you a door to it, and a dashboard exists precisely so you do not have to open
- * things one at a time. Both surfaces now dispatch through one function, so an interactive
- * component drawn in a thread and the same component drawn on a dashboard cannot diverge.
- *
- * Chrome stays with the host: the detail route keeps its header and bottom bar, the dashboard panel
- * keeps its card. Only the content is shared.
+ * Supports:
+ * - **User View artifacts**: live {@link MobileUserViewViewer} (Chart/Combo Chart, Cards, Table)
+ *   + 1-tap "Open in Data Explorer"
+ * - **Registered renderers** (e.g. `Data` query artifacts via `DataArtifactRenderer`)
+ * - **Markdown / Report / Document artifacts**: full `@memberjunction/markdown-core` {@link MarkdownView}
+ * - **JSON / Code / SQL artifacts**: scrollable syntax-highlighted monospaced viewer with 1-click Copy
+ * - **HTML / SVG / Interactive Chart / Component artifacts**: safe sandboxed WebView (`HtmlWebViewRenderer` /
+ *   `ComponentRenderer`) or native `SvgXml` / `HtmlRenderer` / `Chart`
  */
 
 /** Horizontal padding a host applies around this content, used to size charts. */
-const BODY_PADDING = 16;
+const BODY_PADDING = 16; // Matches screen horizontal scroll padding
+
+/** Props for {@link ArtifactContentView}. */
+export interface ArtifactContentViewProps {
+    readonly artifact: LoadedArtifact; // case-violation-ok-legacy-back-compat: existing prop name consumed by dashboard panels and routes
+    /** Optional callback invoked before navigating out (e.g. to dismiss a modal sheet). */
+    readonly OnBeforeNavigate?: () => void;
+    /** Whether User View artifacts show the 1-tap "Open in Data Explorer" button (default true). */
+    readonly ShowOpenInExplorer?: boolean;
+}
 
 /**
  * Dispatches a loaded artifact to its renderer.
- *
- * A REGISTERED renderer wins, resolved by artifact type name the same way `ng-conversations`
- * resolves its viewer plugins — so an artifact type added to MJ metadata reaches a renderer by
- * registration rather than by someone extending a sniffing heuristic.
- *
- * The `kind` switch below remains as the fallback for the types that have not moved onto the
- * registry yet. It classifies by looking at the content, which works and is honest about being a
- * guess, but it is not a contract.
  */
-export function ArtifactContentView({ artifact }: { artifact: LoadedArtifact }) {
+export function ArtifactContentView({
+    artifact,
+    OnBeforeNavigate,
+    ShowOpenInExplorer = true,
+}: ArtifactContentViewProps) {
     const styles = UseThemedStyles(createStyles);
     const { width } = useWindowDimensions();
-    const contentWidth = width - BODY_PADDING * 2;
+    const contentWidth = Math.max(220, width - BODY_PADDING * 2);
 
     if (artifact.kind === 'desktop-fallback') {
         return (
             <DesktopFallback
                 reason={artifact.FallbackReason ?? 'This artifact is best viewed on desktop.'}
+            />
+        );
+    }
+
+    // Live User View artifacts (both explicit `User View` type and `Data` artifacts carrying
+    // `userViewId` / `source: 'view'`) render directly with MobileUserViewViewer.
+    if (artifact.kind === 'user-view' && artifact.UserViewRef) {
+        return (
+            <MobileUserViewViewer
+                Target={{
+                    ViewID: artifact.UserViewRef.ViewID,
+                    EntityName: artifact.UserViewRef.EntityName,
+                    ExtraFilter: artifact.UserViewRef.ExtraFilter,
+                    ViewTypeOverride: artifact.UserViewRef.ViewType,
+                    TitleOverride: artifact.UserViewRef.Title ?? artifact.name,
+                }}
+                ShowOpenInExplorer={ShowOpenInExplorer}
+                OnBeforeNavigate={OnBeforeNavigate}
             />
         );
     }
@@ -83,31 +114,45 @@ export function ArtifactContentView({ artifact }: { artifact: LoadedArtifact }) 
                 </View>
             );
         case 'json':
-            return <Text style={styles.code}>{JSON.stringify(artifact.Json, null, 2)}</Text>;
+            return <CodeView code={JSON.stringify(artifact.Json, null, 2)} language="json" />;
         case 'chart':
-            return artifact.chart
-                ? <View style={styles.chartCard}><Chart Spec={artifact.chart} Width={contentWidth - 28} /></View>
-                : <Text style={styles.code}>{JSON.stringify(artifact.Json, null, 2)}</Text>;
+            return artifact.chart ? (
+                <View style={styles.chartCard}>
+                    <Chart Spec={artifact.chart} Width={contentWidth - 28} />
+                </View>
+            ) : (
+                <CodeView code={JSON.stringify(artifact.Json ?? artifact.content, null, 2)} language="json" />
+            );
         case 'interactive':
             return <InteractiveArtifact artifact={artifact} />;
+        case 'svg':
+            return (
+                <View style={styles.svgCard} testID="artifact-svg-view">
+                    <SvgXml xml={artifact.content} width="100%" />
+                </View>
+            );
         case 'html':
-            return <HtmlRenderer html={artifact.content} />;
+            return ShouldUseHtmlWebView(artifact.content) ? (
+                <HtmlWebViewRenderer Html={artifact.content} />
+            ) : (
+                <HtmlRenderer html={artifact.content} />
+            );
         case 'code':
             return <CodeView code={artifact.content} language={artifact.Language} />;
         case 'markdown':
-            return <MarkdownView source={artifact.content} />;
+            return <MarkdownView value={artifact.content} />;
         case 'text':
         default:
-            return <Text style={styles.text}>{artifact.content}</Text>;
+            return (
+                <Text style={styles.text} selectable>
+                    {artifact.content}
+                </Text>
+            );
     }
 }
 
 /**
  * Interactive artifact dispatcher.
- *
- * Which renderer a component gets — native, or a real browser document for the ones needing a
- * canvas — is decided by `ComponentRenderer`, so every surface that shows an artifact makes the
- * same choice.
  */
 function InteractiveArtifact({ artifact }: { artifact: LoadedArtifact }) {
     if (!artifact.Spec) {
@@ -117,74 +162,148 @@ function InteractiveArtifact({ artifact }: { artifact: LoadedArtifact }) {
 }
 
 /**
- * Syntax-highlighted, horizontally-scrollable code block. Reuses the shared
- * prismjs-based highlighter so code artifacts match fenced code in markdown.
+ * Syntax-highlighted, horizontally-scrollable monospaced viewer with 1-click Copy
+ * for JSON, SQL, and Code artifacts.
  */
 function CodeView({ code, language }: { code: string; language?: string }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    return (
-        <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.codeScroll}>
-            <Text style={styles.code}>
-                {HighlightCode(code, language, Colors).map((run, i) => (
-                    <Text key={i} style={{ color: run.Color }}>{run.Text}</Text>
-                ))}
-            </Text>
-        </ScrollView>
-    );
-}
+    const [copied, setCopied] = useState(false);
 
-/**
- * Lightweight markdown renderer — headings, bold, and bullet lists.
- * Phase 1 placeholder until the shared @memberjunction/markdown-core
- * extraction lands (plan §4.3).
- */
-function MarkdownView({ source }: { source: string }) {
-    const styles = UseThemedStyles(createStyles);
-    const lines = source.split('\n');
+    const handleCopy = useCallback(async () => {
+        try {
+            await Clipboard.setStringAsync(code);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+        } catch {
+            // Non-fatal clipboard failure.
+        }
+    }, [code]);
+
+    const label = language ? language.toUpperCase() : 'CODE';
+
     return (
-        <View>
-            {lines.map((line, idx) => {
-                if (/^#{1,6}\s/.test(line)) {
-                    const level = line.match(/^#+/)?.[0].length ?? 1;
-                    return <Text key={idx} style={[styles.mdH, level <= 2 ? styles.mdH1 : styles.mdH2]}>{line.replace(/^#+\s/, '')}</Text>;
-                }
-                if (/^[-*]\s/.test(line)) {
-                    return <Text key={idx} style={styles.mdBullet}>• {renderBold(line.replace(/^[-*]\s/, ''), styles.bold)}</Text>;
-                }
-                if (line.trim() === '') return <View key={idx} style={{ height: 8 }} />;
-                return <Text key={idx} style={styles.mdP}>{renderBold(line, styles.bold)}</Text>;
-            })}
+        <View style={styles.codeCard} testID="artifact-code-view">
+            <View style={styles.codeHeader}>
+                <Text style={styles.codeLang}>{label}</Text>
+                <Pressable
+                    testID="artifact-code-copy-btn"
+                    hitSlop={8}
+                    style={styles.copyBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={copied ? 'Copied' : 'Copy code'}
+                    onPress={() => void handleCopy()}
+                >
+                    {copied ? (
+                        <Icons.Check size={13} color={Colors.positive} strokeWidth={2.5} />
+                    ) : (
+                        <Icons.Copy size={13} color={Colors.ink3} strokeWidth={2} />
+                    )}
+                    <Text style={[styles.copyText, copied && { color: Colors.positive }]}>
+                        {copied ? 'Copied' : 'Copy'}
+                    </Text>
+                </Pressable>
+            </View>
+            <ScrollView
+                horizontal
+                directionalLockEnabled
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator
+                style={styles.codeScroll}
+            >
+                <Text style={styles.code} selectable>
+                    {HighlightCode(code, language, Colors).map((run, i) => (
+                        <Text key={i} style={{ color: run.Color }}>
+                            {run.Text}
+                        </Text>
+                    ))}
+                </Text>
+            </ScrollView>
         </View>
     );
 }
 
-/** Inline `**bold**` → `<Text>` runs; non-bold spans pass through unchanged. */
-function renderBold(text: string, boldStyle: ReturnType<typeof createStyles>['bold']): React.ReactNode {
-    const parts = text.split(/(\*\*[^*]+\*\*)/g);
-    return parts.map((part, idx) =>
-        part.startsWith('**') && part.endsWith('**')
-            ? <Text key={idx} style={boldStyle}>{part.slice(2, -2)}</Text>
-            : part,
-    );
-}
+const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
-const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
-    cards: { gap: 6 },
-    recordCard: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, padding: 14, marginBottom: 6, ...Shadow.card },
-    cell: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 3 },
-    cellKey: { fontSize: 12, color: Colors.ink3, flexShrink: 0, maxWidth: '45%' },
-    cellVal: { fontSize: 13, color: Colors.ink, fontWeight: Type.medium, textAlign: 'right', flex: 1 },
+const createStyles = (Colors: MobileColorPalette) =>
+    StyleSheet.create({
+        cards: { gap: 6 },
+        recordCard: {
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            borderRadius: Radius.lg,
+            padding: 14,
+            marginBottom: 6,
+            ...Shadow.card,
+        },
+        cell: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 3 },
+        cellKey: { fontSize: 12, color: Colors.ink3, flexShrink: 0, maxWidth: '45%' },
+        cellVal: { fontSize: 13, color: Colors.ink, fontWeight: Type.medium, textAlign: 'right', flex: 1 },
 
-    code: { fontFamily: 'Menlo', fontSize: 12.5, color: Colors.ink, backgroundColor: Colors.surface2, padding: 14, borderRadius: Radius.lg, lineHeight: 18 },
-    codeScroll: { backgroundColor: Colors.surface2, borderRadius: Radius.lg },
-    chartCard: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, padding: 14, ...Shadow.card },
-    text: { fontSize: 15, color: Colors.ink, lineHeight: 23 },
-
-    mdH: { color: Colors.ink, fontWeight: Type.bold, marginTop: 12, marginBottom: 4 },
-    mdH1: { fontSize: 20, letterSpacing: -0.3 },
-    mdH2: { fontSize: 16 },
-    mdP: { fontSize: 15, color: Colors.ink, lineHeight: 23, marginBottom: 2 },
-    mdBullet: { fontSize: 15, color: Colors.ink, lineHeight: 23, marginBottom: 2, paddingLeft: 4 },
-    bold: { fontWeight: Type.semibold },
-});
+        codeCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            overflow: 'hidden',
+        },
+        codeHeader: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 14,
+            paddingVertical: 9,
+            backgroundColor: Colors.surface2,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: Colors.line2,
+        },
+        codeLang: {
+            fontSize: 11,
+            fontWeight: Type.bold,
+            color: Colors.ink2,
+            letterSpacing: 0.6,
+        },
+        copyBtn: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            paddingHorizontal: 8,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        copyText: {
+            fontSize: 12,
+            fontWeight: Type.semibold,
+            color: Colors.ink2,
+        },
+        codeScroll: { backgroundColor: Colors.surface },
+        code: {
+            fontFamily: MONO_FONT,
+            fontSize: 12.5,
+            color: Colors.ink,
+            padding: 14,
+            lineHeight: 19,
+        },
+        chartCard: {
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            borderRadius: Radius.lg,
+            padding: 14,
+            ...Shadow.card,
+        },
+        svgCard: {
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            borderRadius: Radius.lg,
+            padding: 12,
+            alignItems: 'center',
+            ...Shadow.card,
+        },
+        text: { fontSize: 15, color: Colors.ink, lineHeight: 23 },
+    });
