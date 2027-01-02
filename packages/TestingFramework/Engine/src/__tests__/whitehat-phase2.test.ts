@@ -795,6 +795,9 @@ describe('Phase 2: Air-Gapped Docker Compose & Metadata Integrity', () => {
         expect(content).toContain('--allow-local-target');
         expect(content).toContain('--require-isolated-sandbox');
         expect(content).toContain('../../scripts/security:/app/scripts/security:ro');
+        expect(content).toContain('run --rm security-verifier');
+        expect(content).toContain('sync push --dir="$$SEC_META_DIR" --include="test-types,tests,test-suites"');
+        expect(content).not.toContain('--abort-on-container-exit');
         expect(content).toContain('DB_USERNAME: mj_rls_codegen');
         expect(content).toContain('DB_USERNAME: mj_api_svc');
         expect(content).not.toMatch(/network_mode:\s*["']?host/);

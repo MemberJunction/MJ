@@ -9,11 +9,13 @@
 #
 # Usage (from repository root):
 #   cp docker/security-verification/.env.security.example docker/security-verification/.env.security
+#   test -f docker/regression/.env.test || cp docker/regression/.env.test.example docker/regression/.env.test
+#   ./docker/regression/gen-forms.sh  # one-time per checkout if docker/regression/.docker-generated/ is absent
 #   docker compose --env-file docker/security-verification/.env.security \
 #     -f docker/security-verification/docker-compose.security-verify.yml build
 #   docker compose --env-file docker/security-verification/.env.security \
-#     -f docker/security-verification/docker-compose.security-verify.yml up \
-#     --abort-on-container-exit --exit-code-from security-verifier
+#     -f docker/security-verification/docker-compose.security-verify.yml \
+#     run --rm security-verifier
 #   docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
 
 name: mj-security-verify
@@ -150,6 +152,21 @@ services:
       - |
         mkdir -p /app/security-results
         if [ "$${SECURITY_VERIFY_MODE}" = "suite" ]; then
+          SEC_META_DIR="$$(mktemp -d)"
+          trap 'rm -rf "$$SEC_META_DIR"' EXIT
+          mkdir -p "$$SEC_META_DIR/test-types" "$$SEC_META_DIR/tests/security-redteam" "$$SEC_META_DIR/test-suites"
+          cp /app/metadata/.mj-sync.json "$$SEC_META_DIR/.mj-sync.json"
+          cp /app/metadata/test-types/.mj-sync.json \
+            /app/metadata/test-types/.security-redteam-test-type.json \
+            /app/metadata/test-types/.agentic-security-audit-test-type.json \
+            "$$SEC_META_DIR/test-types/"
+          cp /app/metadata/tests/.mj-sync.json "$$SEC_META_DIR/tests/"
+          cp /app/metadata/tests/security-redteam/.it-sec-*.json "$$SEC_META_DIR/tests/security-redteam/"
+          cp /app/metadata/test-suites/.mj-sync.json \
+            /app/metadata/test-suites/.security-whitehat-verification-suite.json \
+            /app/metadata/test-suites/.security-agentic-audit-suite.json \
+            "$$SEC_META_DIR/test-suites/"
+          node packages/MJCLI/bin/run.js sync push --dir="$$SEC_META_DIR" --include="test-types,tests,test-suites"
           node packages/MJCLI/bin/run.js test suite "White-Hat Security Verification Suite"
         else
           node scripts/security/live-security-verification.mjs \

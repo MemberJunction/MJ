@@ -215,10 +215,19 @@ For defensive resilience checks and Tier 2 agentic security audits, MemberJuncti
 - **Fail-closed runtime address allowlist gate (`ValidateLocalSandboxTargetAsync`):** `ResourceLimitVerificationProbe`, `AgenticSecurityAuditTestDriver`, and `scripts/security/live-security-verification.mjs --require-isolated-sandbox` refuse to run unless `--allow-local-target` (`AllowLocalTarget: true`) is explicitly passed **AND** every target host resolves via pre-flight DNS exclusively to loopback (`127.0.0.0/8`, `::1`), RFC1918 private (`10/8`, `172.16/12`, `192.168/16`), or IPv6 ULA (`fc00::/7`) addresses. Public IPs, IPv4-mapped public IPv6 literals, CGNAT (`100.64.0.0/10`), and link-local/IMDS (`169.254.0.0/16`) fail closed immediately. Transport-level air-gapping is enforced by Docker's `internal: true` network.
 
 ```bash
-# Build & run the air-gapped security verification sandbox
-docker compose -f docker/security-verification/docker-compose.security-verify.yml build
-docker compose -f docker/security-verification/docker-compose.security-verify.yml up \
-  --abort-on-container-exit --exit-code-from security-verifier
+# 1. Prepare env files & one-time form generation (skip gen-forms.sh if docker/regression/.docker-generated/ exists)
+cp docker/security-verification/.env.security.example docker/security-verification/.env.security
+test -f docker/regression/.env.test || cp docker/regression/.env.test.example docker/regression/.env.test
+./docker/regression/gen-forms.sh
+
+# 2. Build & run the air-gapped security verification sandbox
+docker compose \
+  --env-file docker/security-verification/.env.security \
+  -f docker/security-verification/docker-compose.security-verify.yml build
+docker compose \
+  --env-file docker/security-verification/.env.security \
+  -f docker/security-verification/docker-compose.security-verify.yml \
+  run --rm security-verifier
 docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
 ```
 

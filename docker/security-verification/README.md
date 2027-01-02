@@ -42,6 +42,7 @@ cp docker/security-verification/.env.security.example docker/security-verificati
 
 # 2. Ensure generated entities/forms exist for Dockerfile.api & Dockerfile.explorer (one-time per checkout)
 #    Skip if docker/regression/.docker-generated/ is already populated.
+test -f docker/regression/.env.test || cp docker/regression/.env.test.example docker/regression/.env.test
 ./docker/regression/gen-forms.sh
 
 # 3. Build images (requires network at image-build time only; runtime network is air-gapped)
@@ -49,11 +50,12 @@ docker compose \
   --env-file docker/security-verification/.env.security \
   -f docker/security-verification/docker-compose.security-verify.yml build
 
-# 4. Run the isolated white-hat security verification suite
+# 4. Run the isolated white-hat security verification suite (use `run --rm`, not `up --abort-on-container-exit`,
+#    so the one-shot `db-setup` init container exiting 0 does not tear down the stack before verification runs)
 docker compose \
   --env-file docker/security-verification/.env.security \
   -f docker/security-verification/docker-compose.security-verify.yml \
-  up --abort-on-container-exit --exit-code-from security-verifier
+  run --rm security-verifier
 
 # 5. Inspect SHA-256 bound reports
 cat docker/security-verification/results/scorecard.md
@@ -64,13 +66,14 @@ docker compose -f docker/security-verification/docker-compose.security-verify.ym
 
 ## Running via MJ Testing Framework (`MJ: Test Runs` / `MJ: Test Suite Runs`)
 
-Set `SECURITY_VERIFY_MODE=suite` to execute `mj test suite "White-Hat Security Verification Suite"` inside the air-gapped container instead of the standalone CLI runner:
+Set `SECURITY_VERIFY_MODE=suite` to sync the security test-type/test/suite metadata into the fresh ephemeral DB and execute `mj test suite "White-Hat Security Verification Suite"` inside the air-gapped container instead of the standalone CLI runner:
 
 ```bash
-SECURITY_VERIFY_MODE=suite docker compose \
+docker compose \
   --env-file docker/security-verification/.env.security \
   -f docker/security-verification/docker-compose.security-verify.yml \
-  up --abort-on-container-exit --exit-code-from security-verifier
+  run --rm -e SECURITY_VERIFY_MODE=suite security-verifier
+docker compose -f docker/security-verification/docker-compose.security-verify.yml down -v
 ```
 
 ## Running Tier 2 Live Multi-Model Audits (`RUN_AGENT_TESTS=1`)
