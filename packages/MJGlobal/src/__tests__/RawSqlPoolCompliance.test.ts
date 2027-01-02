@@ -121,6 +121,7 @@ function walkTsFiles(dir: string, out: string[]): void {
 interface Bindings {
     namespaces: Set<string>;
     members: Map<string, string>;
+    typePools: Set<string>;
     pools: Set<string>;
 }
 
@@ -128,11 +129,49 @@ function isMssql(specifier: ts.Node | undefined): boolean {
     return !!specifier && ts.isStringLiteralLike(specifier) && /^mssql(?:\/|$)/.test(specifier.text);
 }
 
-function isDriver(expression: ts.Expression, bindings: Bindings): boolean {
+function unwrap(expression: ts.Expression): ts.Expression {
+    while (ts.isParenthesizedExpression(expression) || ts.isNonNullExpression(expression) ||
+           ts.isAsExpression(expression) || ts.isAwaitExpression(expression)) {
+        expression = expression.expression;
+    }
+    return expression;
+}
+
+function memberName(target: ts.PropertyAccessExpression | ts.ElementAccessExpression): string | undefined {
+    return ts.isPropertyAccessExpression(target) ? target.name.text :
+        ts.isStringLiteralLike(target.argumentExpression) ? target.argumentExpression.text : undefined;
+}
+
+function isDriver(value: ts.Expression, bindings: Bindings): boolean {
+    const expression = unwrap(value);
     if (ts.isIdentifier(expression)) return bindings.namespaces.has(expression.text);
-    if (ts.isAwaitExpression(expression) || ts.isParenthesizedExpression(expression)) return isDriver(expression.expression, bindings);
+    if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
+        return memberName(expression) === 'default' && isDriver(expression.expression, bindings);
+    }
     return ts.isCallExpression(expression) && isMssql(expression.arguments[0]) &&
         (expression.expression.kind === ts.SyntaxKind.ImportKeyword || expression.expression.getText() === 'require');
+}
+
+function driverMember(target: ts.Expression, bindings: Bindings): string | undefined {
+    if (ts.isIdentifier(target)) return bindings.members.get(target.text);
+    if ((ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && isDriver(target.expression, bindings)) {
+        return memberName(target);
+    }
+}
+
+function createsPool(value: ts.Expression, bindings: Bindings): boolean {
+    const expression = unwrap(value);
+    if (ts.isNewExpression(expression)) return driverMember(expression.expression, bindings) === 'ConnectionPool';
+    return ts.isCallExpression(expression) && driverMember(expression.expression, bindings) === 'connect';
+}
+
+function isPoolType(type: ts.TypeNode, bindings: Bindings): boolean {
+    if (ts.isParenthesizedTypeNode(type)) return isPoolType(type.type, bindings);
+    if (ts.isUnionTypeNode(type)) return type.types.some(member => isPoolType(member, bindings));
+    if (!ts.isTypeReferenceNode(type)) return false;
+    const name = type.typeName;
+    return ts.isIdentifier(name) ? bindings.typePools.has(name.text)
+        : name.right.text === 'ConnectionPool' && bindings.namespaces.has(name.left.getText());
 }
 
 function recordImports(clause: ts.ImportClause, bindings: Bindings): void {
@@ -142,9 +181,10 @@ function recordImports(clause: ts.ImportClause, bindings: Bindings): void {
     if (imports && ts.isNamedImports(imports)) {
         for (const item of imports.elements) {
             const member = (item.propertyName ?? item.name).text;
+            // Type-only imports describe pool parameters but do not bind runtime constructors.
+            if (member === 'ConnectionPool') bindings.typePools.add(item.name.text);
             if (member === 'default') bindings.namespaces.add(item.name.text);
-            // A type-only Request must not shadow the global Fetch constructor.
-            else if (member === 'ConnectionPool' || !(clause.isTypeOnly || item.isTypeOnly)) {
+            else if (!(clause.isTypeOnly || item.isTypeOnly)) {
                 bindings.members.set(item.name.text, member);
             }
         }
@@ -152,10 +192,9 @@ function recordImports(clause: ts.ImportClause, bindings: Bindings): void {
 }
 
 function recordBindings(node: ts.Node, bindings: Bindings): void {
-    if (ts.isImportDeclaration(node) && node.importClause && isMssql(node.moduleSpecifier)) {
-        recordImports(node.importClause, bindings);
-    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && isMssql(node.moduleReference.expression)) {
-        bindings.namespaces.add(node.name.text);
+    if (!ts.isParameter(node) && !ts.isVariableDeclaration(node) && !ts.isPropertyDeclaration(node)) return;
+    if ((node.type && isPoolType(node.type, bindings)) || (node.initializer && createsPool(node.initializer, bindings))) {
+        bindings.pools.add(node.name.getText());
     } else if (ts.isVariableDeclaration(node) && node.initializer && isDriver(node.initializer, bindings)) {
         if (ts.isIdentifier(node.name)) bindings.namespaces.add(node.name.text);
         if (ts.isObjectBindingPattern(node.name)) {
@@ -163,25 +202,36 @@ function recordBindings(node: ts.Node, bindings: Bindings): void {
                 bindings.members.set(item.name.getText(), (item.propertyName ?? item.name).getText());
             }
         }
-    } else if ((ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && node.type && ts.isTypeReferenceNode(node.type)) {
-        const name = node.type.typeName;
-        if (ts.isIdentifier(name) ? bindings.members.get(name.text) === 'ConnectionPool'
-            : name.right.text === 'ConnectionPool' && bindings.namespaces.has(name.left.getText())) {
-            bindings.pools.add(node.name.getText());
-        }
     }
 }
 
-function rawOperation(target: ts.Expression, bindings: Bindings, relPath: string): string | undefined {
-    if (ts.isIdentifier(target)) return bindings.members.get(target.text);
-    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
-    const method = ts.isPropertyAccessExpression(target) ? target.name.text :
-        ts.isStringLiteralLike(target.argumentExpression) ? target.argumentExpression.text : undefined;
-    let receiver: ts.Expression = target.expression;
-    while (ts.isParenthesizedExpression(receiver) || ts.isNonNullExpression(receiver) || ts.isAsExpression(receiver)) {
-        receiver = receiver.expression;
+function collectBindings(source: ts.SourceFile): Bindings {
+    const bindings: Bindings = {
+        namespaces: new Set(['sql', 'mssql']), members: new Map(), typePools: new Set(), pools: new Set(),
+    };
+    for (const node of source.statements) {
+        if (ts.isImportDeclaration(node) && node.importClause && isMssql(node.moduleSpecifier)) {
+            recordImports(node.importClause, bindings);
+        } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && isMssql(node.moduleReference.expression)) {
+            bindings.namespaces.add(node.name.text);
+        }
     }
-    if (isDriver(receiver, bindings)) return method;
+    // Methods can precede the fields they use. Finish collecting declarations before inspecting calls.
+    function collect(node: ts.Node): void {
+        recordBindings(node, bindings);
+        ts.forEachChild(node, collect);
+    }
+    collect(source);
+    return bindings;
+}
+
+function rawOperation(target: ts.Expression, bindings: Bindings, relPath: string): string | undefined {
+    const member = driverMember(target, bindings);
+    if (member) return member;
+    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
+    const method = memberName(target);
+    const receiver = unwrap(target.expression);
+    if (createsPool(receiver, bindings)) return method;
     // Pools passed in from context often have no local mssql import.
     const name = ts.isPropertyAccessExpression(receiver) ? receiver.name.text : receiver.getText();
     if (bindings.pools.has(name)) return method;
@@ -200,11 +250,10 @@ function findRawPoolViolationsInContent(relPath: string, content: string): Viola
         return [];
     }
     const source = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true);
-    const bindings: Bindings = { namespaces: new Set(['sql', 'mssql']), members: new Map(), pools: new Set() };
+    const bindings = collectBindings(source);
     const violations: Violation[] = [];
     const lines = content.split(/\r?\n/);
     function visit(node: ts.Node): void {
-        recordBindings(node, bindings);
         const target = ts.isCallExpression(node) || ts.isNewExpression(node) ? node.expression :
             ts.isTaggedTemplateExpression(node) ? node.tag : undefined;
         if (target && isViolation(rawOperation(target, bindings, relPath), relPath)) {
@@ -265,8 +314,13 @@ describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §
         'const db = require("mssql"); db.query("SELECT 1")',
         'const { Request: Raw } = require("mssql"); new Raw(pool)',
         'const db = await import("mssql"); await db.connect(config)',
+        'const driver = (await import("mssql")).default; driver.query(text)',
+        '(await import("mssql")).default.query(text)',
         'sql.connect(config)',
         'import type { ConnectionPool as Pool } from "mssql"; function run(db: Pool) { db.query(text); }',
+        'import { type ConnectionPool as Pool } from "mssql"; function run(db: Pool | null) { db?.query(text); }',
+        'function run(db: sql.ConnectionPool | undefined) { db?.query(text); }',
+        'class Repo { run() { this.db.query(text); } private db!: sql.ConnectionPool; }',
         'import sql from "mssql"; function run(client: sql.ConnectionPool) { client.request(); }',
         'context.dataSource!.query<Row>(text)',
         'pool?.request()',
@@ -312,6 +366,26 @@ describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §
         const sample = 'const pool = new sql.ConnectionPool(config);\npool.request();';
         expect(findRawPoolViolationsInContent('MJServer/src/index.ts', sample).map(hit => hit.line)).toEqual([2]);
     });
+
+    it.each([
+        'const db = new sql.ConnectionPool(config); db.query(text)',
+        'new sql.ConnectionPool(config).query(text)',
+        'const client = await sql.connect(config); client.query(text)',
+        'const client = await sql.connect(config); client.request()',
+        'import { connect as open } from "mssql"; const db = await open(config); db.batch(text)',
+        'import { ConnectionPool as Pool } from "mssql"; const db = new Pool(config); db.query(text)',
+        'const driver = (await import("mssql")).default; (await driver.connect(config)).query(text)',
+    ])('rejects queries on inferred pools even where pool setup is permitted: %s', (sample) => {
+        expect(findRawPoolViolationsInContent('MJServer/src/index.ts', sample)).toHaveLength(1);
+    });
+
+    it.each(['import type { ConnectionPool }', 'import { type ConnectionPool }'])(
+        'keeps %s separate from a shadowing runtime constructor', (declaration) => {
+            const sample = `${declaration} from "mssql";
+                function run() { class ConnectionPool {} return new ConnectionPool(); }`;
+            expect(findRawPoolViolationsInContent(resolver, sample)).toEqual([]);
+        }
+    );
 
     it('keeps the allow-list scoped to the provider and exact approved paths', () => {
         const sample = 'new sql.Request(pool)';

@@ -82,8 +82,12 @@ vi.mock('@memberjunction/core', () => ({
             expect(user.ID).toBe('user-1');
             dbCalls.runView++;
             return params.map(query => {
-                const timestamp = readTimestamp(query);
-                return { Success: true, Results: timestamp ? [{ [query.Fields![0]]: timestamp }] : [] };
+                const row: Record<string, Date> = {};
+                for (const field of query.Fields ?? []) {
+                    const timestamp = readTimestamp({ ...query, Fields: [field] });
+                    if (timestamp) row[field] = timestamp;
+                }
+                return { Success: true, Results: Object.keys(row).length ? [row] : [] };
             });
         }
         async RunView(params: { EntityName: string }): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
@@ -365,20 +369,81 @@ describe('SchedulingEngine work gate (#6217)', () => {
             expect(executed).toEqual([memoryID]);
         });
 
+        it('brackets every nested pipeline identifier for PostgreSQL on both runs and versions', async () => {
+            const schedule = base._scheduledJobs[1] as MJScheduledJobEntity;
+            await steward.PrepareWorkGate(user, SchedulingEngineBase.Instance.ProviderToUse, hour, [schedule]);
+            // PostgreSQL can infer bare names only from the outer entity. In particular it
+            // cannot recover the case of vwRecordProcesses or WorkType in this subquery.
+            const filters = readTimestamp.mock.calls.map(([query]) => query)
+                .filter(q => typeof q.ExtraFilter === 'string' && q.ExtraFilter.includes('SELECT'));
+            expect(filters.map(q => q.EntityName).sort()).toEqual([
+                'MJ: Feature Pipeline Versions', 'MJ: Process Runs', 'MJ: Process Runs',
+            ]);
+            for (const query of filters) {
+                expect(query.ExtraFilter).toContain(
+                    "[RecordProcessID] IN (SELECT [ID] FROM [__mj].[vwRecordProcesses] WHERE [WorkType]='Infer' AND [Status]='Active')"
+                );
+            }
+        });
+
+        it.each(['backfill', 'version'])('sleeps after its own writes but wakes on a subsequent %s', async change => {
+            const schedule = base._scheduledJobs[1] as MJScheduledJobEntity;
+            const provider = SchedulingEngineBase.Instance.ProviderToUse;
+            const active = new Date(START.getTime() - hour);
+            readTimestamp.mockImplementation(q => q.EntityName === 'MJ: Record Processes' ? active : null);
+            await steward.PrepareWorkGate(user, provider, hour, [schedule]);
+            expect(steward.NextWorkDueAt(schedule, START)).toEqual(START);
+
+            let backfill = new Date(START.getTime() + MINUTE);
+            const end = new Date(START.getTime() + 2 * MINUTE);
+            let version = end; // Writes can share the completion timestamp at millisecond precision.
+            vi.setSystemTime(end);
+            readTimestamp.mockImplementation(q => {
+                if (q.EntityName === 'MJ: Record Processes') return active;
+                if (q.EntityName === 'MJ: Feature Pipeline Versions') return version;
+                if (q.EntityName !== 'MJ: Process Runs') return null;
+                if (q.OrderBy === 'EndTime DESC') return q.Fields?.[0] === 'StartTime' ? START : end;
+                return typeof q.ExtraFilter === 'string' && q.ExtraFilter.includes("Status<>'Running'") ? backfill : null;
+            });
+            await steward.RefreshWorkGateAfterRun(schedule, user, provider);
+            expect(steward.NextWorkDueAt(schedule, end)).toBeNull();
+
+            const later = new Date(end.getTime() + 1);
+            if (change === 'version') version = later;
+            else backfill = later;
+            vi.setSystemTime(later);
+            await steward.RefreshWorkGateAfterRun(schedule, user, provider);
+            expect(steward.NextWorkDueAt(schedule, later)).toEqual(later);
+        });
+
+        it('preserves pin changes that arrive while the Steward is running', async () => {
+            const schedule = base._scheduledJobs[1] as MJScheduledJobEntity;
+            const end = new Date(START.getTime() + 2 * MINUTE);
+            vi.setSystemTime(end);
+            readTimestamp.mockImplementation(q => {
+                if (q.Fields?.[0] === 'StartTime') return START;
+                if (q.Fields?.[0] === 'EndTime') return end;
+                if (q.EntityName === 'MJ: Record Processes') return new Date(START.getTime() - hour);
+                return q.EntityName === 'MJ: AI Prompts' ? new Date(START.getTime() + MINUTE) : null;
+            });
+            await steward.PrepareWorkGate(user, SchedulingEngineBase.Instance.ProviderToUse, hour, [schedule]);
+            expect(steward.NextWorkDueAt(schedule, end)).toEqual(end);
+        });
+
         it('gates a recreated steward schedule and wakes for a new version discovered during reconciliation', async () => {
             base._scheduledJobs[1].ID = 'recreated-job';
             const old = new Date(START.getTime() - hour);
-            readTimestamp.mockImplementation(q => q.Fields?.[0] === 'StartTime' ? START : q.EntityName === 'MJ: Record Processes' ? old : null);
+            readTimestamp.mockImplementation(q => q.OrderBy === 'EndTime DESC' ? START : q.EntityName === 'MJ: Record Processes' ? old : null);
             await engine.StartPolling(user);
             expect(engine.ActivePollingInterval).toBe(hour);
-            readTimestamp.mockImplementation(q => q.Fields?.[0] === 'StartTime' ? START : q.EntityName === 'MJ: Record Processes' ? old :
+            readTimestamp.mockImplementation(q => q.OrderBy === 'EndTime DESC' ? START : q.EntityName === 'MJ: Record Processes' ? old :
                 q.EntityName === 'MJ: Feature Pipeline Versions' ? new Date() : null);
             await vi.advanceTimersByTimeAsync(hour);
             expect(executed).toEqual(['recreated-job']);
         });
 
         it('revisits a deferred backfill once the running process would be considered stale', async () => {
-            readTimestamp.mockImplementation(q => q.Fields?.[0] === 'StartTime' ? START :
+            readTimestamp.mockImplementation(q => q.OrderBy === 'EndTime DESC' ? START :
                 q.EntityName === 'MJ: Record Processes' ? new Date(START.getTime() - hour) :
                 typeof q.ExtraFilter === 'string' && q.ExtraFilter.includes("Status='Running'") ? START : null);
             await engine.StartPolling(user);

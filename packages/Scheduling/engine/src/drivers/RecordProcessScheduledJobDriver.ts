@@ -45,22 +45,25 @@ export class RecordProcessScheduledJobDriver extends ActivityScheduledJob {
     protected override async LoadWorkDueAt(user: UserInfo, provider: IMetadataProvider): Promise<Date | null> {
         const processes = provider.EntityByName('MJ: Record Processes');
         if (!processes) throw new Error('Missing MJ: Record Processes metadata');
-        const activeFilter = "WorkType='Infer' AND Status='Active'";
-        const pipeline = `RecordProcessID IN (SELECT ID FROM ${processes.SchemaName}.${processes.BaseView} WHERE ${activeFilter})`;
-        const [active, checkpoint, running, ...inputs] = await this.ReadTimestamps(user, provider, [
+        // PostgreSQL resolves bare field names only against the outer RunView entity.
+        const activeFilter = "[WorkType]='Infer' AND [Status]='Active'";
+        const pipeline = `[RecordProcessID] IN (SELECT [ID] FROM [${processes.SchemaName}].[${processes.BaseView}] WHERE ${activeFilter})`;
+        const [active, completedAt, startedAt, running, backfill, version, ...inputs] = await this.ReadTimestamps(user, provider, [
             { EntityName: 'MJ: Record Processes', ExtraFilter: activeFilter },
-            { EntityName: 'MJ: Process Runs', Field: 'StartTime',
-                ExtraFilter: `RecordProcessID='${STEWARD_PROCESS_ID}' AND Status='Completed' AND ErrorCount=0 AND ScheduledJobRunID IS NOT NULL` },
+            { EntityName: 'MJ: Process Runs', Field: 'EndTime', AdditionalFields: ['StartTime'],
+                ExtraFilter: `RecordProcessID='${STEWARD_PROCESS_ID}' AND Status='Completed' AND ErrorCount=0 AND ScheduledJobRunID IS NOT NULL AND EndTime IS NOT NULL` },
             { EntityName: 'MJ: Process Runs', ExtraFilter: `${pipeline} AND DryRun=@dryRun AND Status='Running'`, Parameters: { dryRun: false } },
             { EntityName: 'MJ: Process Runs', ExtraFilter: `${pipeline} AND DryRun=@dryRun AND Status<>'Running'`, Parameters: { dryRun: false } },
             { EntityName: 'MJ: Feature Pipeline Versions', ExtraFilter: pipeline },
             ...PIN_INPUTS.map(EntityName => ({ EntityName })),
         ]);
         if (!active) return null;
-        if (Math.max(active, ...inputs) >= checkpoint) return new Date();
+        // Keep concurrent pin/config changes pending. The Steward itself writes backfills
+        // and versions through completion, including writes in the same millisecond.
+        if (Math.max(active, ...inputs) >= startedAt || Math.max(backfill, version) > completedAt) return new Date();
         // A crashed runner will never emit a completion event. Revisit once, after its lease goes stale.
         const staleAt = running + STALE_BACKFILL_MS;
-        return running && staleAt > checkpoint ? new Date(staleAt) : null;
+        return running && staleAt > startedAt ? new Date(staleAt) : null;
     }
 
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
