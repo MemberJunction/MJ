@@ -368,4 +368,104 @@ describe('MJ#8311 — React <DataGrid /> controlled page, sort, and total-count 
       host.remove();
     }
   });
+
+  it('matches unpaged AG Grid exactly across date/time, Date object, boolean True/False, text, and number column filters, and emits AfterSelectionChange when stale selections are pruned', async () => {
+    const rows: DisplayRecord[] = Array.from({ length: 60 }, (_, i) => {
+      const day = Math.floor(i / 4) + 1; // Jan 1..15 (4 rows per day across pages 1..3)
+      const hour = (i % 4) * 5 + 3; // 03:00, 08:00, 13:00, 18:00
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return {
+        ID: `r-${i + 1}`,
+        Name: `Record ${pad(i + 1)}`,
+        Amount: (i + 1) * 10,
+        Active: i % 2 === 0,
+        StampText: `2026-01-${pad(day)} ${pad(hour)}:30:00`,
+        StampDate: new Date(2026, 0, day, hour, 30, 0),
+      };
+    });
+
+    const hostUnpaged = document.createElement('div');
+    const hostPaged = document.createElement('div');
+    document.body.appendChild(hostUnpaged);
+    document.body.appendChild(hostPaged);
+
+    const unpaged = new MJGridController({
+      Container: hostUnpaged,
+      Records: rows,
+      AriaLabel: 'Unpaged parity grid',
+      UseSemanticTable: false,
+      Config: { showPager: false, showColumnFilters: true },
+    });
+    const paged = new MJGridController({
+      Container: hostPaged,
+      Records: rows,
+      AriaLabel: 'Paged parity grid',
+      UseSemanticTable: false,
+      Config: { showPager: true, pageSize: 20, showColumnFilters: true },
+    });
+
+    try {
+      const uApi = unpaged.GetGridApi()!;
+      const pApi = paged.GetGridApi()!;
+
+      const filterModels: Array<Record<string, unknown>> = [
+        // Date+time same-day range (Jan 5 00:00..23:59 -> 4 rows)
+        { StampText: { filterType: 'date', type: 'inRange', dateFrom: '2026-01-05 00:00:00', dateTo: '2026-01-05 23:59:00' } },
+        // Date+time mid-day greaterThan (after Jan 13 09:30 -> 10 rows across pages 2 & 3)
+        { StampText: { filterType: 'date', type: 'greaterThan', dateFrom: '2026-01-13 09:30:00' } },
+        // Native Date object greaterThan (after Jan 13 00:00)
+        { StampDate: { filterType: 'date', type: 'greaterThan', dateFrom: '2026-01-13 00:00:00' } },
+        // Boolean False across all pages (30 rows)
+        { Active: { filterType: 'text', type: 'false' } },
+        // Boolean True across all pages (30 rows)
+        { Active: { filterType: 'text', type: 'true' } },
+        // Number range
+        { Amount: { filterType: 'number', type: 'inRange', filter: 250, filterTo: 450 } },
+      ];
+
+      for (const model of filterModels) {
+        uApi.setFilterModel(model);
+        pApi.setFilterModel(model);
+        await new Promise((r) => setTimeout(r, 20));
+
+        const expectedIds: string[] = [];
+        uApi.forEachNodeAfterFilter((n) => {
+          if (n.data?.['ID']) expectedIds.push(String(n.data['ID']));
+        });
+        expect(expectedIds.length).toBeGreaterThan(0);
+
+        // Paged grid's page 1 rows must equal the exact first page of unpaged AG Grid's filtered rows,
+        // and the pager total must match expectedIds.length!
+        const pagedVisibleIds: string[] = [];
+        pApi.forEachNodeAfterFilter((n) => {
+          if (n.data?.['ID']) pagedVisibleIds.push(String(n.data['ID']));
+        });
+        expect(pagedVisibleIds).toEqual(expectedIds.slice(0, 20));
+        expect(hostPaged.querySelector('[data-mj-grid-pager-summary="true"]')?.textContent).toContain(
+          `of ${expectedIds.length}`,
+        );
+      }
+
+      // Selection pruning via Records setter AND Update({ Records }) must emit AfterSelectionChange to notify hosts
+      const selectionEvents: Array<readonly string[]> = [];
+      unpaged.On('AfterSelectionChange', (ev) => selectionEvents.push([...ev.SelectedKeys]));
+      unpaged.SelectItems(['r-1', 'r-2']);
+      selectionEvents.length = 0;
+
+      // Replace Records via Update({ Records }) dropping r-1 & r-2 -> emits AfterSelectionChange([])
+      unpaged.Update({ Records: rows.slice(10, 20) });
+      expect(selectionEvents).toEqual([[]]);
+
+      // Replace Records via setter keeping r-11 and dropping r-12 -> emits AfterSelectionChange(['r-11'])
+      unpaged.SelectItems(['r-11', 'r-12']);
+      selectionEvents.length = 0;
+      unpaged.Records = [rows[10]!, rows[20]!];
+      expect(selectionEvents).toEqual([['r-11']]);
+    } finally {
+      unpaged.Destroy();
+      paged.Destroy();
+      hostUnpaged.remove();
+      hostPaged.remove();
+    }
+  });
 });

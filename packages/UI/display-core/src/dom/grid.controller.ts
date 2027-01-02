@@ -75,6 +75,7 @@ import {
   AfterItemActivateEventArgs,
   AfterRowExpandEventArgs,
   AfterRowSelectEventArgs,
+  AfterSelectionChangeEventArgs,
   AfterSortChangeEventArgs,
   BeforeCellEditEventArgs,
   BeforeItemActivateEventArgs,
@@ -322,26 +323,58 @@ interface AgCompoundFilterEntry extends AgSimpleFilterCondition {
   readonly condition2?: AgSimpleFilterCondition;
 }
 
-function parseAgFilterDateDayUtc(value: unknown): number | null {
+/**
+ * Parses a date/datetime value into epoch milliseconds using the exact local date/time semantics
+ * of AG Grid Community's `_parseDateTimeFromString` and `defaultDateComparator`, while preserving
+ * explicit timezone offsets (e.g. `Z` or `±HH:MM`) on ISO instants.
+ */
+function parseAgFilterDateMs(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) return null;
-    return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+    return Number.isNaN(value.getTime()) ? null : value.getTime();
   }
   const str = String(value).trim();
   if (!str) return null;
-  const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
-  if (isoPrefix) {
-    const year = Number(isoPrefix[1]);
-    const month = Number(isoPrefix[2]);
-    const day = Number(isoPrefix[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return Date.UTC(year, month - 1, day);
-    }
+
+  // Explicit timezone designator (Z or ±HH:MM / ±HHMM): parse as an exact instant
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(str)) {
+    const parsedInstant = Date.parse(str);
+    return Number.isNaN(parsedInstant) ? null : parsedInstant;
   }
-  const parsed = new Date(str);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+
+  // Local YYYY-MM-DD[T| HH:mm[:ss[.sss]]] matching AG Grid's _parseDateTimeFromString
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/.exec(str);
+  if (localMatch) {
+    const year = Number(localMatch[1]);
+    const month = Number(localMatch[2]);
+    const day = Number(localMatch[3]);
+    const hours = localMatch[4] !== undefined ? Number(localMatch[4]) : 0;
+    const minutes = localMatch[5] !== undefined ? Number(localMatch[5]) : 0;
+    const seconds = localMatch[6] !== undefined ? Number(localMatch[6]) : 0;
+    const msRaw = localMatch[7] ?? '';
+    const ms = msRaw ? Number(msRaw.slice(0, 3).padEnd(3, '0')) : 0;
+    if (
+      month < 1 || month > 12 ||
+      day < 1 || day > 31 ||
+      hours < 0 || hours >= 24 ||
+      minutes < 0 || minutes >= 60 ||
+      seconds < 0 || seconds >= 60
+    ) {
+      return null;
+    }
+    const localDate = new Date(year, month - 1, day, hours, minutes, seconds, ms);
+    if (
+      localDate.getFullYear() !== year ||
+      localDate.getMonth() !== month - 1 ||
+      localDate.getDate() !== day
+    ) {
+      return null;
+    }
+    return localDate.getTime();
+  }
+
+  const fallback = new Date(str);
+  return Number.isNaN(fallback.getTime()) ? null : fallback.getTime();
 }
 
 function parseAgFilterNumber(value: unknown): number | null {
@@ -399,38 +432,40 @@ function evaluateSimpleAgCondition(rawValue: unknown, cond: AgSimpleFilterCondit
   }
 
   if (filterType === 'date') {
-    const cellDay = parseAgFilterDateDayUtc(rawValue);
-    if (op === 'blank') return cellDay === null;
-    if (op === 'notBlank') return cellDay !== null;
-    if (cellDay === null) return false;
-    const fromDay = parseAgFilterDateDayUtc(cond.dateFrom);
+    const cellMs = parseAgFilterDateMs(rawValue);
+    if (op === 'blank') return cellMs === null;
+    if (op === 'notBlank') return cellMs !== null;
+    if (cellMs === null) return false;
+    const fromMs = parseAgFilterDateMs(cond.dateFrom);
     if (op === 'inRange') {
-      const toDay = parseAgFilterDateDayUtc(cond.dateTo);
-      if (fromDay === null || toDay === null) return true;
-      const low = Math.min(fromDay, toDay);
-      const high = Math.max(fromDay, toDay);
-      return cellDay > low && cellDay < high;
+      const toMs = parseAgFilterDateMs(cond.dateTo);
+      if (fromMs === null || toMs === null) return true;
+      const low = Math.min(fromMs, toMs);
+      const high = Math.max(fromMs, toMs);
+      return cellMs > low && cellMs < high;
     }
-    if (fromDay === null) return true;
+    if (fromMs === null) return true;
     switch (op) {
       case 'equals':
-        return cellDay === fromDay;
+        return cellMs === fromMs;
       case 'notEqual':
-        return cellDay !== fromDay;
+        return cellMs !== fromMs;
       case 'lessThan':
-        return cellDay < fromDay;
+        return cellMs < fromMs;
       case 'lessThanOrEqual':
-        return cellDay <= fromDay;
+        return cellMs <= fromMs;
       case 'greaterThan':
-        return cellDay > fromDay;
+        return cellMs > fromMs;
       case 'greaterThanOrEqual':
-        return cellDay >= fromDay;
+        return cellMs >= fromMs;
       default:
         return true;
     }
   }
 
   // Default: AG Grid text / boolean column filter semantics (case-insensitive)
+  if (op === 'true') return Boolean(rawValue);
+  if (op === 'false') return rawValue === false;
   const isBlank = rawValue === null || rawValue === undefined || String(rawValue).trim() === '';
   if (op === 'blank') return isBlank;
   if (op === 'notBlank') return !isBlank;
@@ -1765,10 +1800,13 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   public override set Records(value: readonly DisplayRecord[]) {
-    this.pruneStaleSelections(value, this.schema, this.keyField, this.externalPagination);
+    const pruned = this.pruneStaleSelections(value, this.schema, this.keyField, this.externalPagination);
     super.Records = value;
     this.pruneMeasuredDetailHeights(value);
     this.applyAutoExpandIfNeeded();
+    if (pruned) {
+      this.EmitAfter('AfterSelectionChange', new AfterSelectionChangeEventArgs(this, this.SelectedKeys));
+    }
   }
 
   public override get Records(): readonly DisplayRecord[] {
@@ -1776,8 +1814,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   public override Update(patch: Partial<MJGridControllerOptions>): void {
+    let pruned = false;
     if (patch.Records !== undefined) {
-      this.pruneStaleSelections(
+      pruned = this.pruneStaleSelections(
         patch.Records,
         patch.Schema !== undefined ? patch.Schema : this.schema,
         patch.KeyField !== undefined ? patch.KeyField : this.keyField,
@@ -1790,6 +1829,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     }
     if (patch.Records !== undefined || patch.Config !== undefined) {
       this.applyAutoExpandIfNeeded();
+    }
+    if (pruned) {
+      this.EmitAfter('AfterSelectionChange', new AfterSelectionChangeEventArgs(this, this.SelectedKeys));
     }
   }
 
@@ -3082,25 +3124,32 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agHostEl.style.minHeight = '0';
   }
 
-  /** Drops selected keys that no longer exist when a full local dataset is replaced (preserving cross-page selections in externalPagination mode). */
+  /**
+   * Drops selected keys that no longer exist when a full local dataset is replaced (preserving
+   * cross-page selections in externalPagination mode). Returns `true` when any selected key was removed
+   * so callers can notify hosts via `AfterSelectionChange`.
+   */
   private pruneStaleSelections(
     nextRecords: readonly DisplayRecord[],
     nextSchema: typeof this.schema,
     nextKeyField: string,
     isExternalPagination: boolean,
-  ): void {
-    if (isExternalPagination || this.selectedKeys.size === 0) return;
+  ): boolean {
+    if (isExternalPagination || this.selectedKeys.size === 0) return false;
     const validKeys = new Set<string>();
     const stableKeys = ResolveStableRowKeys(nextRecords, nextSchema, nextKeyField, this.GetDeniedFieldSet());
     for (let i = 0; i < stableKeys.length; i++) {
       const key = stableKeys[i];
       if (key) validKeys.add(key.toLowerCase());
     }
+    let removed = false;
     for (const key of Array.from(this.selectedKeys)) {
       if (!validKeys.has(key.toLowerCase())) {
         this.selectedKeys.delete(key);
+        removed = true;
       }
     }
+    return removed;
   }
 
   /** Retain measured heights for rows still present so refreshes avoid collapsing expanded rows back to the default height. */
