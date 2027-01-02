@@ -9,15 +9,15 @@ import {
   RecordOpenRequestedEventArgs,
   type InboxPersonProfileModel,
   type InboxThreadModel,
-} from '../../index.js';
+} from '../index.js';
 import {
   DEFAULT_PERSON_HOVER_CLOSE_DELAY_MS,
   DEFAULT_PERSON_HOVER_OPEN_DELAY_MS,
   MJInboxPersonHovercardController,
   PERSON_COPY_FEEDBACK_DURATION_MS,
-} from '../person-hovercard.controller.js';
-import { MJInboxThreadDetailController } from '../thread-detail.controller.js';
-import { InboxDomListenerBag } from '../dom-helpers.js';
+} from './person-hovercard.controller.js';
+import { MJInboxThreadDetailController } from './thread-detail.controller.js';
+import { InboxDomListenerBag } from './dom-helpers.js';
 
 function makeRichProfile(overrides: Partial<InboxPersonProfileModel> = {}): InboxPersonProfileModel {
   return {
