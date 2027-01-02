@@ -19,7 +19,6 @@ import {
     CalendarPlacementEngine,
     ComputeCurrentTimePercent,
     ComputeMyDaySummary,
-    ComputeWorkweekDateKeys,
     DEFAULT_CALENDAR_GRID_END_HOUR,
     DEFAULT_CALENDAR_GRID_START_HOUR,
     FormatCalendarDateKey,
@@ -37,6 +36,7 @@ import {
 } from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
 import {
+    ComputeMobileVisibleWeekDateKeys,
     MobileCalendarStore,
     UseMobileCalendarStore,
     type MobileCalendarViewMode,
@@ -304,13 +304,10 @@ export function MobileCalendarScreen({
         [sources],
     );
 
-    const workweekKeys = useMemo(() => ComputeWorkweekDateKeys(anchorDateKey), [anchorDateKey]);
-    const stripDayKeys = useMemo(() => {
-        if (workweekKeys.includes(anchorDateKey)) return workweekKeys;
-        const d = ParseCalendarDateKey(anchorDateKey);
-        const startOffset = d.getDay() === 6 ? -3 : -4; // Wed..Sun so Saturday/Sunday anchor is always visible and highlighted
-        return Array.from({ length: 5 }, (_, i) => AddCalendarDays(anchorDateKey, startOffset + i));
-    }, [workweekKeys, anchorDateKey]);
+    const stripDayKeys = useMemo(
+        () => ComputeMobileVisibleWeekDateKeys(anchorDateKey),
+        [anchorDateKey],
+    );
     const myDaySummary = useMemo(
         () => ComputeMyDaySummary(visibleEvents, anchorDateKey, now),
         [visibleEvents, anchorDateKey, now],
@@ -329,11 +326,11 @@ export function MobileCalendarScreen({
     );
     const weekPositionedByDay = useMemo(
         () =>
-            workweekKeys.map((dayKey) => ({
+            stripDayKeys.map((dayKey) => ({
                 DateKey: dayKey,
                 Positioned: LayoutTimedEventsForDay(visibleEvents, dayKey),
             })),
-        [workweekKeys, visibleEvents],
+        [stripDayKeys, visibleEvents],
     );
     const monthGridCells = useMemo(() => {
         const anchorDt = ParseCalendarDateKey(anchorDateKey);
@@ -569,9 +566,18 @@ export function MobileCalendarScreen({
     const isRequestedRangeCovered = useMemo(() => {
         if (isFixtureMode) return true;
         if (!store.Loaded || store.Error) return false;
-        const reqStartMs = ParseCalendarDateKey(anchorDateKey).getTime();
-        const spanDays = viewMode === 'agenda' ? 7 : viewMode === 'week' ? 5 : 1;
-        const reqEndMs = ParseCalendarDateKey(AddCalendarDays(anchorDateKey, spanDays)).getTime();
+        const reqStartMs =
+            viewMode === 'week'
+                ? ParseCalendarDateKey(stripDayKeys[0] ?? anchorDateKey).getTime()
+                : ParseCalendarDateKey(anchorDateKey).getTime();
+        const reqEndMs =
+            viewMode === 'week'
+                ? ParseCalendarDateKey(
+                      AddCalendarDays(stripDayKeys[stripDayKeys.length - 1] ?? anchorDateKey, 1),
+                  ).getTime()
+                : ParseCalendarDateKey(
+                      AddCalendarDays(anchorDateKey, viewMode === 'agenda' ? 7 : 1),
+                  ).getTime();
         const winStartMs = store.LoadedWindowStartIso ? Date.parse(store.LoadedWindowStartIso) : Number.NaN;
         const winEndMs = store.LoadedWindowEndIso ? Date.parse(store.LoadedWindowEndIso) : Number.NaN;
         if (Number.isFinite(winStartMs) && Number.isFinite(winEndMs)) {
@@ -586,6 +592,7 @@ export function MobileCalendarScreen({
         store.LoadedWindowStartIso,
         store.LoadedWindowEndIso,
         anchorDateKey,
+        stripDayKeys,
         viewMode,
     ]);
 

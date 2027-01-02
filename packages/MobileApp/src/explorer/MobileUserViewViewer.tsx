@@ -18,6 +18,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Metadata } from '@memberjunction/core';
 import { Icons } from '@/components/Icon';
 import { ViewChart } from '@/components/charts/ViewChart';
 import {
@@ -76,7 +77,7 @@ export function MobileUserViewViewerBody({
     readonly ShowOpenInExplorer?: boolean;
     readonly DrilldownLabel?: string | null;
     readonly OnClearDrilldown?: () => void;
-    readonly OnDrillDownCategory?: (category: string) => void;
+    readonly OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
     readonly OnSwitchMode: (mode: MobileViewDisplayMode) => void;
     readonly OnRefresh: () => void;
     readonly OnLoadMore?: () => void;
@@ -226,6 +227,28 @@ export function MobileUserViewViewerBody({
                         Showing first {Result.LoadedRowCount.toLocaleString()} of{' '}
                         {(Result.TotalRowCount ?? Result.LoadedRowCount).toLocaleString()} matching records
                         (chart sampling limit). Switch to Table or Cards to browse all rows.
+                    </Text>
+                </View>
+            ) : null}
+
+            {/* Category truncation notice when ChartProjection omitted categories (TruncatedCategoryCount > 0) */}
+            {ActiveMode === 'chart' &&
+            Result.ChartProjection &&
+            Result.ChartProjection.TruncatedCategoryCount > 0 &&
+            Result.ChartProjection.OverflowCategoryIndex < 0 ? (
+                <View
+                    style={styles.alertBox}
+                    testID="view-chart-truncated-categories-banner"
+                    accessibilityRole="alert"
+                >
+                    <Text style={styles.alertWarn}>
+                        Showing {Result.ChartProjection.Categories.length.toLocaleString()} of{' '}
+                        {(
+                            Result.ChartProjection.Categories.length +
+                            Result.ChartProjection.TruncatedCategoryCount
+                        ).toLocaleString()}{' '}
+                        categories ({Result.ChartProjection.TruncatedCategoryCount.toLocaleString()}{' '}
+                        omitted). Switch to Table or Cards to view all data.
                     </Text>
                 </View>
             ) : null}
@@ -451,9 +474,15 @@ export function MobileUserViewViewer({
     );
 
     const handleDrillDownCategory = useCallback(
-        (category: string) => {
+        (category: string, isOverflow?: boolean) => {
             if (!result || result.Status !== 'ok' || !result.ChartConfig) return;
-            const predicate = BuildChartCategoryDrilldownFilter(result.ChartConfig, category);
+            const md = new Metadata(); // global-provider-ok: single-provider mobile client
+            const entityInfo = md.EntityByName(result.EntityName) ?? null;
+            const predicate = BuildChartCategoryDrilldownFilter(result.ChartConfig, category, {
+                Entity: entityInfo,
+                CategoryFieldSqlType: result.CategoryFieldSqlType ?? null,
+                IsOverflow: isOverflow,
+            });
             if (!predicate) return;
             setDrilldown({ Label: category, Filter: predicate });
             setModeOverride('cards');

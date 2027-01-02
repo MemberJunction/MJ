@@ -175,6 +175,8 @@ export interface LoadedSavedViewExecution {
     readonly HasChartConfig: boolean;
     readonly ChartConfig: ChartSeriesConfig | null;
     readonly ChartProjection: ChartProjection | null;
+    readonly CategoryFieldSqlType?: string | null;
+    readonly TruncatedCategoryCount?: number;
     readonly ChartTitle: string | null;
     readonly ShowDataLabels: boolean;
     readonly ShowLegend: boolean;
@@ -396,11 +398,12 @@ function toChartSeriesConfig(
         sortByRaw === 'category' || sortByRaw === 'value_desc' || sortByRaw === 'value_asc'
             ? sortByRaw
             : undefined;
-    const defaultMaxCategories = dateBucket ? 12 : DEFAULT_MOBILE_CHART_MAX_CATEGORIES;
-    const maxCategories =
-        readCaseInsensitiveNumber(rawConfig, 'maxCategories') ?? defaultMaxCategories;
-    // Time-series date-bucketed charts should not lump remaining periods into a single "Other"
-    // mega-bucket (which distorts Y-axis scale and squashes individual period bars) unless explicitly requested.
+    // Time-series date-bucketed charts preserve the complete chronological series by default
+    // (ViewChart scrolls horizontally when needed) so recent periods are NEVER silently discarded.
+    const explicitMaxCategories = readCaseInsensitiveNumber(rawConfig, 'maxCategories');
+    const maxCategories = dateBucket
+        ? explicitMaxCategories
+        : (explicitMaxCategories ?? DEFAULT_MOBILE_CHART_MAX_CATEGORIES);
     const groupOther = readCaseInsensitiveBool(rawConfig, !dateBucket, 'groupOther');
     const secondarySeriesLabel = readCaseInsensitiveString(rawConfig, 'secondarySeriesLabel');
     const title = readCaseInsensitiveString(rawConfig, 'title') ?? null;
@@ -516,15 +519,16 @@ export function InferFallbackChartConfig(
         (f) => f.TSType === 'number' && !f.Name.toLowerCase().endsWith('id') && f.DefaultInView,
     );
 
+    const isTimeSeries = Boolean(dateField && categoryCandidate.Name === dateField.Name);
     return {
-        ChartType: dateField && categoryCandidate.Name === dateField.Name ? 'line' : 'bar',
+        ChartType: isTimeSeries ? 'line' : 'bar',
         CategoryField: categoryCandidate.Name,
         ValueField: numericField?.Name,
         Op: numericField ? 'sum' : 'count',
-        DateBucket: dateField && categoryCandidate.Name === dateField.Name ? 'month' : undefined,
-        SortBy: dateField && categoryCandidate.Name === dateField.Name ? 'category' : 'value_desc',
-        MaxCategories: DEFAULT_MOBILE_CHART_MAX_CATEGORIES,
-        GroupOther: true,
+        DateBucket: isTimeSeries ? 'month' : undefined,
+        SortBy: isTimeSeries ? 'category' : 'value_desc',
+        MaxCategories: isTimeSeries ? undefined : DEFAULT_MOBILE_CHART_MAX_CATEGORIES,
+        GroupOther: !isTimeSeries,
     };
 }
 
@@ -706,26 +710,55 @@ function canCurrentUserViewSavedView(
     }
 }
 
+/** Options for {@link BuildChartCategoryDrilldownFilter}. */
+export interface ChartCategoryDrilldownOptions {
+    /** Target entity metadata used to inspect the category field's SQL type (`DateOnly` vs datetime, string vs numeric). */
+    readonly Entity?: EntityInfo | null;
+    /** Explicit SQL data type override for the category field when full `EntityInfo` is unavailable. */
+    readonly CategoryFieldSqlType?: string | null;
+    /** True when the tapped bucket is a synthetic overflow bucket (`ChartProjection.CategoryIsOverflow[idx]`). */
+    readonly IsOverflow?: boolean;
+}
+
 /**
  * Builds a safe SQL `ExtraFilter` clause to drill down from a tapped chart category
  * into the matching underlying entity records in Cards/Table mode.
+ *
+ * - Rejects synthetic overflow buckets via `options.IsOverflow` (allowing real categories named `'Other'`).
+ * - Inspects the category field's SQL type so `DateOnly` is `true` ONLY for date-only columns
+ *   and `false` for datetime/datetimeoffset columns (preserving DST-aware local midnight UTC bounds).
+ * - Matches both `IS NULL` and `= ''` for blank string categories.
  */
 export function BuildChartCategoryDrilldownFilter(
     config: ChartSeriesConfig,
     categoryLabel: string,
+    options?: ChartCategoryDrilldownOptions,
 ): string | null {
+    if (options?.IsOverflow === true) return null;
     const fieldName = config.CategoryField?.trim();
     if (!fieldName) return null;
     const trimmedLabel = categoryLabel.trim();
-    if (trimmedLabel === 'Other') return null;
+
+    const categoryFieldMeta = options?.Entity?.Fields.find(
+        (f) => f.Name.toLowerCase() === fieldName.toLowerCase(),
+    );
+    const sqlType = options?.CategoryFieldSqlType ?? categoryFieldMeta?.Type ?? null;
 
     if (config.DateBucket) {
-        return BuildDateBucketSqlPredicate(fieldName, trimmedLabel, config.DateBucket);
+        const isDateOnly = sqlType ? IsDateOnlySQLType(sqlType) : false;
+        return BuildDateBucketSqlPredicate(fieldName, trimmedLabel, config.DateBucket, {
+            DateOnly: isDateOnly,
+        });
     }
 
     const safeField = fieldName.replace(/\]/g, ']]');
     if (!trimmedLabel || trimmedLabel === '(Blank)') {
-        return `[${safeField}] IS NULL`;
+        const lowerSql = (sqlType ?? '').trim().toLowerCase();
+        const isUuid = lowerSql === 'uniqueidentifier' || lowerSql === 'uuid';
+        const isStringField = (!categoryFieldMeta || categoryFieldMeta.TSType === 'string') && !isUuid;
+        return isStringField
+            ? `([${safeField}] IS NULL OR [${safeField}] = '')`
+            : `[${safeField}] IS NULL`;
     }
     return `[${safeField}] = '${EscapeSQLString(trimmedLabel)}'`;
 }
@@ -1056,6 +1089,10 @@ export async function LoadSavedViewExecution(
                     : rawRecords.length;
             const truncated = serverTotal > rawRecords.length;
 
+            const categoryFieldMeta = entity.Fields.find(
+                (f) => f.Name.toLowerCase() === effectiveChartConfig.CategoryField.toLowerCase(),
+            );
+
             return {
                 Status: 'ok',
                 ViewID: viewEntity?.ID ?? null,
@@ -1070,6 +1107,8 @@ export async function LoadSavedViewExecution(
                 HasChartConfig: displayInfo.ChartConfig !== null,
                 ChartConfig: effectiveChartConfig,
                 ChartProjection: projection,
+                CategoryFieldSqlType: categoryFieldMeta?.Type ?? null,
+                TruncatedCategoryCount: projection.TruncatedCategoryCount,
                 ChartTitle: displayInfo.ChartTitle,
                 ShowDataLabels: displayInfo.ShowDataLabels,
                 ShowLegend: displayInfo.ShowLegend,

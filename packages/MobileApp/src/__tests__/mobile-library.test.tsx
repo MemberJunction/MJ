@@ -1,7 +1,9 @@
 import { createElement } from 'react';
 import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, UserInfo } from '@memberjunction/core';
+import { PROJECTS_RESOURCE_TYPE_ID } from '@memberjunction/core-entities';
+import type { ActiveArtifactSheetRequest } from '@/artifacts/MobileArtifactViewer';
 
 interface TestRendererNode {
     readonly type: string;
@@ -25,6 +27,10 @@ const expoRouterReq = createRequire(localReq.resolve('expo-router/package.json')
 const tlrnReq = createRequire(expoRouterReq.resolve('@testing-library/react-native/package.json'));
 const TestRenderer = tlrnReq('react-test-renderer') as TestRendererModule;
 
+const TEST_ROLE_ID = 'R1000001-0000-0000-0000-000000000001';
+const TEST_USER_ID = 'U1000001-0000-0000-0000-000000000001';
+const OTHER_USER_ID = 'U1000002-0000-0000-0000-000000000002';
+
 const PROJ_ENTITY_ID = 'E1000001-0000-0000-0000-000000000001';
 const LINK_ENTITY_ID = 'E1000002-0000-0000-0000-000000000002';
 const ARTIFACTS_ENTITY_ID = 'E1000003-0000-0000-0000-000000000003';
@@ -32,30 +38,105 @@ const USER_VIEWS_ENTITY_ID = 'E1000004-0000-0000-0000-000000000004';
 const COLLECTIONS_ENTITY_ID = 'E1000005-0000-0000-0000-000000000005';
 const COLLECTION_ARTIFACTS_ENTITY_ID = 'E1000006-0000-0000-0000-000000000006';
 const FILES_ENTITY_ID = 'E1000007-0000-0000-0000-000000000007';
+const CONVERSATIONS_ENTITY_ID = 'E1000008-0000-0000-0000-000000000008';
+const ARTIFACT_VERSIONS_ENTITY_ID = 'E1000009-0000-0000-0000-000000000009';
+const RESOURCE_PERMS_ENTITY_ID = 'E1000010-0000-0000-0000-000000000010';
+const COLLECTION_PERMS_ENTITY_ID = 'E1000011-0000-0000-0000-000000000011';
 
-function makeEntity(ID: string, Name: string, DisplayName: string): EntityInfo {
-    return {
+function makeEntity(
+    ID: string,
+    Name: string,
+    DisplayName: string,
+    canRead: boolean = true,
+): EntityInfo {
+    return new EntityInfo({
         ID,
         Name,
         DisplayName,
-        DisplayNameOrName: DisplayName,
-        GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
-    } as unknown as EntityInfo;
+        Fields: [
+            { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { Name: 'Name', Type: 'nvarchar', IsNameField: true },
+        ],
+        Permissions: canRead
+            ? [
+                  {
+                      EntityID: ID,
+                      RoleID: TEST_ROLE_ID,
+                      CanRead: true,
+                      CanCreate: false,
+                      CanUpdate: false,
+                      CanDelete: false,
+                      Type: 'Allow',
+                  },
+              ]
+            : [],
+    });
 }
 
-const ENTITIES = [
-    makeEntity(PROJ_ENTITY_ID, 'MJ: Projects', 'Projects'),
-    makeEntity(LINK_ENTITY_ID, 'MJ: Project Record Links', 'Project Record Links'),
-    makeEntity(ARTIFACTS_ENTITY_ID, 'MJ: Artifacts', 'Artifacts'),
-    makeEntity(USER_VIEWS_ENTITY_ID, 'MJ: User Views', 'User Views'),
-    makeEntity(COLLECTIONS_ENTITY_ID, 'MJ: Collections', 'Collections'),
-    makeEntity(COLLECTION_ARTIFACTS_ENTITY_ID, 'MJ: Collection Artifacts', 'Collection Artifacts'),
-    makeEntity(FILES_ENTITY_ID, 'MJ: Files', 'Files'),
-    makeEntity('E-CONVERSATIONS', 'MJ: Conversations', 'Conversations'),
-];
+function buildDefaultEntities(overrides: Readonly<Record<string, boolean>> = {}): EntityInfo[] {
+    const canRead = (name: string): boolean => overrides[name] ?? true;
+    return [
+        makeEntity(PROJ_ENTITY_ID, 'MJ: Projects', 'Projects', canRead('MJ: Projects')),
+        makeEntity(
+            LINK_ENTITY_ID,
+            'MJ: Project Record Links',
+            'Project Record Links',
+            canRead('MJ: Project Record Links'),
+        ),
+        makeEntity(ARTIFACTS_ENTITY_ID, 'MJ: Artifacts', 'Artifacts', canRead('MJ: Artifacts')),
+        makeEntity(
+            ARTIFACT_VERSIONS_ENTITY_ID,
+            'MJ: Artifact Versions',
+            'Artifact Versions',
+            canRead('MJ: Artifact Versions'),
+        ),
+        makeEntity(USER_VIEWS_ENTITY_ID, 'MJ: User Views', 'User Views', canRead('MJ: User Views')),
+        makeEntity(COLLECTIONS_ENTITY_ID, 'MJ: Collections', 'Collections', canRead('MJ: Collections')),
+        makeEntity(
+            COLLECTION_ARTIFACTS_ENTITY_ID,
+            'MJ: Collection Artifacts',
+            'Collection Artifacts',
+            canRead('MJ: Collection Artifacts'),
+        ),
+        makeEntity(
+            COLLECTION_PERMS_ENTITY_ID,
+            'MJ: Collection Permissions',
+            'Collection Permissions',
+            canRead('MJ: Collection Permissions'),
+        ),
+        makeEntity(
+            RESOURCE_PERMS_ENTITY_ID,
+            'MJ: Resource Permissions',
+            'Resource Permissions',
+            canRead('MJ: Resource Permissions'),
+        ),
+        makeEntity(FILES_ENTITY_ID, 'MJ: Files', 'Files', canRead('MJ: Files')),
+        makeEntity(
+            CONVERSATIONS_ENTITY_ID,
+            'MJ: Conversations',
+            'Conversations',
+            canRead('MJ: Conversations'),
+        ),
+    ];
+}
+
+function makeTestUser(): UserInfo {
+    return new UserInfo(undefined, {
+        ID: TEST_USER_ID,
+        Name: 'Test User',
+        Email: 'test@example.com',
+        UserRoles: [{ UserID: TEST_USER_ID, RoleID: TEST_ROLE_ID, Role: 'UI' }],
+    });
+}
+
+type MockRunViewParams = { EntityName: string; ExtraFilter?: string; Fields?: string[] };
+type MockRunViewResult = { Success: boolean; Results?: unknown[]; ErrorMessage?: string };
 
 const mockState = vi.hoisted(() => ({
-    route: (_params: { EntityName: string; ExtraFilter?: string }): { Success: boolean; Results?: unknown[] } => ({
+    entities: [] as EntityInfo[],
+    currentUser: null as UserInfo | null,
+    capturedModalRequest: null as ActiveArtifactSheetRequest | null,
+    route: (_params: MockRunViewParams): MockRunViewResult => ({
         Success: true,
         Results: [],
     }),
@@ -64,15 +145,22 @@ const mockState = vi.hoisted(() => ({
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class Metadata {
-        CurrentUser = { ID: 'user-1' };
-        Entities = ENTITIES;
+        get CurrentUser() {
+            return mockState.currentUser;
+        }
+        get Entities() {
+            return mockState.entities;
+        }
         EntityByName(name: string) {
-            return ENTITIES.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+            return mockState.entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
         }
     }
     class RunView {
-        async RunView(params: { EntityName: string; ExtraFilter?: string }) {
+        async RunView(params: MockRunViewParams) {
             return mockState.route(params);
+        }
+        async RunViews(params: MockRunViewParams[]) {
+            return params.map((p) => mockState.route(p));
         }
     }
     return { ...actual, Metadata, RunView };
@@ -97,7 +185,10 @@ vi.mock('react-native-svg', () => ({
 }));
 
 vi.mock('@/artifacts/MobileArtifactViewer', () => ({
-    MobileArtifactViewerModal: () => null,
+    MobileArtifactViewerModal: (props: { Request: ActiveArtifactSheetRequest | null }) => {
+        mockState.capturedModalRequest = props.Request;
+        return null;
+    },
 }));
 vi.mock('@/inbox/MobileInboxScreen', () => ({
     MobileInboxScreen: () => null,
@@ -127,13 +218,17 @@ import { ThemeProvider } from '@/theme/ThemeContext';
 import {
     FilterLibraryArtifacts,
     FilterLibraryProjects,
+    LoadCollectionArtifacts,
     LoadLibraryCollectionsAndFiles,
     LoadLibraryProjects,
+    LoadMobileLibrarySnapshot,
     LoadProjectLinks,
+    type MobileLibraryCollection,
+    type MobileLibraryCollectionArtifactItem,
     type MobileLibraryProject,
     type MobileLibrarySnapshot,
 } from '@/data/services/library';
-import { MobileLibraryBody } from '@/library/MobileLibraryScreen';
+import { MobileLibraryBody, MobileLibraryScreen } from '@/library/MobileLibraryScreen';
 import { LoadGenericMobileResources } from '@/host/generic-resources';
 import { LoadLibraryMobileResources } from '@/host/library-resources';
 import { LoadDataExplorerMobileResources } from '@/host/data-explorer-resources';
@@ -149,6 +244,10 @@ function collectText(node: TestRendererNode | TestRendererNode[] | string | null
 }
 
 beforeEach(() => {
+    mockState.entities = buildDefaultEntities();
+    mockState.currentUser = makeTestUser();
+    mockState.capturedModalRequest = null;
+    mockState.route = () => ({ Success: true, Results: [] });
     LoadGenericMobileResources();
     LoadLibraryMobileResources();
     LoadDataExplorerMobileResources();
@@ -236,11 +335,10 @@ describe('Mobile Library service & host registration', () => {
         const desktopCodeDashboards = new Set(['DASH-CODE-1', 'DASH-CODE-2']);
         const filtered = FilterMobileSupportedApplications(apps, desktopCodeDashboards);
         expect(filtered.map((a) => a.Name)).toEqual(['Library', 'Data Explorer']);
-        // Desktop-only nav tab (`Lists`) is also pruned from Data Explorer so zero dead-end tabs appear
         expect(filtered[1]?.NavItems.map((n) => n.Label)).toEqual(['Data', 'Views']);
     });
 
-    it('loads hierarchical Projects with subproject & linked item counts and maps Project links by entity type', async () => {
+    it('loads hierarchical Projects with verified subproject & linked item counts and maps Project links by entity type', async () => {
         mockState.route = (params) => {
             if (params.EntityName === 'MJ: Projects') {
                 return {
@@ -275,6 +373,12 @@ describe('Mobile Library service & host registration', () => {
                     ],
                 };
             }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return { Success: true, Results: [{ ID: 'ART-1', Name: 'Board Memo' }] };
+            }
+            if (params.EntityName === 'MJ: User Views') {
+                return { Success: true, Results: [{ ID: 'VIEW-1', Name: 'Monthly Orders Chart' }] };
+            }
             if (params.EntityName === 'MJ: Conversations') {
                 return {
                     Success: true,
@@ -296,13 +400,264 @@ describe('Mobile Library service & host registration', () => {
         expect(links.map((l) => l.NavigationKind)).toEqual(['artifact', 'user-view', 'conversation']);
     });
 
+    it('Blocker 1: omits project links whose target record is unreadable in BOTH LoadProjectLinks and project item counts', async () => {
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Projects') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'P', ParentID: null, Name: 'Restricted Hub' }],
+                };
+            }
+            if (EntityName === 'MJ: Project Record Links') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'L-RESTRICTED',
+                            ProjectID: 'P',
+                            EntityID: USER_VIEWS_ENTITY_ID,
+                            RecordID: 'V-SECRET',
+                            DisplayLabel: 'Restricted view',
+                        },
+                    ],
+                };
+            }
+            // Target query on `MJ: User Views` returns zero authorized records
+            return { Success: true, Results: [] };
+        };
+
+        expect(await LoadProjectLinks('P')).toEqual([]);
+        const projects = await LoadLibraryProjects();
+        expect(projects).toHaveLength(1);
+        expect(projects[0]?.LinkedItemCount).toBe(0);
+    });
+
+    it('Blocker 2: preserves ArtifactVersionID across multi-version collections, row identity, and ActiveArtifactSheetRequest', async () => {
+        const ART_ID = 'A1000001-0000-0000-0000-000000000001';
+        const VER_1_ID = 'AV000001-0000-0000-0000-000000000001';
+        const VER_2_ID = 'AV000002-0000-0000-0000-000000000002';
+        const COL_ID = 'C1000001-0000-0000-0000-000000000001';
+
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Collections') {
+                return { Success: true, Results: [{ ID: COL_ID, Name: 'Approved Board Deck' }] };
+            }
+            if (EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { CollectionID: COL_ID, ArtifactVersionID: VER_1_ID, Sequence: 1 },
+                        { CollectionID: COL_ID, ArtifactVersionID: VER_2_ID, Sequence: 2 },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: VER_1_ID, ArtifactID: ART_ID, VersionNumber: 1, Name: 'Board Deck (Approved v1)' },
+                        { ID: VER_2_ID, ArtifactID: ART_ID, VersionNumber: 2, Name: 'Board Deck (Draft v2)' },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: ART_ID, Name: 'Board Deck', Type: 'Document' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const { Collections } = await LoadLibraryCollectionsAndFiles();
+        expect(Collections[0]?.ArtifactCount).toBe(2);
+
+        const collectionItems = await LoadCollectionArtifacts(COL_ID);
+        expect(collectionItems).toHaveLength(2);
+        expect(collectionItems.map((i) => i.ArtifactVersionID)).toEqual([VER_1_ID, VER_2_ID]);
+        expect(collectionItems.map((i) => i.VersionNumber)).toEqual([1, 2]);
+        expect(collectionItems.every((i) => i.ID === ART_ID)).toBe(true);
+
+        // Verify MobileLibraryScreen renders distinct version rows and passes ArtifactVersionID into ActiveArtifactSheetRequest
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(ThemeProvider, null, createElement(MobileLibraryScreen, { InitialTab: 'collections' })),
+            );
+        });
+        const colCard = renderer.root.findByProps({ testID: `library-collection-${COL_ID}` });
+        await TestRenderer.act(async () => {
+            (colCard.props['onPress'] as () => void)();
+        });
+
+        const v1Row = renderer.root.findByProps({ testID: `library-collection-artifact-${VER_1_ID}` });
+        const v2Row = renderer.root.findByProps({ testID: `library-collection-artifact-${VER_2_ID}` });
+        expect(v1Row).toBeDefined();
+        expect(v2Row).toBeDefined();
+
+        await TestRenderer.act(async () => {
+            (v1Row.props['onPress'] as () => void)();
+        });
+        expect(mockState.capturedModalRequest).toEqual({
+            ArtifactID: ART_ID,
+            ArtifactVersionID: VER_1_ID,
+            Source: 'artifact',
+        });
+        renderer.unmount();
+    });
+
+    it('Blocker 7: includes shared projects (MJ: Resource Permissions), shared collections (MJ: Collection Permissions), and direct conversations when Project Record Links is denied', async () => {
+        const SHARED_PROJ_ID = 'A9000001-0000-0000-0000-000000000001';
+        const SHARED_COL_ID = 'C9000001-0000-0000-0000-000000000001';
+        let capturedProjectFilter = '';
+        let capturedCollectionFilter = '';
+
+        mockState.route = ({ EntityName, ExtraFilter }) => {
+            if (EntityName === 'MJ: Resource Permissions') {
+                expect(ExtraFilter).toContain(PROJECTS_RESOURCE_TYPE_ID);
+                return {
+                    Success: true,
+                    Results: [{ ResourceRecordID: `ID|${SHARED_PROJ_ID}` }],
+                };
+            }
+            if (EntityName === 'MJ: Projects') {
+                capturedProjectFilter = ExtraFilter ?? '';
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: SHARED_PROJ_ID,
+                            ParentID: null,
+                            Name: 'Shared Personal Folder',
+                            OwnerUserID: OTHER_USER_ID,
+                        },
+                    ],
+                };
+            }
+            if (EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: SHARED_COL_ID }] };
+            }
+            if (EntityName === 'MJ: Collections') {
+                capturedCollectionFilter = ExtraFilter ?? '';
+                return { Success: true, Results: [{ ID: SHARED_COL_ID, Name: 'Shared Curated Docs' }] };
+            }
+            if (EntityName === 'MJ: Conversations') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'CONV-DIRECT', ProjectID: SHARED_PROJ_ID, Name: 'Direct Project Thread' }],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const projects = await LoadLibraryProjects();
+        expect(capturedProjectFilter.toLowerCase()).toContain(SHARED_PROJ_ID.toLowerCase());
+        expect(projects).toHaveLength(1);
+        expect(projects[0]?.IsPersonal).toBe(false);
+        expect(projects[0]?.LinkedItemCount).toBe(1);
+
+        const { Collections } = await LoadLibraryCollectionsAndFiles();
+        expect(capturedCollectionFilter.toLowerCase()).toContain(SHARED_COL_ID.toLowerCase());
+        expect(Collections.map((c) => c.ID)).toEqual([SHARED_COL_ID]);
+
+        // Deny MJ: Project Record Links — direct conversations MUST still appear in LoadProjectLinks!
+        mockState.entities = buildDefaultEntities({ 'MJ: Project Record Links': false });
+        const detailLinks = await LoadProjectLinks(SHARED_PROJ_ID);
+        expect(detailLinks).toHaveLength(1);
+        expect(detailLinks[0]).toMatchObject({
+            RecordID: 'CONV-DIRECT',
+            DisplayLabel: 'Direct Project Thread',
+            NavigationKind: 'conversation',
+        });
+    });
+
+    it('Blocker 8: propagates failures instead of masquerading as empty arrays and preserves valid sections on partial failures', async () => {
+        // 1. Total outage -> LoadMobileLibrarySnapshot rejects!
+        mockState.route = () => ({ Success: false, ErrorMessage: 'MJAPI gateway timeout' });
+        await expect(LoadMobileLibrarySnapshot()).rejects.toThrow(/MJAPI gateway timeout/i);
+        await expect(LoadProjectLinks('P-1')).rejects.toThrow(/MJAPI gateway timeout/i);
+        await expect(LoadCollectionArtifacts('C-1')).rejects.toThrow(/MJAPI gateway timeout/i);
+
+        // 2. Partial outage (Projects fails, Collections & Files succeed) -> preserves valid sections + populates Errors.Projects
+        mockState.route = ({ EntityName }) => {
+            if (EntityName === 'MJ: Projects') {
+                return { Success: false, ErrorMessage: 'Projects service temporarily unavailable' };
+            }
+            if (EntityName === 'MJ: Collections') {
+                return { Success: true, Results: [{ ID: 'C-OK', Name: 'Healthy Collection' }] };
+            }
+            if (EntityName === 'MJ: Files') {
+                return { Success: true, Results: [{ ID: 'F-OK', Name: 'report.pdf', Status: 'Uploaded' }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const partial = await LoadMobileLibrarySnapshot();
+        expect(partial.Projects).toEqual([]);
+        expect(partial.Errors?.Projects).toContain('Projects service temporarily unavailable');
+        expect(partial.Collections.map((c) => c.ID)).toEqual(['C-OK']);
+        expect(partial.Files.map((f) => f.ID)).toEqual(['F-OK']);
+
+        // 3. UI renders retryable error state instead of "No projects yet"
+        const onRefresh = vi.fn();
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileLibraryBody, {
+                        Snapshot: partial,
+                        Loading: false,
+                        ErrorMessage: null,
+                        ActiveTab: 'projects',
+                        SearchQuery: '',
+                        ArtifactTypeFilter: null,
+                        SelectedProject: null,
+                        SelectedProjectLinks: [],
+                        LoadingProjectLinks: false,
+                        SelectedCollection: null,
+                        SelectedCollectionArtifacts: [],
+                        LoadingCollectionArtifacts: false,
+                        OnSelectTab: vi.fn(),
+                        OnSearchChange: vi.fn(),
+                        OnSelectArtifactType: vi.fn(),
+                        OnOpenProject: vi.fn(),
+                        OnCloseProject: vi.fn(),
+                        OnOpenCollection: vi.fn(),
+                        OnCloseCollection: vi.fn(),
+                        OnOpenArtifact: vi.fn(),
+                        OnOpenProjectLink: vi.fn(),
+                        OnOpenFile: vi.fn(),
+                        OnRefresh: onRefresh,
+                    }),
+                ),
+            );
+        });
+        const renderedText = collectText(renderer.toJSON());
+        expect(renderedText).toContain('Projects service temporarily unavailable');
+        expect(renderedText).not.toContain('No projects yet');
+        const retryBtn = renderer.root.findByProps({ testID: 'library-projects-retry' });
+        await TestRenderer.act(async () => {
+            (retryBtn.props['onPress'] as () => void)();
+        });
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+        renderer.unmount();
+    });
+
     it('loads Collections and Files and filters artifacts cleanly', async () => {
         mockState.route = (params) => {
             if (params.EntityName === 'MJ: Collections') {
                 return { Success: true, Results: [{ ID: 'C-1', Name: 'Board Packets', Color: '#264FAF' }] };
             }
             if (params.EntityName === 'MJ: Collection Artifacts') {
-                return { Success: true, Results: [{ CollectionID: 'C-1' }, { CollectionID: 'C-1' }] };
+                return {
+                    Success: true,
+                    Results: [
+                        { CollectionID: 'C-1', ArtifactVersionID: 'AV-1' },
+                        { CollectionID: 'C-1', ArtifactVersionID: 'AV-2' },
+                    ],
+                };
             }
             if (params.EntityName === 'MJ: Files') {
                 return {
@@ -375,7 +730,7 @@ describe('Mobile Library service & host registration', () => {
                         SelectedProjectLinks: [],
                         LoadingProjectLinks: false,
                         SelectedCollection: null,
-                        SelectedCollectionArtifacts: [],
+                        SelectedCollectionArtifacts: [] as MobileLibraryCollectionArtifactItem[],
                         LoadingCollectionArtifacts: false,
                         OnSelectTab: vi.fn(),
                         OnSearchChange: vi.fn(),
@@ -401,6 +756,63 @@ describe('Mobile Library service & host registration', () => {
             (projRow.props['onPress'] as () => void)();
         });
         expect(onOpenProject).toHaveBeenCalledWith(project);
+        renderer.unmount();
+
+        // Also verify detail-view retryable error card for Collection detail
+        const col: MobileLibraryCollection = {
+            ID: 'C-ERR',
+            ParentID: null,
+            Name: 'Quarterly Reviews',
+            Description: null,
+            Color: null,
+            Icon: null,
+            ArtifactCount: 3,
+            UpdatedAt: null,
+        };
+        const onRetryCollection = vi.fn();
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileLibraryBody, {
+                        Snapshot: snapshot,
+                        Loading: false,
+                        ErrorMessage: null,
+                        ActiveTab: 'collections',
+                        SearchQuery: '',
+                        ArtifactTypeFilter: null,
+                        SelectedProject: null,
+                        SelectedProjectLinks: [],
+                        LoadingProjectLinks: false,
+                        SelectedCollection: col,
+                        SelectedCollectionArtifacts: [],
+                        LoadingCollectionArtifacts: false,
+                        CollectionArtifactsError: 'Failed to reach artifact store',
+                        OnSelectTab: vi.fn(),
+                        OnSearchChange: vi.fn(),
+                        OnSelectArtifactType: vi.fn(),
+                        OnOpenProject: vi.fn(),
+                        OnCloseProject: vi.fn(),
+                        OnOpenCollection: vi.fn(),
+                        OnCloseCollection: vi.fn(),
+                        OnRetryCollectionArtifacts: onRetryCollection,
+                        OnOpenArtifact: vi.fn(),
+                        OnOpenProjectLink: vi.fn(),
+                        OnOpenFile: vi.fn(),
+                        OnRefresh: vi.fn(),
+                    }),
+                ),
+            );
+        });
+        const detailErrText = collectText(renderer.toJSON());
+        expect(detailErrText).toContain('Failed to reach artifact store');
+        expect(detailErrText).not.toContain('This collection is empty');
+        const retryDetail = renderer.root.findByProps({ testID: 'library-collection-artifacts-retry' });
+        await TestRenderer.act(async () => {
+            (retryDetail.props['onPress'] as () => void)();
+        });
+        expect(onRetryCollection).toHaveBeenCalledTimes(1);
         renderer.unmount();
     });
 });

@@ -408,7 +408,11 @@ export function MapUnifiedInboxMessageRow(
     const direction =
         (row.Direction ?? '').trim().toLowerCase() === 'outbound' ? 'Outbound' : 'Inbound';
     const rawTime = row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt;
-    const plainBody = SanitizeInboxMessageBody(row.BodyPlainText, row.BodyHTML);
+    const rawPlain = (row.BodyPlainText ?? '').replace(/\r\n?/g, '\n').trim();
+    const plainBody =
+        direction === 'Outbound' && rawPlain.length > 0
+            ? rawPlain
+            : SanitizeInboxMessageBody(row.BodyPlainText, row.BodyHTML);
 
     return {
         ID: row.ID,

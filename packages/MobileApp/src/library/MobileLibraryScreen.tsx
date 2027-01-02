@@ -34,6 +34,7 @@ import {
     LoadMobileLibrarySnapshot,
     LoadProjectLinks,
     type MobileLibraryCollection,
+    type MobileLibraryCollectionArtifactItem,
     type MobileLibraryFileItem,
     type MobileLibraryProject,
     type MobileLibraryProjectLink,
@@ -68,17 +69,21 @@ export interface MobileLibraryBodyProps {
     readonly SelectedProject: MobileLibraryProject | null;
     readonly SelectedProjectLinks: readonly MobileLibraryProjectLink[];
     readonly LoadingProjectLinks: boolean;
+    readonly ProjectLinksError?: string | null;
     readonly SelectedCollection: MobileLibraryCollection | null;
-    readonly SelectedCollectionArtifacts: readonly RecentArtifactRow[];
+    readonly SelectedCollectionArtifacts: readonly MobileLibraryCollectionArtifactItem[];
     readonly LoadingCollectionArtifacts: boolean;
+    readonly CollectionArtifactsError?: string | null;
     readonly OnSelectTab: (tab: MobileLibraryTab) => void;
     readonly OnSearchChange: (q: string) => void;
     readonly OnSelectArtifactType: (typeName: string | null) => void;
     readonly OnOpenProject: (project: MobileLibraryProject) => void;
     readonly OnCloseProject: () => void;
+    readonly OnRetryProjectLinks?: () => void;
     readonly OnOpenCollection: (collection: MobileLibraryCollection) => void;
     readonly OnCloseCollection: () => void;
-    readonly OnOpenArtifact: (artifact: RecentArtifactRow) => void;
+    readonly OnRetryCollectionArtifacts?: () => void;
+    readonly OnOpenArtifact: (artifact: RecentArtifactRow | MobileLibraryCollectionArtifactItem) => void;
     readonly OnOpenProjectLink: (link: MobileLibraryProjectLink) => void;
     readonly OnOpenFile: (file: MobileLibraryFileItem) => void;
     readonly OnRefresh: () => void;
@@ -114,16 +119,20 @@ export function MobileLibraryBody({
     SelectedProject,
     SelectedProjectLinks,
     LoadingProjectLinks,
+    ProjectLinksError = null,
     SelectedCollection,
     SelectedCollectionArtifacts,
     LoadingCollectionArtifacts,
+    CollectionArtifactsError = null,
     OnSelectTab,
     OnSearchChange,
     OnSelectArtifactType,
     OnOpenProject,
     OnCloseProject,
+    OnRetryProjectLinks,
     OnOpenCollection,
     OnCloseCollection,
+    OnRetryCollectionArtifacts,
     OnOpenArtifact,
     OnOpenProjectLink,
     OnOpenFile,
@@ -136,6 +145,7 @@ export function MobileLibraryBody({
     const artifacts = Snapshot?.Artifacts ?? [];
     const collections = Snapshot?.Collections ?? [];
     const files = Snapshot?.Files ?? [];
+    const sectionErrors = Snapshot?.Errors;
 
     const visibleProjects = useMemo(
         () => FilterLibraryProjects(projects, SearchQuery, null),
@@ -265,6 +275,21 @@ export function MobileLibraryBody({
                                 <ActivityIndicator color={Colors.brand} />
                                 <Text style={styles.muted}>Loading project items…</Text>
                             </View>
+                        ) : ProjectLinksError ? (
+                            <View style={styles.errorCard} testID="library-project-links-error" accessibilityRole="alert">
+                                <Text style={styles.errorTitle}>Unable to load project items</Text>
+                                <Text style={styles.errorText}>{ProjectLinksError}</Text>
+                                {OnRetryProjectLinks ? (
+                                    <Pressable
+                                        testID="library-project-links-retry"
+                                        accessibilityRole="button"
+                                        onPress={OnRetryProjectLinks}
+                                        style={styles.retryBtn}
+                                    >
+                                        <Text style={styles.retryBtnText}>Retry</Text>
+                                    </Pressable>
+                                ) : null}
+                            </View>
                         ) : SelectedProjectLinks.length === 0 ? (
                             <View style={styles.emptyCard}>
                                 <Text style={styles.emptyTitle}>No linked items yet</Text>
@@ -362,6 +387,25 @@ export function MobileLibraryBody({
                             <ActivityIndicator color={Colors.brand} />
                             <Text style={styles.muted}>Loading collection items…</Text>
                         </View>
+                    ) : CollectionArtifactsError ? (
+                        <View
+                            style={styles.errorCard}
+                            testID="library-collection-artifacts-error"
+                            accessibilityRole="alert"
+                        >
+                            <Text style={styles.errorTitle}>Unable to load collection items</Text>
+                            <Text style={styles.errorText}>{CollectionArtifactsError}</Text>
+                            {OnRetryCollectionArtifacts ? (
+                                <Pressable
+                                    testID="library-collection-artifacts-retry"
+                                    accessibilityRole="button"
+                                    onPress={OnRetryCollectionArtifacts}
+                                    style={styles.retryBtn}
+                                >
+                                    <Text style={styles.retryBtnText}>Retry</Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
                     ) : SelectedCollectionArtifacts.length === 0 ? (
                         <View style={styles.emptyCard}>
                             <Text style={styles.emptyTitle}>This collection is empty</Text>
@@ -372,8 +416,8 @@ export function MobileLibraryBody({
                     ) : (
                         SelectedCollectionArtifacts.map((art) => (
                             <Pressable
-                                key={art.ID}
-                                testID={`library-collection-artifact-${art.ID}`}
+                                key={art.ArtifactVersionID}
+                                testID={`library-collection-artifact-${art.ArtifactVersionID}`}
                                 accessibilityRole="button"
                                 onPress={() => OnOpenArtifact(art)}
                                 style={({ pressed }) => [styles.card, pressed && styles.pressed]}
@@ -390,11 +434,20 @@ export function MobileLibraryBody({
                                             {art.Description}
                                         </Text>
                                     ) : null}
-                                    {art.ArtifactType ? (
+                                    {(art.ArtifactType || art.VersionNumber !== null) ? (
                                         <View style={styles.pillRow}>
-                                            <View style={styles.pill}>
-                                                <Text style={styles.pillText}>{art.ArtifactType}</Text>
-                                            </View>
+                                            {art.VersionNumber !== null ? (
+                                                <View style={styles.pillBrand}>
+                                                    <Text style={styles.pillBrandText}>
+                                                        v{art.VersionNumber}
+                                                    </Text>
+                                                </View>
+                                            ) : null}
+                                            {art.ArtifactType ? (
+                                                <View style={styles.pill}>
+                                                    <Text style={styles.pillText}>{art.ArtifactType}</Text>
+                                                </View>
+                                            ) : null}
                                         </View>
                                     ) : null}
                                 </View>
@@ -536,11 +589,33 @@ export function MobileLibraryBody({
                         <Text style={styles.muted}>Loading Library…</Text>
                     </View>
                 ) : ErrorMessage ? (
-                    <View style={styles.centerBox}>
+                    <View style={styles.errorCard} testID="library-error-state" accessibilityRole="alert">
+                        <Text style={styles.errorTitle}>Unable to load Library</Text>
                         <Text style={styles.errorText}>{ErrorMessage}</Text>
+                        <Pressable
+                            testID="library-retry-btn"
+                            accessibilityRole="button"
+                            onPress={OnRefresh}
+                            style={styles.retryBtn}
+                        >
+                            <Text style={styles.retryBtnText}>Retry</Text>
+                        </Pressable>
                     </View>
                 ) : ActiveTab === 'projects' ? (
-                    visibleProjects.length === 0 ? (
+                    sectionErrors?.Projects && projects.length === 0 ? (
+                        <View style={styles.errorCard} testID="library-projects-error" accessibilityRole="alert">
+                            <Text style={styles.errorTitle}>Unable to load projects</Text>
+                            <Text style={styles.errorText}>{sectionErrors.Projects}</Text>
+                            <Pressable
+                                testID="library-projects-retry"
+                                accessibilityRole="button"
+                                onPress={OnRefresh}
+                                style={styles.retryBtn}
+                            >
+                                <Text style={styles.retryBtnText}>Retry</Text>
+                            </Pressable>
+                        </View>
+                    ) : visibleProjects.length === 0 ? (
                         <View style={styles.emptyCard}>
                             <Icons.Folder size={24} color={Colors.ink3} />
                             <Text style={styles.emptyTitle}>
@@ -611,7 +686,20 @@ export function MobileLibraryBody({
                         ))
                     )
                 ) : ActiveTab === 'artifacts' ? (
-                    visibleArtifacts.length === 0 ? (
+                    sectionErrors?.Artifacts && artifacts.length === 0 ? (
+                        <View style={styles.errorCard} testID="library-artifacts-error" accessibilityRole="alert">
+                            <Text style={styles.errorTitle}>Unable to load documents</Text>
+                            <Text style={styles.errorText}>{sectionErrors.Artifacts}</Text>
+                            <Pressable
+                                testID="library-artifacts-retry"
+                                accessibilityRole="button"
+                                onPress={OnRefresh}
+                                style={styles.retryBtn}
+                            >
+                                <Text style={styles.retryBtnText}>Retry</Text>
+                            </Pressable>
+                        </View>
+                    ) : visibleArtifacts.length === 0 ? (
                         <View style={styles.emptyCard}>
                             <Icons.BookOpen size={24} color={Colors.ink3} />
                             <Text style={styles.emptyTitle}>
@@ -661,7 +749,24 @@ export function MobileLibraryBody({
                     <>
                         <View style={styles.section}>
                             <Text style={styles.sectionLabel}>COLLECTIONS</Text>
-                            {visibleCollections.length === 0 ? (
+                            {sectionErrors?.Collections && collections.length === 0 ? (
+                                <View
+                                    style={styles.errorCard}
+                                    testID="library-collections-error"
+                                    accessibilityRole="alert"
+                                >
+                                    <Text style={styles.errorTitle}>Unable to load collections</Text>
+                                    <Text style={styles.errorText}>{sectionErrors.Collections}</Text>
+                                    <Pressable
+                                        testID="library-collections-retry"
+                                        accessibilityRole="button"
+                                        onPress={OnRefresh}
+                                        style={styles.retryBtn}
+                                    >
+                                        <Text style={styles.retryBtnText}>Retry</Text>
+                                    </Pressable>
+                                </View>
+                            ) : visibleCollections.length === 0 ? (
                                 <View style={styles.emptyCard}>
                                     <Icons.Layers size={22} color={Colors.ink3} />
                                     <Text style={styles.emptyTitle}>No collections</Text>
@@ -716,7 +821,24 @@ export function MobileLibraryBody({
 
                         <View style={styles.section}>
                             <Text style={styles.sectionLabel}>FILES</Text>
-                            {visibleFiles.length === 0 ? (
+                            {sectionErrors?.Files && files.length === 0 ? (
+                                <View
+                                    style={styles.errorCard}
+                                    testID="library-files-error"
+                                    accessibilityRole="alert"
+                                >
+                                    <Text style={styles.errorTitle}>Unable to load files</Text>
+                                    <Text style={styles.errorText}>{sectionErrors.Files}</Text>
+                                    <Pressable
+                                        testID="library-files-retry"
+                                        accessibilityRole="button"
+                                        onPress={OnRefresh}
+                                        style={styles.retryBtn}
+                                    >
+                                        <Text style={styles.retryBtnText}>Retry</Text>
+                                    </Pressable>
+                                </View>
+                            ) : visibleFiles.length === 0 ? (
                                 <View style={styles.emptyCard}>
                                     <Icons.FileText size={22} color={Colors.ink3} />
                                     <Text style={styles.emptyTitle}>No uploaded files</Text>
@@ -785,10 +907,12 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
     const [projectStack, setProjectStack] = useState<MobileLibraryProject[]>([]);
     const [projectLinks, setProjectLinks] = useState<MobileLibraryProjectLink[]>([]);
     const [loadingProjectLinks, setLoadingProjectLinks] = useState<boolean>(false);
+    const [projectLinksError, setProjectLinksError] = useState<string | null>(null);
 
     const [selectedCollection, setSelectedCollection] = useState<MobileLibraryCollection | null>(null);
-    const [collectionArtifacts, setCollectionArtifacts] = useState<RecentArtifactRow[]>([]);
+    const [collectionArtifacts, setCollectionArtifacts] = useState<MobileLibraryCollectionArtifactItem[]>([]);
     const [loadingCollectionArtifacts, setLoadingCollectionArtifacts] = useState<boolean>(false);
+    const [collectionArtifactsError, setCollectionArtifactsError] = useState<string | null>(null);
 
     const [activeArtifact, setActiveArtifact] = useState<ActiveArtifactSheetRequest | null>(null);
     const requestEpochRef = useRef(0);
@@ -832,73 +956,93 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
 
     const selectedProject = projectStack.length > 0 ? projectStack[projectStack.length - 1] : null;
 
-    const handleOpenProject = useCallback((project: MobileLibraryProject) => {
-        setProjectStack((prev) => {
-            const existingIdx = prev.findIndex((p) => UUIDsEqual(p.ID, project.ID));
-            return existingIdx >= 0 ? prev.slice(0, existingIdx + 1) : [...prev, project];
-        });
+    const loadProjectLinksForId = useCallback((projectId: string) => {
         const epoch = ++detailEpochRef.current;
         setLoadingProjectLinks(true);
+        setProjectLinksError(null);
         setProjectLinks([]);
-        void LoadProjectLinks(project.ID)
+        void LoadProjectLinks(projectId)
             .then((links) => {
                 if (detailEpochRef.current === epoch) setProjectLinks(links);
             })
-            .catch(() => {
-                if (detailEpochRef.current === epoch) setProjectLinks([]);
+            .catch((err) => {
+                if (detailEpochRef.current === epoch) {
+                    setProjectLinks([]);
+                    setProjectLinksError(err instanceof Error ? err.message : String(err));
+                }
             })
             .finally(() => {
                 if (detailEpochRef.current === epoch) setLoadingProjectLinks(false);
             });
     }, []);
 
+    const handleOpenProject = useCallback(
+        (project: MobileLibraryProject) => {
+            setProjectStack((prev) => {
+                const existingIdx = prev.findIndex((p) => UUIDsEqual(p.ID, project.ID));
+                return existingIdx >= 0 ? prev.slice(0, existingIdx + 1) : [...prev, project];
+            });
+            loadProjectLinksForId(project.ID);
+        },
+        [loadProjectLinksForId],
+    );
+
     const handleCloseProject = useCallback(() => {
         const next = projectStackRef.current.slice(0, -1);
         const parent = next.length > 0 ? next[next.length - 1] : null;
         setProjectStack(next);
-        const epoch = ++detailEpochRef.current;
         if (parent) {
-            setLoadingProjectLinks(true);
-            setProjectLinks([]);
-            void LoadProjectLinks(parent.ID)
-                .then((links) => {
-                    if (detailEpochRef.current === epoch) setProjectLinks(links);
-                })
-                .catch(() => {
-                    if (detailEpochRef.current === epoch) setProjectLinks([]);
-                })
-                .finally(() => {
-                    if (detailEpochRef.current === epoch) setLoadingProjectLinks(false);
-                });
+            loadProjectLinksForId(parent.ID);
         } else {
+            detailEpochRef.current += 1;
             setLoadingProjectLinks(false);
+            setProjectLinksError(null);
             setProjectLinks([]);
         }
-    }, []);
+    }, [loadProjectLinksForId]);
 
-    const handleOpenCollection = useCallback((collection: MobileLibraryCollection) => {
-        setSelectedCollection(collection);
+    const loadCollectionArtifactsForId = useCallback((collectionId: string) => {
         const epoch = ++detailEpochRef.current;
         setLoadingCollectionArtifacts(true);
+        setCollectionArtifactsError(null);
         setCollectionArtifacts([]);
-        void LoadCollectionArtifacts(collection.ID)
+        void LoadCollectionArtifacts(collectionId)
             .then((rows) => {
                 if (detailEpochRef.current === epoch) setCollectionArtifacts(rows);
             })
-            .catch(() => {
-                if (detailEpochRef.current === epoch) setCollectionArtifacts([]);
+            .catch((err) => {
+                if (detailEpochRef.current === epoch) {
+                    setCollectionArtifacts([]);
+                    setCollectionArtifactsError(err instanceof Error ? err.message : String(err));
+                }
             })
             .finally(() => {
                 if (detailEpochRef.current === epoch) setLoadingCollectionArtifacts(false);
             });
     }, []);
 
-    const handleOpenArtifact = useCallback((artifact: RecentArtifactRow) => {
-        setActiveArtifact({
-            ArtifactID: artifact.ID,
-            Source: artifact.Source ?? 'artifact',
-        });
-    }, []);
+    const handleOpenCollection = useCallback(
+        (collection: MobileLibraryCollection) => {
+            setSelectedCollection(collection);
+            loadCollectionArtifactsForId(collection.ID);
+        },
+        [loadCollectionArtifactsForId],
+    );
+
+    const handleOpenArtifact = useCallback(
+        (artifact: RecentArtifactRow | MobileLibraryCollectionArtifactItem) => {
+            const versionId =
+                'ArtifactVersionID' in artifact && artifact.ArtifactVersionID
+                    ? artifact.ArtifactVersionID
+                    : null;
+            setActiveArtifact({
+                ArtifactID: artifact.ID,
+                ...(versionId ? { ArtifactVersionID: versionId } : {}),
+                Source: artifact.Source ?? 'artifact',
+            });
+        },
+        [],
+    );
 
     const handleOpenProjectLink = useCallback((link: MobileLibraryProjectLink) => {
         if (link.NavigationKind === 'artifact') {
@@ -941,30 +1085,43 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
                 SelectedProject={selectedProject}
                 SelectedProjectLinks={projectLinks}
                 LoadingProjectLinks={loadingProjectLinks}
+                ProjectLinksError={projectLinksError}
                 SelectedCollection={selectedCollection}
                 SelectedCollectionArtifacts={collectionArtifacts}
                 LoadingCollectionArtifacts={loadingCollectionArtifacts}
+                CollectionArtifactsError={collectionArtifactsError}
                 OnSelectTab={(tab) => {
                     detailEpochRef.current += 1;
                     setActiveTab(tab);
                     setProjectStack([]);
                     setProjectLinks([]);
+                    setProjectLinksError(null);
                     setLoadingProjectLinks(false);
                     setSelectedCollection(null);
                     setCollectionArtifacts([]);
+                    setCollectionArtifactsError(null);
                     setLoadingCollectionArtifacts(false);
                 }}
                 OnSearchChange={setSearchQuery}
                 OnSelectArtifactType={setArtifactTypeFilter}
                 OnOpenProject={handleOpenProject}
                 OnCloseProject={handleCloseProject}
+                OnRetryProjectLinks={
+                    selectedProject ? () => loadProjectLinksForId(selectedProject.ID) : undefined
+                }
                 OnOpenCollection={handleOpenCollection}
                 OnCloseCollection={() => {
                     detailEpochRef.current += 1;
                     setSelectedCollection(null);
                     setCollectionArtifacts([]);
+                    setCollectionArtifactsError(null);
                     setLoadingCollectionArtifacts(false);
                 }}
+                OnRetryCollectionArtifacts={
+                    selectedCollection
+                        ? () => loadCollectionArtifactsForId(selectedCollection.ID)
+                        : undefined
+                }
                 OnOpenArtifact={handleOpenArtifact}
                 OnOpenProjectLink={handleOpenProjectLink}
                 OnOpenFile={handleOpenFile}
@@ -1083,7 +1240,27 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         emptyTitle: { fontSize: 15, fontWeight: Type.semibold, color: Colors.ink },
         muted: { fontSize: 13, color: Colors.ink3, textAlign: 'center', lineHeight: 19 },
-        errorText: { fontSize: 13, color: Colors.danger, textAlign: 'center' },
+        errorCard: {
+            backgroundColor: Colors.dangerSoft,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.danger,
+            padding: 20,
+            alignItems: 'center',
+            gap: 8,
+        },
+        errorTitle: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.danger, textAlign: 'center' },
+        errorText: { fontSize: 13, color: Colors.danger, textAlign: 'center', lineHeight: 19 },
+        retryBtn: {
+            marginTop: 4,
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        retryBtnText: { fontSize: 13, fontWeight: Type.semibold, color: Colors.brand },
 
         card: {
             flexDirection: 'row',

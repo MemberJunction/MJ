@@ -22,6 +22,7 @@ import {
     ComputeCalendarVisibleWindow,
     ComputeFetchWindowForMode,
     ComputeMyDaySummary,
+    ComputeWorkweekDateKeys,
     FormatCalendarDateKey,
     ParseCalendarDateKey,
     type CalendarEventDraftInput,
@@ -115,11 +116,46 @@ function mapRsvpActionToStatus(action: CalendarRsvpAction): CalendarResponseStat
     }
 }
 
+/**
+ * Computes the 5 date keys displayed by Mobile Calendar's top day strip AND Week-mode event
+ * columns. Weekdays return Monday–Friday; Saturday/Sunday shift to Wednesday–Sunday so the
+ * anchored weekend date is always visible, highlighted, and 1-to-1 aligned across headers,
+ * event columns, and the loaded data window.
+ */
+export function ComputeMobileVisibleWeekDateKeys(anchorDateKey: string): string[] {
+    const workweekKeys = ComputeWorkweekDateKeys(anchorDateKey);
+    if (workweekKeys.includes(anchorDateKey)) {
+        return workweekKeys;
+    }
+    const d = ParseCalendarDateKey(anchorDateKey);
+    const startOffset = d.getDay() === 6 ? -3 : -4; // Wed..Sun so Saturday/Sunday anchor is always visible and highlighted
+    return Array.from({ length: 5 }, (_, i) => AddCalendarDays(anchorDateKey, startOffset + i));
+}
+
+function visibleWeekBoundsMs(anchorDateKey: string): { StartMs: number; EndMs: number } {
+    const keys = ComputeMobileVisibleWeekDateKeys(anchorDateKey);
+    const startMs = ParseCalendarDateKey(keys[0] ?? anchorDateKey).getTime();
+    const endMs = ParseCalendarDateKey(AddCalendarDays(keys[keys.length - 1] ?? anchorDateKey, 1)).getTime();
+    return { StartMs: startMs, EndMs: endMs };
+}
+
 function windowBoundsForAnchor(
     anchorDateKey: string,
     mode: MobileCalendarViewMode = DEFAULT_MOBILE_CALENDAR_VIEW_MODE,
 ): { StartIso: string; EndIso: string; StartMs: number; EndMs: number } {
-    if (mode === 'month' || mode === 'week' || mode === 'day') {
+    if (mode === 'week') {
+        const win = ComputeFetchWindowForMode(mode, anchorDateKey);
+        const strip = visibleWeekBoundsMs(anchorDateKey);
+        const startMs = Math.min(win.StartMs, strip.StartMs);
+        const endMs = Math.max(win.EndMs, strip.EndMs);
+        return {
+            StartIso: new Date(startMs).toISOString(),
+            EndIso: new Date(endMs).toISOString(),
+            StartMs: startMs,
+            EndMs: endMs,
+        };
+    }
+    if (mode === 'month' || mode === 'day') {
         const win = ComputeFetchWindowForMode(mode, anchorDateKey);
         return {
             StartIso: win.StartIso,
@@ -314,6 +350,14 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
         void QueueMobileInboxUserSettingsPatch({ CalendarViewMode: mode });
         if (this.snapshot.Loaded) {
             const visible = ComputeCalendarVisibleWindow(mode, this.snapshot.AnchorDateKey);
+            const reqStartMs =
+                mode === 'week'
+                    ? Math.min(visible.StartMs, visibleWeekBoundsMs(this.snapshot.AnchorDateKey).StartMs)
+                    : visible.StartMs;
+            const reqEndMs =
+                mode === 'week'
+                    ? Math.max(visible.EndMs, visibleWeekBoundsMs(this.snapshot.AnchorDateKey).EndMs)
+                    : visible.EndMs;
             const winStartMs = this.snapshot.LoadedWindowStartIso
                 ? Date.parse(this.snapshot.LoadedWindowStartIso)
                 : Number.NaN;
@@ -323,8 +367,8 @@ export class MobileCalendarStore extends BaseSingleton<MobileCalendarStore> {
             const alreadyCovered =
                 Number.isFinite(winStartMs) &&
                 Number.isFinite(winEndMs) &&
-                visible.StartMs >= winStartMs &&
-                visible.EndMs <= winEndMs;
+                reqStartMs >= winStartMs &&
+                reqEndMs <= winEndMs;
             if (!alreadyCovered) {
                 const { StartIso, EndIso } = windowBoundsForAnchor(this.snapshot.AnchorDateKey, mode);
                 void this.LoadWindow(StartIso, EndIso);

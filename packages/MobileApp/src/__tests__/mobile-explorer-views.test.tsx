@@ -633,26 +633,235 @@ describe('Mobile View Viewer — L0 MJ#8653 narrow-field Chart projection & mode
         });
     });
 
-    it('BuildChartCategoryDrilldownFilter builds safe date-bucket and string-equality SQL predicates', () => {
-        const monthPredicate = BuildChartCategoryDrilldownFilter(
+    it('BuildChartCategoryDrilldownFilter builds safe date-bucket (date-only vs datetime DST) and string/blank/overflow predicates', () => {
+        // Date-only field (`OrderDate`, Type: 'date') emits bare YYYY-MM-DD bounds
+        const dateOnlyPredicate = BuildChartCategoryDrilldownFilter(
             { ChartType: 'combo', CategoryField: 'OrderDate', ValueField: 'TotalAmount', Op: 'sum', DateBucket: 'month' },
-            '2019-07',
+            '2026-03',
+            { Entity: ORDERS_ENTITY },
         );
-        expect(monthPredicate).toContain('OrderDate');
-        expect(monthPredicate).toContain('2019-07-01');
-        expect(monthPredicate).toContain('2019-08-01');
+        expect(dateOnlyPredicate).toBe("([OrderDate] >= '2026-03-01' AND [OrderDate] < '2026-04-01')");
 
+        // Blocker 4: Datetime / datetimeoffset field emits UTC ISO instant bounds (DateOnly: false)
+        // matching local-midnight DST boundaries (March 2026 spring-forward -> April 1 local midnight).
+        const eventsEntity = buildMockEntity({
+            ID: 'E0000003-0000-0000-0000-000000000003',
+            Name: 'AuditEvents',
+            DisplayName: 'Audit Events',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', TSType: 'string', IsPrimaryKey: true },
+                { Name: 'CreatedAt', Type: 'datetimeoffset', TSType: 'Date' },
+            ],
+        });
+        const dtPredicate = BuildChartCategoryDrilldownFilter(
+            { ChartType: 'bar', CategoryField: 'CreatedAt', Op: 'count', DateBucket: 'month' },
+            '2026-03',
+            { Entity: eventsEntity },
+        );
+        expect(dtPredicate).not.toBeNull();
+        const match = /'>= '([^']+)' AND \[CreatedAt\] < '([^']+)'/.exec(
+            dtPredicate!.replace('[CreatedAt] >=', "'>="),
+        );
+        expect(match).not.toBeNull();
+        const startIso = match![1];
+        const endIso = match![2];
+        // Both boundaries must be full ISO UTC timestamps (containing 'T' and 'Z'), never bare dates
+        expect(startIso).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        expect(endIso).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+        // Exact local-midnight DST boundary match against Date(2026, 2, 1) and Date(2026, 3, 1)
+        const startMs = Date.parse(startIso);
+        const endMs = Date.parse(endIso);
+        expect(startMs).toBe(new Date(2026, 2, 1, 0, 0, 0, 0).getTime());
+        expect(endMs).toBe(new Date(2026, 3, 1, 0, 0, 0, 0).getTime());
+        // Late-March local timestamp (23:30 on Mar 31 local time, which is Apr 1 UTC in Americas timezones)
+        // MUST fall strictly inside [startMs, endMs).
+        const lateMarchLocalMs = new Date(2026, 2, 31, 23, 30, 0, 0).getTime();
+        expect(lateMarchLocalMs).toBeGreaterThanOrEqual(startMs);
+        expect(lateMarchLocalMs).toBeLessThan(endMs);
+
+        // String escaping
         const regionPredicate = BuildChartCategoryDrilldownFilter(
             { ChartType: 'bar', CategoryField: 'Region', ValueField: 'TotalAmount', Op: 'sum' },
             "O'Brien",
+            { Entity: CUSTOMERS_ENTITY },
         );
         expect(regionPredicate).toBe("[Region] = 'O''Brien'");
 
+        // Bonus cleanup: genuine category named 'Other' (IsOverflow: false) MUST drill down;
+        // synthetic overflow bucket (IsOverflow: true) returns null.
         expect(
             BuildChartCategoryDrilldownFilter(
                 { ChartType: 'bar', CategoryField: 'Region', ValueField: 'TotalAmount', Op: 'sum' },
                 'Other',
+                { Entity: CUSTOMERS_ENTITY, IsOverflow: false },
+            ),
+        ).toBe("[Region] = 'Other'");
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', ValueField: 'TotalAmount', Op: 'sum' },
+                'Other',
+                { Entity: CUSTOMERS_ENTITY, IsOverflow: true },
             ),
         ).toBeNull();
+
+        // Bonus cleanup: blank string category matches BOTH NULL and '' on string fields
+        expect(
+            BuildChartCategoryDrilldownFilter(
+                { ChartType: 'bar', CategoryField: 'Region', Op: 'count' },
+                '(Blank)',
+                { Entity: CUSTOMERS_ENTITY },
+            ),
+        ).toBe("([Region] IS NULL OR [Region] = '')");
+    });
+
+    it('Blocker 5: preserves all 15 months in time-series views without silently discarding recent periods and surfaces TruncatedCategoryCount when explicitly capped', async () => {
+        const fifteenMonthRows = Array.from({ length: 15 }, (_, idx) => {
+            const year = idx < 12 ? 2025 : 2026;
+            const month = String((idx % 12) + 1).padStart(2, '0');
+            return {
+                ID: `ORD-${idx + 1}`,
+                OrderDate: `${year}-${month}-15`,
+                TotalAmount: (idx + 1) * 100,
+                OrderCount: idx + 1,
+            };
+        });
+
+        mockState.allViews = [COMBO_VIEW as MJUserViewEntityExtended];
+        mockState.route = (params) => {
+            if (params.EntityName === 'MJ: View Types') {
+                return {
+                    Success: true,
+                    Results: [{ ID: CHART_VIEW_TYPE_ID, Name: 'Chart', DisplayName: 'Chart', DriverClass: 'ChartViewType' }],
+                };
+            }
+            if (params.EntityName === 'Orders') {
+                return { Success: true, Results: fifteenMonthRows, TotalRowCount: 15 };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const fullResult = await LoadSavedViewExecution({ ViewID: COMBO_VIEW_ID });
+        expect(fullResult.Status).toBe('ok');
+        if (fullResult.Status === 'ok') {
+            expect(fullResult.ChartProjection?.Categories).toHaveLength(15);
+            expect(fullResult.ChartProjection?.Categories.slice(-3)).toEqual(['2026-01', '2026-02', '2026-03']);
+            expect(fullResult.ChartProjection?.TruncatedCategoryCount).toBe(0);
+            expect(fullResult.TruncatedCategoryCount).toBe(0);
+        }
+
+        // Explicitly capped config with groupOther: false surfaces TruncatedCategoryCount & renders banner
+        const cappedView: Partial<MJUserViewEntityExtended> = {
+            ...COMBO_VIEW,
+            ID: 'V0000009-0000-0000-0000-000000000009',
+            DisplayState: JSON.stringify({
+                defaultMode: 'chart',
+                viewTypeConfigs: [
+                    {
+                        viewTypeId: CHART_VIEW_TYPE_ID,
+                        config: {
+                            chartType: 'bar',
+                            categoryField: 'OrderDate',
+                            dateBucket: 'month',
+                            valueField: 'TotalAmount',
+                            op: 'sum',
+                            maxCategories: 12,
+                            groupOther: false,
+                        },
+                    },
+                ],
+            }),
+        };
+        mockState.allViews = [cappedView as MJUserViewEntityExtended];
+        const cappedResult = await LoadSavedViewExecution({ ViewID: cappedView.ID });
+        expect(cappedResult.Status).toBe('ok');
+        if (cappedResult.Status === 'ok') {
+            expect(cappedResult.ChartProjection?.Categories).toHaveLength(12);
+            expect(cappedResult.ChartProjection?.TruncatedCategoryCount).toBe(3);
+
+            let renderer!: TestRendererInstance;
+            await TestRenderer.act(async () => {
+                renderer = TestRenderer.create(
+                    <MobileUserViewViewerBody
+                        Result={cappedResult}
+                        Loading={false}
+                        LoadingMore={false}
+                        ActiveMode="chart"
+                        OnSwitchMode={vi.fn()}
+                        OnRefresh={vi.fn()}
+                        OnOpenRecord={vi.fn()}
+                    />,
+                );
+            });
+            const bannerText = collectText(renderer.toJSON());
+            expect(bannerText).toContain('Showing 12 of 15 categories (3 omitted)');
+            await TestRenderer.act(async () => {
+                renderer.unmount();
+            });
+        }
+    });
+
+    it('ViewChart uses CategoryIsOverflow (not label === "Other") to gate drill-down button', async () => {
+        const onDrill = vi.fn();
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <ViewChart
+                    Projection={{
+                        Categories: ['Other', 'Other'],
+                        CategoryIsOverflow: [false, true],
+                        OverflowCategoryIndex: 1,
+                        AllSeriesNames: ['Total'],
+                        GrandTotal: 15,
+                        TruncatedCategoryCount: 3,
+                        Series: [{ Name: 'Total', Data: [10, 5], AxisIndex: 0, SeriesRenderType: 'bar' }],
+                        TotalRecords: 15,
+                        RestrictedByFls: false,
+                    }}
+                    Config={{ ChartType: 'bar', CategoryField: 'Region', ValueField: 'Total', Op: 'sum' }}
+                    Width={320}
+                    OnDrillDownCategory={onDrill}
+                />,
+            );
+        });
+
+        const findTransparentHitZones = (
+            node: TestRendererNode | TestRendererNode[] | string | null | undefined,
+            out: Array<() => void> = [],
+        ): Array<() => void> => {
+            if (!node || typeof node === 'string') return out;
+            if (Array.isArray(node)) {
+                for (const c of node) findTransparentHitZones(c, out);
+                return out;
+            }
+            if (node.type === 'Rect' && node.props?.fill === 'transparent' && typeof node.props?.onPress === 'function') {
+                out.push(node.props.onPress as () => void);
+            }
+            for (const c of node.children ?? []) findTransparentHitZones(c, out);
+            return out;
+        };
+
+        const hitZones = findTransparentHitZones(renderer.toJSON());
+        expect(hitZones).toHaveLength(2);
+
+        // Tap genuine 'Other' category (index 0, CategoryIsOverflow=false) -> drill-down button MUST render!
+        await TestRenderer.act(async () => {
+            hitZones[0]();
+        });
+        const drillBtn = renderer.root.findByProps({ testID: 'view-chart-drilldown-btn' });
+        expect(drillBtn).toBeDefined();
+        await TestRenderer.act(async () => {
+            (drillBtn.props['onPress'] as () => void)();
+        });
+        expect(onDrill).toHaveBeenCalledWith('Other', false);
+
+        // Tap synthetic overflow bucket (index 1, CategoryIsOverflow=true) -> drill-down button MUST NOT render!
+        await TestRenderer.act(async () => {
+            hitZones[1]();
+        });
+        expect(() => renderer.root.findByProps({ testID: 'view-chart-drilldown-btn' })).toThrow();
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
     });
 });

@@ -74,7 +74,7 @@ import {
     type CalendarEventModel,
     type CalendarSourceSummary,
 } from '@memberjunction/inbox-core/calendar';
-import { MobileCalendarStore } from '@/calendar/calendar-store';
+import { ComputeMobileVisibleWeekDateKeys, MobileCalendarStore } from '@/calendar/calendar-store';
 import { MobileCalendarScreen } from '@/calendar/MobileCalendarScreen';
 import { MobileCreateEventModal } from '@/calendar/MobileCreateEventModal';
 import { SetAppearance } from '@/data/preferences';
@@ -1861,5 +1861,80 @@ describe('PR 3 Astra R5 Final H7 Proofs (ResolveEventByKey & confirmed Accept vs
         expect(snap.Events[0]?.ResponseStatus).toBe('Accepted');
         expect(snap.MyDayEvents[0]?.ResponseStatus).toBe('Accepted');
         expect(snap.ActiveDossier?.Event.ResponseStatus).toBe('Accepted');
+    });
+
+    it('Blocker 6: aligns weekend Week-mode headers, event columns, and data-loading window to the exact same date keys', async () => {
+        const saturdayAnchor = '2027-01-02';
+        const expectedKeys = ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
+        expect(ComputeMobileVisibleWeekDateKeys(saturdayAnchor)).toEqual(expectedKeys);
+        expect(ComputeMobileVisibleWeekDateKeys('2027-01-03')).toEqual(expectedKeys);
+
+        const sources = CreateIcfCalendarFixtureSources();
+        const saturdayEvent: CalendarEventModel = {
+            ...CreateIcfCalendarFixtureEvents(saturdayAnchor)[0]!,
+            ID: 'evt-sat-aligned',
+            ExternalEventID: 'ext-sat-aligned',
+            Subject: 'Saturday Launch Review',
+            StartIso: '2027-01-02T10:00:00',
+            EndIso: '2027-01-02T11:00:00',
+            IsAllDay: false,
+        };
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileCalendarScreen, {
+                        InitialSources: sources,
+                        InitialEvents: [saturdayEvent],
+                        InitialAnchorDateKey: saturdayAnchor,
+                        InitialViewMode: 'week',
+                        FixedNow: new Date('2027-01-02T09:00:00'),
+                    }),
+                ),
+            );
+        });
+
+        // Every displayed header pill AND every Week-mode column must share the exact same 5 date keys
+        for (const key of expectedKeys) {
+            expect(renderer.root.findByProps({ testID: `calendar-day-pill-${key}` })).toBeDefined();
+            expect(renderer.root.findByProps({ testID: `calendar-week-col-${key}` })).toBeDefined();
+        }
+        // Saturday's event renders inside Saturday's own column (`calendar-week-col-2027-01-02`)
+        const satCol = renderer.root.findByProps({ testID: 'calendar-week-col-2027-01-02' });
+        expect(satCol.findByProps({ testID: 'calendar-week-event-ext-sat-aligned' })).toBeDefined();
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+
+        // Store data-loading window for weekend Week mode must cover Dec 30 through Jan 3 inclusive
+        const s = MobileCalendarStore.Instance;
+        s.Reset();
+        remoteOpSpy.mockReset();
+        remoteOpSpy.mockResolvedValue({
+            Success: true,
+            Output: { Success: true, Events: [saturdayEvent], Sources: sources, IncompleteSources: [] },
+        });
+        s.SetSnapshotForTesting({
+            AnchorDateKey: FIXED_DATE_KEY,
+            ViewMode: 'week',
+            Loaded: true,
+            Sources: sources,
+        });
+        s.SetAnchorDateKey(saturdayAnchor);
+        await new Promise((r) => setTimeout(r, 0));
+
+        const listCall = remoteOpSpy.mock.calls.find(
+            (c) => c[0] === MOBILE_CALENDAR_REMOTE_OPS.ListEvents,
+        );
+        expect(listCall).toBeDefined();
+        const input = listCall![1] as { WindowStartIso: string; WindowEndIso: string };
+        const startMs = Date.parse(input.WindowStartIso);
+        const endMs = Date.parse(input.WindowEndIso);
+        expect(startMs).toBeLessThanOrEqual(new Date(2026, 11, 30, 0, 0, 0, 0).getTime());
+        expect(endMs).toBeGreaterThanOrEqual(new Date(2027, 0, 4, 0, 0, 0, 0).getTime());
     });
 });

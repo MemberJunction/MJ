@@ -1,24 +1,31 @@
 /**
  * @fileoverview Mobile Library data service backed by real MJ entities:
- * - `MJ: Projects` + `MJ: Project Record Links` (hierarchical projects, subprojects & linked items)
+ * - `MJ: Projects` + `MJ: Project Record Links` + `MJ: Resource Permissions` (hierarchical projects,
+ *   shared projects, subprojects & caller-verified linked items)
  * - `MJ: Artifacts` + `MJ: Conversation Artifacts` (via `LoadRecentArtifacts`)
- * - `MJ: Collections` + `MJ: Collection Artifacts` (grouped artifact collections)
+ * - `MJ: Collections` + `MJ: Collection Artifacts` + `MJ: Collection Permissions` (owned & shared
+ *   collections preserving exact `ArtifactVersionID` identity)
  * - `MJ: Files` (uploaded workspace files)
  *
- * Uses batched `RunView`/`RunViews`, respects entity `CanRead` permissions and
- * `BuildProjectVisibilityFilter`, and never fabricates fallback/mock rows.
+ * Uses batched `RunView` queries, enforces entity `CanRead` and target-record visibility checks
+ * (matching `ProjectHubEngine.verifyReadableTargetTitles()` semantics), propagates errors instead
+ * of masquerading failures as empty data, and never fabricates fallback/mock rows.
  */
 
-import { Metadata, RunView, type EntityInfo, type UserInfo } from '@memberjunction/core';
-import { BuildProjectVisibilityFilter } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, Metadata, RunView, type EntityInfo, type UserInfo } from '@memberjunction/core';
+import { BuildProjectVisibilityFilter, PROJECTS_RESOURCE_TYPE_ID } from '@memberjunction/core-entities';
+import {
+    EscapeSQLString,
+    GroupByUUID,
+    IndexByUUID,
+    UUIDMap,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import { LoadRecentArtifacts, type RecentArtifactRow } from '@/data/services/artifacts';
 
 /** Maximum projects loaded into the mobile Library tree in one query. */
 const MAX_LIBRARY_PROJECTS = 200; // Keeps mobile project list responsive without unbounded full-table hydration
-
-/** Maximum project record links fetched per batch when computing counts or opening a project. */
-const MAX_PROJECT_LINKS = 500; // Bounds project-link payload size on mobile networks
 
 /** Maximum collections loaded in the mobile Library collections section. */
 const MAX_LIBRARY_COLLECTIONS = 150; // Keeps mobile collections list fast while covering active user workspaces
@@ -28,6 +35,11 @@ const MAX_LIBRARY_FILES = 100; // Bounds mobile file browser list payload size
 
 /** Chunk size for SQL `IN (...)` filters when resolving collection/project links. */
 const IN_FILTER_CHUNK_SIZE = 150; // Keeps IN(...) clauses well within SQL Server & PostgreSQL limits
+
+/** Chunk size for composite-PK `OR` filters during target-record visibility verification. */
+const COMPOSITE_PK_CHUNK_SIZE = 40; // Bounds multi-column OR predicate length per RunView query
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Active project item displayed in Mobile Library. */
 export interface MobileLibraryProject {
@@ -43,7 +55,7 @@ export interface MobileLibraryProject {
     readonly UpdatedAt: Date | null;
 }
 
-/** One record linked to a Project via `MJ: Project Record Links`. */
+/** One record linked to a Project via `MJ: Project Record Links` or direct `ProjectID`. */
 export interface MobileLibraryProjectLink {
     readonly ID: string;
     readonly ProjectID: string;
@@ -76,6 +88,17 @@ export interface MobileLibraryCollection {
     readonly UpdatedAt: Date | null;
 }
 
+/**
+ * One version-pinned artifact entry inside a Collection (`MJ: Collection Artifacts`).
+ * Preserves exact `ArtifactVersionID` so row identity and opening an item always target
+ * the saved version rather than collapsing to the latest version.
+ */
+export interface MobileLibraryCollectionArtifactItem extends RecentArtifactRow {
+    readonly ArtifactVersionID: string;
+    readonly VersionNumber: number | null;
+    readonly VersionName: string | null;
+}
+
 /** One uploaded File row in Mobile Library. */
 export interface MobileLibraryFileItem {
     readonly ID: string;
@@ -88,40 +111,21 @@ export interface MobileLibraryFileItem {
     readonly UpdatedAt: Date | null;
 }
 
+/** Per-section error messages preserved during partial snapshot failures. */
+export interface MobileLibrarySectionErrors {
+    readonly Projects?: string | null;
+    readonly Artifacts?: string | null;
+    readonly Collections?: string | null;
+    readonly Files?: string | null;
+}
+
 /** Combined snapshot loaded by {@link LoadMobileLibrarySnapshot}. */
 export interface MobileLibrarySnapshot {
     readonly Projects: readonly MobileLibraryProject[];
     readonly Artifacts: readonly RecentArtifactRow[];
     readonly Collections: readonly MobileLibraryCollection[];
     readonly Files: readonly MobileLibraryFileItem[];
-}
-
-function canReadEntity(entity: EntityInfo | undefined, user: UserInfo | undefined): boolean {
-    if (!entity) return false;
-    if (!user || typeof entity.GetUserPermisions !== 'function') return true;
-    return entity.GetUserPermisions(user).CanRead !== false;
-}
-
-function parseOptionalDate(raw: Date | string | null | undefined): Date | null {
-    if (!raw) return null;
-    const d = raw instanceof Date ? raw : new Date(raw);
-    return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function chunkIds(ids: readonly string[], size: number = IN_FILTER_CHUNK_SIZE): string[][] {
-    const out: string[][] = [];
-    for (let i = 0; i < ids.length; i += size) {
-        out.push(ids.slice(i, i + size));
-    }
-    return out;
-}
-
-function resolveLinkNavigationKind(entityName: string): MobileLibraryProjectLink['NavigationKind'] {
-    const lower = entityName.trim().toLowerCase();
-    if (lower === 'mj: artifacts' || lower === 'mj: conversation artifacts') return 'artifact';
-    if (lower === 'mj: user views') return 'user-view';
-    if (lower === 'mj: conversations') return 'conversation';
-    return 'record';
+    readonly Errors?: MobileLibrarySectionErrors;
 }
 
 interface RawProjectRow {
@@ -133,6 +137,16 @@ interface RawProjectRow {
     readonly Icon?: string | null;
     readonly OwnerUserID?: string | null;
     readonly __mj_UpdatedAt?: Date | string | null;
+}
+
+interface RawProjectLinkRow {
+    readonly ID?: string | null;
+    readonly ProjectID: string;
+    readonly EntityID?: string | null;
+    readonly RecordID?: string | null;
+    readonly DisplayLabel?: string | null;
+    readonly IsPinned?: boolean | null;
+    readonly Notes?: string | null;
 }
 
 interface RawCollectionRow {
@@ -156,8 +170,280 @@ interface RawFileRow {
     readonly __mj_UpdatedAt?: Date | string | null;
 }
 
+interface ResourcePermissionGrantRow {
+    readonly ResourceRecordID?: string | null;
+    readonly StartSharingAt?: Date | string | null;
+    readonly EndSharingAt?: Date | string | null;
+}
+
+interface VerifiedLinkEntry<T extends RawProjectLinkRow> {
+    readonly Link: T;
+    readonly Entity: EntityInfo;
+    readonly ResolvedTitle: string;
+    readonly NormalizedKey: string;
+}
+
+function canReadEntity(entity: EntityInfo | undefined, user: UserInfo | undefined): boolean {
+    if (!entity) return false;
+    if (!user || typeof entity.GetUserPermisions !== 'function') return true;
+    return entity.GetUserPermisions(user).CanRead !== false;
+}
+
+function parseOptionalDate(raw: Date | string | null | undefined): Date | null {
+    if (!raw) return null;
+    const d = raw instanceof Date ? raw : new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function chunkItems<T>(items: readonly T[], size: number = IN_FILTER_CHUNK_SIZE): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+        out.push(items.slice(i, i + size));
+    }
+    return out;
+}
+
+function quotedIds(ids: readonly string[]): string {
+    return ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+}
+
+function errorMessageFrom(err: unknown, fallback: string): string {
+    if (err instanceof Error && err.message.trim()) return err.message.trim();
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    return fallback;
+}
+
+function extractResourceRecordGuid(raw: string | null | undefined): string | null {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return null;
+    const candidate = trimmed.toUpperCase().startsWith('ID|') ? trimmed.slice(3).trim() : trimmed;
+    return UUID_PATTERN.test(candidate) ? candidate : null;
+}
+
+function isGrantActiveAt(row: ResourcePermissionGrantRow, nowMs: number): boolean {
+    const start = parseOptionalDate(row.StartSharingAt);
+    if (start && start.getTime() > nowMs) return false;
+    const end = parseOptionalDate(row.EndSharingAt);
+    if (end && end.getTime() <= nowMs) return false;
+    return true;
+}
+
+function resolveLinkNavigationKind(entityName: string): MobileLibraryProjectLink['NavigationKind'] {
+    const lower = entityName.trim().toLowerCase();
+    if (lower === 'mj: artifacts' || lower === 'mj: conversation artifacts') return 'artifact';
+    if (lower === 'mj: user views') return 'user-view';
+    if (lower === 'mj: conversations') return 'conversation';
+    return 'record';
+}
+
+function buildUserRolePermissionClause(escapedUserId: string, user: UserInfo): string {
+    const roleIds = (user.UserRoles ?? [])
+        .map((ur) => ur.RoleID?.trim() ?? '')
+        .filter((id) => id.length > 0);
+    if (roleIds.length === 0) {
+        return `(Type='User' AND UserID='${escapedUserId}')`;
+    }
+    return `((Type='User' AND UserID='${escapedUserId}') OR (Type='Role' AND RoleID IN (${quotedIds(roleIds)})))`;
+}
+
+async function loadSharedProjectIds(
+    rv: RunView,
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+): Promise<string[]> {
+    const userId = currentUser?.ID?.trim() ?? '';
+    if (!userId || !canReadEntity(md.EntityByName('MJ: Resource Permissions'), currentUser)) {
+        return [];
+    }
+    const escapedUserId = EscapeSQLString(userId);
+    const principalClause = buildUserRolePermissionClause(escapedUserId, currentUser!);
+    const res = await rv.RunView<ResourcePermissionGrantRow>(
+        {
+            EntityName: 'MJ: Resource Permissions',
+            ExtraFilter: `ResourceTypeID='${PROJECTS_RESOURCE_TYPE_ID}' AND Status='Approved' AND ${principalClause}`,
+            Fields: ['ResourceRecordID', 'StartSharingAt', 'EndSharingAt'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    if (!res.Success) {
+        throw new Error(res.ErrorMessage?.trim() || 'Could not load shared project permissions.');
+    }
+    const nowMs = Date.now();
+    const seen = new UUIDSet();
+    for (const row of res.Results ?? []) {
+        if (!isGrantActiveAt(row, nowMs)) continue;
+        const projectId = extractResourceRecordGuid(row.ResourceRecordID);
+        if (projectId) seen.Add(projectId);
+    }
+    return [...seen];
+}
+
+async function loadSharedCollectionIds(
+    rv: RunView,
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+): Promise<string[]> {
+    const userId = currentUser?.ID?.trim() ?? '';
+    if (!userId || !canReadEntity(md.EntityByName('MJ: Collection Permissions'), currentUser)) {
+        return [];
+    }
+    const res = await rv.RunView<{ CollectionID?: string | null }>(
+        {
+            EntityName: 'MJ: Collection Permissions',
+            ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND CanRead=1`,
+            Fields: ['CollectionID'],
+            IgnoreMaxRows: true,
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    if (!res.Success) {
+        throw new Error(res.ErrorMessage?.trim() || 'Could not load shared collection permissions.');
+    }
+    const seen = new UUIDSet();
+    for (const row of res.Results ?? []) {
+        if (row.CollectionID?.trim()) seen.Add(row.CollectionID.trim());
+    }
+    return [...seen];
+}
+
 /**
- * Loads all visible non-archived `MJ: Projects` plus batched subproject and linked-item counts.
+ * Batched, caller-scoped target-record visibility verification matching
+ * `ProjectHubEngine.verifyReadableTargetTitles()` semantics. Queries the target entity
+ * as `currentUser` and returns a map of normalized compact primary keys -> resolved titles
+ * ONLY for records that `currentUser` is actually authorized to read.
+ */
+async function verifyReadableTargetTitles(
+    rv: RunView,
+    entityInfo: EntityInfo,
+    recordIds: ReadonlyArray<string>,
+    currentUser: UserInfo | undefined,
+): Promise<Map<string, string>> {
+    const readable = new Map<string, string>();
+    const pkFields = (entityInfo.PrimaryKeys ?? []).map((pk) => pk.Name);
+    if (pkFields.length === 0 || recordIds.length === 0) {
+        return readable;
+    }
+
+    const nameField = entityInfo.NameField?.Name;
+    const selectFields = nameField && !pkFields.includes(nameField) ? [...pkFields, nameField] : pkFields;
+    const filterChunks = buildTargetVerificationFilters(entityInfo, pkFields, recordIds);
+
+    for (const extraFilter of filterChunks) {
+        const res = await rv.RunView<Record<string, unknown>>(
+            {
+                EntityName: entityInfo.Name,
+                Fields: selectFields,
+                ExtraFilter: extraFilter,
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!res.Success) {
+            continue;
+        }
+        for (const row of res.Results ?? []) {
+            const ck = CompositeKey.FromEntityRecord(entityInfo, row);
+            const compactKey = ck.ToCompactURLSegment().toLowerCase();
+            if (!compactKey) continue;
+            const rawTitle = nameField ? row[nameField] : undefined;
+            const title =
+                rawTitle != null && String(rawTitle).trim().length > 0
+                    ? String(rawTitle).trim()
+                    : ck.ToCompactURLSegment();
+            readable.set(compactKey, title);
+        }
+    }
+    return readable;
+}
+
+function buildTargetVerificationFilters(
+    entityInfo: EntityInfo,
+    pkFields: readonly string[],
+    recordIds: ReadonlyArray<string>,
+): string[] {
+    if (pkFields.length === 1) {
+        const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: guarded by pkFields.length === 1
+        const uniqueValues: string[] = [];
+        const seenLower = new Set<string>();
+        for (const id of recordIds) {
+            const rawVal = CompositeKey.FromURLSegment(entityInfo, id).KeyValuePairs[0]?.Value;
+            const val = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
+            if (!val) continue;
+            const lower = val.toLowerCase();
+            if (seenLower.has(lower)) continue;
+            seenLower.add(lower);
+            uniqueValues.push(val);
+        }
+        return chunkItems(uniqueValues, IN_FILTER_CHUNK_SIZE).map(
+            (chunk) => `${pkName} IN (${quotedIds(chunk)})`,
+        );
+    }
+
+    const clauses: string[] = [];
+    const seenKeys = new Set<string>();
+    for (const id of recordIds) {
+        const ck = CompositeKey.FromURLSegment(entityInfo, id);
+        if (!ck.HasValue) continue;
+        const normalized = ck.ToCompactURLSegment().toLowerCase();
+        if (seenKeys.has(normalized)) continue;
+        seenKeys.add(normalized);
+        clauses.push(`(${ck.ToWhereClause()})`);
+    }
+    return chunkItems(clauses, COMPOSITE_PK_CHUNK_SIZE).map((chunk) => chunk.join(' OR '));
+}
+
+async function verifyReadableLinksBatch<T extends RawProjectLinkRow>(
+    rv: RunView,
+    md: Metadata,
+    rawLinks: ReadonlyArray<T>,
+    currentUser: UserInfo | undefined,
+): Promise<VerifiedLinkEntry<T>[]> {
+    const entityById = IndexByUUID(md.Entities, (e) => e.ID);
+    const validLinks = rawLinks.filter(
+        (l): l is T & { readonly EntityID: string; readonly RecordID: string } =>
+            Boolean(l.EntityID && l.RecordID),
+    );
+    const linksByEntity = GroupByUUID(validLinks, (l) => l.EntityID);
+    const readableByEntityId = new UUIDMap<{ Entity: EntityInfo; Titles: Map<string, string> }>();
+
+    for (const [entityId, entityLinks] of linksByEntity) {
+        const entityInfo = entityById.Get(entityId);
+        if (!entityInfo || !canReadEntity(entityInfo, currentUser)) continue;
+        const titles = await verifyReadableTargetTitles(
+            rv,
+            entityInfo,
+            entityLinks.map((l) => l.RecordID),
+            currentUser,
+        );
+        readableByEntityId.Set(entityInfo.ID, { Entity: entityInfo, Titles: titles });
+    }
+
+    const verified: VerifiedLinkEntry<T>[] = [];
+    for (const link of validLinks) {
+        const entry = readableByEntityId.Get(link.EntityID);
+        if (!entry) continue;
+        const normalizedKey = CompositeKey.FromURLSegment(entry.Entity, link.RecordID)
+            .ToCompactURLSegment()
+            .toLowerCase();
+        const resolvedTitle = entry.Titles.get(normalizedKey);
+        if (resolvedTitle === undefined) continue;
+        verified.push({
+            Link: link,
+            Entity: entry.Entity,
+            ResolvedTitle: resolvedTitle,
+            NormalizedKey: normalizedKey,
+        });
+    }
+    return verified;
+}
+
+/**
+ * Loads all visible non-archived `MJ: Projects` (public, owned, and explicitly shared via
+ * `MJ: Resource Permissions`) plus caller-verified subproject and linked-item counts.
  */
 export async function LoadLibraryProjects(
     options: { ContextUser?: UserInfo } = {},
@@ -170,7 +456,8 @@ export async function LoadLibraryProjects(
     }
 
     const rv = new RunView();
-    const visibilityFilter = BuildProjectVisibilityFilter(currentUser?.ID);
+    const sharedProjectIds = await loadSharedProjectIds(rv, md, currentUser);
+    const visibilityFilter = BuildProjectVisibilityFilter(currentUser?.ID, sharedProjectIds);
     const projectsRes = await rv.RunView<RawProjectRow>(
         {
             EntityName: 'MJ: Projects',
@@ -182,11 +469,14 @@ export async function LoadLibraryProjects(
         },
         currentUser,
     );
-    if (!projectsRes.Success || !projectsRes.Results?.length) {
+    if (!projectsRes.Success) {
+        throw new Error(projectsRes.ErrorMessage?.trim() || 'Could not load projects.');
+    }
+    const rawProjects = projectsRes.Results ?? [];
+    if (rawProjects.length === 0) {
         return [];
     }
 
-    const rawProjects = projectsRes.Results;
     const childCounts = new UUIDMap<number>();
     for (const p of rawProjects) {
         if (p.ParentID) {
@@ -194,64 +484,9 @@ export async function LoadLibraryProjects(
         }
     }
 
-    const linkCounts = new UUIDMap<number>();
-    const linkedRecordKeysByProject = new UUIDMap<UUIDSet>();
     const projectIds = rawProjects.map((p) => p.ID).filter(Boolean);
-    const linksEntity = md.EntityByName('MJ: Project Record Links');
-    if (canReadEntity(linksEntity, currentUser)) {
-        for (const chunk of chunkIds(projectIds)) {
-            const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const linksRes = await rv.RunView<{ ProjectID: string; RecordID?: string | null }>(
-                {
-                    EntityName: 'MJ: Project Record Links',
-                    ExtraFilter: `ProjectID IN (${inClause})`,
-                    Fields: ['ProjectID', 'RecordID'],
-                    MaxRows: MAX_PROJECT_LINKS,
-                    ResultType: 'simple',
-                },
-                currentUser,
-            );
-            if (linksRes.Success && linksRes.Results) {
-                for (const row of linksRes.Results) {
-                    if (!row.ProjectID) continue;
-                    linkCounts.Set(row.ProjectID, (linkCounts.Get(row.ProjectID) ?? 0) + 1);
-                    if (row.RecordID) {
-                        let seen = linkedRecordKeysByProject.Get(row.ProjectID);
-                        if (!seen) {
-                            seen = new UUIDSet();
-                            linkedRecordKeysByProject.Set(row.ProjectID, seen);
-                        }
-                        seen.Add(row.RecordID);
-                    }
-                }
-            }
-        }
-    }
-    const conversationsEntity = md.EntityByName('MJ: Conversations');
-    if (canReadEntity(conversationsEntity, currentUser)) {
-        for (const chunk of chunkIds(projectIds)) {
-            const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const convRes = await rv.RunView<{ ID?: string | null; ProjectID: string | null }>(
-                {
-                    EntityName: 'MJ: Conversations',
-                    ExtraFilter: `ProjectID IN (${inClause})`,
-                    Fields: ['ID', 'ProjectID'],
-                    MaxRows: MAX_PROJECT_LINKS,
-                    ResultType: 'simple',
-                },
-                currentUser,
-            );
-            if (convRes.Success && convRes.Results) {
-                for (const row of convRes.Results) {
-                    if (!row.ProjectID) continue;
-                    if (row.ID && linkedRecordKeysByProject.Get(row.ProjectID)?.Has(row.ID)) {
-                        continue;
-                    }
-                    linkCounts.Set(row.ProjectID, (linkCounts.Get(row.ProjectID) ?? 0) + 1);
-                }
-            }
-        }
-    }
+    const linkCounts = await computeVerifiedProjectItemCounts(rv, md, projectIds, currentUser);
+    const currentUserId = currentUser?.ID?.trim() ?? '';
 
     return rawProjects.map((p) => ({
         ID: p.ID,
@@ -260,16 +495,93 @@ export async function LoadLibraryProjects(
         Description: p.Description?.trim() || null,
         Color: p.Color?.trim() || null,
         Icon: p.Icon?.trim() || null,
-        IsPersonal: Boolean(p.OwnerUserID),
+        IsPersonal: Boolean(p.OwnerUserID && currentUserId && UUIDsEqual(p.OwnerUserID, currentUserId)),
         SubprojectCount: childCounts.Get(p.ID) ?? 0,
         LinkedItemCount: linkCounts.Get(p.ID) ?? 0,
         UpdatedAt: parseOptionalDate(p.__mj_UpdatedAt),
     }));
 }
 
+async function computeVerifiedProjectItemCounts(
+    rv: RunView,
+    md: Metadata,
+    projectIds: readonly string[],
+    currentUser: UserInfo | undefined,
+): Promise<UUIDMap<number>> {
+    const linkCounts = new UUIDMap<number>();
+    const verifiedConversationKeysByProject = new UUIDMap<Set<string>>();
+
+    const linksEntity = md.EntityByName('MJ: Project Record Links');
+    if (canReadEntity(linksEntity, currentUser)) {
+        const allRawLinks: RawProjectLinkRow[] = [];
+        for (const chunk of chunkItems(projectIds)) {
+            const linksRes = await rv.RunView<RawProjectLinkRow>(
+                {
+                    EntityName: 'MJ: Project Record Links',
+                    ExtraFilter: `ProjectID IN (${quotedIds(chunk)})`,
+                    Fields: ['ID', 'ProjectID', 'EntityID', 'RecordID'],
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (!linksRes.Success) {
+                throw new Error(linksRes.ErrorMessage?.trim() || 'Could not load project item counts.');
+            }
+            if (linksRes.Results?.length) {
+                allRawLinks.push(...linksRes.Results);
+            }
+        }
+
+        const verifiedLinks = await verifyReadableLinksBatch(rv, md, allRawLinks, currentUser);
+        for (const entry of verifiedLinks) {
+            const pid = entry.Link.ProjectID;
+            if (!pid) continue;
+            linkCounts.Set(pid, (linkCounts.Get(pid) ?? 0) + 1);
+            if (resolveLinkNavigationKind(entry.Entity.Name) === 'conversation') {
+                let seen = verifiedConversationKeysByProject.Get(pid);
+                if (!seen) {
+                    seen = new Set<string>();
+                    verifiedConversationKeysByProject.Set(pid, seen);
+                }
+                seen.add(entry.NormalizedKey);
+            }
+        }
+    }
+
+    const conversationsEntity = md.EntityByName('MJ: Conversations');
+    if (canReadEntity(conversationsEntity, currentUser)) {
+        for (const chunk of chunkItems(projectIds)) {
+            const convRes = await rv.RunView<{ ID?: string | null; ProjectID: string | null }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `ProjectID IN (${quotedIds(chunk)})`,
+                    Fields: ['ID', 'ProjectID'],
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                },
+                currentUser,
+            );
+            if (!convRes.Success) {
+                throw new Error(convRes.ErrorMessage?.trim() || 'Could not load project conversation counts.');
+            }
+            for (const row of convRes.Results ?? []) {
+                if (!row.ProjectID) continue;
+                const convKey = row.ID ? row.ID.trim().toLowerCase() : '';
+                if (convKey && verifiedConversationKeysByProject.Get(row.ProjectID)?.has(convKey)) {
+                    continue;
+                }
+                linkCounts.Set(row.ProjectID, (linkCounts.Get(row.ProjectID) ?? 0) + 1);
+            }
+        }
+    }
+    return linkCounts;
+}
+
 /**
- * Loads linked records (`MJ: Project Record Links`) for a selected Project, enriched with
- * entity metadata so tapping any item navigates to its native mobile viewer.
+ * Loads linked records (`MJ: Project Record Links`) and directly assigned conversations
+ * (`MJ: Conversations.ProjectID`) for a selected Project. Verifies caller readability of every
+ * linked target record and evaluates direct conversations independently of link permissions.
  */
 export async function LoadProjectLinks(
     projectId: string,
@@ -277,60 +589,51 @@ export async function LoadProjectLinks(
 ): Promise<MobileLibraryProjectLink[]> {
     const md = new Metadata(); // global-provider-ok: single-provider mobile client
     const currentUser = options.ContextUser ?? md.CurrentUser;
-    const linksEntity = md.EntityByName('MJ: Project Record Links');
-    if (!canReadEntity(linksEntity, currentUser)) {
-        return [];
-    }
-
     const rv = new RunView();
-    const res = await rv.RunView<{
-        ID: string;
-        ProjectID: string;
-        EntityID: string;
-        RecordID: string;
-        DisplayLabel?: string | null;
-        IsPinned?: boolean | null;
-        Notes?: string | null;
-    }>(
-        {
-            EntityName: 'MJ: Project Record Links',
-            ExtraFilter: `ProjectID='${EscapeSQLString(projectId)}'`,
-            Fields: ['ID', 'ProjectID', 'EntityID', 'RecordID', 'DisplayLabel', 'IsPinned', 'Notes'],
-            OrderBy: 'IsPinned DESC, SortOrder ASC, __mj_CreatedAt DESC',
-            MaxRows: MAX_PROJECT_LINKS,
-            ResultType: 'simple',
-        },
-        currentUser,
-    );
     const links: MobileLibraryProjectLink[] = [];
-    const entitiesById = IndexByUUID(md.Entities, (e) => e.ID);
-    const seenConversationIds = new UUIDSet();
-    if (res.Success && res.Results?.length) {
-        for (const row of res.Results) {
-            if (!row.EntityID || !row.RecordID) continue;
-            const entity = entitiesById.Get(row.EntityID);
-            if (!entity || !canReadEntity(entity, currentUser)) continue;
-            const displayName = entity.DisplayNameOrName || entity.DisplayName || entity.Name;
-            const kind = resolveLinkNavigationKind(entity.Name);
+    const seenConversationKeys = new Set<string>();
+
+    const linksEntity = md.EntityByName('MJ: Project Record Links');
+    if (canReadEntity(linksEntity, currentUser)) {
+        const res = await rv.RunView<RawProjectLinkRow>(
+            {
+                EntityName: 'MJ: Project Record Links',
+                ExtraFilter: `ProjectID='${EscapeSQLString(projectId)}'`,
+                Fields: ['ID', 'ProjectID', 'EntityID', 'RecordID', 'DisplayLabel', 'IsPinned', 'Notes'],
+                OrderBy: 'IsPinned DESC, SortOrder ASC, __mj_CreatedAt DESC',
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!res.Success) {
+            throw new Error(res.ErrorMessage?.trim() || 'Could not load project links.');
+        }
+
+        const verifiedLinks = await verifyReadableLinksBatch(rv, md, res.Results ?? [], currentUser);
+        for (const entry of verifiedLinks) {
+            const { Link, Entity, ResolvedTitle, NormalizedKey } = entry;
+            const displayName = Entity.DisplayNameOrName || Entity.DisplayName || Entity.Name;
+            const kind = resolveLinkNavigationKind(Entity.Name);
             if (kind === 'conversation') {
-                seenConversationIds.Add(row.RecordID);
+                seenConversationKeys.add(NormalizedKey);
             }
             links.push({
-                ID: row.ID,
-                ProjectID: row.ProjectID,
-                EntityID: entity.ID,
-                EntityName: entity.Name,
+                ID: Link.ID || `${Entity.ID}-${Link.RecordID}`,
+                ProjectID: Link.ProjectID,
+                EntityID: Entity.ID,
+                EntityName: Entity.Name,
                 EntityDisplayName: displayName,
-                RecordID: row.RecordID,
-                DisplayLabel: row.DisplayLabel?.trim() || `${displayName} Record`,
-                IsPinned: row.IsPinned === true,
-                Notes: row.Notes?.trim() || null,
+                RecordID: Link.RecordID!,
+                DisplayLabel: Link.DisplayLabel?.trim() || ResolvedTitle || `${displayName} Record`,
+                IsPinned: Link.IsPinned === true,
+                Notes: Link.Notes?.trim() || null,
                 NavigationKind: kind,
             });
         }
     }
 
-    // Also surface conversations assigned directly to this project via `MJ: Conversations.ProjectID`.
+    // Evaluate directly assigned conversations independently of `MJ: Project Record Links` permission.
     const conversationsEntity = md.EntityByName('MJ: Conversations');
     if (canReadEntity(conversationsEntity, currentUser) && conversationsEntity) {
         const convRes = await rv.RunView<{ ID: string; Name?: string | null; Description?: string | null }>(
@@ -339,112 +642,59 @@ export async function LoadProjectLinks(
                 ExtraFilter: `ProjectID='${EscapeSQLString(projectId)}'`,
                 Fields: ['ID', 'Name', 'Description'],
                 OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: 100,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
         );
-        if (convRes.Success && convRes.Results?.length) {
-            for (const c of convRes.Results) {
-                if (!c.ID || seenConversationIds.Has(c.ID)) continue;
-                seenConversationIds.Add(c.ID);
-                links.push({
-                    ID: `conv-${c.ID}`,
-                    ProjectID: projectId,
-                    EntityID: conversationsEntity.ID,
-                    EntityName: conversationsEntity.Name,
-                    EntityDisplayName: 'Conversation',
-                    RecordID: c.ID,
-                    DisplayLabel: c.Name?.trim() || 'Untitled Conversation',
-                    IsPinned: false,
-                    Notes: c.Description?.trim() || null,
-                    NavigationKind: 'conversation',
-                });
-            }
+        if (!convRes.Success) {
+            throw new Error(convRes.ErrorMessage?.trim() || 'Could not load project conversations.');
+        }
+        for (const c of convRes.Results ?? []) {
+            if (!c.ID) continue;
+            const normKey = c.ID.trim().toLowerCase();
+            if (seenConversationKeys.has(normKey)) continue;
+            seenConversationKeys.add(normKey);
+            links.push({
+                ID: `conv-${c.ID}`,
+                ProjectID: projectId,
+                EntityID: conversationsEntity.ID,
+                EntityName: conversationsEntity.Name,
+                EntityDisplayName: 'Conversation',
+                RecordID: c.ID,
+                DisplayLabel: c.Name?.trim() || 'Untitled Conversation',
+                IsPinned: false,
+                Notes: c.Description?.trim() || null,
+                NavigationKind: 'conversation',
+            });
         }
     }
     return links;
 }
 
 /**
- * Loads `MJ: Collections` (with artifact counts) and uploaded `MJ: Files` in batched queries.
+ * Loads owned, ownerless, and explicitly shared (`MJ: Collection Permissions`) `MJ: Collections`
+ * with artifact counts.
  */
-export async function LoadLibraryCollectionsAndFiles(
+export async function LoadLibraryCollections(
     options: { ContextUser?: UserInfo } = {},
-): Promise<{ Collections: MobileLibraryCollection[]; Files: MobileLibraryFileItem[] }> {
+): Promise<MobileLibraryCollection[]> {
     const md = new Metadata(); // global-provider-ok: single-provider mobile client
     const currentUser = options.ContextUser ?? md.CurrentUser;
+    if (!canReadEntity(md.EntityByName('MJ: Collections'), currentUser)) {
+        return [];
+    }
+
     const rv = new RunView();
-
-    const canReadCollections = canReadEntity(md.EntityByName('MJ: Collections'), currentUser);
-    const canReadFiles = canReadEntity(md.EntityByName('MJ: Files'), currentUser);
-
-    let rawCollections: RawCollectionRow[] = [];
-    let rawFiles: RawFileRow[] = [];
-
-    if (canReadCollections) {
-        const userId = currentUser?.ID?.trim();
-        const extraFilter = userId
-            ? `(OwnerID='${EscapeSQLString(userId)}' OR OwnerID IS NULL)`
-            : 'OwnerID IS NULL';
-        const colRes = await rv.RunView<RawCollectionRow>(
-            {
-                EntityName: 'MJ: Collections',
-                ExtraFilter: extraFilter,
-                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
-                OrderBy: 'Sequence ASC, Name ASC',
-                MaxRows: MAX_LIBRARY_COLLECTIONS,
-                ResultType: 'simple',
-            },
-            currentUser,
-        );
-        if (colRes.Success && colRes.Results) {
-            rawCollections = colRes.Results;
-        }
+    const userId = currentUser?.ID?.trim() ?? '';
+    const sharedCollectionIds = await loadSharedCollectionIds(rv, md, currentUser);
+    const rawCollections = await fetchVisibleCollectionRows(rv, userId, sharedCollectionIds, currentUser);
+    if (rawCollections.length === 0) {
+        return [];
     }
 
-    if (canReadFiles) {
-        const fileRes = await rv.RunView<RawFileRow>(
-            {
-                EntityName: 'MJ: Files',
-                ExtraFilter: "Status='Uploaded'",
-                Fields: ['ID', 'Name', 'Description', 'ContentType', 'Category', 'Provider', 'Status', '__mj_UpdatedAt'],
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: MAX_LIBRARY_FILES,
-                ResultType: 'simple',
-            },
-            currentUser,
-        );
-        if (fileRes.Success && fileRes.Results) {
-            rawFiles = fileRes.Results;
-        }
-    }
-
-    const artifactCounts = new UUIDMap<number>();
-    if (rawCollections.length > 0 && canReadEntity(md.EntityByName('MJ: Collection Artifacts'), currentUser)) {
-        const collectionIds = rawCollections.map((c) => c.ID).filter(Boolean);
-        for (const chunk of chunkIds(collectionIds)) {
-            const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const linkRes = await rv.RunView<{ CollectionID: string }>(
-                {
-                    EntityName: 'MJ: Collection Artifacts',
-                    ExtraFilter: `CollectionID IN (${inClause})`,
-                    Fields: ['CollectionID'],
-                    MaxRows: MAX_PROJECT_LINKS,
-                    ResultType: 'simple',
-                },
-                currentUser,
-            );
-            if (linkRes.Success && linkRes.Results) {
-                for (const row of linkRes.Results) {
-                    if (!row.CollectionID) continue;
-                    artifactCounts.Set(row.CollectionID, (artifactCounts.Get(row.CollectionID) ?? 0) + 1);
-                }
-            }
-        }
-    }
-
-    const collections: MobileLibraryCollection[] = rawCollections.map((c) => ({
+    const artifactCounts = await countArtifactsPerCollection(rv, md, rawCollections, currentUser);
+    return rawCollections.map((c) => ({
         ID: c.ID,
         ParentID: c.ParentID ?? null,
         Name: c.Name?.trim() || 'Untitled Collection',
@@ -454,8 +704,170 @@ export async function LoadLibraryCollectionsAndFiles(
         ArtifactCount: artifactCounts.Get(c.ID) ?? 0,
         UpdatedAt: parseOptionalDate(c.__mj_UpdatedAt),
     }));
+}
 
-    const files: MobileLibraryFileItem[] = rawFiles.map((f) => ({
+async function fetchVisibleCollectionRows(
+    rv: RunView,
+    userId: string,
+    sharedCollectionIds: readonly string[],
+    currentUser: UserInfo | undefined,
+): Promise<RawCollectionRow[]> {
+    const baseFilter = userId
+        ? `(OwnerID='${EscapeSQLString(userId)}' OR OwnerID IS NULL)`
+        : 'OwnerID IS NULL';
+
+    if (sharedCollectionIds.length === 0) {
+        const res = await rv.RunView<RawCollectionRow>(
+            {
+                EntityName: 'MJ: Collections',
+                ExtraFilter: baseFilter,
+                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                OrderBy: 'Sequence ASC, Name ASC',
+                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!res.Success) {
+            throw new Error(res.ErrorMessage?.trim() || 'Could not load collections.');
+        }
+        return res.Results ?? [];
+    }
+
+    if (sharedCollectionIds.length <= IN_FILTER_CHUNK_SIZE) {
+        const combinedFilter = userId
+            ? `(OwnerID='${EscapeSQLString(userId)}' OR OwnerID IS NULL OR ID IN (${quotedIds(sharedCollectionIds)}))`
+            : `(OwnerID IS NULL OR ID IN (${quotedIds(sharedCollectionIds)}))`;
+        const res = await rv.RunView<RawCollectionRow>(
+            {
+                EntityName: 'MJ: Collections',
+                ExtraFilter: combinedFilter,
+                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                OrderBy: 'Sequence ASC, Name ASC',
+                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!res.Success) {
+            throw new Error(res.ErrorMessage?.trim() || 'Could not load collections.');
+        }
+        return res.Results ?? [];
+    }
+
+    // Large shared-collection list: fetch owned/ownerless plus chunked shared IDs and merge uniquely.
+    const mergedById = new UUIDMap<RawCollectionRow>();
+    const baseRes = await rv.RunView<RawCollectionRow>(
+        {
+            EntityName: 'MJ: Collections',
+            ExtraFilter: baseFilter,
+            Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+            OrderBy: 'Sequence ASC, Name ASC',
+            MaxRows: MAX_LIBRARY_COLLECTIONS,
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    if (!baseRes.Success) {
+        throw new Error(baseRes.ErrorMessage?.trim() || 'Could not load collections.');
+    }
+    for (const row of baseRes.Results ?? []) {
+        if (row.ID) mergedById.Set(row.ID, row);
+    }
+    for (const chunk of chunkItems(sharedCollectionIds)) {
+        const sharedRes = await rv.RunView<RawCollectionRow>(
+            {
+                EntityName: 'MJ: Collections',
+                ExtraFilter: `ID IN (${quotedIds(chunk)})`,
+                Fields: ['ID', 'ParentID', 'Name', 'Description', 'Color', 'Icon', '__mj_UpdatedAt'],
+                OrderBy: 'Sequence ASC, Name ASC',
+                MaxRows: MAX_LIBRARY_COLLECTIONS,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!sharedRes.Success) {
+            throw new Error(sharedRes.ErrorMessage?.trim() || 'Could not load shared collections.');
+        }
+        for (const row of sharedRes.Results ?? []) {
+            if (row.ID && !mergedById.Has(row.ID)) mergedById.Set(row.ID, row);
+        }
+    }
+    return [...mergedById.Values()].slice(0, MAX_LIBRARY_COLLECTIONS);
+}
+
+async function countArtifactsPerCollection(
+    rv: RunView,
+    md: Metadata,
+    rawCollections: readonly RawCollectionRow[],
+    currentUser: UserInfo | undefined,
+): Promise<UUIDMap<number>> {
+    const counts = new UUIDMap<number>();
+    if (!canReadEntity(md.EntityByName('MJ: Collection Artifacts'), currentUser)) {
+        return counts;
+    }
+    const collectionIds = rawCollections.map((c) => c.ID).filter(Boolean);
+    const seenVersionsByCollection = new UUIDMap<UUIDSet>();
+    for (const chunk of chunkItems(collectionIds)) {
+        const linkRes = await rv.RunView<{ CollectionID: string; ArtifactVersionID?: string | null }>(
+            {
+                EntityName: 'MJ: Collection Artifacts',
+                ExtraFilter: `CollectionID IN (${quotedIds(chunk)})`,
+                Fields: ['CollectionID', 'ArtifactVersionID'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            currentUser,
+        );
+        if (!linkRes.Success) {
+            throw new Error(linkRes.ErrorMessage?.trim() || 'Could not load collection artifact counts.');
+        }
+        for (const row of linkRes.Results ?? []) {
+            if (!row.CollectionID) continue;
+            if (row.ArtifactVersionID) {
+                let seen = seenVersionsByCollection.Get(row.CollectionID);
+                if (!seen) {
+                    seen = new UUIDSet();
+                    seenVersionsByCollection.Set(row.CollectionID, seen);
+                }
+                if (seen.Has(row.ArtifactVersionID)) continue;
+                seen.Add(row.ArtifactVersionID);
+            }
+            counts.Set(row.CollectionID, (counts.Get(row.CollectionID) ?? 0) + 1);
+        }
+    }
+    return counts;
+}
+
+/**
+ * Loads uploaded `MJ: Files` visible to the current user.
+ */
+export async function LoadLibraryFiles(
+    options: { ContextUser?: UserInfo } = {},
+): Promise<MobileLibraryFileItem[]> {
+    const md = new Metadata(); // global-provider-ok: single-provider mobile client
+    const currentUser = options.ContextUser ?? md.CurrentUser;
+    if (!canReadEntity(md.EntityByName('MJ: Files'), currentUser)) {
+        return [];
+    }
+
+    const rv = new RunView();
+    const fileRes = await rv.RunView<RawFileRow>(
+        {
+            EntityName: 'MJ: Files',
+            ExtraFilter: "Status='Uploaded'",
+            Fields: ['ID', 'Name', 'Description', 'ContentType', 'Category', 'Provider', 'Status', '__mj_UpdatedAt'],
+            OrderBy: '__mj_UpdatedAt DESC',
+            MaxRows: MAX_LIBRARY_FILES,
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    if (!fileRes.Success) {
+        throw new Error(fileRes.ErrorMessage?.trim() || 'Could not load files.');
+    }
+
+    return (fileRes.Results ?? []).map((f) => ({
         ID: f.ID,
         Name: f.Name?.trim() || 'Untitled File',
         Description: f.Description?.trim() || null,
@@ -465,17 +877,48 @@ export async function LoadLibraryCollectionsAndFiles(
         Status: f.Status?.trim() || 'Uploaded',
         UpdatedAt: parseOptionalDate(f.__mj_UpdatedAt),
     }));
-
-    return { Collections: collections, Files: files };
 }
 
 /**
- * Loads the artifacts inside a specific `MJ: Collections` folder (`MJ: Collection Artifacts` → `MJ: Artifacts`).
+ * Loads `MJ: Collections` (with artifact counts) and uploaded `MJ: Files` in parallel.
+ */
+export async function LoadLibraryCollectionsAndFiles(
+    options: { ContextUser?: UserInfo } = {},
+): Promise<{ Collections: MobileLibraryCollection[]; Files: MobileLibraryFileItem[] }> {
+    const [collections, files] = await Promise.all([
+        LoadLibraryCollections(options),
+        LoadLibraryFiles(options),
+    ]);
+    return { Collections: collections, Files: files };
+}
+
+interface RawCollectionArtifactVersionRow {
+    readonly ID: string;
+    readonly ArtifactID: string;
+    readonly VersionNumber?: number | null;
+    readonly Name?: string | null;
+    readonly Description?: string | null;
+    readonly __mj_UpdatedAt?: Date | string | null;
+}
+
+interface RawCollectionArtifactRow {
+    readonly ID: string;
+    readonly Name?: string | null;
+    readonly Description?: string | null;
+    readonly Type?: string | null;
+    readonly __mj_UpdatedAt?: Date | string | null;
+}
+
+/**
+ * Loads the version-pinned artifacts inside a specific `MJ: Collections` folder
+ * (`MJ: Collection Artifacts` -> `MJ: Artifact Versions` -> `MJ: Artifacts`),
+ * preserving `ArtifactVersionID` identity so multiple saved versions of the same artifact
+ * render as distinct items and open the exact saved version.
  */
 export async function LoadCollectionArtifacts(
     collectionId: string,
     options: { ContextUser?: UserInfo } = {},
-): Promise<RecentArtifactRow[]> {
+): Promise<MobileLibraryCollectionArtifactItem[]> {
     const md = new Metadata(); // global-provider-ok: single-provider mobile client
     const currentUser = options.ContextUser ?? md.CurrentUser;
     if (
@@ -487,103 +930,156 @@ export async function LoadCollectionArtifacts(
     }
 
     const rv = new RunView();
-    const linkRes = await rv.RunView<{ ArtifactVersionID: string }>(
+    const linkRes = await rv.RunView<{ ArtifactVersionID?: string | null }>(
         {
             EntityName: 'MJ: Collection Artifacts',
             ExtraFilter: `CollectionID='${EscapeSQLString(collectionId)}'`,
-            Fields: ['ArtifactVersionID'],
-            MaxRows: MAX_PROJECT_LINKS,
+            Fields: ['ArtifactVersionID', 'Sequence'],
+            OrderBy: 'Sequence ASC, __mj_CreatedAt DESC',
+            IgnoreMaxRows: true,
             ResultType: 'simple',
         },
         currentUser,
     );
-    if (!linkRes.Success || !linkRes.Results?.length) {
-        return [];
+    if (!linkRes.Success) {
+        throw new Error(linkRes.ErrorMessage?.trim() || 'Could not load collection items.');
     }
 
-    const versionIds = [...new UUIDSet(linkRes.Results.map((r) => r.ArtifactVersionID).filter(Boolean))];
-    if (versionIds.length === 0) return [];
+    const orderedVersionIds: string[] = [];
+    const seenVersionIds = new UUIDSet();
+    for (const row of linkRes.Results ?? []) {
+        const vid = row.ArtifactVersionID?.trim() ?? '';
+        if (!vid || seenVersionIds.Has(vid)) continue;
+        seenVersionIds.Add(vid);
+        orderedVersionIds.push(vid);
+    }
+    if (orderedVersionIds.length === 0) return [];
 
+    const versionById = new UUIDMap<RawCollectionArtifactVersionRow>();
     const artifactIds = new UUIDSet();
-    for (const chunk of chunkIds(versionIds)) {
-        const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const verRes = await rv.RunView<{ ArtifactID: string }>(
+    for (const chunk of chunkItems(orderedVersionIds)) {
+        const verRes = await rv.RunView<RawCollectionArtifactVersionRow>(
             {
                 EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: `ID IN (${inClause})`,
-                Fields: ['ArtifactID'],
-                MaxRows: versionIds.length,
+                ExtraFilter: `ID IN (${quotedIds(chunk)})`,
+                Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_UpdatedAt'],
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
         );
-        if (verRes.Success && verRes.Results) {
-            for (const v of verRes.Results) {
-                if (v.ArtifactID) artifactIds.Add(v.ArtifactID);
-            }
+        if (!verRes.Success) {
+            throw new Error(verRes.ErrorMessage?.trim() || 'Could not load collection artifact versions.');
+        }
+        for (const v of verRes.Results ?? []) {
+            if (!v.ID || !v.ArtifactID) continue;
+            versionById.Set(v.ID, v);
+            artifactIds.Add(v.ArtifactID);
         }
     }
 
     const ids = [...artifactIds];
     if (ids.length === 0) return [];
 
-    const rows: RecentArtifactRow[] = [];
-    for (const chunk of chunkIds(ids)) {
-        const inClause = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const artRes = await rv.RunView<{
-            ID: string;
-            Name?: string | null;
-            Description?: string | null;
-            Type?: string | null;
-            __mj_UpdatedAt?: Date | string | null;
-        }>(
+    const artifactById = new UUIDMap<RawCollectionArtifactRow>();
+    for (const chunk of chunkItems(ids)) {
+        const artRes = await rv.RunView<RawCollectionArtifactRow>(
             {
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: `ID IN (${inClause}) AND (Visibility IS NULL OR Visibility='Always')`,
+                ExtraFilter: `ID IN (${quotedIds(chunk)}) AND (Visibility IS NULL OR Visibility='Always')`,
                 Fields: ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt'],
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: ids.length,
+                IgnoreMaxRows: true,
                 ResultType: 'simple',
             },
             currentUser,
         );
-        if (artRes.Success && artRes.Results) {
-            for (const a of artRes.Results) {
-                rows.push({
-                    ID: a.ID,
-                    Name: a.Name?.trim() || 'Untitled Artifact',
-                    Description: a.Description?.trim() || null,
-                    ArtifactType: a.Type?.trim() || null,
-                    Source: 'artifact',
-                    __mj_UpdatedAt: a.__mj_UpdatedAt ?? null,
-                });
-            }
+        if (!artRes.Success) {
+            throw new Error(artRes.ErrorMessage?.trim() || 'Could not load collection artifacts.');
+        }
+        for (const a of artRes.Results ?? []) {
+            if (a.ID) artifactById.Set(a.ID, a);
         }
     }
 
-    return rows;
+    const items: MobileLibraryCollectionArtifactItem[] = [];
+    for (const versionId of orderedVersionIds) {
+        const ver = versionById.Get(versionId);
+        if (!ver) continue;
+        const art = artifactById.Get(ver.ArtifactID);
+        if (!art) continue;
+        items.push({
+            ID: art.ID,
+            ArtifactVersionID: ver.ID,
+            VersionNumber: typeof ver.VersionNumber === 'number' ? ver.VersionNumber : null,
+            VersionName: ver.Name?.trim() || null,
+            Name: ver.Name?.trim() || art.Name?.trim() || 'Untitled Artifact',
+            Description: ver.Description?.trim() || art.Description?.trim() || null,
+            ArtifactType: art.Type?.trim() || null,
+            Source: 'artifact',
+            __mj_UpdatedAt: ver.__mj_UpdatedAt ?? art.__mj_UpdatedAt ?? null,
+        });
+    }
+    return items;
 }
 
 /**
  * Loads the full Mobile Library snapshot (Projects, Docs/Artifacts, Collections & Files) in parallel.
+ *
+ * - If EVERY section fails, throws an Error so top-level error UI renders a retryable error state.
+ * - If SOME sections succeed and others fail, preserves the valid sections and attaches per-section
+ *   error messages in `Snapshot.Errors` so failed sections never masquerade as empty data.
  */
 export async function LoadMobileLibrarySnapshot(
     options: { ContextUser?: UserInfo } = {},
 ): Promise<MobileLibrarySnapshot> {
-    const [projects, artifacts, collectionsAndFiles] = await Promise.all([
-        LoadLibraryProjects(options).catch(() => [] as MobileLibraryProject[]),
-        LoadRecentArtifacts(undefined, options.ContextUser).catch(() => [] as RecentArtifactRow[]),
-        LoadLibraryCollectionsAndFiles(options).catch(() => ({
-            Collections: [] as MobileLibraryCollection[],
-            Files: [] as MobileLibraryFileItem[],
-        })),
+    const [projectsRes, artifactsRes, collectionsRes, filesRes] = await Promise.allSettled([
+        LoadLibraryProjects(options),
+        LoadRecentArtifacts(undefined, options.ContextUser),
+        LoadLibraryCollections(options),
+        LoadLibraryFiles(options),
     ]);
+
+    const errors: {
+        Projects?: string | null;
+        Artifacts?: string | null;
+        Collections?: string | null;
+        Files?: string | null;
+    } = {};
+
+    const projects =
+        projectsRes.status === 'fulfilled'
+            ? projectsRes.value
+            : ((errors.Projects = errorMessageFrom(projectsRes.reason, 'Could not load projects.')), []);
+    const artifacts =
+        artifactsRes.status === 'fulfilled'
+            ? artifactsRes.value
+            : ((errors.Artifacts = errorMessageFrom(artifactsRes.reason, 'Could not load artifacts.')), []);
+    const collections =
+        collectionsRes.status === 'fulfilled'
+            ? collectionsRes.value
+            : ((errors.Collections = errorMessageFrom(collectionsRes.reason, 'Could not load collections.')), []);
+    const files =
+        filesRes.status === 'fulfilled'
+            ? filesRes.value
+            : ((errors.Files = errorMessageFrom(filesRes.reason, 'Could not load files.')), []);
+
+    const failureCount =
+        (projectsRes.status === 'rejected' ? 1 : 0) +
+        (artifactsRes.status === 'rejected' ? 1 : 0) +
+        (collectionsRes.status === 'rejected' ? 1 : 0) +
+        (filesRes.status === 'rejected' ? 1 : 0);
+
+    if (failureCount === 4) {
+        const firstMsg = errors.Projects || errors.Artifacts || errors.Collections || errors.Files || 'Could not load Library.';
+        throw new Error(firstMsg);
+    }
 
     return {
         Projects: projects,
         Artifacts: artifacts,
-        Collections: collectionsAndFiles.Collections,
-        Files: collectionsAndFiles.Files,
+        Collections: collections,
+        Files: files,
+        ...(failureCount > 0 ? { Errors: errors } : {}),
     };
 }
 

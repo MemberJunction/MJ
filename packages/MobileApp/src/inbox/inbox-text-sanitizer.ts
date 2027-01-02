@@ -1,27 +1,26 @@
 /**
  * @fileoverview Pure L0 sanitizer for Mobile Unified Inbox snippets and email/message bodies.
  *
- * Outlook, Exchange, Substack, SharePoint, and newsletter plain-text exports embed raw
- * tracking-pixel image URLs (`[https://eotrx.substackcdn.com/o/.../p.gif?token=...]`),
- * inline CID tokens (`[cid:a99fb3aa-...]`), zero-width preheader padding characters, and
- * raw HTML fragments. This module strips those artifacts cleanly while preserving readable
- * prose, paragraph breaks, and short human-meaningful links.
+ * Separates 1-line list preview cleanup (`SanitizeInboxSnippet`) from full message body
+ * rendering (`SanitizeInboxMessageBody`):
+ * - Preserves legitimate URLs (verification links, meeting invites, docs links, >60-char URLs),
+ *   Unicode ZWJ sequences (e.g. `👨‍👩‍👧‍👦`), code tokens (`foo()`, `[]`), and visible HTML
+ *   (`opacity:0.9`).
+ * - Strips ONLY positively identified tracking pixels / open-tracking beacons (`p.gif?token=...`,
+ *   `/wf/open?...`, `substackcdn.com/o/...`, `list-manage.com/track/open`, 1x1 hidden tags),
+ *   inline `cid:` image placeholders, and invisible email preheader spacer floods.
+ * - Reflows ragged email line breaks (`Subscribe here / for more`, `READ IN / APP`) so full
+ *   email threads read cleanly like a native iOS mail client.
  */
 
-/** Maximum length for an inline angle-bracketed URL kept in a message body before treating it as noise. */
-const MAX_READABLE_INLINE_URL_LENGTH = 60; // Keeps short human links while stripping long tracking/redirect URLs
+/** Invisible preheader padding characters injected by marketing mailers (explicitly excludes `\u200d` ZWJ so emojis stay intact). */
+const INVISIBLE_SPACER_RE = /[\u034f\u200b\u200c\u2060\ufeff\u00ad]+/g;
 
-/** Maximum length for a bare URL kept in a snippet before stripping it as tracking/redirect noise. */
-const MAX_READABLE_SNIPPET_URL_LENGTH = 48; // Prevents raw query-string URLs from dominating 2-line list previews
+/** Bracketed URLs (including multiline-wrapped tokens inside `[https://...]`). */
+const BRACKETED_URL_RE = /\[\s*(https?:\/\/[^\]]+)\]/gi;
 
-/** Invisible zero-width and email preheader spacer characters commonly injected by marketing mailers. */
-const INVISIBLE_SPACER_RE = /[\u034f\u200b\u200c\u200d\u2060\ufeff\u00ad]+/g;
-
-/** Bracketed image/tracking URLs (including multiline-wrapped tokens inside `[https://...]`). */
-const BRACKETED_URL_RE = /\[\s*https?:\/\/[^\]]+\]/gi;
-
-/** Truncated leading bracketed URLs cut off by server snippet truncation (`[https://url6380...`). */
-const TRUNCATED_BRACKETED_URL_RE = /\[\s*https?:\/\/\S+(?:\s+\S+){0,2}(?:\u2026|\.{3})?$/gi;
+/** Truncated trailing bracketed URL cut off by server snippet truncation (`[https://url6380...`). */
+const TRUNCATED_BRACKETED_URL_RE = /\[\s*(https?:\/\/\S+(?:\s+\S+){0,2})(?:\u2026|\.{3})?$/gi;
 
 /** Inline CID image tokens (`[cid:abc-123@namprd...]`, including truncated snippets). */
 const BRACKETED_CID_RE = /\[\s*cid:[^\]]*(?:\]|$)/gi;
@@ -35,9 +34,26 @@ const ANGLE_URL_RE = /<\s*(https?:\/\/[^>]+)>/gi;
 /** Bare HTTP(S) URLs in plain text. */
 const BARE_URL_RE = /https?:\/\/[^\s<>)\]]+/gi;
 
-/** Tracking-pixel / click-redirect / image-asset URL patterns. */
-const TRACKING_OR_IMAGE_URL_RE =
-    /(?:\/(?:o|open|wf\/open|track|pixel|beacon|click|redirect|unsubscribe)\b|[?&](?:token|upn|utm_[a-z]+|mc_cid|mc_eid|sig|signature|trk)=|\.(?:gif|png|jpe?g|webp|ico|svg)(?:[?#]|$)|substackcdn\.com|sendgrid\.net|mailchimp|list-manage\.com|safelinks\.protection\.outlook\.com)/i;
+/**
+ * Positively identified email open-tracking pixel and beacon URL patterns.
+ * Deliberately narrow so legitimate verification links (`/verify?token=...`),
+ * meeting links, docs links, and ordinary `/open/123` URLs are NEVER matched.
+ */
+const TRACKING_PIXEL_OR_BEACON_URL_RE =
+    /(?:^https?:\/\/[^/]*substackcdn\.com\/o\/|\/wf\/open(?:\?|$)|list-manage\.com\/track\/open(?:\.php)?(?:[?#]|$)|mailchimp\.com\/[^?\s]*\/open(?:[/?#]|$)|(?:^|\/)(?:p|pixel|open|track|tracking|beacon|spacer|blank|1x1|t|o)\.gif(?:[?#]|$)|^https?:\/\/(?:open|track|pixel|beacon)\.[^/]+\/(?:o|open|pixel|track|beacon|p\.gif)(?:[/?#]|$)|\.(?:gif|png)\?[^#\s]*(?:pixel|beacon|open_id|track_id)=)/i;
+
+/** CSS declarations that genuinely hide preheader/tracking blocks (never matches `opacity:0.9` or `max-height:0.5em`). */
+const HIDDEN_STYLE_DECL =
+    '(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|mso-hide\\s*:\\s*all|max-height\\s*:\\s*0(?:\\.0+)?(?:px|em|rem|%)?|opacity\\s*:\\s*0(?:\\.0+)?)(?=\\s*(?:;|!important|["\']|$))';
+
+const HIDDEN_BLOCK_TAG_RE = new RegExp(
+    `<(div|span|p|td)\\b[^>]*style\\s*=\\s*(?:"[^"]*${HIDDEN_STYLE_DECL}[^"]*"|'[^']*${HIDDEN_STYLE_DECL}[^']*')[^>]*>[\\s\\S]*?<\\/\\1>`,
+    'gi',
+);
+
+/** 1x1 hidden tracking tags (e.g., `<img width="1" height="1" ...>` or `<iframe width="1" height="1">`). */
+const ONE_BY_ONE_TRACKING_TAG_RE =
+    /<(iframe|object)\b[^>]*(?:width\s*=\s*["']?[01](?:px)?["']?[^>]*height\s*=\s*["']?[01](?:px)?["']?|height\s*=\s*["']?[01](?:px)?["']?[^>]*width\s*=\s*["']?[01](?:px)?["']?)[^>]*>(?:[\s\S]*?<\/\1>)?/gi;
 
 const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
     nbsp: ' ',
@@ -47,7 +63,7 @@ const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
     quot: '"',
     apos: "'",
     zwnj: '',
-    zwj: '',
+    zwj: '\u200d',
     shy: '',
     mdash: '—',
     ndash: '–',
@@ -81,12 +97,9 @@ function decodeHtmlEntities(input: string): string {
     });
 }
 
-function isNoiseUrl(url: string, maxReadableLength: number): boolean {
+function isTrackingPixelOrBeaconUrl(url: string): boolean {
     const compact = url.replace(/\s+/g, '');
-    if (compact.length > maxReadableLength) {
-        return true;
-    }
-    return TRACKING_OR_IMAGE_URL_RE.test(compact);
+    return TRACKING_PIXEL_OR_BEACON_URL_RE.test(compact);
 }
 
 function looksLikeHtmlDocument(text: string): boolean {
@@ -95,9 +108,17 @@ function looksLikeHtmlDocument(text: string): boolean {
     );
 }
 
+function containsEmailExportTrackingArtifacts(text: string): boolean {
+    return (
+        /\[\s*cid:|\bcid:[a-z0-9._@+-]+/i.test(text) ||
+        TRACKING_PIXEL_OR_BEACON_URL_RE.test(text.replace(/\s+/g, ''))
+    );
+}
+
 /**
  * Converts HTML email content into clean, readable plain text while stripping
- * `<head>`, `<style>`, `<script>`, `<img>`, and hidden preheader blocks.
+ * `<head>`, `<style>`, `<script>`, `<img>`, 1x1 hidden tracking tags, and truly
+ * hidden preheader blocks (preserving visible elements such as `opacity:0.9` and ZWJ emojis).
  */
 export function StripHtmlToCleanPlainText(html: string | null | undefined): string {
     if (!html) return '';
@@ -106,14 +127,13 @@ export function StripHtmlToCleanPlainText(html: string | null | undefined): stri
         .replace(/<head[\s\S]*?<\/head>/gi, ' ')
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(
-            /<(?:div|span|p|td)[^>]*style\s*=\s*["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|max-height\s*:\s*0|opacity\s*:\s*0)[^"']*["'][^>]*>[\s\S]*?<\/(?:div|span|p|td)>/gi,
-            ' ',
-        )
+        .replace(HIDDEN_BLOCK_TAG_RE, ' ')
+        .replace(ONE_BY_ONE_TRACKING_TAG_RE, ' ')
         .replace(/<img\b[^>]*>/gi, ' ')
         .replace(/<\s*br\s*\/?>/gi, '\n')
         .replace(/<\s*hr\b[^>]*\/?>/gi, '\n')
         .replace(/<\s*li\b[^>]*>/gi, '\n• ')
+        .replace(/<\/(td|th)>/gi, ' ')
         .replace(/<\/(p|div|li|tr|h[1-6]|section|article|blockquote|header|footer)>/gi, '\n')
         .replace(/<[^>]+>/g, ' ');
 
@@ -128,56 +148,150 @@ export function StripHtmlToCleanPlainText(html: string | null | undefined): stri
         .trim();
 }
 
-function stripInlineTrackingTokens(text: string, maxUrlLength: number): string {
-    return text
+function stripTrackingArtifactsOnly(text: string, allowTruncatedTrailingUrl: boolean): string {
+    let out = text
         .replace(INVISIBLE_SPACER_RE, '')
         .replace(/\u00a0/g, ' ')
-        .replace(BRACKETED_URL_RE, ' ')
-        .replace(TRUNCATED_BRACKETED_URL_RE, ' ')
         .replace(BRACKETED_CID_RE, ' ')
         .replace(BARE_CID_RE, ' ')
-        .replace(ANGLE_URL_RE, (_match, rawUrl: string) => {
-            const compact = rawUrl.replace(/\s+/g, '');
-            return isNoiseUrl(compact, maxUrlLength) ? ' ' : compact;
-        })
-        .replace(BARE_URL_RE, (rawUrl) => (isNoiseUrl(rawUrl, maxUrlLength) ? ' ' : rawUrl));
+        .replace(BRACKETED_URL_RE, (full, rawUrl: string) =>
+            isTrackingPixelOrBeaconUrl(rawUrl) ? '' : full,
+        );
+
+    if (allowTruncatedTrailingUrl) {
+        out = out.replace(TRUNCATED_BRACKETED_URL_RE, (full, rawUrl: string) =>
+            isTrackingPixelOrBeaconUrl(rawUrl) ? '' : full,
+        );
+    }
+
+    return out
+        .replace(ANGLE_URL_RE, (full, rawUrl: string) =>
+            isTrackingPixelOrBeaconUrl(rawUrl) ? '' : full,
+        )
+        .replace(BARE_URL_RE, (rawUrl) => (isTrackingPixelOrBeaconUrl(rawUrl) ? '' : rawUrl));
+}
+
+function isStructuredLine(line: string): boolean {
+    return (
+        /^(?:[-*•–—]|\d+[.)]|>)\s/.test(line) ||
+        /^https?:\/\//i.test(line) ||
+        /^(?:from|to|cc|bcc|date|subject|sent)\s*:/i.test(line)
+    );
+}
+
+function isAllCapsFragment(line: string): boolean {
+    const letters = line.replace(/[^A-Za-z]/g, '');
+    return letters.length >= 2 && letters === letters.toUpperCase();
+}
+
+function shouldJoinWrappedLine(prev: string, next: string, separatedByBlankLine: boolean): boolean {
+    if (!prev || !next) return false;
+    if (isStructuredLine(prev) || isStructuredLine(next)) return false;
+    if (/[.!?:;…]["')\]]*$/.test(prev)) return false;
+
+    const nextStartsLower = /^[a-z]/.test(next);
+    if (separatedByBlankLine) {
+        // Rejoin sentence fragments split by a stripped inline image/tracking line (e.g. "Subscribe here\n\nfor more").
+        return nextStartsLower && next.length <= 60;
+    }
+
+    // Rejoin fragmented ALL-CAPS newsletter buttons/headings ("READ IN" + "APP", "THE MORE... IS" + "WORTH").
+    if (isAllCapsFragment(prev) && isAllCapsFragment(next) && prev.length <= 60 && next.length <= 32) {
+        return true;
+    }
+
+    // Rejoin hard-wrapped email prose lines ("...for the insane speed\nof AI to come in 2027.").
+    if (nextStartsLower) {
+        return true;
+    }
+    return prev.length >= 45 && !/[)\]]$/.test(prev);
+}
+
+function reflowEmailParagraphs(text: string): string {
+    const rawLines = text
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim());
+
+    const output: string[] = [];
+    let pendingBlank = false;
+
+    for (const line of rawLines) {
+        if (!line) {
+            if (output.length > 0) {
+                pendingBlank = true;
+            }
+            continue;
+        }
+
+        if (output.length > 0) {
+            const prev = output[output.length - 1];
+            if (shouldJoinWrappedLine(prev, line, pendingBlank)) {
+                output[output.length - 1] = `${prev} ${line}`;
+                pendingBlank = false;
+                continue;
+            }
+        }
+
+        if (pendingBlank) {
+            output.push('');
+            pendingBlank = false;
+        }
+        output.push(line);
+    }
+
+    return output.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
  * Cleans a raw inbox thread snippet for crisp 1–2 line list card previews:
- * removes `[https://...]` tracking pixels, `[cid:...]` image tokens, zero-width
- * preheader fillers, HTML tags/entities, and collapses whitespace into one clean line.
+ * strips positively identified tracking pixels (including truncated trailing beacons),
+ * `[cid:...]` image tokens, zero-width preheader fillers, and HTML markup while preserving
+ * legitimate URLs, ZWJ emojis, and code tokens (`foo()`, `[]`).
  */
 export function SanitizeInboxSnippet(raw: string | null | undefined): string {
     if (!raw) return '';
     const base = looksLikeHtmlDocument(raw) ? StripHtmlToCleanPlainText(raw) : decodeHtmlEntities(raw);
-    const cleaned = stripInlineTrackingTokens(base, MAX_READABLE_SNIPPET_URL_LENGTH)
-        .replace(/\s*\(\s*\)\s*/g, ' ')
-        .replace(/\s*\[\s*\]\s*/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    return cleaned;
+    return stripTrackingArtifactsOnly(base, true).replace(/\s+/g, ' ').trim();
 }
 
 /**
  * Cleans an inbox message body (plain text and/or HTML fallback) for readable mobile
- * thread presentation: strips tracking pixels, inline CID tokens, invisible preheader
- * spacers, and raw HTML noise while preserving clean paragraph breaks and readable links.
+ * thread presentation:
+ * - Preserves ALL legitimate URLs, ZWJ emojis (`👨‍👩‍👧‍👦`), `foo()`, `[]`, and visible HTML.
+ * - Strips ONLY positively identified tracking pixels/open-tracking beacons, `cid:` inline
+ *   image placeholders, invisible preheader spacers, and genuinely hidden HTML blocks.
+ * - Reflows ragged newsletter line wraps and excessive blank spacing cleanly.
  */
 export function SanitizeInboxMessageBody(
     rawPlainText: string | null | undefined,
     rawHtml?: string | null,
 ): string {
     const plainCandidate = (rawPlainText ?? '').trim();
-    const cleanFromPlain = plainCandidate
-        ? formatCleanBody(plainCandidate)
-        : '';
-    if (cleanFromPlain.length > 0) {
-        return cleanFromPlain;
+    const htmlCandidate = (rawHtml ?? '').trim();
+
+    // When an inbound multipart newsletter carries both full HTML and an auto-generated
+    // plain-text export containing tracking/CID artifacts, render clean text from the HTML
+    // body so wrapped redirect/image placeholders don't fracture paragraphs.
+    if (
+        htmlCandidate &&
+        looksLikeHtmlDocument(htmlCandidate) &&
+        plainCandidate &&
+        containsEmailExportTrackingArtifacts(plainCandidate)
+    ) {
+        const cleanFromHtml = formatCleanBody(StripHtmlToCleanPlainText(htmlCandidate));
+        if (cleanFromHtml.length > 0) {
+            return cleanFromHtml;
+        }
     }
 
-    const htmlCandidate = (rawHtml ?? '').trim();
+    if (plainCandidate) {
+        const cleanFromPlain = formatCleanBody(plainCandidate);
+        if (cleanFromPlain.length > 0) {
+            return cleanFromPlain;
+        }
+    }
+
     if (htmlCandidate) {
         const cleanFromHtml = formatCleanBody(StripHtmlToCleanPlainText(htmlCandidate));
         if (cleanFromHtml.length > 0) {
@@ -190,19 +304,6 @@ export function SanitizeInboxMessageBody(
 
 function formatCleanBody(raw: string): string {
     const base = looksLikeHtmlDocument(raw) ? StripHtmlToCleanPlainText(raw) : decodeHtmlEntities(raw);
-    const stripped = stripInlineTrackingTokens(base, MAX_READABLE_INLINE_URL_LENGTH);
-
-    return stripped
-        .replace(/\r\n?/g, '\n')
-        .split('\n')
-        .map((line) =>
-            line
-                .replace(/\s*\(\s*\)\s*/g, ' ')
-                .replace(/\s*\[\s*\]\s*/g, ' ')
-                .replace(/[ \t]{2,}/g, ' ')
-                .trim(),
-        )
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+    const stripped = stripTrackingArtifactsOnly(base, false);
+    return reflowEmailParagraphs(stripped);
 }

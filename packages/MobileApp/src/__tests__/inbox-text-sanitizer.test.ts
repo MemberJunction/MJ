@@ -4,6 +4,7 @@ import {
     SanitizeInboxSnippet,
     StripHtmlToCleanPlainText,
 } from '@/inbox/inbox-text-sanitizer';
+import { MapUnifiedInboxMessageRow } from '@/data/services/unified-inbox';
 
 describe('inbox-text-sanitizer', () => {
     it('strips Substack & PitchBook bracketed tracking-pixel URLs from snippets', () => {
@@ -67,5 +68,89 @@ describe('inbox-text-sanitizer', () => {
         expect(clean).toContain('Safe');
         expect(clean).toContain('<div>');
         expect(clean).toContain('text');
+    });
+
+    describe('Blocker 3 regressions: preserves legitimate URLs, emojis, code tokens, visible HTML, and outbound bodies', () => {
+        it('preserves verification links, docs links, /open/123, and long >60-char meeting URLs in complete messages', () => {
+            expect(SanitizeInboxMessageBody('Confirm https://example.org/verify?token=abc')).toBe(
+                'Confirm https://example.org/verify?token=abc',
+            );
+            expect(SanitizeInboxMessageBody('Docs [https://example.org/help]')).toBe(
+                'Docs [https://example.org/help]',
+            );
+            expect(SanitizeInboxMessageBody('https://example.org/open/123')).toBe(
+                'https://example.org/open/123',
+            );
+            const meetingInvite =
+                'Join Zoom: https://us02web.zoom.us/j/89123456789?pwd=LongMeetingPasswordToken1234567890abcdef';
+            expect(SanitizeInboxMessageBody(meetingInvite)).toBe(meetingInvite);
+        });
+
+        it('preserves code parentheses and empty brackets (foo() and [])', () => {
+            const msg = 'Call foo() then use []';
+            expect(SanitizeInboxMessageBody(msg)).toBe(msg);
+            expect(SanitizeInboxSnippet(msg)).toBe(msg);
+        });
+
+        it('preserves Unicode ZWJ emojis like 👨‍👩‍👧‍👦 across body, snippet, and HTML cleanup', () => {
+            const emojiText = 'Family 👨‍👩‍👧‍👦';
+            expect(SanitizeInboxMessageBody(emojiText)).toBe(emojiText);
+            expect(SanitizeInboxSnippet(emojiText)).toBe(emojiText);
+            expect(StripHtmlToCleanPlainText(`<p>${emojiText}</p>`)).toBe(emojiText);
+        });
+
+        it('never strips visible HTML with opacity:0.9 while still stripping opacity:0 and 1x1 hidden tracking tags', () => {
+            expect(SanitizeInboxMessageBody('<p style="opacity:0.9">Visible</p><p>Next</p>')).toBe(
+                'Visible\nNext',
+            );
+            expect(
+                StripHtmlToCleanPlainText(
+                    '<div style="opacity:0">Hidden zero</div><div style="opacity: 0.0; color: red">Hidden zero float</div><iframe width="1" height="1" src="https://track.example.com"></iframe><p style="opacity:0.9">Kept</p>',
+                ),
+            ).toBe('Kept');
+        });
+
+        it('reflows fragmented Substack newsletter line wraps cleanly without excessive vertical gaps', () => {
+            const fragmented = [
+                'The More AI Can Build, the More Trust Is Worth',
+                '',
+                'Forwarded this email? Subscribe here',
+                '',
+                'for more',
+                '',
+                '',
+                'THE MORE AI CAN BUILD, THE MORE TRUST IS',
+                'WORTH',
+                '',
+                'READ IN',
+                'APP',
+                '',
+                'Happy New Year! I hope you all had time to reflect',
+                'on the year that was, recharge with your family,',
+                'and prep for the insane speed',
+                'of AI to come in 2027.',
+            ].join('\n');
+
+            const clean = SanitizeInboxMessageBody(fragmented);
+            expect(clean).toContain('Forwarded this email? Subscribe here for more');
+            expect(clean).toContain('THE MORE AI CAN BUILD, THE MORE TRUST IS WORTH');
+            expect(clean).toContain('READ IN APP');
+            expect(clean).toContain(
+                'Happy New Year! I hope you all had time to reflect on the year that was, recharge with your family, and prep for the insane speed of AI to come in 2027.',
+            );
+            expect(clean).not.toContain('\n\n\n');
+        });
+
+        it('preserves outbound user-authored plain-text bodies verbatim in MapUnifiedInboxMessageRow', () => {
+            const outboundBody =
+                'Confirm https://example.org/verify?token=abc\nCall foo() then use []\nFamily 👨‍👩‍👧‍👦';
+            const mapped = MapUnifiedInboxMessageRow({
+                ID: 'M-OUT-1',
+                ThreadID: 'T-1',
+                Direction: 'Outbound',
+                BodyPlainText: outboundBody,
+            });
+            expect(mapped.BodyText).toBe(outboundBody);
+        });
     });
 });
