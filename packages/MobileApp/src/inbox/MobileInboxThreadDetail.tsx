@@ -12,11 +12,12 @@ import {
     TextInput,
     View,
 } from 'react-native';
+import { Metadata } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import { SanitizeInboxSnippet } from '@/inbox/inbox-text-sanitizer';
-import { PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
+import { IsEmailSourceChannel, PrepareRenderableEmailHtml } from '@/inbox/email-html-sanitizer';
 import { MobileHtmlEmailBody } from '@/inbox/MobileHtmlEmailBody';
 import {
     LoadInboxThreadMessagesFromMJ,
@@ -40,7 +41,6 @@ import {
     CanArchiveInboxThread,
     CanDeleteInboxThread,
     DeduplicateInboxLinkedEntities,
-    DeduplicateInboxParticipants,
     FormatCompactParticipantSummary,
     INBOX_CHANNEL_LABELS,
     MAX_INLINE_HEADER_LINK_PILLS,
@@ -84,6 +84,7 @@ export interface MobileInboxThreadDetailProps {
     readonly OnDelete?: (threadKey: string) => void;
     /** Optional handler for opening linked MJ entity records. */
     readonly OnOpenEntityRecord?: (entityName: string, recordId: string) => void;
+    readonly CurrentUserEmail?: string | null;
     /** Optional injected messages (for fixture mode / deterministic tests). */
     readonly InitialMessages?: readonly InboxMessageItem[];
     /** Optional message-loader override (defaults to {@link LoadInboxThreadMessagesFromMJ}). */
@@ -189,6 +190,7 @@ export function MobileInboxThreadDetail({
     OnArchive,
     OnDelete,
     OnOpenEntityRecord,
+    CurrentUserEmail = Metadata.Provider?.CurrentUser?.Email, // global-provider-ok: single-provider mobile client
     InitialMessages,
     OnLoadMessages,
     OnSendReply,
@@ -374,7 +376,7 @@ export function MobileInboxThreadDetail({
                 : liveParticipants.length > 0
                   ? liveParticipants
                   : messageSenders;
-        return FormatCompactParticipantSummary(DeduplicateInboxParticipants(rawParticipants));
+        return FormatCompactParticipantSummary(rawParticipants);
     }, [Thread.Participants, liveParticipants, messages]);
     const rawEffectiveInvite = Thread.MeetingInvite ?? liveMeetingInvite;
     const effectiveMeetingInvite = useMemo(() => {
@@ -563,6 +565,15 @@ export function MobileInboxThreadDetail({
     }, [replyText, sendingReply, OnSendReply, Thread]);
 
     const channelColor = ResolveInboxChannelAccent(Thread.Channel, Colors);
+    // Normalization also maps unsupported channels to email. Require a positive raw kind
+    // before inferring self by address, otherwise keep the normal two-peer header.
+    const rawSourceChannelKind = Thread.RawSourceChannelKind?.trim() ||
+        messages.find(m => UUIDsEqual(m.ThreadID, Thread.ThreadKey) && m.RawSourceChannelKind?.trim())?.RawSourceChannelKind;
+    const currentEmail = CurrentUserEmail?.trim().toLowerCase();
+    const isDirectEmail = rawSourceChannelKind && IsEmailSourceChannel(Thread.Channel, rawSourceChannelKind) &&
+        participantSummary.AllParticipants.length <= 2 &&
+        participantSummary.AllParticipants.some(p => p.IsSelf || (currentEmail && p.Address?.trim().toLowerCase() === currentEmail));
+    const showParticipants = participantSummary.TotalCount >= 2 && !isDirectEmail;
     const priorityColors = Thread.Priority
         ? ResolveInboxPriorityColors(Thread.Priority, Colors)
         : null;
@@ -746,7 +757,7 @@ export function MobileInboxThreadDetail({
                         </View>
                     </View>
 
-                    {participantSummary.TotalCount >= 2 ? (
+                    {showParticipants ? (
                         <Pressable
                             testID="inbox-detail-participants-trigger"
                             accessibilityRole="button"
