@@ -161,11 +161,12 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     'INCREMENT', 'MINVALUE', 'MAXVALUE', 'CYCLE',
     // DELIBERATELY ABSENT, for the same reason `USER` is (see the baseline test's reverse guard):
     // `LEVEL`, `MODE`, `OPTION`, `START`, `CACHE`, `ROLE`, `PASSWORD`, `LOGIN`, `DOMAIN`,
-    // `CLUSTER`, `POLICY`, `SEQUENCE`, `LOCAL`, `SKIP`, `EXCLUSIVE`, `SOURCE`. Every one is a
-    // NON-reserved PostgreSQL word — legal as a bare column name — and a believable ALL-CAPS
-    // column in a customer schema this repo's baseline cannot see. MJ emits none of them through
-    // `ExecuteSQL` on PostgreSQL, so adding them would trade a real risk for no benefit. If a
-    // future statement needs one, add it WITH the statement, not speculatively.
+    // `CLUSTER`, `POLICY`, `SEQUENCE`, `LOCAL`, `EXCLUSIVE`, `SOURCE`, and standalone `SKIP`.
+    // Every one is a NON-reserved PostgreSQL word — legal as a bare column name — and a believable
+    // ALL-CAPS column in a customer schema this repo's baseline cannot see. `SKIP` is handled ONLY
+    // as the contextual pair `SKIP LOCKED` in `PostgreSQLContextualStructuralKeywords` below, so
+    // `FOR UPDATE SKIP LOCKED` stays bare while standalone `SELECT SKIP FROM t` stays quoted. If a
+    // future statement needs another word above, add it WITH the statement, not speculatively.
 ]);
 
 /**
@@ -245,12 +246,13 @@ export const PostgreSQLContextualStructuralKeywords: ReadonlyMap<string, Readonl
     ['INNER', new Set(['JOIN'])],
     ['CROSS', new Set(['JOIN'])],
     ['OUTER', new Set(['JOIN'])],
+    ['SKIP', new Set(['LOCKED'])],
 ]);
 
 /**
  * Every word that appears on the RIGHT of a pair above — the only words for which the reverse
- * lookup can possibly succeed. Gating on this makes the backwards scan run for three words
- * instead of every word in the statement (measured: it is the whole of the tokenizer's ~2x
+ * lookup can possibly succeed. Gating on this makes the backwards scan run for only those follower
+ * words instead of every word in the statement (measured: it is the whole of the tokenizer's ~2x
  * worst-case slowdown on whitespace-heavy input).
  */
 const PostgreSQLContextualFollowers: ReadonlySet<string> = new Set(

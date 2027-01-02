@@ -199,6 +199,7 @@ describe('quoting-policy tiers', () => {
             ['LEFT JOIN', 'SELECT * FROM a Left Join b ON x', 'SELECT * FROM a Left Join b ON x'],
             ['INNER JOIN', 'SELECT * FROM a Inner Join b ON x', 'SELECT * FROM a Inner Join b ON x'],
             ['FULL OUTER JOIN', 'SELECT * FROM a Full Outer Join b ON x', 'SELECT * FROM a Full Outer Join b ON x'],
+            ['SKIP LOCKED', 'SELECT * FROM t FOR UPDATE SKIP LOCKED', 'SELECT * FROM t FOR UPDATE SKIP LOCKED'],
         ])('leaves %s bare', (_label, input, expected) => expect(q(input)).toBe(expected));
 
         it.each([
@@ -206,6 +207,8 @@ describe('quoting-policy tiers', () => {
             ['Group', 'SELECT Group FROM t', 'SELECT "Group" FROM t'],
             ['Left', 'SELECT Left FROM t', 'SELECT "Left" FROM t'],
             ['Right', 'SELECT Right, Other FROM t', 'SELECT "Right", "Other" FROM t'],
+            ['Skip', 'SELECT Skip FROM t', 'SELECT "Skip" FROM t'],
+            ['SKIP', 'SELECT SKIP FROM t', 'SELECT "SKIP" FROM t'],
         ])('quotes %s when it is NOT followed by its partner', (_l, input, expected) =>
             expect(q(input)).toBe(expected));
 
@@ -227,7 +230,7 @@ describe('quoting-policy tiers', () => {
             // The reverse lookup has to agree with the forward one. A dot-qualified key never
             // reaches the contextual tier, so pairing backwards against it makes the two passes
             // disagree: pass 1 gives `o."Order" By`, pass 2 gives `o."Order" "By"`.
-            for (const input of ['SELECT o.Order By Name FROM t o', 'FROM a.Left Join b', 'SELECT "Order" By Name']) {
+            for (const input of ['SELECT o.Order By Name FROM t o', 'FROM a.Left Join b', 'SELECT "Order" By Name', 'SELECT t.Skip Locked FROM t', 'SELECT "SKIP" Locked FROM t']) {
                 expect(q(q(input)), `not idempotent: ${input}`).toBe(q(input));
             }
         });
@@ -239,11 +242,13 @@ describe('quoting-policy tiers', () => {
             // module exists to prevent.
             expect(q('-- newest first, reverse order\nBy = 1')).toBe('-- newest first, reverse order\n"By" = 1');
             expect(q('-- LEFT\nJoin = 1')).toBe('-- LEFT\n"Join" = 1');
+            expect(q('-- SKIP\nLocked = 1')).toBe('-- SKIP\n"Locked" = 1');
             // A block comment is not a line comment: the scan may cross it, and `order` inside it
             // is still not a SQL word — but `previousWord` stops at the `/` either way.
             expect(q('/* reverse order */\nBy = 1')).toBe('/* reverse order */\n"By" = 1');
             // …and a genuine pair split across a newline must STILL pair.
             expect(q('SELECT * FROM t Order\nBy Name')).toBe('SELECT * FROM t Order\nBy "Name"');
+            expect(q('SELECT * FROM t FOR UPDATE SKIP\nLOCKED')).toBe('SELECT * FROM t FOR UPDATE SKIP\nLOCKED');
         });
     });
 
