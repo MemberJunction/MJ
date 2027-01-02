@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MJGlobal, ValidationResult } from '@memberjunction/global';
-import { ServerOperationScopeManager, UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import { ServerOperationScopeManager, UserInfo, type IMetadataProvider, type PostCommitTask, type RunViewParams } from '@memberjunction/core';
 import {
     BaseHumanTaskProvider,
     type HumanTaskRaiseResult,
@@ -164,6 +164,27 @@ describe('MJAIAgentRequestEntityServer — a request raised through a provider',
             ContextUser: OWNER,
         });
         expect(r.ResponseByUserID).toBe(OWNER.ID);
+    });
+
+    it("keeps the provider's copy until the caller's transaction commits, and for good if it rolls back", async () => {
+        let pending: PostCommitTask[] = [];
+        const inTransaction = (): TestRequest => {
+            const r = answeredRequest(OWNER);
+            Object.assign(r.ProviderToUse, { RunAfterCommit: (task: PostCommitTask) => void pending.push(task) });
+            return r;
+        };
+
+        await inTransaction().Save();
+        await settle();
+        expect(withdrawn).toHaveLength(0);
+        pending = []; // rolled back
+        await settle();
+        expect(withdrawn).toHaveLength(0);
+
+        await inTransaction().Save();
+        for (const task of pending) await task();
+        await settle();
+        expect(withdrawn).toHaveLength(1);
     });
 
     it("does not withdraw when the provider itself answered, and records who decided there", async () => {

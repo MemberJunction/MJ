@@ -1,7 +1,7 @@
 import { BaseEntity, BaseEntityResult, IEntityDataProvider, IMetadataProvider, LogError, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 
-import { CreateShareNotification, ShareNotificationInput } from './shareNotification';
+import { CreateShareNotificationAfterCommit, ShareNotificationInput } from './shareNotification';
 
 /**
  * Shared lifecycle for the four user-grantee sharing permission entities
@@ -84,8 +84,8 @@ export function checkShareManagePermission(
  *  - bail on updates (`isNewShare === false`)
  *  - resolve the effective grantor ID (falls back to ContextCurrentUser.ID)
  *  - let `payloadBuilder` return `null` to skip (e.g., Role-grantee ACRs)
- *  - fire-and-forget via `void CreateShareNotification(...)` — notification
- *    failures never fail the save.
+ *  - fire-and-forget via `CreateShareNotificationAfterCommit(...)` — sent once the
+ *    caller's transaction commits; notification failures never fail the save.
  */
 export function AsShareMetadataProvider(provider: IEntityDataProvider | null | undefined): IMetadataProvider | null {
     if (!provider) {
@@ -153,7 +153,7 @@ export async function DispatchShareNotificationAfterSave(
 
     try {
         const input = await payloadBuilder(provider, grantorId);
-        if (input) void CreateShareNotification(input);
+        if (input) CreateShareNotificationAfterCommit(input);
     } catch {
         // Defensive: payload builder never fails the save.
     }
