@@ -17,6 +17,7 @@
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/tag-engine": minor
 "@memberjunction/templates": minor
 ---
 
