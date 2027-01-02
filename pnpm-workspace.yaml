@@ -71,6 +71,8 @@ minimumReleaseAgeExclude:
   - baseline-browser-mapping@2.11.0
   # Renovate security update: axios@1.22.0
   - axios@1.22.0
+  # Renovate security update: mammoth@1.12.3
+  - mammoth@1.12.3
 
 packages:
   - 'packages/*'
