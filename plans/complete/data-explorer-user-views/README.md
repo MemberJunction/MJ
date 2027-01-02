@@ -5,7 +5,7 @@
 
 Archived design and tracking plans superseded by the shipped implementation:
 
-- [p6-viewtype-plugin-design-from-amith.md](p6-viewtype-plugin-design-from-amith.md) — ViewType plug-in architecture design notes
+- [p6-viewtype-plugin-design.md](p6-viewtype-plugin-design.md) — ViewType plug-in architecture design notes
 - [view-type-full-plugin-migration.md](view-type-full-plugin-migration.md) — Unified dynamic-mount ViewType plug-in migration plan
 - [viewing-system-navigation-fixes.md](viewing-system-navigation-fixes.md) — Data Explorer & Explorer view navigation state fixes
 - [viewing-system-regression-catalog.md](viewing-system-regression-catalog.md) — Viewing system verification checklist

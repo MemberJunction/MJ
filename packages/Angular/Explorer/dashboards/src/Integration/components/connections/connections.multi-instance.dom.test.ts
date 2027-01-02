@@ -50,20 +50,20 @@ function createComponent(): MultiInstanceComponent {
 describe('ConnectionsComponent — multi-instance fields', () => {
     it('auto-derives a SQL-safe InstanceCode slug from ConnectionName until manually edited', () => {
         const c = createComponent();
-        c.OnConnectionNameChange('Blue Cypress Rasa');
-        expect(c.ConnectionInstanceCode).toBe('blue_cypress_rasa');
+        c.OnConnectionNameChange('Northstar West Rasa');
+        expect(c.ConnectionInstanceCode).toBe('northstar_west_rasa');
 
         c.OnConnectionNameChange('   ');
         expect(c.ConnectionInstanceCode).toBe('');
 
-        c.OnInstanceCodeChange('bluecypress');
-        c.OnConnectionNameChange('Blue Cypress Renamed');
-        expect(c.ConnectionInstanceCode).toBe('bluecypress');
+        c.OnInstanceCodeChange('northstar');
+        c.OnConnectionNameChange('Northstar West Renamed');
+        expect(c.ConnectionInstanceCode).toBe('northstar');
     });
 
     it('blocks advancing from Step 2 when InstanceCode is invalid or empty in Per Instance mode', () => {
         const c = createComponent();
-        c.ConnectionName = 'Blue Cypress';
+        c.ConnectionName = 'Northstar West';
         c.ConnectionInstanceCode = 'Invalid-Slug|1';
         expect(c.IsInstanceCodeValid(c.ConnectionInstanceCode)).toBe(false);
         expect(c.IsInstanceCodeValid('eu__west')).toBe(false);
@@ -74,7 +74,7 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         c.ConnectionInstanceCode = '';
         expect(c.IsNextDisabled).toBe(true);
 
-        c.ConnectionInstanceCode = 'bluecypress';
+        c.ConnectionInstanceCode = 'northstar';
         expect(c.IsInstanceCodeValid(c.ConnectionInstanceCode)).toBe(true);
         expect(c.IsNextDisabled).toBe(false);
     });
@@ -82,7 +82,7 @@ describe('ConnectionsComponent — multi-instance fields', () => {
     it('computes derived schema preview for Shared vs Per Instance storage modes', () => {
         const c = createComponent();
         expect(c.GetDerivedSchemaPreview('rasa', 'sidecar', 'Shared')).toBe('rasa');
-        expect(c.GetDerivedSchemaPreview('rasa', 'bluecypress', 'Per Instance')).toBe('rasa_bluecypress');
+        expect(c.GetDerivedSchemaPreview('rasa', 'northstar', 'Per Instance')).toBe('rasa_northstar');
     });
 
     it('locks InstanceCode and StorageMode in Edit panel once mapped and previously set, but allows legacy NULL adoption', () => {
@@ -98,7 +98,7 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         expect(c.IsEditMultiInstanceLocked).toBe(false);
 
         // Connection with InstanceCode already set and entity maps present: locked
-        c.EditOriginalInstanceCode = 'bluecypress';
+        c.EditOriginalInstanceCode = 'northstar';
         expect(c.IsEditMultiInstanceLocked).toBe(true);
 
         // Connection with InstanceCode set but zero entity maps: unlocked

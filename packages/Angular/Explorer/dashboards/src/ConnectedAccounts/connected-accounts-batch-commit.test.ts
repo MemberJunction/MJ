@@ -46,7 +46,7 @@ function makeFakeBinding(overrides: Partial<FakeBindingEntity>): FakeBindingEnti
 describe('CommitConnectedAccountBindingBatch & MergeCommittedBindingsIntoList (H2 + H3 + L4)', () => {
     function createProvider(getEntityObj: () => FakeBindingEntity) {
         const provider = CreateFakeProvider({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'Owner' },
             entityByName: (name: string) =>
                 new EntityInfo({
                     ID: name === 'MJ: AI Agents' ? 'ent-agents' : 'ent-apps',

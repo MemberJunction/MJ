@@ -587,7 +587,7 @@ describe('MarkdownArtifactViewerComponent R3 Fixes', () => {
         '---',
         'title: "Q4 Enterprise Roadmap"',
         'subtitle: "Executive Summary & Delivery Milestones"',
-        'author: "Amith Nair"',
+        'author: "Alex Nair"',
         'date: "2026-11-17"',
         'category: "Strategy"',
         'tags: [roadmap, enterprise, ai]',
@@ -602,7 +602,7 @@ describe('MarkdownArtifactViewerComponent R3 Fixes', () => {
       expect(parsed).toEqual({
         Title: 'Q4 Enterprise Roadmap',
         Subtitle: 'Executive Summary & Delivery Milestones',
-        Author: 'Amith Nair',
+        Author: 'Alex Nair',
         Date: '2026-11-17',
         Category: 'Strategy',
         Tags: ['roadmap', 'enterprise', 'ai'],

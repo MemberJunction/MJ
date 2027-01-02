@@ -6,7 +6,7 @@ Validate that MemberJunction CodeGen produces identical artifacts when run again
 
 **Branch**: `postgres-5-0-implementation` (Docker only)
 **Ground Truth**: `next` branch CodeGen (battle-tested on SQL Server)
-**Supervisor**: Amith (host) — CC in Docker does all work
+**Supervisor**: Alex (host) — CC in Docker does all work
 
 ## Architecture Notes
 

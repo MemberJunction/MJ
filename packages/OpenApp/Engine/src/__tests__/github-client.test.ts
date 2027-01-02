@@ -106,13 +106,13 @@ beforeEach(() => {
 
 describe('ParseGitHubUrl', () => {
     it('parses a standard GitHub URL (no subpath)', () => {
-        const result = ParseGitHubUrl('https://github.com/BlueCypress/SaaS');
-        expect(result).toEqual({ Owner: 'BlueCypress', Repo: 'SaaS', Subpath: undefined });
+        const result = ParseGitHubUrl('https://github.com/NorthstarOrg/SampleApp');
+        expect(result).toEqual({ Owner: 'NorthstarOrg', Repo: 'SampleApp', Subpath: undefined });
     });
 
     it('parses a .git URL', () => {
-        const result = ParseGitHubUrl('https://github.com/BlueCypress/SaaS.git');
-        expect(result).toEqual({ Owner: 'BlueCypress', Repo: 'SaaS', Subpath: undefined });
+        const result = ParseGitHubUrl('https://github.com/NorthstarOrg/SampleApp.git');
+        expect(result).toEqual({ Owner: 'NorthstarOrg', Repo: 'SampleApp', Subpath: undefined });
     });
 
     it('parses a multi-app URL with an in-repo subpath', () => {
@@ -545,10 +545,10 @@ describe('TokenMap resolution', () => {
 
         const options: GitHubClientOptions = {
             Token: 'default-token',
-            TokenMap: { 'https://github.com/BlueCypress/SaaS': 'saas-token' },
+            TokenMap: { 'https://github.com/NorthstarOrg/SampleApp': 'saas-token' },
         };
 
-        await FetchManifestFromGitHub('https://github.com/bluecypress/saas', undefined, options);
+        await FetchManifestFromGitHub('https://github.com/northstarorg/sampleapp', undefined, options);
         expect(lastAuth()).toBe('saas-token');
     });
 

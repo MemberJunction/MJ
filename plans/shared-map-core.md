@@ -3,8 +3,8 @@
 ## Status
 - **Status**: Draft
 - **Created**: 2026-04-11
-- **Author**: Amith Nagarajan + Claude
-- **Branch**: amith-nagarajan/shared-map-core
+- **Author**: Alex Morgan + Claude
+- **Branch**: alex-morgan/shared-map-core
 
 ## Overview
 

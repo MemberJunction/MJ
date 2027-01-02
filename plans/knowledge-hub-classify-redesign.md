@@ -2,7 +2,7 @@
 
 **Branch:** `knowledge-hub-classify-redesign` (tracks `origin/knowledge-hub-classify-redesign`, cut from `next`)
 **Status:** Plan → Mockup (awaiting feedback) → Full implementation
-**Owner:** Amith / Claude
+**Owner:** Alex / Claude
 **Created:** 2026-05-31
 
 ---

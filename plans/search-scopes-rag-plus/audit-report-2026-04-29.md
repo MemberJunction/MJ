@@ -1,6 +1,6 @@
 # RAG_plan.md production-readiness audit
 
-**Branch:** `amith-nagarajan/search-scopes-rag-plus`
+**Branch:** `alex-morgan/search-scopes-rag-plus`
 **Audit run:** 2026-04-29
 **Scope:** All 47 P-tasks across Phases 2A, 2B, 2C, 2D, 3, 4, 5, 6.
 **Method:** Static inventory (8 parallel Explore agents) + targeted runtime tests

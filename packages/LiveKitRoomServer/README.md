@@ -44,7 +44,7 @@ LIVEKIT_API_SECRET=...
 import { LiveKitTokenService } from '@memberjunction/livekit-room-server';
 
 const tokens = new LiveKitTokenService();              // reads env, or pass { ServerUrl, ApiKey, ApiSecret }
-const human = await tokens.MintClientToken('support-42', 'user-abc', 'Amith');
+const human = await tokens.MintClientToken('support-42', 'user-abc', 'Alex Morgan');
 // → { ServerUrl, Token, Identity, RoomName }  — hand Token to <mj-livekit-room>
 
 // Hidden subscribe-only observer token (`observer` role, VideoGrant.hidden = true)
