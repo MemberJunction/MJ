@@ -1,4 +1,4 @@
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseEntity, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { MJAIVendorAgreementTermEntity } from '@memberjunction/core-entities';
 
@@ -248,34 +248,100 @@ export class MJAIVendorAgreementTermEntityExtended extends MJAIVendorAgreementTe
             return;
         }
 
+        // Inspect already-validated sibling writes queued in the SAME TransactionGroup so an atomic
+        // rollover (close prior EffectiveTo + insert successor EffectiveFrom in one TransactionGroup)
+        // sees the pending close, and two overlapping new creates in the same group still fail closed.
+        const pendingUpdatedById = new UUIDMap<MJAIVendorAgreementTermEntity>();
+        const pendingDeletedIds = new UUIDSet();
+        const pendingCreatedTerms: MJAIVendorAgreementTermEntity[] = [];
+        const pendingItems = this.TransactionGroup?.GetAllPendingItemsSnapshot?.() ?? [];
+        for (const item of pendingItems) {
+            const candidate = item.BaseEntity;
+            if (candidate === this || !(candidate instanceof MJAIVendorAgreementTermEntity)) {
+                continue;
+            }
+            if (this.ID && candidate.ID && UUIDsEqual(candidate.ID, this.ID)) {
+                continue;
+            }
+            if (item.OperationType === 'Delete') {
+                if (candidate.ID) {
+                    pendingDeletedIds.Add(candidate.ID);
+                }
+            } else if (item.OperationType === 'Update') {
+                if (candidate.ID) {
+                    pendingUpdatedById.Set(candidate.ID, candidate);
+                }
+            } else if (item.OperationType === 'Create') {
+                pendingCreatedTerms.push(candidate);
+            }
+        }
+
         for (const sibling of viewResult.Results) {
             if (this.ID && UUIDsEqual(sibling.ID, this.ID)) {
                 continue;
             }
+            if (sibling.ID && pendingDeletedIds.Has(sibling.ID)) {
+                continue;
+            }
+
+            const effectiveSibling = (sibling.ID ? pendingUpdatedById.Get(sibling.ID) : undefined) ?? sibling;
+            if (!UUIDsEqual(effectiveSibling.AgreementID, this.AgreementID)) {
+                continue;
+            }
 
             const sameScope =
-                (this.ModelID == null && sibling.ModelID == null) ||
-                (this.ModelID != null && sibling.ModelID != null && UUIDsEqual(this.ModelID, sibling.ModelID));
+                (this.ModelID == null && effectiveSibling.ModelID == null) ||
+                (this.ModelID != null && effectiveSibling.ModelID != null && UUIDsEqual(this.ModelID, effectiveSibling.ModelID));
             if (!sameScope) {
                 continue;
             }
 
-            if (EffectiveDateWindowsOverlap(this.EffectiveFrom, this.EffectiveTo, sibling.EffectiveFrom, sibling.EffectiveTo)) {
-                const siblingFromIso = sibling.EffectiveFrom instanceof Date ? sibling.EffectiveFrom.toISOString() : String(sibling.EffectiveFrom);
-                const siblingToIso = sibling.EffectiveTo
-                    ? sibling.EffectiveTo instanceof Date
-                        ? sibling.EffectiveTo.toISOString()
-                        : String(sibling.EffectiveTo)
+            if (EffectiveDateWindowsOverlap(this.EffectiveFrom, this.EffectiveTo, effectiveSibling.EffectiveFrom, effectiveSibling.EffectiveTo)) {
+                const siblingFromIso = effectiveSibling.EffectiveFrom instanceof Date ? effectiveSibling.EffectiveFrom.toISOString() : String(effectiveSibling.EffectiveFrom);
+                const siblingToIso = effectiveSibling.EffectiveTo
+                    ? effectiveSibling.EffectiveTo instanceof Date
+                        ? effectiveSibling.EffectiveTo.toISOString()
+                        : String(effectiveSibling.EffectiveTo)
                     : 'open-ended';
                 result.Errors.push(
                     new ValidationErrorInfo(
                         'EffectiveFrom',
-                        `Effective date window overlaps existing term row '${sibling.ID}' ([${siblingFromIso}, ${siblingToIso})) for the same agreement and model scope.`,
+                        `Effective date window overlaps existing term row '${effectiveSibling.ID}' ([${siblingFromIso}, ${siblingToIso})) for the same agreement and model scope.`,
                         this.EffectiveFrom,
                         ValidationErrorType.Failure
                     )
                 );
-                break;
+                return;
+            }
+        }
+
+        // Also check against other pending Create terms queued in the SAME TransactionGroup
+        for (const pendingCreate of pendingCreatedTerms) {
+            if (!UUIDsEqual(pendingCreate.AgreementID, this.AgreementID)) {
+                continue;
+            }
+            const sameScope =
+                (this.ModelID == null && pendingCreate.ModelID == null) ||
+                (this.ModelID != null && pendingCreate.ModelID != null && UUIDsEqual(this.ModelID, pendingCreate.ModelID));
+            if (!sameScope) {
+                continue;
+            }
+            if (EffectiveDateWindowsOverlap(this.EffectiveFrom, this.EffectiveTo, pendingCreate.EffectiveFrom, pendingCreate.EffectiveTo)) {
+                const siblingFromIso = pendingCreate.EffectiveFrom instanceof Date ? pendingCreate.EffectiveFrom.toISOString() : String(pendingCreate.EffectiveFrom);
+                const siblingToIso = pendingCreate.EffectiveTo
+                    ? pendingCreate.EffectiveTo instanceof Date
+                        ? pendingCreate.EffectiveTo.toISOString()
+                        : String(pendingCreate.EffectiveTo)
+                    : 'open-ended';
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'EffectiveFrom',
+                        `Effective date window overlaps another pending term in this transaction ([${siblingFromIso}, ${siblingToIso})) for the same agreement and model scope.`,
+                        this.EffectiveFrom,
+                        ValidationErrorType.Failure
+                    )
+                );
+                return;
             }
         }
     }

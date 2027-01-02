@@ -17,6 +17,7 @@ import type {
     MJRedactionModeEntity,
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
     MJAlertComponent,
@@ -296,6 +297,65 @@ describe('AI Governance Hub Resource Components (DOM)', () => {
         await fixture.componentInstance.VerifyActiveTerms();
         expect(confirm.confirmSpy).toHaveBeenCalledTimes(1);
         expect(submitSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('aborts TransactionGroup and NEVER calls Submit when successor Save() returns false during term rollover', async () => {
+        stubAIEngine();
+        const confirm = createConfirmStub(true);
+        const notifySpy = vi.fn();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+            CreateSimpleNotification: notifySpy,
+        } as unknown as MJNotificationService);
+
+        const submitSpy = vi.fn(async () => true);
+        const abortSpy = vi.fn();
+        const fakeTg = { Submit: submitSpy, Abort: abortSpy } as unknown as TransactionGroupBase;
+        let saveCall = 0;
+        const provider = Object.assign(CreateFakeProvider(), {
+            CreateTransactionGroup: vi.fn(async () => fakeTg),
+            GetEntityObject: vi.fn(async () => {
+                const draft: Record<string, unknown> = {
+                    ID: '',
+                    LatestResult: { CompleteMessage: 'Effective date window overlaps existing term row' },
+                    Load: vi.fn(async (id: string) => {
+                        draft['ID'] = id;
+                        return true;
+                    }),
+                    Save: vi.fn(async () => {
+                        saveCall++;
+                        // Prior close succeeds (call 1), new successor fails validation (call 2)
+                        return saveCall === 1;
+                    }),
+                };
+                return draft;
+            }) as unknown as IMetadataProvider['GetEntityObject'],
+        });
+
+        const fixture = renderComponentFixture(AIGovernanceAgreementsComponent, {
+            imports: SHARED_IMPORTS,
+            declarations: [AIGovernanceAgreementsComponent],
+            providers: [
+                { provide: NavigationService, useValue: createNavServiceStub() },
+                { provide: MJConfirmService, useValue: confirm.service },
+            ],
+            inputs: { Provider: provider },
+        });
+        await fixture.componentInstance.ngOnInit();
+
+        fixture.componentInstance.OpenTermRolloverDialog();
+        // Also verify datetime-local strings with seconds parse cleanly
+        fixture.componentInstance.TermRolloverDraft.EffectiveFrom = '2028-06-15T12:34:56';
+        fixture.componentInstance.OnRolloverEffectiveFromChange();
+        await fixture.componentInstance.SaveNewTermVersion();
+
+        expect(saveCall).toBe(2);
+        expect(abortSpy).toHaveBeenCalledTimes(1);
+        expect(submitSpy).not.toHaveBeenCalled();
+        expect(notifySpy).toHaveBeenCalledWith(
+            expect.stringContaining('overlaps existing term row'),
+            'error',
+            5000,
+        );
     });
 
     it('persists AgreementType edits on Draft agreements while preserving unknown ConfigurationObject keys', async () => {

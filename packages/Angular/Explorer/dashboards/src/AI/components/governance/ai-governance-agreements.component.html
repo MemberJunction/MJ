@@ -419,7 +419,7 @@
                 </div>
                 <div class="gov-field">
                     <label class="gov-field-label">Effective From (UTC Inclusive)</label>
-                    <input type="datetime-local" class="gov-input" [(ngModel)]="TermRolloverDraft.EffectiveFrom" />
+                    <input type="datetime-local" class="gov-input" [(ngModel)]="TermRolloverDraft.EffectiveFrom" (ngModelChange)="OnRolloverEffectiveFromChange()" />
                 </div>
             </div>
 

@@ -76,13 +76,14 @@ interface TermRolloverDraftForm {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AIGovernanceAgreementsComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
-    /** Minimum lead offset (60 seconds) applied to default rollover UTC timestamps so closing prior open-ended terms never trips the 5-minute backdate guard. */
+    /** Minimum lead offset (60 seconds) applied to default rollover UTC timestamps so closing prior open-ended terms stays strictly ahead of recent starts. */
     private static readonly ROLLOVER_DEFAULT_LEAD_MS = 60_000;
-    /** Tolerance window (60 seconds) when checking that a rollover EffectiveFrom is not backdated in the past. */
-    private static readonly ROLLOVER_PAST_TOLERANCE_MS = 60_000;
+    /** Matches MJAIVendorAgreementTermEntityExtended's 5-minute (300,000 ms) backdate tolerance window. */
+    private static readonly ROLLOVER_PAST_TOLERANCE_MS = 300_000;
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly confirmService = inject(MJConfirmService);
+    private rolloverEffectiveFromUserEdited = false;
 
     public IsLoading = false;
     public IsSaving = false;
@@ -445,7 +446,13 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
                     freshTerm.VerifiedByUserID = userId;
                 }
                 freshTerm.TransactionGroup = tg;
-                await freshTerm.Save();
+                const queued = await freshTerm.Save();
+                if (!queued) {
+                    tg.Abort?.();
+                    const errMsg = freshTerm.LatestResult?.CompleteMessage ?? `Validation failed when verifying term "${cachedTerm.ID}".`;
+                    MJNotificationService.Instance?.CreateSimpleNotification(errMsg, 'error', 5000);
+                    return;
+                }
                 loadedEntities.push(freshTerm);
             }
 
@@ -478,8 +485,13 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
         if (!ag) return;
         const currentGeneral = this.SelectedAgreementTerms.find((t) => !t.ModelID) ?? this.SelectedAgreementTerms[0] ?? null;
         this.TermRolloverDraft = this.createEmptyTermDraft(currentGeneral);
+        this.rolloverEffectiveFromUserEdited = false;
         this.ShowTermRolloverDialog = true;
         this.cdr.markForCheck();
+    }
+
+    public OnRolloverEffectiveFromChange(): void {
+        this.rolloverEffectiveFromUserEdited = true;
     }
 
     public CloseTermRolloverDialog(): void {
@@ -496,10 +508,15 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
             MJNotificationService.Instance?.CreateSimpleNotification('Effective From (UTC) timestamp is required.', 'warning', 3500);
             return;
         }
-        const effectiveFrom = this.parseUtcDateTimeInput(effFromStr);
+        let effectiveFrom = this.parseUtcDateTimeInput(effFromStr);
         if (!effectiveFrom) {
             MJNotificationService.Instance?.CreateSimpleNotification('Effective From must be a valid UTC date/time.', 'warning', 4000);
             return;
+        }
+        // If the operator spent several minutes on the dialog without manually changing the default
+        // timestamp, refresh it to now + 1s so an untouched default never expires past the backdate window.
+        if (!this.rolloverEffectiveFromUserEdited && effectiveFrom.getTime() < Date.now()) {
+            effectiveFrom = new Date(Date.now() + 1000); // 1 second ahead of current UTC clock
         }
 
         const retentionParsed = ParseOptionalNonNegativeInteger(this.TermRolloverDraft.MaxRetentionDays, 'Max Retention Days');
@@ -517,10 +534,10 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
         );
 
         // Pre-validate against entity invariants BEFORE touching the database:
-        // 1. Closing an active open-ended term cannot backdate EffectiveTo into the past.
+        // 1. Closing an active open-ended term cannot backdate EffectiveTo beyond the 5-minute tolerance.
         if (openPrior.length > 0 && effectiveFrom.getTime() < Date.now() - AIGovernanceAgreementsComponent.ROLLOVER_PAST_TOLERANCE_MS) {
             MJNotificationService.Instance?.CreateSimpleNotification(
-                'Effective From cannot be in the past when closing an active open-ended term. Choose now or a future UTC timestamp.',
+                'Effective From cannot be more than 5 minutes in the past when closing an active open-ended term. Choose now or a future UTC timestamp.',
                 'warning',
                 5000,
             );
@@ -554,6 +571,7 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
                 );
                 const loaded = await freshPrior.Load(prior.ID);
                 if (!loaded) {
+                    tg.Abort?.();
                     MJNotificationService.Instance?.CreateSimpleNotification(
                         `Could not load prior term "${prior.ID}" for rollover.`,
                         'error',
@@ -563,7 +581,13 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
                 }
                 freshPrior.EffectiveTo = effectiveFrom;
                 freshPrior.TransactionGroup = tg;
-                await freshPrior.Save();
+                const priorQueued = await freshPrior.Save();
+                if (!priorQueued) {
+                    tg.Abort?.();
+                    const msg = freshPrior.LatestResult?.CompleteMessage ?? `Validation failed when closing prior term "${prior.ID}".`;
+                    MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
+                    return;
+                }
                 closedPriors.push(freshPrior);
             }
 
@@ -601,7 +625,14 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
                     : {}),
             };
             term.TransactionGroup = tg;
-            await term.Save();
+            const termQueued = await term.Save();
+            if (!termQueued) {
+                // CRITICAL: abort the entire TransactionGroup so prior term closes are NEVER submitted without the successor!
+                tg.Abort?.();
+                const msg = term.LatestResult?.CompleteMessage ?? 'Validation failed for new term version; rollover cancelled.';
+                MJNotificationService.Instance?.CreateSimpleNotification(msg, 'error', 5000);
+                return;
+            }
 
             const submitted = await tg.Submit();
             if (!submitted) {
@@ -725,11 +756,27 @@ export class AIGovernanceAgreementsComponent extends BaseResourceComponent imple
     }
 
     private parseUtcDateTimeInput(raw: string): Date | null {
-        const iso = raw.includes('T')
-            ? (raw.endsWith('Z') ? raw : `${raw}:00Z`.replace(/:00:00Z$/, ':00Z'))
-            : `${raw}T00:00:00Z`;
-        const parsed = new Date(iso);
-        return Number.isNaN(parsed.getTime()) ? null : parsed;
+        const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?Z?)?$/.exec(raw.trim());
+        if (!match) {
+            return null;
+        }
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+        const hour = match[4] ? Number(match[4]) : 0;
+        const minute = match[5] ? Number(match[5]) : 0;
+        const second = match[6] ? Number(match[6]) : 0;
+        const ms = match[7] ? Number(match[7].padEnd(3, '0')) : 0;
+        if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+            return null;
+        }
+        const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+        const parsed = new Date(utcMs);
+        // Guard against date overflow (e.g., 2027-02-31 rolling into March)
+        if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+            return null;
+        }
+        return parsed;
     }
 
     private publishAgentContext(): void {

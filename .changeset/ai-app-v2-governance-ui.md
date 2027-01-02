@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/ai-engine-base": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-shared": minor
 "@memberjunction/ng-explorer-core": minor

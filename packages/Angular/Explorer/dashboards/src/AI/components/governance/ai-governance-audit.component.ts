@@ -4,7 +4,7 @@ import { ResourceData } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDSet } from '@memberjunction/global';
 import {
     BuildGovernanceAgentContext,
     ComplianceAuditRow,
@@ -38,6 +38,7 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
     private static readonly MAX_AUDIT_ROWS = 200; // UI audit table window; full history remains queryable in SQL/Data Explorer
 
     private readonly cdr = inject(ChangeDetectorRef);
+    private loadSequence = 0;
 
     public IsLoading = false;
     public IsLoadingMore = false;
@@ -113,6 +114,7 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
     }
 
     public async LoadData(append: boolean = false): Promise<void> {
+        const seq = ++this.loadSequence;
         if (append) {
             this.IsLoadingMore = true;
         } else {
@@ -122,6 +124,7 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
         this.cdr.markForCheck();
         try {
             await this.Engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+            if (seq !== this.loadSequence) return;
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const extraFilter = this.buildExtraFilter();
             const startRow = append ? this.AuditRows.length : 0;
@@ -141,11 +144,12 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
                     'ErrorMessage',
                 ],
                 ExtraFilter: extraFilter,
-                OrderBy: 'RunAt DESC',
+                OrderBy: 'RunAt DESC, ID DESC',
                 StartRow: startRow,
                 MaxRows: AIGovernanceAuditComponent.MAX_AUDIT_ROWS,
                 ResultType: 'simple',
             });
+            if (seq !== this.loadSequence) return;
             if (!res.Success) {
                 this.LoadError = res.ErrorMessage || 'Failed to query MJ: AI Prompt Runs audit records.';
                 if (!append) {
@@ -154,16 +158,25 @@ export class AIGovernanceAuditComponent extends BaseResourceComponent implements
                 }
             } else {
                 const mapped = MapPromptRunsToAuditRows(res.Results ?? [], this.Engine.PrivacyRequirementsByID);
-                this.AuditRows = append ? [...this.AuditRows, ...mapped] : mapped;
+                if (append) {
+                    const existingIds = new UUIDSet(this.AuditRows.map((r) => r.RunID));
+                    const fresh = mapped.filter((r) => !existingIds.Has(r.RunID));
+                    this.AuditRows = [...this.AuditRows, ...fresh];
+                } else {
+                    this.AuditRows = mapped;
+                }
                 this.TotalAuditCount = Math.max(this.AuditRows.length, res.TotalRowCount ?? this.AuditRows.length);
             }
             this.publishAgentContext();
         } catch (err) {
+            if (seq !== this.loadSequence) return;
             this.LoadError = err instanceof Error ? err.message : 'Failed to load compliance audit log.';
         } finally {
-            this.IsLoading = false;
-            this.IsLoadingMore = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSequence) {
+                this.IsLoading = false;
+                this.IsLoadingMore = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
