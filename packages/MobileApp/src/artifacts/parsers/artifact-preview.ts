@@ -281,10 +281,55 @@ function formatMarkdownCopyText(raw: string): string {
         .trim();
 }
 
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasAnyNonWhitespaceOwnKey(obj: Record<string, unknown>): boolean {
+    for (const k in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, k) && k.trim().length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function extractExplicitColumnNames(rawCols: unknown): string[] | undefined {
+    if (!Array.isArray(rawCols)) return undefined;
+    const out: string[] = [];
+    for (const c of rawCols) {
+        const raw =
+            typeof c === 'string'
+                ? c
+                : isPlainObj(c)
+                  ? String(c.name ?? c.field ?? '')
+                  : '';
+        if (raw.trim().length > 0) {
+            out.push(raw);
+        }
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+function findFirstPlainObject(rows: readonly unknown[]): Record<string, unknown> | undefined {
+    for (let i = 0; i < rows.length; i++) {
+        const item = rows[i];
+        if (isPlainObj(item)) return item;
+    }
+    return undefined;
+}
+
+function hasCopyableRows(rows: readonly unknown[], explicitColumns?: readonly string[]): boolean {
+    const firstObj = findFirstPlainObject(rows);
+    if (!firstObj) return false;
+    if (explicitColumns && explicitColumns.some((c) => c.trim().length > 0)) {
+        return true;
+    }
+    return hasAnyNonWhitespaceOwnKey(firstObj);
+}
+
 function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly string[]): string {
-    const objects = rows.filter(
-        (r): r is Record<string, unknown> => typeof r === 'object' && r !== null && !Array.isArray(r),
-    );
+    const objects = rows.filter(isPlainObj);
     if (objects.length === 0) return '';
     const keys =
         explicitColumns && explicitColumns.length > 0
@@ -300,9 +345,44 @@ function formatRowsAsTsv(rows: readonly unknown[], explicitColumns?: readonly st
     return [header, ...body].join('\n');
 }
 
+const SEARCH_RESULT_TSV_COLUMNS: readonly string[] = ['Title', 'EntityName', 'Score', 'Snippet'];
+
+/**
+ * Fast render-time Copy/Share eligibility predicate for already-parsed structured Data JSON.
+ * Shares exact precedence, explicit-column handling, and first-row inference with
+ * `formatStructuredDataCopyText` without constructing TSV strings or allocating `Object.keys`.
+ */
+export function HasCopyableStructuredData(parsed: unknown): boolean {
+    if (!isPlainObj(parsed)) return false;
+    if (typeof parsed.interpretation === 'string' && parsed.interpretation.trim().length > 0) {
+        return true;
+    }
+    if (typeof parsed.Query === 'string' && parsed.Query.trim().length > 0) {
+        return true;
+    }
+
+    if (Array.isArray(parsed.Results)) {
+        return hasCopyableRows(parsed.Results, SEARCH_RESULT_TSV_COLUMNS);
+    }
+    if (Array.isArray(parsed.tables)) {
+        for (let i = 0; i < parsed.tables.length; i++) {
+            const rawTable = parsed.tables[i];
+            if (!isPlainObj(rawTable) || !Array.isArray(rawTable.rows)) continue;
+            const cols = extractExplicitColumnNames(rawTable.columns);
+            if (hasCopyableRows(rawTable.rows, cols)) return true;
+        }
+        return false;
+    }
+    if (Array.isArray(parsed.rows)) {
+        const cols = extractExplicitColumnNames(parsed.columns);
+        return hasCopyableRows(parsed.rows, cols);
+    }
+    return false;
+}
+
 function formatStructuredDataCopyText(parsed: unknown): string {
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
-    const obj = parsed as Record<string, unknown>;
+    if (!isPlainObj(parsed)) return '';
+    const obj = parsed;
     const parts: string[] = [];
 
     if (typeof obj.interpretation === 'string' && obj.interpretation.trim()) {
@@ -313,43 +393,22 @@ function formatStructuredDataCopyText(parsed: unknown): string {
     }
 
     if (Array.isArray(obj.Results)) {
-        const tsv = formatRowsAsTsv(obj.Results, ['Title', 'EntityName', 'Score', 'Snippet']);
-        if (tsv) parts.push(tsv);
+        const tsv = formatRowsAsTsv(obj.Results, SEARCH_RESULT_TSV_COLUMNS);
+        if (tsv.trim()) parts.push(tsv);
     } else if (Array.isArray(obj.tables)) {
         for (const rawTable of obj.tables) {
-            if (!rawTable || typeof rawTable !== 'object' || Array.isArray(rawTable)) continue;
-            const table = rawTable as Record<string, unknown>;
-            const cols = Array.isArray(table.columns)
-                ? table.columns
-                      .map((c) =>
-                          typeof c === 'string'
-                              ? c
-                              : c && typeof c === 'object'
-                                ? String((c as Record<string, unknown>).name ?? (c as Record<string, unknown>).field ?? '')
-                                : '',
-                      )
-                      .filter(Boolean)
-                : undefined;
-            const tsv = Array.isArray(table.rows) ? formatRowsAsTsv(table.rows, cols) : '';
-            if (tsv) {
-                const name = typeof table.name === 'string' && table.name.trim() ? `${table.name.trim()}\n` : '';
+            if (!isPlainObj(rawTable)) continue;
+            const cols = extractExplicitColumnNames(rawTable.columns);
+            const tsv = Array.isArray(rawTable.rows) ? formatRowsAsTsv(rawTable.rows, cols) : '';
+            if (tsv.trim()) {
+                const name = typeof rawTable.name === 'string' && rawTable.name.trim() ? `${rawTable.name.trim()}\n` : '';
                 parts.push(`${name}${tsv}`);
             }
         }
     } else if (Array.isArray(obj.rows)) {
-        const cols = Array.isArray(obj.columns)
-            ? obj.columns
-                  .map((c) =>
-                      typeof c === 'string'
-                          ? c
-                          : c && typeof c === 'object'
-                            ? String((c as Record<string, unknown>).name ?? (c as Record<string, unknown>).field ?? '')
-                            : '',
-                  )
-                  .filter(Boolean)
-            : undefined;
+        const cols = extractExplicitColumnNames(obj.columns);
         const tsv = formatRowsAsTsv(obj.rows, cols);
-        if (tsv) parts.push(tsv);
+        if (tsv.trim()) parts.push(tsv);
     }
 
     return parts.join('\n\n').trim();

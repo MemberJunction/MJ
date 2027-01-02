@@ -131,6 +131,7 @@ import { IsSafeExternalUrl, IsSafeImageUri, OpenSafeExternalUrl } from '@/artifa
 import {
     ExtractCopyableArtifactText,
     ExtractHumanReadablePreview,
+    HasCopyableStructuredData,
     LooksLikeRawJsonText,
     ResolveArtifactVisualMeta,
 } from '@/artifacts/parsers/artifact-preview';
@@ -2242,6 +2243,27 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         await TestRenderer.act(async () => {
             rMixed.unmount();
         });
+
+        // 3e. HasCopyableStructuredData matches ExtractCopyableArtifactText parity on all edge shapes
+        const dataParityCases: Array<{ Payload: Record<string, unknown>; Expected: boolean }> = [
+            { Payload: { columns: ['A'], rows: [{}] }, Expected: true },
+            { Payload: { Results: [{}] }, Expected: true },
+            { Payload: { rows: [{}, { A: 1 }] }, Expected: false },
+            { Payload: { Results: [], rows: [{ A: 1 }] }, Expected: false },
+            { Payload: { interpretation: 'Summary only', rows: [] }, Expected: true },
+        ];
+        for (const tc of dataParityCases) {
+            const raw = JSON.stringify(tc.Payload);
+            expect(HasCopyableStructuredData(tc.Payload)).toBe(tc.Expected);
+            expect(
+                ExtractCopyableArtifactText({
+                    Name: 'Data',
+                    TypeName: 'Data',
+                    Kind: 'data',
+                    Content: raw,
+                }).length > 0,
+            ).toBe(tc.Expected);
+        }
 
         // 4. Indented :::mj-block directives inside slides render cleanly AND sanitize in Copy/Share
         const indentedSlideJson = JSON.stringify({
