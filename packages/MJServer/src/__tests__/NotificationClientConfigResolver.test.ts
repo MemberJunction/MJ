@@ -1,9 +1,11 @@
 import 'reflect-metadata';
+import { GraphQLError } from 'graphql';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { RunView, type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { NotificationEngine, NotificationPresenceTracker } from '@memberjunction/notifications';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { StripSQLFromGraphQLError } from '../apolloServer/formatError.js';
 import type { AppContext } from '../types.js';
 import { NotificationClientConfigResolver } from '../resolvers/NotificationClientConfigResolver.js';
 
@@ -80,8 +82,17 @@ describe('NotificationClientConfigResolver', () => {
   });
 
   describe('GetNotificationClientConfig', () => {
-    it('throws when unauthenticated', async () => {
-      await expect(resolver.GetNotificationClientConfig({} as AppContext)).rejects.toThrow(/not authenticated/i);
+    it('throws coded UNAUTHENTICATED GraphQLError when unauthenticated', async () => {
+      const err = await resolver.GetNotificationClientConfig({} as AppContext).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GraphQLError);
+      expect((err as GraphQLError).message).toMatch(/not authenticated/i);
+      expect((err as GraphQLError).extensions?.code).toBe('UNAUTHENTICATED');
+      const formatted = StripSQLFromGraphQLError(
+        { message: (err as GraphQLError).message, extensions: (err as GraphQLError).extensions },
+        err,
+      );
+      expect(formatted.extensions?.code).toBe('UNAUTHENTICATED');
+      expect(formatted.message).toBe('Authentication required.');
     });
 
     it('returns WebPushEnabled=false when VAPID keys are incomplete and never exposes privateKey', async () => {
@@ -117,11 +128,30 @@ describe('NotificationClientConfigResolver', () => {
   });
 
   describe('GetNotificationAdminChannelsStatus', () => {
-    it('throws when unauthenticated or when caller lacks notification admin permission', async () => {
-      await expect(resolver.GetNotificationAdminChannelsStatus({} as AppContext)).rejects.toThrow(/not authenticated/i);
-      await expect(
-        resolver.GetNotificationAdminChannelsStatus(makeAuthedContext('user-standard', { isOwner: false, canUpdateNotifTypes: false })),
-      ).rejects.toThrow(/administrator or owner/i);
+    it('throws coded UNAUTHENTICATED and FORBIDDEN GraphQLErrors that survive formatError', async () => {
+      const unauthErr = await resolver.GetNotificationAdminChannelsStatus({} as AppContext).catch((e: unknown) => e);
+      expect(unauthErr).toBeInstanceOf(GraphQLError);
+      expect((unauthErr as GraphQLError).message).toMatch(/not authenticated/i);
+      expect((unauthErr as GraphQLError).extensions?.code).toBe('UNAUTHENTICATED');
+      const unauthFormatted = StripSQLFromGraphQLError(
+        { message: (unauthErr as GraphQLError).message, extensions: (unauthErr as GraphQLError).extensions },
+        unauthErr,
+      );
+      expect(unauthFormatted.extensions?.code).toBe('UNAUTHENTICATED');
+      expect(unauthFormatted.message).toBe('Authentication required.');
+
+      const forbiddenErr = await resolver
+        .GetNotificationAdminChannelsStatus(makeAuthedContext('user-standard', { isOwner: false, canUpdateNotifTypes: false }))
+        .catch((e: unknown) => e);
+      expect(forbiddenErr).toBeInstanceOf(GraphQLError);
+      expect((forbiddenErr as GraphQLError).message).toMatch(/administrator or owner/i);
+      expect((forbiddenErr as GraphQLError).extensions?.code).toBe('FORBIDDEN');
+      const forbiddenFormatted = StripSQLFromGraphQLError(
+        { message: (forbiddenErr as GraphQLError).message, extensions: (forbiddenErr as GraphQLError).extensions },
+        forbiddenErr,
+      );
+      expect(forbiddenFormatted.extensions?.code).toBe('FORBIDDEN');
+      expect(forbiddenFormatted.message).toBe('Access denied.');
     });
 
     it('returns live secret-free diagnostics across all outbound channels for admins', async () => {
@@ -153,48 +183,50 @@ describe('NotificationClientConfigResolver', () => {
         Config: vi.fn().mockResolvedValue(undefined),
       } as unknown as CommunicationEngine);
 
+      const runViewMock = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        switch (params.EntityName) {
+          case 'MJ: Communication Providers':
+            return {
+              Success: true,
+              Results: [
+                { ID: 'p-sg', Name: 'SendGrid', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
+                { ID: 'p-teams', Name: 'Microsoft Teams', Status: 'Active', SupportsSending: false, DefaultCredentialID: null },
+                { ID: 'p-wp', Name: 'Web Push', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
+                { ID: 'p-expo', Name: 'Expo Push', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
+                { ID: 'p-tw', Name: 'Twilio', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
+              ],
+            };
+          case 'MJ: Messaging Apps':
+            return {
+              Success: true,
+              Results: [
+                { ID: 'app-teams', Name: 'MJ Teams Bot', CommunicationProviderID: 'p-teams', CommunicationProvider: 'Microsoft Teams', Status: 'Active', WebhookPath: '/webhooks/teams' },
+              ],
+            };
+          case 'MJ: User Push Devices':
+            return {
+              Success: true,
+              Results: [
+                { ID: 'dev-w1', Platform: 'Web', Provider: 'WebPush', IsActive: true },
+                { ID: 'dev-i1', Platform: 'iOS', Provider: 'Expo', IsActive: true },
+                { ID: 'dev-a1', Platform: 'Android', Provider: 'Expo', IsActive: true },
+              ],
+            };
+          case 'MJ: Scoped Notification Targets':
+            return { Success: true, Results: [{ ID: 't-1', MessagingAppID: 'app-teams' }] };
+          case 'MJ: Messaging App User Conversations':
+            expect(params.ExtraFilter).toBe("Status='Active'");
+            return { Success: true, Results: [{ UserID: 'u-1', MessagingAppID: 'app-teams' }] };
+          case 'MJ: Users':
+            return { Success: true, TotalRowCount: 12, Results: [] };
+          case 'MJ: Inbox Accounts':
+            return { Success: true, TotalRowCount: 2, Results: [] };
+          default:
+            return { Success: true, TotalRowCount: 0, Results: [] };
+        }
+      });
       vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-        RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
-          switch (params.EntityName) {
-            case 'MJ: Communication Providers':
-              return {
-                Success: true,
-                Results: [
-                  { ID: 'p-sg', Name: 'SendGrid', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
-                  { ID: 'p-teams', Name: 'Microsoft Teams', Status: 'Active', SupportsSending: false, DefaultCredentialID: null },
-                  { ID: 'p-wp', Name: 'Web Push', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
-                  { ID: 'p-expo', Name: 'Expo Push', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
-                  { ID: 'p-tw', Name: 'Twilio', Status: 'Active', SupportsSending: true, DefaultCredentialID: null },
-                ],
-              };
-            case 'MJ: Messaging Apps':
-              return {
-                Success: true,
-                Results: [
-                  { ID: 'app-teams', Name: 'MJ Teams Bot', CommunicationProviderID: 'p-teams', CommunicationProvider: 'Microsoft Teams', Status: 'Active', WebhookPath: '/webhooks/teams' },
-                ],
-              };
-            case 'MJ: User Push Devices':
-              return {
-                Success: true,
-                Results: [
-                  { ID: 'dev-w1', Platform: 'Web', Provider: 'WebPush', IsActive: true },
-                  { ID: 'dev-i1', Platform: 'iOS', Provider: 'Expo', IsActive: true },
-                  { ID: 'dev-a1', Platform: 'Android', Provider: 'Expo', IsActive: true },
-                ],
-              };
-            case 'MJ: Scoped Notification Targets':
-              return { Success: true, Results: [{ ID: 't-1', MessagingAppID: 'app-teams' }] };
-            case 'MJ: Messaging App User Conversations':
-              return { Success: true, Results: [{ UserID: 'u-1', MessagingAppID: 'app-teams' }] };
-            case 'MJ: Users':
-              return { Success: true, TotalRowCount: 12, Results: [] };
-            case 'MJ: Inbox Accounts':
-              return { Success: true, TotalRowCount: 2, Results: [] };
-            default:
-              return { Success: true, TotalRowCount: 0, Results: [] };
-          }
-        }),
+        RunView: runViewMock,
       } as unknown as RunView);
 
       const res = await resolver.GetNotificationAdminChannelsStatus(
@@ -226,20 +258,38 @@ describe('NotificationClientConfigResolver', () => {
   });
 
   describe('SendNotificationChannelTest', () => {
-    it('throws when unauthenticated or caller lacks notification admin permission', async () => {
-      await expect(
-        resolver.SendNotificationChannelTest({} as AppContext, {
+    it('throws coded UNAUTHENTICATED and FORBIDDEN GraphQLErrors that survive formatError', async () => {
+      const unauthErr = await resolver
+        .SendNotificationChannelTest({} as AppContext, {
           NotificationTypeIDOrName: 'Agent Feedback Request',
           Channels: ['inApp'],
-        }),
-      ).rejects.toThrow(/not authenticated/i);
+        })
+        .catch((e: unknown) => e);
+      expect(unauthErr).toBeInstanceOf(GraphQLError);
+      expect((unauthErr as GraphQLError).message).toMatch(/not authenticated/i);
+      expect((unauthErr as GraphQLError).extensions?.code).toBe('UNAUTHENTICATED');
+      const unauthFormatted = StripSQLFromGraphQLError(
+        { message: (unauthErr as GraphQLError).message, extensions: (unauthErr as GraphQLError).extensions },
+        unauthErr,
+      );
+      expect(unauthFormatted.extensions?.code).toBe('UNAUTHENTICATED');
+      expect(unauthFormatted.message).toBe('Authentication required.');
 
-      await expect(
-        resolver.SendNotificationChannelTest(
+      const forbiddenErr = await resolver
+        .SendNotificationChannelTest(
           makeAuthedContext('user-standard', { isOwner: false, canUpdateNotifTypes: false }),
           { NotificationTypeIDOrName: 'Agent Feedback Request', Channels: ['inApp'] },
-        ),
-      ).rejects.toThrow(/administrator or owner/i);
+        )
+        .catch((e: unknown) => e);
+      expect(forbiddenErr).toBeInstanceOf(GraphQLError);
+      expect((forbiddenErr as GraphQLError).message).toMatch(/administrator or owner/i);
+      expect((forbiddenErr as GraphQLError).extensions?.code).toBe('FORBIDDEN');
+      const forbiddenFormatted = StripSQLFromGraphQLError(
+        { message: (forbiddenErr as GraphQLError).message, extensions: (forbiddenErr as GraphQLError).extensions },
+        forbiddenErr,
+      );
+      expect(forbiddenFormatted.extensions?.code).toBe('FORBIDDEN');
+      expect(forbiddenFormatted.message).toBe('Access denied.');
     });
 
     it('dispatches multi-channel test strictly to caller.ID and reports push outcomes', async () => {
@@ -302,10 +352,13 @@ describe('NotificationClientConfigResolver', () => {
   });
 
   describe('ReportNotificationClientPresence', () => {
-    it('throws when unauthenticated', async () => {
-      await expect(
-        resolver.ReportNotificationClientPresence({} as AppContext, 'sess-1', 'desktop', true),
-      ).rejects.toThrow(/not authenticated/i);
+    it('throws coded UNAUTHENTICATED GraphQLError when unauthenticated', async () => {
+      const err = await resolver
+        .ReportNotificationClientPresence({} as AppContext, 'sess-1', 'desktop', true)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GraphQLError);
+      expect((err as GraphQLError).message).toMatch(/not authenticated/i);
+      expect((err as GraphQLError).extensions?.code).toBe('UNAUTHENTICATED');
     });
 
     it('records and removes presence strictly scoped to caller UserID and rejects invalid input', async () => {

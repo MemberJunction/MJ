@@ -172,7 +172,7 @@ export async function CollectNotificationAdminChannelsStatus(
     loadSimpleRows<MessagingAppRow>(rv, 'MJ: Messaging Apps', ['ID', 'Name', 'CommunicationProviderID', 'CommunicationProvider', 'Status', 'WebhookPath'], undefined, caller),
     loadSimpleRows<PushDeviceRow>(rv, 'MJ: User Push Devices', ['ID', 'Platform', 'Provider', 'IsActive'], 'IsActive=1', caller),
     loadSimpleRows<ScopedTargetRow>(rv, 'MJ: Scoped Notification Targets', ['ID', 'MessagingAppID'], undefined, caller),
-    loadSimpleRows<ConversationRefRow>(rv, 'MJ: Messaging App User Conversations', ['UserID', 'MessagingAppID'], 'IsActive=1', caller),
+    loadSimpleRows<ConversationRefRow>(rv, 'MJ: Messaging App User Conversations', ['UserID', 'MessagingAppID'], "Status='Active'", caller),
     loadCount(rv, 'MJ: Users', 'IsActive=1', caller),
     loadCount(rv, 'MJ: Inbox Accounts', 'AgentID IS NOT NULL AND IsActive=1', caller),
   ]);

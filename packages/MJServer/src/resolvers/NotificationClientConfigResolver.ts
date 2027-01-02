@@ -1,3 +1,4 @@
+import { GraphQLError } from 'graphql';
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, Query, Resolver } from 'type-graphql';
 import { type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
@@ -310,10 +311,7 @@ export class NotificationClientConfigResolver extends ResolverBase {
    */
   @Query(() => NotificationClientConfigResult)
   async GetNotificationClientConfig(@Ctx() ctx: AppContext): Promise<NotificationClientConfigResult> {
-    const caller = ctx.userPayload?.userRecord as UserInfo | undefined;
-    if (!caller?.ID) {
-      throw new Error('User is not authenticated');
-    }
+    requireAuthenticatedCaller(ctx);
     const webPush = NotificationEngine.ResolveWebPushClientConfig();
     return {
       WebPushEnabled: webPush.WebPushEnabled,
@@ -332,7 +330,9 @@ export class NotificationClientConfigResolver extends ResolverBase {
     const caller = requireAuthenticatedCaller(ctx);
     const provider = resolveProviderFromContext(ctx, false);
     if (!IsNotificationChannelAdmin(caller, provider)) {
-      throw new Error('Administrator or Owner permission is required to view notification channel configuration.');
+      throw new GraphQLError('Administrator or Owner permission is required to view notification channel configuration.', {
+        extensions: { code: 'FORBIDDEN' },
+      });
     }
     return CollectNotificationAdminChannelsStatus(provider, caller);
   }
@@ -352,7 +352,9 @@ export class NotificationClientConfigResolver extends ResolverBase {
     const caller = requireAuthenticatedCaller(ctx);
     const provider = resolveProviderFromContext(ctx, true);
     if (!IsNotificationChannelAdmin(caller, provider)) {
-      throw new Error('Administrator or Owner permission is required to send test notifications.');
+      throw new GraphQLError('Administrator or Owner permission is required to send test notifications.', {
+        extensions: { code: 'FORBIDDEN' },
+      });
     }
 
     const requestedChannels = new Set(
@@ -502,7 +504,9 @@ export class NotificationClientConfigResolver extends ResolverBase {
 function requireAuthenticatedCaller(ctx: AppContext): UserInfo {
   const caller = ctx.userPayload?.userRecord as UserInfo | undefined;
   if (!caller?.ID) {
-    throw new Error('User is not authenticated');
+    throw new GraphQLError('User is not authenticated', {
+      extensions: { code: 'UNAUTHENTICATED' },
+    });
   }
   return caller;
 }
