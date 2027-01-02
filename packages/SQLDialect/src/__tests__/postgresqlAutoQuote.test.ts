@@ -295,12 +295,88 @@ describe('AutoQuotePostgreSQLIdentifiers', () => {
             // block at the end of PostgreSQLQuotingKeywords. `USER` is excluded for the same reason
             // and is the sharpest case: unquoted it silently resolves to the session user rather
             // than failing loudly.
-            for (const word of ['USER', 'LEVEL', 'MODE', 'OPTION', 'START', 'CACHE', 'POLICY']) {
+            for (const word of ['USER', 'LEVEL', 'MODE', 'OPTION', 'START', 'CACHE', 'POLICY', 'SKIP']) {
                 expect(
                     AutoQuotePostgreSQLIdentifiers(`SELECT ${word} FROM t`),
                     `${word} must stay quoted — it is a legal bare column name in PostgreSQL`
                 ).toContain(`"${word}"`);
             }
+        });
+
+        it('leaves SKIP LOCKED bare in row-locking clauses while keeping standalone SKIP and Locked columns quoted', () => {
+            // Exact PostgreSQL claim query from CommunicationSendService.claimDueDeferredLogs
+            const claimDueDeferredLogsSql =
+                `WITH "Due" AS (\n` +
+                `  SELECT "ID"\n` +
+                `  FROM "__mj"."CommunicationLog"\n` +
+                `  WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'\n` +
+                `  ORDER BY "ScheduledAt" ASC\n` +
+                `  LIMIT $1\n` +
+                `  FOR UPDATE SKIP LOCKED\n` +
+                `)\n` +
+                `UPDATE "__mj"."CommunicationLog" AS target\n` +
+                `SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $2::timestamptz\n` +
+                `FROM "Due"\n` +
+                `WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'\n` +
+                `RETURNING target."ID"`;
+            expect(AutoQuotePostgreSQLIdentifiers(claimDueDeferredLogsSql)).toBe(claimDueDeferredLogsSql);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(claimDueDeferredLogsSql))).toBe(claimDueDeferredLogsSql);
+
+            // Exact PostgreSQL claim query from sql-fixture-claim.ts BuildClaimSql
+            const buildClaimSql =
+                `WITH next_claim AS (\n` +
+                `    SELECT "EntityName", "PrimaryKeyID"\n` +
+                `    FROM "__mj"."FixtureClaim"\n` +
+                `    WHERE "EntityName" = $1\n` +
+                `      AND "CanonicalReadOnly" = FALSE\n` +
+                `      AND (\n` +
+                `          "Status" IN ('available', 'released')\n` +
+                `          OR ("Status" = 'claimed' AND "LeaseExpiresAt" IS NOT NULL AND "LeaseExpiresAt" <= $2)\n` +
+                `      )\n` +
+                `    ORDER BY "PrimaryKeyID" ASC\n` +
+                `    FOR UPDATE SKIP LOCKED\n` +
+                `    LIMIT 1\n` +
+                `)\n` +
+                `UPDATE "__mj"."FixtureClaim" AS t\n` +
+                `SET "Status" = 'claimed',\n` +
+                `    "ClaimedBy" = $3,\n` +
+                `    "ClaimToken" = $4,\n` +
+                `    "ClaimedAt" = $2,\n` +
+                `    "LeaseExpiresAt" = $5\n` +
+                `FROM next_claim\n` +
+                `WHERE t."EntityName" = next_claim."EntityName"\n` +
+                `  AND t."PrimaryKeyID" = next_claim."PrimaryKeyID"\n` +
+                `RETURNING t."EntityName", t."PrimaryKeyID";`;
+            expect(AutoQuotePostgreSQLIdentifiers(buildClaimSql)).toBe(buildClaimSql);
+            expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(buildClaimSql))).toBe(buildClaimSql);
+
+            // All PostgreSQL row-lock clause forms and multi-line SKIP\nLOCKED
+            for (const clause of [
+                'FOR UPDATE SKIP LOCKED',
+                'FOR SHARE SKIP LOCKED',
+                'FOR NO KEY UPDATE SKIP LOCKED',
+                'FOR KEY SHARE SKIP LOCKED',
+                'FOR UPDATE SKIP\nLOCKED',
+            ]) {
+                const sql = `SELECT "ID" FROM "__mj"."T" ${clause}`;
+                expect(AutoQuotePostgreSQLIdentifiers(sql)).toBe(sql);
+                expect(AutoQuotePostgreSQLIdentifiers(AutoQuotePostgreSQLIdentifiers(sql))).toBe(sql);
+            }
+
+            // Standalone, mixed-case, dot-qualified, and comment-separated SKIP remain quoted
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT SKIP FROM t')).toBe('SELECT "SKIP" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT e.SKIP FROM t e')).toBe('SELECT e."SKIP" FROM t e');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT Skip FROM t')).toBe('SELECT "Skip" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT t.SKIP LOCKED FROM t')).toBe('SELECT t."SKIP" LOCKED FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT t.Skip Locked FROM t')).toBe('SELECT t."Skip" "Locked" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT * FROM t FOR UPDATE SKIP /* c */ LOCKED')).toContain('"SKIP"');
+
+            // Rule 2b follower safety: mixed-case `Locked` column stays quoted unless paired with SKIP
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT Locked FROM t')).toBe('SELECT "Locked" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT a, Locked FROM t')).toBe('SELECT a, "Locked" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT e.Locked FROM t e')).toBe('SELECT e."Locked" FROM t e');
+            expect(AutoQuotePostgreSQLIdentifiers('SELECT "SKIP" Locked FROM t')).toBe('SELECT "SKIP" "Locked" FROM t');
+            expect(AutoQuotePostgreSQLIdentifiers('-- SKIP\nLocked = 1')).toBe('-- SKIP\n"Locked" = 1');
         });
     });
 

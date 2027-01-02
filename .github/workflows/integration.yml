@@ -1828,6 +1828,30 @@ jobs:
           done
           exit "$OVERALL"
 
+      # PR-level PostgreSQL regression guard for FOR UPDATE SKIP LOCKED through ExecuteSQL (~8-9s,
+      # reusing test_s1 and the already-built packages; schedule/workflow_dispatch runs the full
+      # --tier db suite above which already includes comms-v2-consent-bridge).
+      - name: Run PostgreSQL deferral sweep check (comms-v2-consent-bridge, PR)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          DB_PLATFORM: postgresql
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          DB_DATABASE: test_s1
+          DB_USERNAME: postgres
+          DB_PASSWORD: testpass
+          PG_HOST: localhost
+          PG_PORT: '5432'
+          PG_DATABASE: test_s1
+          PG_USERNAME: postgres
+          PG_PASSWORD: testpass
+          PGDATABASE: test_s1
+          MJ_API_DB_USERNAME: mj_api_svc
+          MJ_API_DB_PASSWORD: MjApiSvc!Str0ngP@ss1
+          MJ_API_PG_USERNAME: mj_api_svc
+          MJ_API_PG_PASSWORD: MjApiSvc!Str0ngP@ss1
+        run: node test-harnesses/integration.mjs --check comms-v2-consent-bridge
+
       - name: Run Live-API security check harness tier (PostgreSQL)
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         env:
