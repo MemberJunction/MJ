@@ -778,19 +778,33 @@ export function MobileUserViewViewer({
     const handleOpenInExplorer = useCallback(
         (loaded: LoadedSavedViewExecution) => {
             OnBeforeNavigate?.();
+            const activeFilter = combineFilters(drilldown?.Filter ?? null);
             if (loaded.ViewID) {
-                router.push({ pathname: '/explorer/view/[id]', params: { id: loaded.ViewID } });
+                router.push({
+                    pathname: '/explorer/view/[id]',
+                    params: {
+                        id: loaded.ViewID,
+                        ...(loaded.EntityName ? { entity: loaded.EntityName } : {}),
+                        ...(activeFilter ? { extraFilter: activeFilter } : {}),
+                    },
+                });
+            } else if (activeFilter) {
+                router.push({
+                    pathname: '/explorer/view/[id]',
+                    params: {
+                        id: 'entity',
+                        entity: loaded.EntityName,
+                        extraFilter: activeFilter,
+                    },
+                });
             } else {
                 router.push({
                     pathname: '/explorer/entity/[name]',
-                    params: {
-                        name: loaded.EntityName,
-                        ...(extraFilter ? { filter: extraFilter } : {}),
-                    },
+                    params: { name: loaded.EntityName },
                 });
             }
         },
-        [OnBeforeNavigate, extraFilter],
+        [OnBeforeNavigate, combineFilters, drilldown?.Filter],
     );
 
     return (

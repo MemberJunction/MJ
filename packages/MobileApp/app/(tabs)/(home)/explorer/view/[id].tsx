@@ -27,10 +27,11 @@ export default function ExplorerViewDetailScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const viewport = UseMobileViewport();
-    const { id, entity, viewType } = useLocalSearchParams<{
+    const { id, entity, viewType, extraFilter } = useLocalSearchParams<{
         id: string;
         entity?: string;
         viewType?: string;
+        extraFilter?: string;
     }>();
     const [headerMeta, setHeaderMeta] = useState<{ Title: string; Subtitle: string }>({
         Title: 'View',
@@ -47,11 +48,12 @@ export default function ExplorerViewDetailScreen() {
 
     const target = useMemo(
         () => ({
-            ViewID: id,
+            ViewID: id && id !== 'entity' ? id : undefined,
             EntityName: entity,
+            ExtraFilter: extraFilter,
             ViewTypeOverride: viewType,
         }),
-        [id, entity, viewType],
+        [id, entity, viewType, extraFilter],
     );
 
     const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
