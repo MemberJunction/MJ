@@ -716,11 +716,11 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       vi.useRealTimers();
     });
     const now = new Date();
+    // Snap weekend test dates to Friday of the displayed Mon–Fri work week so this test passes 7 days/week.
     const dayOfWeek = now.getDay();
-    const workWeekOffset = dayOfWeek === 6 ? -1 : dayOfWeek === 0 ? -2 : 0;
-    const workDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + workWeekOffset);
-    const eventStart = new Date(workDay.getFullYear(), workDay.getMonth(), workDay.getDate(), 10, 0, 0, 0).toISOString();
-    const eventEnd = new Date(workDay.getFullYear(), workDay.getMonth(), workDay.getDate(), 11, 0, 0, 0).toISOString();
+    const weekdayOffset = dayOfWeek === 6 ? -1 : dayOfWeek === 0 ? -2 : 0;
+    const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + weekdayOffset, 10, 0, 0, 0).toISOString();
+    const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + weekdayOffset, 11, 0, 0, 0).toISOString();
     const userASource = {
       SourceID: 'acct-a::primary',
       AccountID: 'acct-a',

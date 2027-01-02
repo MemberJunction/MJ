@@ -64,6 +64,8 @@ import {
   ApplyOptimisticMeetingRsvp,
   ChannelSubscriptionConfigsEqual,
   ExtractChannelContainerMetadataFromObject,
+  ExtractInboxExternalOpenMetaFromMetadataObject,
+  MergeInboxExternalOpenMeta,
   NormalizeChannelSubContainerName,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   InferAttachmentMimeType,
@@ -90,9 +92,12 @@ import {
   type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
   type InboxRecipientCandidate,
+  type InboxThreadExternalOpenMeta,
 } from '@memberjunction/inbox-core';
 import {
   IsInboxChannelDriverEnabledForOrg,
+  MaxIsoTimestamp,
+  SyncLocalGoogleChatManualUnreadOverride,
 } from '../registries/google-chat-channel-provider.js';
 import {
   ClearInboxRecipientSearchCache,
@@ -1312,6 +1317,12 @@ export interface InboxThreadSummary {
   SubContainerName?: string | null;
   /** Strictly validated `https://` deep-link URL to open this post/channel in the source provider. */
   ContainerDeepLinkUrl?: string | null;
+  /** Provider-assigned external thread identifier (`MJ: Inbox Threads.ProviderThreadID`). */
+  ProviderThreadID?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this thread in the source provider web client. */
+  WebUrl?: string | null;
+  /** Structured external provider IDs for 2-tier "Open in Native Client" resolution. */
+  ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
   /** Latest normalized meeting invite metadata on the thread for compact list previews. */
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
@@ -19949,7 +19960,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             thread.ProviderThreadID,
           );
         }
-        await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        const propResult = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
           IsRead: patch.IsRead,
           Status: patch.Status,
           IsArchived: patch.IsArchived,
@@ -19957,6 +19968,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           SnoozedUntil: normalizedSnoozedUntil,
           PreviousStatus: previousStatus,
         });
+        if (propResult.LocalOverrideFailed) {
+          return {
+            Success: false,
+            ErrorMessage: propResult.ErrorMessage ?? 'Failed to persist local read-state override.',
+          };
+        }
       }
       return writeOutcome;
     } finally {
@@ -20774,6 +20791,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Propagated: boolean;
     SkippedWritebackDisabled?: boolean;
     SkippedInactive?: boolean;
+    LocalOverrideFailed?: boolean;
     ErrorMessage?: string;
   }> {
     const actions: Array<{
@@ -20848,16 +20866,42 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         account.AccountScope === 'Org Shared'
           ? await LoadAndResolveOrgInboxPolicy(provider, user)
           : await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        // Even with external writeback disabled, persist local Google Chat manual unread overrides
+        // so subsequent quiet/full syncs do not silently erase the user's local Mark Unread choice.
+        if (channelType?.DriverClass === 'GoogleChat' && channelType.IsActive) {
+          const hasMarkUnread = actions.some((a) => a.Action === 'MarkUnread');
+          const hasMarkRead = actions.some((a) => a.Action === 'MarkRead');
+          if (hasMarkUnread || hasMarkRead) {
+            const localCtx = this.buildChannelContext(provider, user, channelType, account);
+            const savedLocal = await SyncLocalGoogleChatManualUnreadOverride(
+              localCtx,
+              thread.ProviderThreadID,
+              hasMarkUnread ? 'record' : 'clear',
+            );
+            if (!savedLocal) {
+              return {
+                Propagated: false,
+                SkippedWritebackDisabled: true,
+                LocalOverrideFailed: true,
+                ErrorMessage: 'Failed to persist local Google Chat manual unread override.',
+              };
+            }
+          }
+        }
         return { Propagated: false, SkippedWritebackDisabled: true };
       }
-      const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
       if (!channelType || !channelType.IsActive) return { Propagated: false, SkippedInactive: true };
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const msgLoad = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, isSharedGrant, true);
       if (!msgLoad.Success) {
+        const hasGoogleChatReadToggle =
+          channelType.DriverClass === 'GoogleChat' &&
+          actions.some((a) => a.Action === 'MarkUnread' || a.Action === 'MarkRead');
         return {
           Propagated: false,
+          ...(hasGoogleChatReadToggle ? { LocalOverrideFailed: true } : {}),
           ErrorMessage: 'Failed to load thread messages for provider propagation.',
         };
       }
@@ -20883,11 +20927,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       // when any exist so Restore never moves Sent Items into Inbox and Delete doesn't wipe Sent Items.
       const deleteRestoreEligibleProviderIds =
         sourceKind === 'Email' && inboundProviderIds.length > 0 ? inboundProviderIds : providerMsgIds;
-      const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
+      const readCursorTimestamp = computeSyncedThreadCursorTimestamp(
+        syncedMessages,
+        sourceKind,
+        channelType.DriverClass,
+      );
       const unreadCursorTimestamp =
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
       let anyPropagated = false;
+      let localOverrideFailed = false;
       const propagationErrors: string[] = [];
 
       for (const act of actions) {
@@ -20996,9 +21045,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isTrashLifecycleAction && actionRes && !actionRes.Success) {
           propagationErrors.push(actionRes.ErrorMessage || `Provider failed to apply ${act.Action}.`);
         }
+        if (
+          channelType.DriverClass === 'GoogleChat' &&
+          (act.Action === 'MarkUnread' || act.Action === 'MarkRead') &&
+          actionRes &&
+          !actionRes.Success &&
+          (act.Action === 'MarkUnread' ||
+            (actionRes.ErrorMessage ?? '').includes('manual unread override'))
+        ) {
+          localOverrideFailed = true;
+          propagationErrors.push(
+            actionRes.ErrorMessage || 'Failed to update local Google Chat manual unread override.',
+          );
+        }
       }
       return {
         Propagated: anyPropagated,
+        ...(localOverrideFailed ? { LocalOverrideFailed: true } : {}),
         ...(propagationErrors.length > 0 ? { ErrorMessage: propagationErrors.join('; ') } : {}),
       };
     } catch (err) {
@@ -26601,6 +26664,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     type SummaryMessageRow = Pick<
       MJInboxMessageEntity,
       | 'ThreadID'
+      | 'ProviderMessageID'
       | 'Direction'
       | 'SourceChannelKind'
       | 'SenderName'
@@ -26620,6 +26684,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const rv = RunView.FromMetadataProvider(provider);
     const allSummaryFields: Array<keyof SummaryMessageRow> = [
       'ThreadID',
+      'ProviderMessageID',
       'Direction',
       'SourceChannelKind',
       'SenderName',
@@ -26860,6 +26925,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       let containerName: string | null = null;
       let subContainerName: string | null = null;
       let containerDeepLinkUrl: string | null = null;
+      let threadWebUrl: string | null = null;
+      let externalOpenMeta: InboxThreadExternalOpenMeta | null = null;
       let isDirectMessageConversation = false;
       for (const m of nonDrafts) {
         const isCommittedOrQueued =
@@ -26874,14 +26941,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isCommittedOrQueued && m.AttachmentsJSON) {
           attachmentCount += CountNonEmptyAttachments(m.AttachmentsJSON);
         }
-        if (
-          m.MetadataJSON &&
-          (!channelIconUrl || !containerName || !subContainerName || !containerDeepLinkUrl || !isDirectMessageConversation)
-        ) {
+        if (m.MetadataJSON) {
           try {
             const parsedMeta: unknown = JSON.parse(m.MetadataJSON);
             if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
               const metaObj = parsedMeta as Record<string, unknown>;
+              const openExtracted = ExtractInboxExternalOpenMetaFromMetadataObject(metaObj, m.ProviderMessageID);
+              if (openExtracted.WebUrl) {
+                threadWebUrl = openExtracted.WebUrl;
+              }
+              if (openExtracted.Meta) {
+                externalOpenMeta = MergeInboxExternalOpenMeta(openExtracted.Meta, externalOpenMeta);
+              }
               const convKind = typeof metaObj['conversationKind'] === 'string'
                 ? metaObj['conversationKind'].trim().toLowerCase()
                 : '';
@@ -26920,6 +26991,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           } catch {
             // ignore malformed metadata JSON
           }
+        } else if (m.ProviderMessageID?.trim()) {
+          externalOpenMeta = MergeInboxExternalOpenMeta(
+            { ExternalMessageID: m.ProviderMessageID.trim() },
+            externalOpenMeta,
+          );
         }
         const isEligibleCorrespondent =
           m.OutboxState === 'None' || m.OutboxState === 'Sent';
@@ -27118,6 +27194,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ...(providerCapabilities?.ConversationModel === 'channel-threaded' && !isDirectMessageConversation && containerDeepLinkUrl
           ? { ContainerDeepLinkUrl: containerDeepLinkUrl }
           : {}),
+        ...(thread.ProviderThreadID?.trim() ? { ProviderThreadID: thread.ProviderThreadID.trim() } : {}),
+        ...(threadWebUrl || containerDeepLinkUrl ? { WebUrl: threadWebUrl ?? containerDeepLinkUrl } : {}),
+        ...(externalOpenMeta
+          ? {
+              ExternalOpenMeta: isDirectMessageConversation
+                ? { ...externalOpenMeta, IsDirectMessage: true }
+                : externalOpenMeta,
+            }
+          : isDirectMessageConversation
+            ? { ExternalOpenMeta: { IsDirectMessage: true } }
+            : {}),
         ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
@@ -30068,6 +30155,7 @@ function isRealSyncedThreadMessage(
 function computeSyncedThreadCursorTimestamp(
   syncedMessages: ReadonlyArray<Pick<MJInboxMessageEntity, 'MetadataJSON' | 'ReceivedAt' | 'SentAt'>>,
   sourceKind: MJInboxMessageEntity['SourceChannelKind'],
+  channelDriverClass?: string | null,
 ): string | null {
   if (syncedMessages.length === 0) {
     return null;
@@ -30087,6 +30175,25 @@ function computeSyncedThreadCursorTimestamp(
       }
     }
     return highestTs;
+  }
+  if (channelDriverClass === 'GoogleChat') {
+    let latestIso: string | null = null;
+    for (const msg of syncedMessages) {
+      const meta = parseJsonObject(msg.MetadataJSON);
+      const rawCreate = typeof meta.gchatCreateTime === 'string' && meta.gchatCreateTime.trim()
+        ? meta.gchatCreateTime.trim()
+        : null;
+      const fallbackRaw = msg.ReceivedAt ?? msg.SentAt;
+      const candidate =
+        rawCreate ??
+        (fallbackRaw && Number.isFinite(new Date(fallbackRaw).getTime())
+          ? new Date(fallbackRaw).toISOString()
+          : null);
+      if (candidate) {
+        latestIso = MaxIsoTimestamp(latestIso, candidate);
+      }
+    }
+    return latestIso;
   }
   if (sourceKind === 'Teams') {
     let latestMs: number | null = null;

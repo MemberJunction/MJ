@@ -767,9 +767,9 @@ export class DesktopDeepLinkRouter {
         return true;
     }
 
-    /** Safely opens an external `https://` URL (e.g. release notes) via `shell.openExternal`, rejecting unsafe schemes. */
+    /** Safely opens an external `https://`, loopback `http://localhost`, or allowlisted native client URI (`msteams:`, `slack:`, `ms-outlook:`, `googlegmail:`, `gchat:`) via `shell.openExternal`, rejecting unsafe schemes. */
     public async OpenExternalSafeUrl(rawUrl: string): Promise<boolean> {
-        if (!isSafeExternalHttpsUrl(rawUrl) || !this.shellExternalHost) {
+        if (!IsSafeExternalOpenUrl(rawUrl) || !this.shellExternalHost) {
             return false;
         }
         return this.shellExternalHost.OpenExternal(rawUrl.trim());
@@ -795,14 +795,50 @@ function decodeSegmentSafe(segment: string): string | null {
     }
 }
 
-function isSafeExternalHttpsUrl(rawUrl: string): boolean {
-    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+/** Strict allowlist of native client URI schemes permitted for external desktop launch (never `file:`, `javascript:`, `cmd:`, `smb:`). */
+export const ALLOWED_DESKTOP_NATIVE_CLIENT_SCHEMES: ReadonlySet<string> = new Set<string>([
+    'msteams:',
+    'slack:',
+    'ms-outlook:',
+    'googlegmail:',
+    'gchat:',
+]);
+
+const MAX_EXTERNAL_OPEN_URL_LENGTH = 4096; // guards against oversized IPC external-open URL payloads
+const EXTERNAL_URL_CONTROL_CHARS_REGEX = /[\u0000-\u001F\u007F]/;
+
+/**
+ * Validates that an external launch URL uses either `https:`, loopback `http://localhost`,
+ * or an explicitly allowlisted native client URI scheme (`msteams:`, `slack:`, `ms-outlook:`,
+ * `googlegmail:`, `gchat:`) with no control characters or embedded credentials.
+ */
+export function IsSafeExternalOpenUrl(rawUrl: string): boolean {
+    if (typeof rawUrl !== 'string') {
         return false;
     }
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > MAX_EXTERNAL_OPEN_URL_LENGTH || EXTERNAL_URL_CONTROL_CHARS_REGEX.test(trimmed)) {
+        return false;
+    }
+    let parsed: URL;
     try {
-        const parsed = new URL(rawUrl.trim());
-        return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost');
+        parsed = new URL(trimmed);
     } catch {
         return false;
     }
+    const protocol = parsed.protocol.toLowerCase();
+    if (parsed.username.length > 0 || parsed.password.length > 0) {
+        return false;
+    }
+    if (protocol === 'https:') {
+        return parsed.hostname.length > 0;
+    }
+    if (protocol === 'http:') {
+        return parsed.hostname === 'localhost';
+    }
+    if (ALLOWED_DESKTOP_NATIVE_CLIENT_SCHEMES.has(protocol)) {
+        const afterScheme = trimmed.slice(protocol.length).replace(/^\/+/, '');
+        return afterScheme.length > 0;
+    }
+    return false;
 }

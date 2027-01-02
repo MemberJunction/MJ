@@ -32,6 +32,7 @@
     "@memberjunction/ng-explorer-core",
     "@memberjunction/ng-explorer-settings",
     "@memberjunction/ng-file-storage",
+    "@memberjunction/ng-inbox-workspace",
     "@memberjunction/ng-mj-livekit-room",
     "@memberjunction/ng-shared",
     "@memberjunction/ng-shared-generic",

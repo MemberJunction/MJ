@@ -23,6 +23,7 @@ import {
   ResolveThreadCapabilities,
 } from '../engines/channel-capabilities.engine.js';
 import { GetAgentOwnedAccounts, IsAgentOwnedAccount } from '../engines/agent-inbox-provenance.engine.js';
+import type { InboxClientOpenTarget } from '../engines/client-open.engine.js';
 import {
   CreateThreadReplyDraft,
   IsChatChannelThread,
@@ -545,6 +546,12 @@ export interface InboxWorkspaceControllerCallbacks {
   OnLinkThreadToProject?: (thread: InboxThreadModel) => void;
   /** Opens a Cross-App Project when clicked from a thread pill. */
   OnOpenProject?: (projectID: string) => void;
+  /** Optional override invoked when the user clicks "Open in <Provider>" (native app or browser). */
+  OnOpenInClient?: (
+    target: InboxClientOpenTarget,
+    url: string,
+    mode: 'native' | 'web',
+  ) => Promise<void> | void;
 }
 
 /** Configuration passed into {@link MJInboxWorkspaceController}. */
@@ -2923,6 +2930,7 @@ export class MJInboxWorkspaceController {
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
       OnLinkThreadToProject: this.callbacks.OnLinkThreadToProject,
       OnOpenProject: this.callbacks.OnOpenProject,
+      OnOpenInClient: this.callbacks.OnOpenInClient,
       OnReplyToMessage: () => this.composerCtrl?.ExpandEmailComposer('reply'),
       OnQuoteMessage: (message, snippet) => {
         this.composerCtrl?.ExpandEmailComposer('reply');

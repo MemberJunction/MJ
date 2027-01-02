@@ -119,6 +119,9 @@ import {
 import {
   CreateMJInboxProviderRendererRegistry,
 } from './inbox-provider-renderer-registry';
+import {
+  EnsureMJInboxClientOpenClassFactoryBridge,
+} from './inbox-client-open-registry';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
@@ -223,6 +226,11 @@ export class MJInboxConnectedWorkspaceComponent
     this.appRef,
   );
   public readonly ProviderRendererRegistry = this.providerRendererRegistryHandle.Registry;
+
+  constructor() {
+    super();
+    EnsureMJInboxClientOpenClassFactoryBridge();
+  }
 
   @ViewChild('workspace') private workspaceComp?: MJInboxWorkspaceComponent;
 

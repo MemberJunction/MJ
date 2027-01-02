@@ -74,19 +74,23 @@ import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
   ExtractChannelContainerMetadataFromObject,
+  ExtractInboxExternalOpenMetaFromMetadataObject,
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
   IsChannelSubscriptionSupportedDriver,
   IsEligibleReplyAnchorMessage,
   IsFallbackSenderName,
   IsUuidIdentifier,
+  MergeInboxExternalOpenMeta,
   NormalizeChannelSubContainerName,
   NormalizeChannelSubscriptionConfig,
   NormalizeMessageReactions,
   NormalizePersonLookupKey,
   ParseChannelSubscriptionFromSyncPolicy,
+  ParseInboxChannelTypeConfiguration,
   ResolveThreadDisplaySenderName,
   ValidateSafeHttpsUrl,
+  type InboxThreadExternalOpenMeta,
   type InboxPersonIdentitySeed,
   type InboxPersonProfileModel,
   type ChannelSubscriptionConfig,
@@ -242,7 +246,9 @@ export type InboxChannelTypeRow = Pick<
   | 'Icon'
   | 'BrandToken'
   | 'IsActive'
->;
+> & {
+  Configuration?: string | null;
+};
 
 /** JSON-serialized shape of `MJ: Inbox Accounts` returned by `Inbox.ListChannels`. */
 export type InboxAccountRow = Omit<
@@ -350,6 +356,9 @@ export interface InboxThreadSummaryRow {
   ContainerName?: string | null;
   SubContainerName?: string | null;
   ContainerDeepLinkUrl?: string | null;
+  ProviderThreadID?: string | null;
+  WebUrl?: string | null;
+  ExternalOpenMeta?: InboxThreadExternalOpenMeta | null;
   MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
@@ -385,6 +394,7 @@ export type InboxMessageRow = Omit<
   >,
   'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
 > & {
+  ProviderMessageID?: string | null;
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   SentAt?: WireDate;
   ReceivedAt?: WireDate;
@@ -4814,13 +4824,30 @@ export class InboxRemoteDataAdapter {
     let hydratedContainerName: string | null = thread.ContainerName ?? null;
     let hydratedSubContainerName: string | null = thread.SubContainerName ?? null;
     let hydratedContainerDeepLinkUrl: string | null = thread.ContainerDeepLinkUrl ?? null;
+    let hydratedWebUrl: string | null = thread.WebUrl ?? null;
+    let hydratedExternalOpenMeta: InboxThreadExternalOpenMeta | null = thread.ExternalOpenMeta ?? null;
     let hydratedChannelIconUrl: string | null =
       output.ChannelIconUrl ?? output.ThreadAvatarUrl ?? thread.ChannelIconUrl ?? thread.ThreadAvatarUrl ?? null;
     let hydratedIsDmConversation = false;
     for (let i = rawMessages.length - 1; i >= 0; i--) {
-      const metaJson = rawMessages[i]?.MetadataJSON;
-      if (!metaJson) continue;
+      const rawMsg = rawMessages[i];
+      const metaJson = rawMsg?.MetadataJSON;
+      if (!metaJson) {
+        if (rawMsg?.ProviderMessageID?.trim()) {
+          hydratedExternalOpenMeta = MergeInboxExternalOpenMeta(hydratedExternalOpenMeta, {
+            ExternalMessageID: rawMsg.ProviderMessageID.trim(),
+          });
+        }
+        continue;
+      }
       const metaObj = safeParseRecord<Record<string, unknown>>(metaJson, {});
+      const openExtracted = ExtractInboxExternalOpenMetaFromMetadataObject(metaObj, rawMsg?.ProviderMessageID);
+      if (!hydratedWebUrl && openExtracted.WebUrl) {
+        hydratedWebUrl = openExtracted.WebUrl;
+      }
+      if (openExtracted.Meta) {
+        hydratedExternalOpenMeta = MergeInboxExternalOpenMeta(hydratedExternalOpenMeta, openExtracted.Meta);
+      }
       if (!hydratedChannelIconUrl) {
         const rawIcon =
           typeof metaObj['channelIconUrl'] === 'string'
@@ -4993,6 +5020,23 @@ export class InboxRemoteDataAdapter {
       ...(!hydratedIsDmConversation && hydratedContainerDeepLinkUrl
         ? { ContainerDeepLinkUrl: hydratedContainerDeepLinkUrl }
         : {}),
+      ...(rawThread?.ProviderThreadID?.trim()
+        ? { ProviderThreadID: rawThread.ProviderThreadID.trim() }
+        : thread.ProviderThreadID
+          ? { ProviderThreadID: thread.ProviderThreadID }
+          : {}),
+      ...(hydratedWebUrl || hydratedContainerDeepLinkUrl
+        ? { WebUrl: hydratedWebUrl ?? hydratedContainerDeepLinkUrl }
+        : {}),
+      ...(hydratedExternalOpenMeta
+        ? {
+            ExternalOpenMeta: hydratedIsDmConversation
+              ? { ...hydratedExternalOpenMeta, IsDirectMessage: true }
+              : hydratedExternalOpenMeta,
+          }
+        : hydratedIsDmConversation
+          ? { ExternalOpenMeta: { IsDirectMessage: true } }
+          : {}),
       ...(hydratedIsDmConversation
         ? {
             Capabilities: {
@@ -5682,6 +5726,7 @@ export class InboxRemoteDataAdapter {
       ...(Array.isArray(caps.DeclaredActions) && caps.DeclaredActions.length > 0
         ? { DeclaredActions: caps.DeclaredActions }
         : {}),
+      Configuration: ParseInboxChannelTypeConfiguration(row.Configuration),
     };
   }
 
@@ -5879,6 +5924,13 @@ export class InboxRemoteDataAdapter {
       ...(summary?.ContainerDeepLinkUrl
         ? { ContainerDeepLinkUrl: summary.ContainerDeepLinkUrl }
         : {}),
+      ...(row.ProviderThreadID?.trim() || summary?.ProviderThreadID?.trim()
+        ? { ProviderThreadID: (row.ProviderThreadID ?? summary?.ProviderThreadID ?? '').trim() }
+        : {}),
+      ...(summary?.WebUrl || summary?.ContainerDeepLinkUrl
+        ? { WebUrl: summary.WebUrl ?? summary.ContainerDeepLinkUrl }
+        : {}),
+      ...(summary?.ExternalOpenMeta ? { ExternalOpenMeta: summary.ExternalOpenMeta } : {}),
       LastMessageDirection: summary?.LastMessageDirection ?? null,
       LastMessageSenderName: summary?.LastMessageSenderName ?? null,
       LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,
@@ -5986,7 +6038,15 @@ export class InboxRemoteDataAdapter {
       teamsSenderUserId?: string;
       senderExternalUserId?: string;
       meetingInvite?: unknown;
+      webUrl?: string;
+      webLink?: string;
+      containerDeepLinkUrl?: string;
     }>(row.MetadataJSON, {});
+    const resolvedMsgWebUrl =
+      ValidateSafeHttpsUrl(parsedMeta.webUrl) ??
+      ValidateSafeHttpsUrl(parsedMeta.webLink) ??
+      ValidateSafeHttpsUrl(parsedMeta.containerDeepLinkUrl) ??
+      null;
     const resolvedMsgExternalUserId =
       (typeof parsedMeta.teamsSenderUserId === 'string' && parsedMeta.teamsSenderUserId.trim()) ||
       (typeof parsedMeta.senderExternalUserId === 'string' && parsedMeta.senderExternalUserId.trim()) ||
@@ -6011,6 +6071,8 @@ export class InboxRemoteDataAdapter {
     return {
       ID: row.ID,
       ThreadID: row.ThreadID,
+      ...(row.ProviderMessageID?.trim() ? { ProviderMessageID: row.ProviderMessageID.trim() } : {}),
+      ...(resolvedMsgWebUrl ? { WebUrl: resolvedMsgWebUrl } : {}),
       MessageKind: row.MessageKind,
       Direction: row.Direction,
       SourceChannelKind: row.SourceChannelKind ?? null,

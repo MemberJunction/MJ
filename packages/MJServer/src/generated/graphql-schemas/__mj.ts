@@ -65417,6 +65417,9 @@ export class MJInboxChannelType_ {
     @Field(() => Boolean, {nullable: true, description: "Whether this channel type is active and available for account provisioning and sync."}) 
     IsActive?: boolean;
         
+    @Field({nullable: true, description: "Optional structured JSON configuration for extensible channel type settings (such as 2-tier Open in Native Client driver class key, declarative native/web URL templates, client label, and native client preference), typed via MJ JSONType."}) 
+    Configuration?: string;
+        
     @Field() 
     _mj__CreatedAt: Date;
         
@@ -65482,6 +65485,9 @@ export class CreateMJInboxChannelTypeInput {
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -65536,6 +65542,9 @@ export class UpdateMJInboxChannelTypeInput {
 
     @Field(() => Boolean, { nullable: true })
     IsActive?: boolean;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

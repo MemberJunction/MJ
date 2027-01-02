@@ -107,6 +107,7 @@ const GOOGLE_CHAT_INBOX_PREFILL_SCOPES: ReadonlyArray<string> = [
     'https://www.googleapis.com/auth/chat.messages.create',
     'https://www.googleapis.com/auth/chat.messages.reactions',
     'https://www.googleapis.com/auth/chat.memberships.readonly',
+    'https://www.googleapis.com/auth/chat.users.readstate',
 ];
 
 /**
