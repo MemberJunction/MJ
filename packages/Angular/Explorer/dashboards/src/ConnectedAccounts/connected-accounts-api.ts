@@ -317,8 +317,8 @@ export async function SetConnectedAccountOrgEnabled(
 }
 
 /**
- * Toggles org-wide enablement (`MJ: Inbox Channel Types.IsActive`) for a linked Unified Inbox
- * channel (e.g., Google Chat under Google Workspace) via
+ * Toggles org-wide enablement (runtime `MJ: Application Settings`, e.g. `Inbox.GoogleChatEnabled`)
+ * for a linked opt-in Unified Inbox channel via
  * `POST /oauth/connected-accounts/:typeCode/inbox-channels/:channelTypeId/org-enabled`.
  */
 export async function SetInboxChannelTypeOrgEnabled(

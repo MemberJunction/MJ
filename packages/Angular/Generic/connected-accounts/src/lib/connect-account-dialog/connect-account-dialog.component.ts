@@ -100,10 +100,11 @@ const REQUIRED_IDENTITY_DEFAULT_SCOPES = new Set<string>([
     'user:read',
 ]);
 
-/** Google Chat OAuth scopes pre-selected on Step 2 when connecting Google from Unified Inbox with Google Chat org-enabled. */
+/** Least-privilege Google Chat OAuth scopes pre-selected on Step 2 when connecting Google from Unified Inbox with Google Chat org-enabled. */
 const GOOGLE_CHAT_INBOX_PREFILL_SCOPES: ReadonlyArray<string> = [
     'https://www.googleapis.com/auth/chat.spaces.readonly',
-    'https://www.googleapis.com/auth/chat.messages',
+    'https://www.googleapis.com/auth/chat.messages.readonly',
+    'https://www.googleapis.com/auth/chat.messages.create',
     'https://www.googleapis.com/auth/chat.messages.reactions',
     'https://www.googleapis.com/auth/chat.memberships.readonly',
 ];

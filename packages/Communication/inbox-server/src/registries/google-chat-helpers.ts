@@ -31,21 +31,20 @@ const MAX_DERIVED_THREAD_SUBJECT_CHARS = 90; // keeps middle-column thread list 
 /** Maximum non-self member display names joined when auto-titling an unnamed Group Chat. */
 const MAX_GROUP_CHAT_TITLE_MEMBERS = 3; // matches standard chat UI naming ("Alice, Bob, Carol +2")
 
-/** Required Google Workspace OAuth scopes for reading spaces and messages. */
+/** Least-privilege Google Workspace OAuth scopes for reading spaces and messages. */
 export const GOOGLE_CHAT_READ_SCOPES: ReadonlyArray<string> = [
   'https://www.googleapis.com/auth/chat.spaces.readonly',
-  'https://www.googleapis.com/auth/chat.messages',
-];
-
-/** Google Workspace OAuth scopes that satisfy reading Google Chat messages (full or read-only). */
-export const GOOGLE_CHAT_MESSAGE_READ_SCOPES: ReadonlyArray<string> = [
-  'https://www.googleapis.com/auth/chat.messages',
   'https://www.googleapis.com/auth/chat.messages.readonly',
 ];
 
-/** Google Workspace OAuth scopes that satisfy posting Google Chat messages/replies. */
-export const GOOGLE_CHAT_SEND_SCOPES: ReadonlyArray<string> = [
+/** Google Workspace OAuth scopes that satisfy reading Google Chat messages (read-only or full). */
+export const GOOGLE_CHAT_MESSAGE_READ_SCOPES: ReadonlyArray<string> = [
+  'https://www.googleapis.com/auth/chat.messages.readonly',
   'https://www.googleapis.com/auth/chat.messages',
+];
+
+/** Least-privilege Google Workspace OAuth scope for posting Google Chat messages and replies. */
+export const GOOGLE_CHAT_SEND_SCOPES: ReadonlyArray<string> = [
   'https://www.googleapis.com/auth/chat.messages.create',
 ];
 
@@ -121,8 +120,14 @@ export function ExtractGoogleChatSpaceId(raw: string | null | undefined): string
   return IsSafeGoogleChatSegment(bare) ? bare : null;
 }
 
-/** Extract `<threadId>` from `"spaces/<spaceId>/threads/<threadId>"` or bare `"<threadId>"` fail-closed. */
-export function ExtractGoogleChatThreadId(raw: string | null | undefined): string | null {
+/**
+ * Extract `<threadId>` from `"spaces/<spaceId>/threads/<threadId>"` or bare `"<threadId>"` fail-closed.
+ * When `expectedSpaceId` is supplied and a full resource name is passed, rejects mismatched space prefixes.
+ */
+export function ExtractGoogleChatThreadId(
+  raw: string | null | undefined,
+  expectedSpaceId?: string | null,
+): string | null {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return null;
   if (trimmed.includes('/threads/')) {
@@ -131,6 +136,8 @@ export function ExtractGoogleChatThreadId(raw: string | null | undefined): strin
     const spaceId = parts[1];
     const threadId = parts[3];
     if (!IsSafeGoogleChatSegment(spaceId) || !IsSafeGoogleChatSegment(threadId)) return null;
+    const expectedClean = expectedSpaceId ? ExtractGoogleChatSpaceId(expectedSpaceId) : null;
+    if (expectedClean && spaceId !== expectedClean) return null;
     return threadId ?? null;
   }
   return IsSafeGoogleChatSegment(trimmed) ? trimmed : null;

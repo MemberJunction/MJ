@@ -123,7 +123,7 @@ Every endpoint below is verified directly against `@memberjunction/inbox-server`
 
 ## 3b. Google Workspace & Google Chat Setup (Opt-In)
 
-Unified Inbox supports **Gmail** (`GmailOAuth`) and **Google Chat** (`GoogleChat`) through the same **Google** Connected Account (`MJ: User Connected Account Types.Code = 'google'`). Because the Google Chat REST API v1 (`https://chat.googleapis.com/v1`) requires a **Google Workspace** domain with the Google Chat API enabled (personal `@gmail.com` accounts are not supported by Google), **Google Chat ships disabled by default at the organization level** (`MJ: Inbox Channel Types.IsActive = 0`).
+Unified Inbox supports **Gmail** (`GmailOAuth`) and **Google Chat** (`GoogleChat`) through the same **Google** Connected Account (`MJ: User Connected Account Types.Code = 'google'`). Because the Google Chat REST API v1 (`https://chat.googleapis.com/v1`) requires a **Google Workspace** domain with the Google Chat API enabled (personal `@gmail.com` accounts are not supported by Google), **Google Chat ships disabled by default at the organization level** (gated fail-closed on runtime `MJ: Application Settings` key `Inbox.GoogleChatEnabled` with `ApplicationID IS NULL`, so release metadata syncs never reset an organization's choice).
 
 ### Step 1: Enable the Google Chat API in Google Cloud Console
 
@@ -153,7 +153,10 @@ All Google Chat scopes are declared in `MJ: User Connected Account Types` (`Code
 5. Users connecting or reconnecting their Google Workspace account will now automatically see **Google Chat** alongside **Gmail** in the Connect Account wizard (with Google Chat OAuth scopes pre-selected when connecting from Unified Inbox) and in Unified Inbox's **Connected Accounts & Channels** dialog (starting in explicit opt-in space selection mode with `channel-threaded` Space rendering).
 
 > [!NOTE]
-> **Sync & Deletion Semantics:** Google Chat REST API v1's `spaces.messages.list` filters incrementally by `createTime` (`DeletionSemantics: 'ProbeConfirmed'`, `EditableMessages: false`). Spaces with `externalUserAllowed: true` or cross-domain `domainId` members trigger Unified Inbox's external-audience DLP badge and `RequireExternalSendConfirm` guardrails on replies.
+> **Sync, Governance & Org-Disable Semantics:**
+> - **Poll & Deletion:** Google Chat REST API v1's `spaces.messages.list` filters incrementally by `createTime` (`DeletionSemantics: 'ProbeConfirmed'`, `EditableMessages: false`).
+> - **External Audience & DLP:** Spaces with `externalUserAllowed: true`, cross-domain `domainId` members, consumer `@gmail.com` guests (missing `domainId`), or unverified/failed rosters fail closed — triggering Tier-0 prompt-injection sanitization on inbound messages and `RequireExternalSendConfirm` guardrails on outbound replies.
+> - **Settings Access & Disabling:** The Connected Accounts UI toggle enforces Owner / `"Connected Accounts: Manage Organization Connectors"` authorization (`POST /oauth/connected-accounts/google/inbox-channels/:channelTypeId/org-enabled`). Note that `MJ: Application Settings` itself also grants write access to `Developer` and `Integration` roles in baseline MJ entity permissions. Turning `Inbox.GoogleChatEnabled` off immediately stops discovery, syncing, and outbound dispatch while preserving already-synced historical threads read-only until normal retention cleanup.
 
 > [!NOTE]
 > **Personal `@gmail.com` Accounts:** If a user attempts to use Google Chat on a personal `@gmail.com` or `@googlemail.com` account, `GoogleChatInboxProvider` detects the limitation cleanly and surfaces an actionable notice explaining that Google Chat requires a Google Workspace domain account while keeping their Gmail inbox completely unaffected.

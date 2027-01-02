@@ -840,7 +840,7 @@ export async function CreateGoogleChatMessage(
   const rawThreadId = payload.ThreadID?.trim() || '';
   let cleanThreadId: string | null = null;
   if (rawThreadId) {
-    cleanThreadId = ExtractGoogleChatThreadId(rawThreadId);
+    cleanThreadId = ExtractGoogleChatThreadId(rawThreadId, cleanSpaceId);
     if (!cleanThreadId) {
       throw new InboxChannelError('Invalid Google Chat thread ID.', 'Healthy', 'Definite');
     }

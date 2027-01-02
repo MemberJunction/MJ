@@ -770,6 +770,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 {
                     EntityName: APPLICATION_SETTING_ENTITY_NAME,
                     ExtraFilter: `ApplicationID IS NULL AND Name IN (${inClause})`,
+                    OrderBy: '__mj_UpdatedAt DESC',
                     Fields: ['Name', 'Value'],
                     BypassCache: true,
                     ResultType: 'simple',
@@ -782,7 +783,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             const valueByLowerName = new Map<string, boolean>();
             for (const row of res.Results) {
                 const key = (row.Name ?? '').trim().toLowerCase();
-                if (!key) continue;
+                if (!key || valueByLowerName.has(key)) continue;
                 const norm = (row.Value ?? '').trim().toLowerCase();
                 valueByLowerName.set(key, norm === 'true' || norm === '1');
             }
@@ -864,7 +865,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             {
                 EntityName: APPLICATION_SETTING_ENTITY_NAME,
                 ExtraFilter: `ApplicationID IS NULL AND Name='${EscapeSQLString(settingName)}'`,
-                MaxRows: 1,
+                OrderBy: '__mj_UpdatedAt DESC',
                 BypassCache: true,
                 ResultType: 'entity_object',
             },
@@ -875,21 +876,25 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 `Failed to load application setting '${settingName}': ${existingRes.ErrorMessage ?? 'unknown error'}`
             );
         }
-        const settingEntity =
-            existingRes.Results[0] ??
-            (await md.GetEntityObject<MJApplicationSettingEntity>(APPLICATION_SETTING_ENTITY_NAME, systemUser));
-        settingEntity.ApplicationID = null;
-        settingEntity.Name = settingName;
-        settingEntity.Value = enabled ? 'true' : 'false';
+        const targets =
+            existingRes.Results.length > 0
+                ? existingRes.Results
+                : [await md.GetEntityObject<MJApplicationSettingEntity>(APPLICATION_SETTING_ENTITY_NAME, systemUser)];
         const actorNote = actingUserId?.trim() ? ` Updated by user ${actingUserId.trim()}.` : '';
-        settingEntity.Comments = `Organization opt-in toggle for ${channelEntity.DisplayName || channelEntity.Name} in Unified Inbox.${actorNote}`;
-        const saved = await settingEntity.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to update organization setting '${settingName}' for inbox channel type ${channelTypeId}: ${
-                    settingEntity.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`
-            );
+        const comments = `Organization opt-in toggle for ${channelEntity.DisplayName || channelEntity.Name} in Unified Inbox.${actorNote}`;
+        for (const settingEntity of targets) {
+            settingEntity.ApplicationID = null;
+            settingEntity.Name = settingName;
+            settingEntity.Value = enabled ? 'true' : 'false';
+            settingEntity.Comments = comments;
+            const saved = await settingEntity.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to update organization setting '${settingName}' for inbox channel type ${channelTypeId}: ${
+                        settingEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`
+                );
+            }
         }
         return {
             ChannelTypeId: channelEntity.ID,

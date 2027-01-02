@@ -808,7 +808,7 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     if (!bareSpace) return null;
     const rawThread = target.ThreadID?.trim() || '';
     if (rawThread) {
-      const bareThread = ExtractGoogleChatThreadId(rawThread);
+      const bareThread = ExtractGoogleChatThreadId(rawThread, bareSpace);
       if (!bareThread) return null;
       return `gchat-${bareSpace}::${bareThread}`;
     }
