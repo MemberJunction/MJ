@@ -61,6 +61,6 @@
     "golden-layout": "^2.6.0",
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   }
 }

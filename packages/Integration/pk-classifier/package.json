@@ -21,7 +21,7 @@
   "devDependencies": {
     "typescript": "^5.9.3",
     "tsc-alias": "^1.8.16",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   },
   "repository": {
     "type": "git",
