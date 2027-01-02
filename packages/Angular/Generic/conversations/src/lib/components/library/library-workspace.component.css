@@ -1171,10 +1171,10 @@
 }
 
 .library-split-container {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   width: 100%;
-  height: 100%;
+  height: auto;
 }
 
 .navigator-browser-column {
@@ -1398,13 +1398,29 @@
   flex: 1 1 auto;
 }
 
-.library-mobile-split-shell {
+.library-split-shell {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+.library-split-shell.is-mobile-split .mobile-pane-hidden {
+  display: none;
+}
+
+.library-split-shell.is-mobile-split ::ng-deep .as-split-gutter {
+  display: none;
+}
+
+.library-split-shell.is-mobile-split .split-studio-pane {
+  border-left: none;
+}
+
+.library-split-shell.is-mobile-split .navigator-browser-column {
+  padding: var(--mj-space-3);
 }
 
 .library-mobile-split-bar {
@@ -1449,16 +1465,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.library-mobile-split-list {
-  flex: 1;
-  min-height: 0;
-}
-
-.split-studio-pane--narrow {
-  flex: 1;
-  border-left: none;
 }
 
 /* ============================================================================
@@ -2272,10 +2278,18 @@
     padding: 9px 10px;
   }
 
-  .library-table th:nth-child(3),
-  .library-table td:nth-child(3),
-  .library-table th:nth-child(4),
-  .library-table td:nth-child(4) {
+  .library-table:not(.shared-entries-table) th:nth-child(3),
+  .library-table:not(.shared-entries-table) td:nth-child(3),
+  .library-table:not(.shared-entries-table) th:nth-child(4),
+  .library-table:not(.shared-entries-table) td:nth-child(4) {
+    display: none;
+  }
+
+  /* Keep Recipient / Shared-by (col 3) visible alongside Permission & Revoke */
+  .shared-entries-table th:nth-child(2),
+  .shared-entries-table td:nth-child(2),
+  .shared-entries-table th:nth-child(4),
+  .shared-entries-table td:nth-child(4) {
     display: none;
   }
 

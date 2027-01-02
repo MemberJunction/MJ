@@ -694,10 +694,13 @@
             ></ng-container>
           </div>
         } @else if (UnifiedLayout === 'split' && ActiveArtifactId) {
-          <!-- Split Studio Active (Preserves SelectedCollectionId & Scope) -->
-          @if (IsDrawerViewport) {
-            <!-- Tablet/Mobile Responsive Focused Split View (zero crushed panes) -->
-            <div class="library-mobile-split-shell" data-testid="library-mobile-split-shell">
+          <!-- Split Studio Active (Preserves SelectedCollectionId, Scope, and mounted Viewer instance across resizes & tab switches) -->
+          <div
+            class="library-split-shell"
+            [class.is-mobile-split]="IsDrawerViewport"
+            [attr.data-testid]="IsDrawerViewport ? 'library-mobile-split-shell' : 'library-desktop-split-shell'"
+          >
+            @if (IsDrawerViewport) {
               <div class="library-mobile-split-bar" role="tablist" aria-label="Split studio view switcher">
                 <button
                   type="button"
@@ -724,55 +727,22 @@
                   <span class="mobile-split-tab-title">{{ ActiveItem?.Name || 'Preview' }}</span>
                 </button>
               </div>
-              @if (SplitMobileShowList) {
-                <div class="navigator-browser-column library-mobile-split-list">
-                  <div class="navigator-browser-scroll">
-                    <ng-container
-                      *ngTemplateOutlet="navigatorSubfoldersAndItemsTemplate"
-                    ></ng-container>
-                  </div>
-                </div>
-              } @else {
-                <div class="split-studio-pane split-studio-pane--narrow" data-testid="library-split-studio">
-                  <div class="split-studio-viewer-host">
-                    <mj-artifact-viewer-panel
-                      #splitViewerPanel
-                      [artifactId]="ActiveArtifactId"
-                      [Provider]="Provider"
-                      [VersionNumber]="ActiveVersionNumber"
-                      [NavigationAnchor]="ActiveNavigationAnchor"
-                      [CurrentUser]="EffectiveUser"
-                      [EnvironmentId]="EffectiveEnvironmentId"
-                      [ViewContext]="SelectedCollectionId ? 'collection' : null"
-                      [ContextCollectionId]="SelectedCollectionId || undefined"
-                      [canEdit]="ActiveItem?.CanEdit ?? false"
-                      [ShowSaveToCollection]="!!ActiveItem?.LatestVersionId"
-                      [canShare]="ActiveItem?.CanShare ?? false"
-                      [HasConnectedDriveLink]="ConnectedDrives.length > 0"
-                      [ShowDriveExport]="ConnectedDrives.length > 0 && !!ActiveItem"
-                      (ExportToDriveRequested)="OpenExportToDriveModal(ActiveItem, undefined, $event)"
-                      [IsMaximized]="false"
-                      [ShowMaximizeButton]="true"
-                      [ShowCloseButton]="true"
-                      [RefreshTrigger]="RefreshViewerSubject"
-                      (Closed)="CloseSplitStudio()"
-                      (MaximizeToggled)="ToggleStudioMaximize()"
-                      (ShareRequested)="OpenShareArtifactModal($event)"
-                      (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
-                      (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
-                      (NavigateToLink)="OnViewerNavigateToLink($event)"
-                      (navigationRequest)="OnViewerNavigationRequest($event)"
-                      (VersionSaved)="OnViewerVersionSaved($event)"
-                      (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
-                    ></mj-artifact-viewer-panel>
-                  </div>
-                </div>
-              }
-            </div>
-          } @else {
-            <as-split direction="horizontal" unit="percent" class="library-split-container">
-              <as-split-area [size]="40" [minSize]="26">
-                <div class="navigator-browser-column">
+            }
+
+            <as-split
+              direction="horizontal"
+              unit="percent"
+              [disabled]="IsDrawerViewport"
+              class="library-split-container"
+            >
+              <as-split-area
+                [size]="40"
+                [minSize]="26"
+                [visible]="!IsDrawerViewport || SplitMobileShowList"
+                [class.mobile-pane-hidden]="IsDrawerViewport && !SplitMobileShowList"
+                [attr.aria-hidden]="IsDrawerViewport && !SplitMobileShowList ? 'true' : null"
+              >
+                <div class="navigator-browser-column" data-testid="library-split-list-pane">
                   <div class="navigator-browser-scroll">
                     <ng-container
                       *ngTemplateOutlet="navigatorSubfoldersAndItemsTemplate"
@@ -781,7 +751,13 @@
                 </div>
               </as-split-area>
 
-              <as-split-area [size]="60" [minSize]="34">
+              <as-split-area
+                [size]="60"
+                [minSize]="34"
+                [visible]="!IsDrawerViewport || !SplitMobileShowList"
+                [class.mobile-pane-hidden]="IsDrawerViewport && SplitMobileShowList"
+                [attr.aria-hidden]="IsDrawerViewport && SplitMobileShowList ? 'true' : null"
+              >
                 <div class="split-studio-pane" data-testid="library-split-studio">
                   <div class="split-studio-viewer-host">
                     <mj-artifact-viewer-panel
@@ -818,7 +794,7 @@
                 </div>
               </as-split-area>
             </as-split>
-          }
+          </div>
         } @else {
           <div class="unified-scroll-canvas">
             @if (

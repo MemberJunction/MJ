@@ -313,6 +313,7 @@ class StubArtifactCollectionPickerModalComponent {
 class StubSplitComponent {
   @Input() public direction = 'horizontal';
   @Input() public unit = 'percent';
+  @Input() public disabled = false;
 }
 
 @Component({
@@ -323,6 +324,7 @@ class StubSplitComponent {
 class StubSplitAreaComponent {
   @Input() public size = 50;
   @Input() public minSize = 10;
+  @Input() public visible = true;
 }
 
 @Component({
@@ -2245,22 +2247,115 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
 
       const rootEl = fixture.nativeElement as HTMLElement;
       expect(rootEl.querySelector('[data-testid="library-mobile-split-shell"]')).not.toBeNull();
-      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).not.toBeNull();
-      expect(rootEl.querySelector('as-split')).toBeNull();
+      expect(rootEl.querySelector('as-split')).not.toBeNull();
 
+      const areas = rootEl.querySelectorAll('as-split-area');
+      expect(areas.length).toBe(2);
+      const listArea = areas[0];
+      const previewArea = areas[1];
+      const initialViewerPanel = comp.SplitViewerPanel;
+      expect(initialViewerPanel).toBeDefined();
+      expect(listArea.classList.contains('mobile-pane-hidden')).toBe(true);
+      expect(previewArea.classList.contains('mobile-pane-hidden')).toBe(false);
+
+      // Switching between Items and Preview keeps the exact same mounted viewer instance
       const showListBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="mobile-split-show-list-btn"]');
       expect(showListBtn).not.toBeNull();
       showListBtn!.click();
       fixture.detectChanges();
       expect(comp.SplitMobileShowList).toBe(true);
-      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).toBeNull();
+      expect(listArea.classList.contains('mobile-pane-hidden')).toBe(false);
+      expect(previewArea.classList.contains('mobile-pane-hidden')).toBe(true);
+      expect(previewArea.getAttribute('aria-hidden')).toBe('true');
+      expect(comp.SplitViewerPanel).toBe(initialViewerPanel);
 
       const showPreviewBtn = rootEl.querySelector<HTMLButtonElement>('[data-testid="mobile-split-show-preview-btn"]');
       expect(showPreviewBtn).not.toBeNull();
       showPreviewBtn!.click();
       fixture.detectChanges();
       expect(comp.SplitMobileShowList).toBe(false);
-      expect(rootEl.querySelector('[data-testid="library-split-studio"]')).not.toBeNull();
+      expect(listArea.classList.contains('mobile-pane-hidden')).toBe(true);
+      expect(previewArea.classList.contains('mobile-pane-hidden')).toBe(false);
+      expect(previewArea.getAttribute('aria-hidden')).toBeNull();
+      expect(comp.SplitViewerPanel).toBe(initialViewerPanel);
+
+      // Crossing 960px to desktop and back also preserves the exact same mounted viewer instance
+      setViewportWidth(1280);
+      fixture.detectChanges();
+      expect(rootEl.querySelector('[data-testid="library-desktop-split-shell"]')).not.toBeNull();
+      expect(listArea.classList.contains('mobile-pane-hidden')).toBe(false);
+      expect(previewArea.classList.contains('mobile-pane-hidden')).toBe(false);
+      expect(comp.SplitViewerPanel).toBe(initialViewerPanel);
+
+      setViewportWidth(768);
+      fixture.detectChanges();
+      expect(rootEl.querySelector('[data-testid="library-mobile-split-shell"]')).not.toBeNull();
+      expect(comp.SplitViewerPanel).toBe(initialViewerPanel);
+
+      fixture.destroy();
+    });
+
+    it('keeps the Recipient column visible on mobile (<=640px) in Shared by Me table alongside Revoke', () => {
+      vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+      vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+      setupTestBed();
+
+      setViewportWidth(390);
+      const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+      comp.CurrentUser = TEST_USER;
+      comp.IsLoading = false;
+      comp.SurfaceMode = 'hub';
+      comp.ListStyle = 'list';
+      comp.ActiveArtifactId = null;
+      comp.SharedByMeEntries = ['Alice', 'Bob'].map((name) => ({
+        Id: `share-${name}`,
+        ItemKind: 'artifact',
+        ResourceId: 'art-1',
+        Title: 'Q1 Plan',
+        Description: '',
+        Icon: 'fa-solid fa-file-lines',
+        SharerName: TEST_USER.Name,
+        RecipientName: name,
+        ShareDate: new Date(),
+        PermissionLevel: 'Edit',
+        IsSideThread: false,
+        ParentConversationId: null,
+        PermissionRecordId: `perm-${name}`,
+        CanRevoke: true,
+      }));
+      comp.SetUnifiedScope('shared-by-me');
+      fixture.detectChanges();
+
+      const rootEl = fixture.nativeElement as HTMLElement;
+      const rows = Array.from(rootEl.querySelectorAll<HTMLTableRowElement>('.shared-entries-table tbody tr'));
+      expect(rows.length).toBe(2);
+      // Recipient sits in col 3 (index 2) and must remain distinct per row
+      expect(rows[0].cells[2].textContent?.trim()).toBe('Alice');
+      expect(rows[1].cells[2].textContent?.trim()).toBe('Bob');
+
+      // Apply the component's @media (max-width: 640px) CSS rules and confirm col 3 (Recipient) stays visible
+      const mediaCss = Array.from(document.head.querySelectorAll('style'))
+        .flatMap((styleEl) => Array.from(styleEl.sheet?.cssRules ?? []))
+        .filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === '(max-width: 640px)')
+        .flatMap((rule) => Array.from(rule.cssRules).map((r) => r.cssText))
+        .join('\n');
+      const appliedMediaStyle = document.createElement('style');
+      appliedMediaStyle.textContent = mediaCss;
+      document.head.appendChild(appliedMediaStyle);
+      try {
+        const visibleCellsPerRow = rows.map((row) =>
+          Array.from(row.cells)
+            .filter((cell) => getComputedStyle(cell).display !== 'none')
+            .map((cell) => cell.textContent?.trim()),
+        );
+        expect(visibleCellsPerRow[0]).toContain('Alice');
+        expect(visibleCellsPerRow[1]).toContain('Bob');
+        expect(visibleCellsPerRow[0]).not.toEqual(visibleCellsPerRow[1]);
+      } finally {
+        appliedMediaStyle.remove();
+      }
 
       fixture.destroy();
     });
