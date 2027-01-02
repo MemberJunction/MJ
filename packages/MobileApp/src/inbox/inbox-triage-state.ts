@@ -170,9 +170,12 @@ export interface InboxMessageItem {
     readonly OutboxState: string | null;
 }
 
+/** Triage action kinds supported by Mobile Inbox 1-tap actions and 10-second Undo. */
+export type InboxTriageActionKind = 'archive' | 'snooze' | 'delete';
+
 /** Pending 1-tap triage action eligible for 10-second Undo. */
 export interface InboxUndoAction {
-    readonly Kind: 'archive' | 'snooze';
+    readonly Kind: InboxTriageActionKind;
     readonly Thread: InboxThreadItem;
     readonly PreviousIndex: number;
     readonly ExpiresAtMs: number;
@@ -396,11 +399,11 @@ export function SetInboxFilter(state: InboxTriageState, filter: InboxFilter): In
     return { ...state, ActiveFilter: filter };
 }
 
-/** Applies a 1-tap Archive or Snooze triage action and arms the 10-second Undo banner. */
+/** Applies a 1-tap Archive, Snooze, or Delete triage action and arms the 10-second Undo banner. */
 export function ApplyInboxTriageAction(
     state: InboxTriageState,
     threadKey: string,
-    kind: 'archive' | 'snooze',
+    kind: InboxTriageActionKind,
     nowMs: number = Date.now(),
 ): InboxTriageState {
     const idx = state.Threads.findIndex((t) => t.ThreadKey === threadKey);

@@ -19158,6 +19158,25 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
     const { Thread: thread, IsSharedGrant } = gated;
+    if (patch.Status === 'Archived' || patch.IsArchived === true) {
+      const acctForCap = await this.loadAccount(provider, user, thread.AccountID);
+      const ctForCap = acctForCap ? await this.loadChannelType(provider, user, acctForCap.ChannelTypeID) : null;
+      // Enforce provider SupportsArchive fail-closed on all non-LocalJson providers (LocalJson API calls are gated by Inbox.ArchiveOrSnooze).
+      if (ctForCap?.DriverClass !== 'LocalJsonMultiSource') {
+        const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
+        const supportsArchive = caps
+          ? typeof caps.SupportsArchive === 'boolean'
+            ? caps.SupportsArchive
+            : caps.Shape !== 'Conversation'
+          : false;
+        if (!supportsArchive) {
+          return {
+            Success: false,
+            ErrorMessage: 'Archiving is not supported by this channel provider.',
+          };
+        }
+      }
+    }
     if (patch.TriageSummary != null && patch.TriageSummary.trim().length > 0) {
       const updatePolicy = await ResolveAccountEffectiveCachePolicy(
         provider,
@@ -19263,6 +19282,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   /**
    * Check whether a thread's provider supports archiving before applying an API Archive/Reopen request.
+   * Fails closed when provider capabilities cannot be resolved or `SupportsArchive !== true`.
    */
   public async CanArchiveThread(
     provider: IMetadataProvider,
@@ -19277,7 +19297,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Allowed: false, ErrorMessage: gated.Denial.ErrorMessage };
     }
     const caps = await this.ResolveCapabilitiesForThread(provider, user, gated.Thread);
-    if (caps && caps.SupportsArchive === false) {
+    const supportsArchive = caps
+      ? typeof caps.SupportsArchive === 'boolean'
+        ? caps.SupportsArchive
+        : caps.Shape !== 'Conversation'
+      : false;
+    if (!supportsArchive) {
       return { Allowed: false, ErrorMessage: 'Archiving is not supported by this channel provider.' };
     }
     return { Allowed: true };
@@ -19285,8 +19310,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   /**
    * Soft-delete a thread (moves to Deleted / Trash for trash-capable providers, or marks
-   * `DeletionState = 'Deleted'` for delete-only providers) and propagates to the external provider
-   * strictly when the provider declares `SupportsDelete: true`.
+   * `DeletionState = 'Purged'` for delete-only providers) and propagates to the external provider
+   * strictly when the provider declares `SupportsDelete: true`. Fails closed if provider propagation errors.
    */
   public async DeleteThread(
     provider: IMetadataProvider,
@@ -19311,6 +19336,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const supportsTrash = Boolean(caps.SupportsTrash);
     const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Trash',
+      ExplicitAction: 'Delete',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+    if (!supportsTrash && (prop.SkippedWritebackDisabled || prop.SkippedInactive)) {
+      return {
+        Success: false,
+        ErrorMessage: prop.SkippedWritebackDisabled
+          ? 'Provider writeback is disabled by governance policy; deletion cannot be propagated to the mail provider.'
+          : 'Account or channel is inactive; deletion cannot be propagated to the mail provider.',
+      };
+    }
+
     const applyPatch = (record: MJInboxThreadEntity): void => {
       record.Status = 'Trash';
       record.IsArchived = false;
@@ -19321,28 +19363,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    let writeOutcome: { Success: boolean; ErrorMessage?: string };
     if (isNonOwner || IsSharedGrant) {
-      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
-    } else {
-      applyPatch(thread);
-      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
-        ? { Success: true }
-        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to delete thread.' };
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
     }
-    if (writeOutcome.Success) {
-      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
-        Status: 'Trash',
-        ExplicitAction: 'Delete',
-        PreviousStatus: previousStatus,
-      });
-    }
-    return writeOutcome;
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to delete thread.' };
   }
 
   /**
    * Restore a deleted thread from Trash back to Inbox (`Status = 'Open'`) and propagate
    * `Restore` to the external provider when `SupportsRestoreFromTrash ?? SupportsTrash` is true.
+   * Requires the thread to currently be in `'Trash'` and fails closed if provider propagation errors.
    */
   public async RestoreThread(
     provider: IMetadataProvider,
@@ -19365,8 +19398,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!canRestore) {
       return { Success: false, ErrorMessage: 'Restoring deleted items is not supported by this channel provider.' };
     }
+    if (thread.Status !== 'Trash') {
+      return { Success: false, ErrorMessage: 'Only items in Deleted can be restored.' };
+    }
 
     const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Open',
+      ExplicitAction: 'Restore',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+
     const applyPatch = (record: MJInboxThreadEntity): void => {
       record.Status = 'Open';
       record.IsArchived = false;
@@ -19375,28 +19420,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    let writeOutcome: { Success: boolean; ErrorMessage?: string };
     if (isNonOwner || IsSharedGrant) {
-      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
-    } else {
-      applyPatch(thread);
-      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
-        ? { Success: true }
-        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to restore thread.' };
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
     }
-    if (writeOutcome.Success) {
-      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
-        Status: 'Open',
-        ExplicitAction: 'Restore',
-        PreviousStatus: previousStatus,
-      });
-    }
-    return writeOutcome;
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to restore thread.' };
   }
 
   /**
-   * Permanently delete a thread (`DeletionState = 'Deleted'`) and propagate `PermanentDelete`
-   * to the source provider when `SupportsTrash || SupportsDelete` is true.
+   * Permanently delete a thread in Deleted (`DeletionState = 'Purged'`) and propagate `PermanentDelete`
+   * to the source provider FIRST. Fails closed without hiding the item locally if provider writeback
+   * is disabled, the account/channel is inactive, or the provider permanent-delete call fails.
    */
   public async PermanentDeleteThread(
     provider: IMetadataProvider,
@@ -19418,8 +19454,32 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!caps || (!caps.SupportsTrash && !caps.SupportsDelete)) {
       return { Success: false, ErrorMessage: 'Permanent deletion is not supported by this channel provider.' };
     }
+    if (thread.Status !== 'Trash') {
+      return { Success: false, ErrorMessage: 'Only items in Deleted can be permanently deleted.' };
+    }
 
     const previousStatus = thread.Status;
+    const prop = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+      Status: 'Trash',
+      ExplicitAction: 'PermanentDelete',
+      PreviousStatus: previousStatus,
+    });
+    if (prop.ErrorMessage) {
+      return { Success: false, ErrorMessage: prop.ErrorMessage };
+    }
+    if (prop.SkippedWritebackDisabled) {
+      return {
+        Success: false,
+        ErrorMessage: 'Provider writeback is disabled by governance policy; permanent deletion cannot be propagated to the mail provider.',
+      };
+    }
+    if (prop.SkippedInactive) {
+      return {
+        Success: false,
+        ErrorMessage: 'Account or channel is inactive; permanent deletion cannot be propagated to the mail provider.',
+      };
+    }
+
     const applyPatch = (record: MJInboxThreadEntity): void => {
       record.Status = 'Trash';
       record.IsArchived = false;
@@ -19428,23 +19488,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    let writeOutcome: { Success: boolean; ErrorMessage?: string };
     if (isNonOwner || IsSharedGrant) {
-      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
-    } else {
-      applyPatch(thread);
-      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
-        ? { Success: true }
-        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to permanently delete thread.' };
+      return await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
     }
-    if (writeOutcome.Success) {
-      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
-        Status: 'Trash',
-        ExplicitAction: 'PermanentDelete',
-        PreviousStatus: previousStatus,
-      });
-    }
-    return writeOutcome;
+    applyPatch(thread);
+    return (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to permanently delete thread.' };
   }
 
   /**
@@ -19494,7 +19544,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ? Boolean(caps?.SupportsEmptyTrash)
         : Boolean(caps?.SupportsTrash);
       if (!eligible) continue;
-      results.push({ Account: acct, ChannelType: channelType, Driver: driver });
+      // ListChannels strips CredentialID / UserConnectedAccountID on Org Shared accounts for grantees;
+      // rehydrate the authoritative server-side account row here (never returned to the caller).
+      let authoritativeAccount = acct;
+      if (acct.AccountScope === 'Org Shared') {
+        const reloaded = await this.loadAccount(provider, user, acct.ID);
+        if (reloaded) {
+          authoritativeAccount = reloaded;
+        }
+      }
+      results.push({ Account: authoritativeAccount, ChannelType: channelType, Driver: driver });
     }
     return results;
   }
@@ -19631,13 +19690,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Account.AccountScope === 'Org Shared'
           ? await LoadAndResolveOrgInboxPolicy(provider, user)
           : await LoadAndResolveEffectiveInboxPolicy(provider, user);
-      if (resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+      if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
+        providerError =
+          'Provider writeback is disabled by governance policy; cannot empty Deleted items on the remote mailbox.';
+      } else {
         try {
           const ctx = this.buildChannelContext(provider, user, ChannelType, Account);
           const providerRes = await Driver.EmptyTrash(ctx);
           providerDeletedCount = providerRes.DeletedCount ?? 0;
-          if (!providerRes.Success && providerRes.ErrorMessage) {
-            providerError = providerRes.ErrorMessage;
+          if (!providerRes.Success) {
+            providerError = providerRes.ErrorMessage || 'Provider failed to empty Deleted items.';
+          } else if (providerRes.HasMore) {
+            providerError =
+              providerRes.ErrorMessage ||
+              'Deleted folder has more items than could be emptied in one pass; run Empty Deleted again to finish.';
           }
         } catch (err) {
           providerError = err instanceof Error ? err.message : String(err);
@@ -19925,7 +19991,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       PreviousStatus?: MJInboxThreadEntity['Status'];
       ExplicitAction?: 'Delete' | 'Restore' | 'PermanentDelete';
     },
-  ): Promise<void> {
+  ): Promise<{
+    Propagated: boolean;
+    SkippedWritebackDisabled?: boolean;
+    SkippedInactive?: boolean;
+    ErrorMessage?: string;
+  }> {
     const actions: Array<{
       Action: 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar' | 'Delete' | 'Restore' | 'PermanentDelete';
       SnoozedUntil?: Date | null;
@@ -19950,12 +20021,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
     if (actions.length === 0) {
-      return;
+      return { Propagated: false };
     }
 
     try {
       const account = await this.loadAccount(provider, user, thread.AccountID);
-      if (!account) return;
+      if (!account) return { Propagated: false, SkippedInactive: true };
       const isUnsnoozeOnly =
         patch.PreviousStatus === 'Snoozed' && patch.Status === 'Open' && patch.IsArchived !== true;
 
@@ -19992,17 +20063,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
 
-      if (!account.IsActive) return;
+      if (!account.IsActive) return { Propagated: false, SkippedInactive: true };
       // Opus R12-M6: Enforce effective governance policy AllowProviderWriteback before propagating archive/star/read/snooze to external mailbox.
       const resolvedPolicy =
         account.AccountScope === 'Org Shared'
           ? await LoadAndResolveOrgInboxPolicy(provider, user)
           : await LoadAndResolveEffectiveInboxPolicy(provider, user);
       if (!resolvedPolicy.EffectivePolicy.AllowProviderWriteback) {
-        return;
+        return { Propagated: false, SkippedWritebackDisabled: true };
       }
       const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
-      if (!channelType || !channelType.IsActive) return;
+      if (!channelType || !channelType.IsActive) return { Propagated: false, SkippedInactive: true };
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const messages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant);
       const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
@@ -20016,17 +20087,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       });
       // R2-M7: Outbound-only filtering applies strictly to Email (protecting Sent Items); Slack/Teams
       // conversation-level Archive/Reopen still require all synced message IDs including outbound-only threads.
+      const inboundProviderIds = syncedMessages
+        .filter((m) => m.Direction !== 'Outbound')
+        .map((m) => m.ProviderMessageID?.trim())
+        .filter((id): id is string => Boolean(id));
       const archiveReopenEligibleProviderIds =
-        sourceKind === 'Email'
-          ? syncedMessages
-              .filter((m) => m.Direction !== 'Outbound')
-              .map((m) => m.ProviderMessageID?.trim())
-              .filter((id): id is string => Boolean(id))
-          : providerMsgIds;
+        sourceKind === 'Email' ? inboundProviderIds : providerMsgIds;
+      // Protect Sent Items on Email Delete / Restore / PermanentDelete: operate on inbound copies
+      // when any exist so Restore never moves Sent Items into Inbox and Delete doesn't wipe Sent Items.
+      const deleteRestoreEligibleProviderIds =
+        sourceKind === 'Email' && inboundProviderIds.length > 0 ? inboundProviderIds : providerMsgIds;
       const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
       const unreadCursorTimestamp =
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
+      let anyPropagated = false;
+      const propagationErrors: string[] = [];
 
       for (const act of actions) {
         if (act.Action === 'Snooze') {
@@ -20052,6 +20128,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
             });
           }
+          anyPropagated = true;
           continue;
         }
 
@@ -20068,6 +20145,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
             });
           }
+          anyPropagated = true;
           continue;
         }
 
@@ -20091,14 +20169,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               MirrorSnoozeFolder: false,
               SnoozeMirrorTargets: nonMirroredTargets,
             });
+            anyPropagated = true;
           }
           continue;
         }
 
-        await driver.ApplyAction(channelCtx, {
+        const isTrashLifecycleAction =
+          act.Action === 'Delete' || act.Action === 'Restore' || act.Action === 'PermanentDelete';
+        const targetIds = isTrashLifecycleAction ? deleteRestoreEligibleProviderIds : providerMsgIds;
+        if (isTrashLifecycleAction && targetIds.length === 0) {
+          continue;
+        }
+        const actionRes = await driver.ApplyAction(channelCtx, {
           Action: act.Action,
           ThreadProviderID: thread.ProviderThreadID,
-          ProviderMessageIDs: providerMsgIds,
+          ProviderMessageIDs: targetIds,
           SourceChannelKind: sourceKind,
           SnoozedUntil: act.SnoozedUntil,
           CursorTimestamp:
@@ -20109,11 +20194,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
                 : undefined,
           MirrorSnoozeFolder: false,
         });
+        if (actionRes?.PropagatedToSource) {
+          anyPropagated = true;
+        }
+        if (isTrashLifecycleAction && actionRes && !actionRes.Success) {
+          propagationErrors.push(actionRes.ErrorMessage || `Provider failed to apply ${act.Action}.`);
+        }
       }
+      return {
+        Propagated: anyPropagated,
+        ...(propagationErrors.length > 0 ? { ErrorMessage: propagationErrors.join('; ') } : {}),
+      };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       LogError(
-        `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${err instanceof Error ? err.message : String(err)}`,
+        `InboxService.propagateThreadActionToChannel skipped write-back for thread '${thread.ID}': ${msg}`,
       );
+      return { Propagated: false, ErrorMessage: msg };
     }
   }
 

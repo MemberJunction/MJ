@@ -52,6 +52,7 @@ import {
 } from '@/inbox/inbox-triage-state';
 import { MobileInboxThreadDetail } from '@/inbox/MobileInboxThreadDetail';
 import { MobileInboxSwipeRow } from '@/inbox/MobileInboxSwipeRow';
+import { MobileInboxScreen } from '@/inbox/MobileInboxScreen';
 import { ParseMobileChannelCapabilities } from '@/data/services/unified-inbox';
 
 function makeMobileThread(overrides: Partial<InboxThreadItem> = {}): InboxThreadItem {
@@ -223,5 +224,82 @@ describe('MobileApp Provider-Capability-Driven Archive & Delete Controls', () =>
 
         expect(rowRenderer.root.findAllByProps({ testID: 'inbox-swipe-archive-thr-teams-row' })).toHaveLength(0);
         rowRenderer.unmount();
+    });
+
+    it('wires Delete end-to-end through MobileInboxScreen for delete-capable providers while hiding Archive & Delete on Teams', async () => {
+        const outlookThread = makeMobileThread({
+            ThreadKey: 'thr-screen-outlook',
+            Channel: 'outlook',
+            Subject: 'Q1 Budget',
+            Capabilities: {
+                SupportsArchive: true,
+                SupportsDelete: true,
+                SupportsTrash: true,
+                SupportsEmptyTrash: true,
+            },
+        });
+        const teamsThread = makeMobileThread({
+            ThreadKey: 'thr-screen-teams',
+            Channel: 'teams',
+            Subject: 'Standup DM',
+            Capabilities: {
+                SupportsArchive: false,
+                SupportsDelete: false,
+                SupportsTrash: false,
+                SupportsEmptyTrash: false,
+            },
+        });
+
+        let screenRenderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            screenRenderer = TestRenderer.create(
+                createElement(
+                    ThemeProvider,
+                    null,
+                    createElement(MobileInboxScreen, {
+                        InitialThreads: [outlookThread, teamsThread],
+                        InitialMessagesByThread: {
+                            'thr-screen-outlook': [],
+                            'thr-screen-teams': [],
+                        },
+                        OnCommitTriage: vi.fn(async () => {}),
+                    }),
+                ),
+            );
+        });
+
+        // On list screen: Outlook row shows Archive + Delete; Teams row hides BOTH!
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-archive-thr-screen-outlook' })).toHaveLength(1);
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-delete-thr-screen-outlook' })).toHaveLength(1);
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-archive-thr-screen-teams' })).toHaveLength(0);
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-delete-thr-screen-teams' })).toHaveLength(0);
+
+        // Open Teams thread -> detail toolbar MUST NOT render Archive or Delete
+        const teamsRowPress = screenRenderer.root.findByProps({ testID: 'inbox-thread-open-thr-screen-teams' });
+        await TestRenderer.act(async () => {
+            (teamsRowPress.props['onPress'] as () => void)();
+        });
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-detail-archive' })).toHaveLength(0);
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-detail-delete' })).toHaveLength(0);
+
+        // Go back & open Outlook thread -> detail toolbar renders BOTH Archive and Delete, and pressing Delete removes thread + arms Deleted Undo banner
+        const backBtn = screenRenderer.root.findByProps({ testID: 'inbox-detail-back' });
+        await TestRenderer.act(async () => {
+            (backBtn.props['onPress'] as () => void)();
+        });
+        const outlookRowPress = screenRenderer.root.findByProps({ testID: 'inbox-thread-open-thr-screen-outlook' });
+        await TestRenderer.act(async () => {
+            (outlookRowPress.props['onPress'] as () => void)();
+        });
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-detail-archive' })).toHaveLength(1);
+        const detailDeleteBtn = screenRenderer.root.findByProps({ testID: 'inbox-detail-delete' });
+        await TestRenderer.act(async () => {
+            (detailDeleteBtn.props['onPress'] as () => void)();
+        });
+
+        // Back on list with Deleted Undo banner armed!
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-undo-banner' })).toHaveLength(1);
+        expect(screenRenderer.root.findAllByProps({ testID: 'inbox-thread-thr-screen-outlook' })).toHaveLength(0);
+        screenRenderer.unmount();
     });
 });

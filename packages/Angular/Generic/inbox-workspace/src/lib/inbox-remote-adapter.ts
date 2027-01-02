@@ -3429,42 +3429,21 @@ export class InboxRemoteDataAdapter {
         { ThreadID: threadID },
         { provider: this.provider },
       );
-      if (res.Success && res.Output) {
-        return Boolean(res.Output.Success);
-      }
-      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
-        { ThreadID: threadID, Operation: 'Delete' },
-        { provider: this.provider },
-      );
-      return Boolean(fallback.Success && fallback.Output?.Success);
+      return Boolean(res.Success && res.Output?.Success);
     }
     if (action === 'Restore') {
       const res = await new InboxRestoreThreadClientOperation().Execute(
         { ThreadID: threadID },
         { provider: this.provider },
       );
-      if (res.Success && res.Output) {
-        return Boolean(res.Output.Success);
-      }
-      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
-        { ThreadID: threadID, Operation: 'Restore' },
-        { provider: this.provider },
-      );
-      return Boolean(fallback.Success && fallback.Output?.Success);
+      return Boolean(res.Success && res.Output?.Success);
     }
     if (action === 'PermanentDelete') {
       const res = await new InboxPermanentDeleteThreadClientOperation().Execute(
         { ThreadID: threadID },
         { provider: this.provider },
       );
-      if (res.Success && res.Output) {
-        return Boolean(res.Output.Success);
-      }
-      const fallback = await new InboxArchiveOrSnoozeOperation().Execute(
-        { ThreadID: threadID, Operation: 'PermanentDelete' },
-        { provider: this.provider },
-      );
-      return Boolean(fallback.Success && fallback.Output?.Success);
+      return Boolean(res.Success && res.Output?.Success);
     }
     return false;
   }

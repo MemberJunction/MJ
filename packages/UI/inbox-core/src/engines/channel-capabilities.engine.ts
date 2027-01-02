@@ -472,14 +472,28 @@ export function FormatEmptyTrashConfirmationMessage(
     return `Permanently delete all items in Deleted for ${display}? This cannot be undone.`;
   }
 
-  const uniqueProviders: string[] = [];
+  const providerCounts = new Map<string, number>();
+  for (const acct of targeted) {
+    const key = resolveProviderDisplayName(acct).toLowerCase();
+    providerCounts.set(key, (providerCounts.get(key) ?? 0) + 1);
+  }
+
+  const displayTargets: string[] = [];
   const seen = new Set<string>();
   for (const acct of targeted) {
-    const name = resolveProviderDisplayName(acct);
-    const key = name.toLowerCase();
+    const providerName = resolveProviderDisplayName(acct);
+    const hasMultipleForProvider = (providerCounts.get(providerName.toLowerCase()) ?? 0) > 1;
+    const rawLabel = (acct.DisplayLabel || acct.AddressOrHandle || providerName).trim();
+    const entry =
+      hasMultipleForProvider
+        ? rawLabel.toLowerCase() === providerName.toLowerCase()
+          ? `${providerName} (${(acct.AddressOrHandle || acct.ID).trim()})`
+          : rawLabel
+        : providerName;
+    const key = entry.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
-      uniqueProviders.push(name);
+      displayTargets.push(entry);
     }
   }
 
@@ -489,10 +503,27 @@ export function FormatEmptyTrashConfirmationMessage(
     return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
   };
 
-  if (uniqueProviders.length === 1 && targeted.length === 1) {
-    return `Permanently delete all items in Deleted for ${uniqueProviders[0]}? This cannot be undone.`;
+  if (displayTargets.length === 1 && targeted.length === 1) {
+    return `Permanently delete all items in Deleted for ${displayTargets[0]}? This cannot be undone.`;
   }
-  return `Permanently delete all items in Deleted across ${joinNames(uniqueProviders)}? This cannot be undone.`;
+  return `Permanently delete all items in Deleted across ${joinNames(displayTargets)}? This cannot be undone.`;
+}
+
+/**
+ * Format a clear confirmation prompt before permanently deleting one or more threads from Deleted.
+ */
+export function FormatPermanentDeleteConfirmationMessage(
+  count: number,
+  subject?: string | null,
+): string {
+  if (count <= 1) {
+    const cleaned = (subject ?? '').trim();
+    if (cleaned) {
+      return `Permanently delete "${cleaned}"? This cannot be undone.`;
+    }
+    return 'Permanently delete this item? This cannot be undone.';
+  }
+  return `Permanently delete ${count} items? This cannot be undone.`;
 }
 
 /**

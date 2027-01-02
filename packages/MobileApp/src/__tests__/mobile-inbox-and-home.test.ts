@@ -906,7 +906,7 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
     it('flushes pending 10s Undo archive/snooze on Refresh, sign-out FlushPendingCommit, and AppState background (F-5)', async () => {
         const store = MobileInboxStore.Instance;
         const callOrder: string[] = [];
-        const commitSpy = vi.fn(async (key: string, kind: 'archive' | 'snooze') => {
+        const commitSpy = vi.fn(async (key: string, kind: 'archive' | 'snooze' | 'delete') => {
             callOrder.push(`commit:${key}:${kind}`);
         });
         store.SetCommitHandler(commitSpy);

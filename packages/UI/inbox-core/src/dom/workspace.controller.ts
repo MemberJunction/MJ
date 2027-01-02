@@ -13,6 +13,7 @@
 
 import {
   FormatEmptyTrashConfirmationMessage,
+  FormatPermanentDeleteConfirmationMessage,
   GetEmptyTrashCapableAccounts,
   GetTrashCapableAccounts,
   HasTrashCapableAccount,
@@ -6737,8 +6738,19 @@ export class MJInboxWorkspaceController {
     threadID: string,
     action: InboxThreadActionKind,
     options?: InboxThreadActionOptions,
-    internal?: { SuppressToast?: boolean; SkipSyncView?: boolean },
+    internal?: { SuppressToast?: boolean; SkipSyncView?: boolean; ConfirmedPermanentDelete?: boolean },
   ): Promise<boolean> {
+    if (action === 'PermanentDelete' && !internal?.ConfirmedPermanentDelete) {
+      const target = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+      this.openPermanentDeleteConfirmModal(
+        [threadID],
+        target?.Subject ?? null,
+        () => {
+          void this.executeThreadActionDetailed(threadID, 'PermanentDelete', options, internal);
+        },
+      );
+      return false;
+    }
     const outcome = await this.executeThreadActionDetailed(threadID, action, options, internal);
     return outcome.Ok;
   }
@@ -6886,9 +6898,25 @@ export class MJInboxWorkspaceController {
     action: InboxThreadActionKind,
     options?: InboxThreadActionOptions,
     snoozeLabel?: string,
+    confirmedPermanentDelete = false,
   ): Promise<InboxBulkActionExecutionResult | null> {
     if (targets.length === 0 || this.isBulkActionPending || this.isDestroyed) return null;
     const eligibility = EvaluateBulkActionEligibility(targets, action, this.data.ChannelTypes);
+    if (action === 'PermanentDelete' && !confirmedPermanentDelete) {
+      if (!eligibility.CanExecute || eligibility.ActionableThreads.length === 0) {
+        this.pushToast('Selected items cannot be permanently deleted.', 'info');
+        return null;
+      }
+      const actionable = eligibility.ActionableThreads;
+      this.openPermanentDeleteConfirmModal(
+        actionable.map((t) => t.ID),
+        actionable.length === 1 ? actionable[0]!.Subject : null,
+        () => {
+          void this.executeBulkThreadAction(targets, action, options, snoozeLabel, true);
+        },
+      );
+      return null;
+    }
     const targetIds = targets.map((t) => t.ID);
     const before = new BeforeBulkThreadActionEventArgs(targetIds, action, options?.SnoozedUntil);
     this.callbacks.OnBeforeBulkThreadAction?.(before);
@@ -7184,8 +7212,6 @@ export class MJInboxWorkspaceController {
 
   private openEmptyTrashConfirmModal(): void {
     if (this.isDestroyed || this.isEmptyingTrash || !this.container) return;
-    this.closeEmptyTrashConfirmModal();
-    const doc = this.container.ownerDocument;
     const scopeFilters = {
       AccountID: this.streamState.AccountID,
       ChannelTypeID: this.streamState.ChannelTypeID,
@@ -7195,48 +7221,114 @@ export class MJInboxWorkspaceController {
       this.data.ChannelTypes,
       scopeFilters,
     );
+    this.openDestructiveConfirmModal({
+      Title: 'Empty Deleted',
+      Message: confirmationText,
+      ConfirmLabel: 'Empty Deleted',
+      BackdropTestId: 'inbox-empty-trash-confirm-backdrop',
+      ModalTestId: 'inbox-empty-trash-confirm-modal',
+      CloseTestId: 'inbox-empty-trash-close-btn',
+      MessageTestId: 'inbox-empty-trash-confirm-message',
+      ConfirmTestId: 'inbox-empty-trash-confirm-btn',
+      CancelTestId: 'inbox-empty-trash-cancel-btn',
+      OnConfirm: () => {
+        void this.executeEmptyTrash(scopeFilters);
+      },
+    });
+  }
+
+  private openPermanentDeleteConfirmModal(
+    threadIDs: ReadonlyArray<string>,
+    singleSubject: string | null,
+    onConfirm: () => void,
+  ): void {
+    if (this.isDestroyed || !this.container || threadIDs.length === 0) return;
+    const confirmationText = FormatPermanentDeleteConfirmationMessage(threadIDs.length, singleSubject);
+    this.openDestructiveConfirmModal({
+      Title: 'Delete Permanently',
+      Message: confirmationText,
+      ConfirmLabel: 'Delete Permanently',
+      BackdropTestId: 'inbox-permanent-delete-confirm-backdrop',
+      ModalTestId: 'inbox-permanent-delete-confirm-modal',
+      CloseTestId: 'inbox-permanent-delete-close-btn',
+      MessageTestId: 'inbox-permanent-delete-confirm-message',
+      ConfirmTestId: 'inbox-permanent-delete-confirm-btn',
+      CancelTestId: 'inbox-permanent-delete-cancel-btn',
+      OnConfirm: () => {
+        this.closeEmptyTrashConfirmModal();
+        onConfirm();
+      },
+    });
+  }
+
+  private openDestructiveConfirmModal(config: {
+    Title: string;
+    Message: string;
+    ConfirmLabel: string;
+    BackdropTestId: string;
+    ModalTestId: string;
+    CloseTestId: string;
+    MessageTestId: string;
+    ConfirmTestId: string;
+    CancelTestId: string;
+    OnConfirm: () => void;
+  }): void {
+    if (this.isDestroyed || !this.container) return;
+    this.closeEmptyTrashConfirmModal();
+    const doc = this.container.ownerDocument;
 
     const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop');
-    backdrop.dataset['testid'] = 'inbox-empty-trash-confirm-backdrop';
+    backdrop.dataset['testid'] = config.BackdropTestId;
     const dialog = CreateEl(doc, 'div', 'mj-inbox-modal mj-inbox-confirm-modal');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-label', 'Empty Deleted');
-    dialog.dataset['testid'] = 'inbox-empty-trash-confirm-modal';
+    dialog.setAttribute('aria-label', config.Title);
+    dialog.dataset['testid'] = config.ModalTestId;
 
     const header = CreateEl(doc, 'div', 'mj-inbox-modal-header');
-    header.appendChild(CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'Empty Deleted'));
-    const closeBtn = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close', 'inbox-empty-trash-close-btn');
+    header.appendChild(CreateEl(doc, 'h2', 'mj-inbox-modal-title', config.Title));
+    const closeBtn = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close', config.CloseTestId);
     this.emptyTrashConfirmListeners.Add(closeBtn, 'click', () => this.closeEmptyTrashConfirmModal());
     header.appendChild(closeBtn);
 
     const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
-    const msg = CreateEl(doc, 'p', 'mj-inbox-confirm-message', confirmationText);
-    msg.dataset['testid'] = 'inbox-empty-trash-confirm-message';
+    const msg = CreateEl(doc, 'p', 'mj-inbox-confirm-message', config.Message);
+    msg.dataset['testid'] = config.MessageTestId;
     body.appendChild(msg);
 
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
-    // MJ Convention: Confirm/destructive action on the LEFT, Cancel on the RIGHT
-    const confirmBtn = CreateBtn(
-      doc,
-      'mj-inbox-btn-danger',
-      'Empty Deleted',
-      'inbox-empty-trash-confirm-btn',
-    );
-    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Cancel', 'inbox-empty-trash-cancel-btn');
+    // MJ Convention: Confirm/destructive action on the LEFT, Cancel on the RIGHT.
+    // Focus Cancel initially so accidental Enter never triggers irreversible deletion.
+    const confirmBtn = CreateBtn(doc, 'mj-inbox-btn-danger', config.ConfirmLabel, config.ConfirmTestId);
+    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Cancel', config.CancelTestId);
     this.emptyTrashConfirmListeners.Add(cancelBtn, 'click', () => this.closeEmptyTrashConfirmModal());
-    this.emptyTrashConfirmListeners.Add(confirmBtn, 'click', () => {
-      void this.executeEmptyTrash(scopeFilters);
-    });
+    this.emptyTrashConfirmListeners.Add(confirmBtn, 'click', () => config.OnConfirm());
     this.emptyTrashConfirmListeners.Add(backdrop, 'click', (evt) => {
       if (evt.target === backdrop) {
         this.closeEmptyTrashConfirmModal();
       }
     });
+    const focusables = [closeBtn, confirmBtn, cancelBtn];
     this.emptyTrashConfirmListeners.Add(doc, 'keydown', (evt) => {
-      if ((evt as KeyboardEvent).key === 'Escape') {
+      const ke = evt as KeyboardEvent;
+      if (ke.key === 'Escape') {
+        ke.preventDefault();
         this.closeEmptyTrashConfirmModal();
+        return;
+      }
+      if (ke.key === 'Tab') {
+        const active = doc.activeElement as HTMLElement | null;
+        const idx = active ? focusables.indexOf(active as HTMLButtonElement) : -1;
+        if (ke.shiftKey) {
+          ke.preventDefault();
+          const prev = focusables[(idx <= 0 ? focusables.length - 1 : idx - 1)]!;
+          prev.focus();
+        } else {
+          ke.preventDefault();
+          const next = focusables[(idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1)]!;
+          next.focus();
+        }
       }
     });
 
@@ -7246,7 +7338,7 @@ export class MJInboxWorkspaceController {
     backdrop.appendChild(dialog);
     this.container.appendChild(backdrop);
     this.emptyTrashConfirmBackdropEl = backdrop;
-    confirmBtn.focus();
+    cancelBtn.focus();
   }
 
   private closeEmptyTrashConfirmModal(): void {

@@ -2004,6 +2004,8 @@ export interface InboxEmptyTrashProviderResult {
   Success: boolean;
   PropagatedToSource: boolean;
   DeletedCount: number;
+  /** True when the provider's Deleted/Trash folder contained more items than a single pass could empty. */
+  HasMore?: boolean;
   ErrorMessage?: string;
 }
 
@@ -4101,10 +4103,14 @@ async function upsertSyncedMessage(
         if (existingThr) {
           let threadChanged = false;
           let requiresMandatoryNoCacheThreadScrub = false;
-          if (data.IsDeleted && existingThr.Status !== 'Trash') {
+          if (data.IsDeleted && existingThr.Status !== 'Trash' && (existingThr.MessageCount ?? 0) <= 1) {
             existingThr.Status = 'Trash';
             existingThr.IsArchived = false;
             existingThr.SnoozedUntil = null;
+            threadChanged = true;
+          } else if (!data.IsDeleted && !data.IsArchived && existingThr.Status === 'Trash') {
+            existingThr.Status = 'Open';
+            existingThr.IsArchived = false;
             threadChanged = true;
           }
           if (data.AuthoritativeIsExternal !== undefined) {
@@ -4368,7 +4374,7 @@ async function upsertSyncedMessage(
       createdThread = true;
     } else {
       thread = existingThread;
-      if (data.IsDeleted && thread.Status !== 'Trash') {
+      if (data.IsDeleted && thread.Status !== 'Trash' && (thread.MessageCount ?? 0) <= 1) {
         thread.Status = 'Trash';
         thread.IsArchived = false;
         thread.SnoozedUntil = null;
@@ -6646,6 +6652,8 @@ async function graphApplyAction(
 const GRAPH_DELETED_ITEMS_PAGE_SIZE = 50; // bounded interactive page size for Deleted Items listing
 /** Maximum Graph deleted-item pages walked during `EmptyTrash`. */
 const GRAPH_EMPTY_TRASH_MAX_PAGES = 20; // covers up to 1,000 items per empty-trash call without runaway loops
+/** HTTP timeout in ms for Graph Deleted Items list and batch-delete calls. */
+const GRAPH_TRASH_FETCH_TIMEOUT_MS = 30_000; // prevents hung network calls from stalling Empty Deleted / Trash refresh
 
 interface GraphDeletedMessageRow {
   id?: string;
@@ -6666,7 +6674,23 @@ function buildGraphMailFoldersBaseUrl(messagesBaseUrl: string): string {
 }
 
 function buildGraphBatchSubRequestBasePath(messagesBaseUrl: string): string {
-  return messagesBaseUrl.replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/i, '');
+  try {
+    const parsed = new URL(messagesBaseUrl);
+    return parsed.pathname.replace(/^\/(?:v1\.0|beta)/i, '');
+  } catch {
+    return messagesBaseUrl.replace(/^https?:\/\/[^/]+\/(?:v1\.0|beta)/i, '');
+  }
+}
+
+function buildGraphBatchEndpointUrl(messagesBaseUrl: string): string {
+  try {
+    const parsed = new URL(messagesBaseUrl);
+    const versionMatch = /^\/(v1\.0|beta)\b/i.exec(parsed.pathname);
+    const versionPrefix = versionMatch ? `/${versionMatch[1]}` : '/v1.0';
+    return `${parsed.origin}${versionPrefix}/$batch`;
+  } catch {
+    return `${GRAPH_V1_BASE_URL}/$batch`;
+  }
 }
 
 async function graphListDeletedItems(
@@ -6690,6 +6714,7 @@ async function graphListDeletedItems(
   try {
     const res = await fetch(url, {
       method: 'GET',
+      signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
         Accept: 'application/json',
@@ -6782,6 +6807,7 @@ async function graphEmptyTrash(
   }
   const foldersBase = buildGraphMailFoldersBaseUrl(resolved.Endpoint.MessagesBaseUrl);
   const subReqBase = buildGraphBatchSubRequestBasePath(resolved.Endpoint.MessagesBaseUrl);
+  const batchEndpointUrl = buildGraphBatchEndpointUrl(resolved.Endpoint.MessagesBaseUrl);
   const messageIds: string[] = [];
   let nextUrl: string | null = `${foldersBase}/deleteditems/messages?$select=id&$top=${GRAPH_DELETED_ITEMS_PAGE_SIZE}`;
   const errors: string[] = [];
@@ -6790,6 +6816,7 @@ async function graphEmptyTrash(
     try {
       const res = await fetch(nextUrl, {
         method: 'GET',
+        signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
         headers: {
           Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
           Accept: 'application/json',
@@ -6821,24 +6848,27 @@ async function graphEmptyTrash(
       };
     }
   }
+  const hasMore = Boolean(nextUrl);
 
   if (messageIds.length === 0) {
-    return { Success: true, PropagatedToSource: true, DeletedCount: 0 };
+    return { Success: !hasMore, PropagatedToSource: true, DeletedCount: 0, ...(hasMore ? { HasMore: true } : {}) };
   }
 
   let deletedCount = 0;
   for (let i = 0; i < messageIds.length; i += GRAPH_BATCH_CHUNK_SIZE) {
     const chunk = messageIds.slice(i, i + GRAPH_BATCH_CHUNK_SIZE);
+    const expectedIds = chunk.map((_id, idx) => String(idx + 1));
     const batchBody = {
       requests: chunk.map((id, idx) => ({
-        id: String(idx + 1),
+        id: expectedIds[idx]!,
         method: 'DELETE',
         url: `${subReqBase}/${encodeURIComponent(id)}`,
       })),
     };
     try {
-      const batchRes = await fetch(`${GRAPH_V1_BASE_URL}/$batch`, {
+      const batchRes = await fetch(batchEndpointUrl, {
         method: 'POST',
+        signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
         headers: {
           Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
           'Content-Type': 'application/json',
@@ -6851,12 +6881,20 @@ async function graphEmptyTrash(
         const batchJson = (await batchRes.json()) as {
           responses?: Array<{ id?: string; status?: number }>;
         };
-        const responses = batchJson.responses ?? [];
-        for (const r of responses) {
-          if (typeof r.status === 'number' && ((r.status >= 200 && r.status < 300) || r.status === 404)) {
+        const responseById = new Map<string, number>();
+        for (const r of batchJson.responses ?? []) {
+          if (typeof r.id === 'string' && typeof r.status === 'number') {
+            responseById.set(r.id, r.status);
+          }
+        }
+        for (const expectedId of expectedIds) {
+          const status = responseById.get(expectedId);
+          if (typeof status === 'number' && ((status >= 200 && status < 300) || status === 404)) {
             deletedCount++;
           } else {
-            errors.push(`Graph batch DELETE sub-request ${r.id ?? '?'} returned HTTP ${r.status ?? 'unknown'}`);
+            errors.push(
+              `Graph batch DELETE sub-request ${expectedId} ${status === undefined ? 'was missing from batch response' : `returned HTTP ${status}`}`,
+            );
           }
         }
         continue;
@@ -6865,6 +6903,7 @@ async function graphEmptyTrash(
       for (const id of chunk) {
         const singleRes = await fetch(`${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(id)}`, {
           method: 'DELETE',
+          signal: AbortSignal.timeout(GRAPH_TRASH_FETCH_TIMEOUT_MS),
           headers: {
             Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
             Accept: 'application/json',
@@ -6882,10 +6921,16 @@ async function graphEmptyTrash(
     }
   }
 
+  if (hasMore) {
+    errors.push(
+      'Deleted items folder has more items than could be emptied in one pass; run Empty Deleted again to finish.',
+    );
+  }
   return {
-    Success: errors.length === 0,
+    Success: errors.length === 0 && !hasMore,
     PropagatedToSource: deletedCount > 0,
     DeletedCount: deletedCount,
+    ...(hasMore ? { HasMore: true } : {}),
     ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
   };
 }

@@ -2630,7 +2630,13 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
                   { method: 'DELETE' },
                 );
               } catch (delErr) {
-                if (!isGmailHttpError(delErr) || delErr.StatusCode !== 404) {
+                if (isGmailHttpError(delErr) && delErr.StatusCode === 404) {
+                  // Already deleted in Gmail
+                } else if (isGmailHttpError(delErr) && delErr.StatusCode === 403) {
+                  throw new Error(
+                    "Gmail permanent deletion requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently delete messages.",
+                  );
+                } else {
                   throw delErr;
                 }
               }
@@ -2809,13 +2815,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       };
     }
 
+    const hasMore = Boolean(pageToken);
     if (allIds.length === 0) {
-      return { Success: true, PropagatedToSource: true, DeletedCount: 0 };
+      return { Success: !hasMore, PropagatedToSource: true, DeletedCount: 0, ...(hasMore ? { HasMore: true } : {}) };
     }
 
     let deletedCount = 0;
     const errors: string[] = [];
-    const batchSize = 500;
+    const batchSize = 500; // Gmail messages.batchDelete allows up to 1,000 IDs per call; 500 keeps payload sizes modest
     for (let i = 0; i < allIds.length; i += batchSize) {
       const chunk = allIds.slice(i, i + batchSize);
       try {
@@ -2826,7 +2833,13 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           { method: 'POST', body: { ids: chunk } },
         );
         deletedCount += chunk.length;
-      } catch {
+      } catch (batchErr) {
+        if (isGmailHttpError(batchErr) && batchErr.StatusCode === 403) {
+          errors.push(
+            "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
+          );
+          break;
+        }
         for (const msgId of chunk) {
           try {
             await gmailFetchJson<void>(
@@ -2839,6 +2852,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           } catch (delErr) {
             if (isGmailHttpError(delErr) && delErr.StatusCode === 404) {
               deletedCount++;
+            } else if (isGmailHttpError(delErr) && delErr.StatusCode === 403) {
+              errors.push(
+                "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
+              );
+              break;
             } else {
               errors.push(delErr instanceof Error ? delErr.message : String(delErr));
             }
@@ -2847,10 +2865,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
     }
 
+    if (hasMore) {
+      errors.push(
+        'Gmail Trash has more items than could be emptied in one pass; run Empty Deleted again to finish.',
+      );
+    }
     return {
-      Success: errors.length === 0,
+      Success: errors.length === 0 && !hasMore,
       PropagatedToSource: deletedCount > 0,
       DeletedCount: deletedCount,
+      ...(hasMore ? { HasMore: true } : {}),
       ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
     };
   }

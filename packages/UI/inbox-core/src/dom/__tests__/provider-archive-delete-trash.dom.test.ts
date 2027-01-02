@@ -296,6 +296,20 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
     ).toBe(
       'Permanently delete all items in Deleted for Claire Outlook (Outlook)? This cannot be undone.',
     );
+
+    // When multiple accounts share the same provider, confirmation names the individual accounts
+    const twoOutlookAccounts: InboxAccountModel[] = [
+      ACCOUNTS[0]!,
+      {
+        ...ACCOUNTS[0]!,
+        ID: 'acct-outlook-2',
+        DisplayLabel: 'Board Outlook',
+        AddressOrHandle: 'board@contoso.test',
+      },
+    ];
+    expect(FormatEmptyTrashConfirmationMessage(twoOutlookAccounts, CHANNEL_TYPES)).toBe(
+      'Permanently delete all items in Deleted across Claire Outlook and Board Outlook? This cannot be undone.',
+    );
   });
 
   it('hides Archive everywhere (hover, context menu, detail toolbar, bulk bar, keyboard e) on Teams DM & Teams Channels while showing Archive & Delete on Outlook/Gmail', async () => {
@@ -536,11 +550,65 @@ describe('Provider-Capability-Driven Archive, Delete, and Deleted (Trash) UX', (
 
     // Re-open & confirm Empty Deleted -> invokes OnEmptyTrash and clears remaining item
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-empty-trash-btn"]')!.click();
+    // Cancel button receives initial focus (never auto-focus destructive Confirm)
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="inbox-empty-trash-cancel-btn"]'));
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-empty-trash-confirm-btn"]')!.click();
     await flushMicrotasks();
 
     expect(emptyTrashCalls).toHaveLength(1);
     expect(host.querySelector('[data-testid="inbox-thread-row-thr-del-gmail"]')).toBeNull();
+    ws.Destroy();
+  });
+
+  it('requires confirmation dialog before single-item PermanentDelete in Deleted view', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+
+    const tGmailTrash = makeThread({
+      ID: 'thr-del-confirm',
+      AccountID: 'acct-gmail',
+      ChannelTypeID: 'ch-gmail',
+      ChannelDisplayName: 'Gmail',
+      ChannelDriverClass: 'GmailOAuth',
+      Status: 'Trash',
+      Subject: 'Tax Receipt 2026',
+    });
+    const actions: Array<{ id: string; action: InboxThreadActionKind }> = [];
+    const ws = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData([tGmailTrash]),
+      Callbacks: {
+        OnThreadAction: async (id, action) => {
+          actions.push({ id, action });
+          return true;
+        },
+      },
+    });
+    ws.Mount(host);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-view-trash"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-permanent-delete"]')!.click();
+
+    // Must open confirmation modal instead of executing immediately, with Cancel focused
+    expect(actions).toHaveLength(0);
+    expect(host.querySelector('[data-testid="inbox-permanent-delete-confirm-modal"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-permanent-delete-confirm-message"]')?.textContent).toContain(
+      'Permanently delete "Tax Receipt 2026"? This cannot be undone.',
+    );
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="inbox-permanent-delete-cancel-btn"]'));
+
+    // Cancel aborts PermanentDelete
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-permanent-delete-cancel-btn"]')!.click();
+    await flushMicrotasks();
+    expect(actions).toHaveLength(0);
+    expect(host.querySelector('[data-testid="inbox-thread-row-thr-del-confirm"]')).not.toBeNull();
+
+    // Confirm executes PermanentDelete and removes item
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-permanent-delete"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-permanent-delete-confirm-btn"]')!.click();
+    await flushMicrotasks();
+    expect(actions).toEqual([{ id: 'thr-del-confirm', action: 'PermanentDelete' }]);
+    expect(host.querySelector('[data-testid="inbox-thread-row-thr-del-confirm"]')).toBeNull();
     ws.Destroy();
   });
 });

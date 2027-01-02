@@ -4,6 +4,7 @@
 "@memberjunction/notifications-core": patch
 "@memberjunction/ng-inbox-workspace": patch
 "@memberjunction/mobile-app": patch
+"@memberjunction/server": patch
 "@memberjunction/server-bootstrap": patch
 "@memberjunction/server-bootstrap-lite": patch
 ---

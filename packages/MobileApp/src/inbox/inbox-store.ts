@@ -35,6 +35,7 @@ import {
 } from '@/data/services/mobile-inbox-user-settings';
 import {
     CommitUnifiedInboxTriageActionToMJ,
+    DeleteUnifiedInboxThreadInMJ,
     DetectInboxCapabilities,
     LoadUnifiedInboxThreadByIdFromMJ,
     LoadUnifiedInboxThreadsFromMJ,
@@ -46,6 +47,8 @@ import {
 } from '@/data/services/mobile-inbox-context';
 import {
     ApplyInboxTriageAction,
+    CanArchiveInboxThread,
+    CanDeleteInboxThread,
     CommitPendingInboxUndo,
     ComputeInboxUnreadCount,
     CreateInitialInboxState,
@@ -53,6 +56,7 @@ import {
     INBOX_UNDO_WINDOW_MS,
     MarkInboxThreadReadState,
     RollbackInboxTriageAction,
+    type InboxTriageActionKind,
     SetInboxFilter,
     ToggleInboxThreadStarred,
     UpdateInboxEntityLinkStatus,
@@ -68,7 +72,7 @@ import {
 /** Signature for persisting a finalized inbox triage action. */
 export type InboxTriageCommitHandler = (
     threadKey: string,
-    kind: 'archive' | 'snooze',
+    kind: InboxTriageActionKind,
 ) => Promise<void>;
 
 /** Signature for persisting a thread read/unread mutation. */
@@ -184,10 +188,10 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private storeGen = 0;
     private commitTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly inFlightCommits = new Set<Promise<boolean>>();
-    private readonly inFlightTriagedKeys = new Map<string, 'archive' | 'snooze'>();
+    private readonly inFlightTriagedKeys = new Map<string, InboxTriageActionKind>();
     private readonly settledTriagedKeys = new Map<
         string,
-        { readonly Kind: 'archive' | 'snooze'; readonly SettledAtRefreshSeq: number }
+        { readonly Kind: InboxTriageActionKind; readonly SettledAtRefreshSeq: number }
     >();
     private deepLinkedThread: InboxThreadItem | null = null;
     private pendingTriagedDeepLink: {
@@ -861,9 +865,18 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
      */
     public ApplyTriage(
         threadKey: string,
-        kind: 'archive' | 'snooze',
+        kind: InboxTriageActionKind,
         nowMs: number = Date.now(),
     ): void {
+        const currentTarget = this.snapshot.State.Threads.find((t) =>
+            UUIDsEqual(t.ThreadKey, threadKey),
+        );
+        if (kind === 'archive' && currentTarget && !CanArchiveInboxThread(currentTarget)) {
+            return;
+        }
+        if (kind === 'delete' && (!currentTarget || !CanDeleteInboxThread(currentTarget))) {
+            return;
+        }
         if (this.snapshot.State.PendingUndo) {
             void this.CommitPendingNow();
         }
@@ -1125,12 +1138,19 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     private async executeTriageCommit(
         threadKey: string,
-        kind: 'archive' | 'snooze',
+        kind: InboxTriageActionKind,
         source: InboxDataSourceMode,
     ): Promise<void> {
         if (this.customCommitHandler) {
             await this.customCommitHandler(threadKey, kind);
             return;
+        }
+        if (kind === 'delete') {
+            if (source === 'inbox') {
+                await DeleteUnifiedInboxThreadInMJ(threadKey);
+                return;
+            }
+            throw new Error('Deleting notifications is not supported.');
         }
         if (source === 'inbox') {
             await CommitUnifiedInboxTriageActionToMJ(threadKey, kind);
@@ -1166,7 +1186,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             excludedKeys.add(NormalizeUUID(inFlightUndo.Thread.ThreadKey));
             if (inFlightUndo.Kind === 'archive') {
                 archivedKeys.push(inFlightUndo.Thread.ThreadKey);
-            } else {
+            } else if (inFlightUndo.Kind === 'snooze') {
                 snoozedKeys.push(inFlightUndo.Thread.ThreadKey);
             }
         }
@@ -1174,7 +1194,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             excludedKeys.add(normKey);
             if (kind === 'archive') {
                 archivedKeys.push(normKey);
-            } else {
+            } else if (kind === 'snooze') {
                 snoozedKeys.push(normKey);
             }
         }
@@ -1183,7 +1203,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 excludedKeys.add(normKey);
                 if (entry.Kind === 'archive') {
                     archivedKeys.push(normKey);
-                } else {
+                } else if (entry.Kind === 'snooze') {
                     snoozedKeys.push(normKey);
                 }
             } else {

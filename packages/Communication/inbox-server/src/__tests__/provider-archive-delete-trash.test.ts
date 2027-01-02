@@ -251,10 +251,10 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
 
       const sendgrid = new SendGridInboxChannelProvider().Capabilities;
       expect(sendgrid.SupportsArchive).toBe(true);
-      expect(sendgrid.SupportsDelete).toBe(true);
-      expect(sendgrid.SupportsTrash).toBe(true);
-      expect(sendgrid.SupportsRestoreFromTrash).toBe(true);
-      expect(sendgrid.SupportsEmptyTrash).toBe(true);
+      expect(sendgrid.SupportsDelete).toBe(false);
+      expect(sendgrid.SupportsTrash).toBe(false);
+      expect(sendgrid.SupportsRestoreFromTrash).toBe(false);
+      expect(sendgrid.SupportsEmptyTrash).toBe(false);
 
       // Chat / DM / Channel providers MUST NOT advertise Archive or Trash
       for (const chatProvider of [
@@ -526,11 +526,35 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
             c.body === JSON.stringify({ ids: ['gm-del-1'] }),
         ),
       ).toBe(true);
+
+      // Verify HTTP 403 insufficient scope returns actionable message naming https://mail.google.com/
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('/messages?labelIds=TRASH')) {
+            return new Response(JSON.stringify({ messages: [{ id: 'gm-del-403' }] }), { status: 200 });
+          }
+          if (init?.method === 'DELETE' || url.endsWith('/batchDelete')) {
+            return new Response(JSON.stringify({ error: { code: 403, message: 'Insufficient Permission' } }), {
+              status: 403,
+            });
+          }
+          return new Response(JSON.stringify({}), { status: 200 });
+        }),
+      );
+      const perm403 = await provider.ApplyAction(ctx, { Action: 'PermanentDelete', ProviderMessageIDs: ['gm-del-403'] });
+      expect(perm403.Success).toBe(false);
+      expect(perm403.ErrorMessage).toContain('https://mail.google.com/');
+
+      const empty403 = await provider.EmptyTrash(ctx);
+      expect(empty403.Success).toBe(false);
+      expect(empty403.ErrorMessage).toContain('https://mail.google.com/');
     });
   });
 
   describe('InboxService cross-provider capability enforcement, Trash aggregation, Restore, and EmptyTrash', () => {
-    it('enforces capability boundaries, aggregates Deleted across Outlook & Gmail, filters by account, restores, and empties trash', async () => {
+    it('enforces capability boundaries, Sent Items protection, fail-closed writeback, Trash aggregation, Restore, and EmptyTrash', async () => {
       const { Provider, Tables } = createInMemoryInboxProvider({
         ChannelTypes: [
           { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true },
@@ -552,23 +576,42 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
         ],
         Messages: [
           { ID: '80000000-0000-4000-8000-000000000001', ThreadID: '70000000-0000-4000-8000-000000000001', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'o-msg-1', Direction: 'Inbound', SourceChannelKind: 'Email', SenderName: 'Bob', SenderAddress: 'bob@contoso.test', IsRead: false, IsDraft: false, OutboxState: 'None' },
+          { ID: '80000000-0000-4000-8000-000000000009', ThreadID: '70000000-0000-4000-8000-000000000001', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'o-msg-sent', Direction: 'Outbound', SourceChannelKind: 'Email', SenderName: 'Alice', SenderAddress: 'alice@contoso.test', IsRead: true, IsDraft: false, OutboxState: 'Sent' },
           { ID: '80000000-0000-4000-8000-000000000002', ThreadID: '70000000-0000-4000-8000-000000000002', AccountID: ACCT_GMAIL_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'g-msg-1', Direction: 'Inbound', SourceChannelKind: 'Email', SenderName: 'Carol', SenderAddress: 'carol@example.org', IsRead: true, IsDraft: false, OutboxState: 'None' },
         ],
       });
 
+      const outlookApplySpy = vi
+        .spyOn(OutlookGraphInboxProvider.prototype, 'ApplyAction')
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, UpdatedCount: 1 });
+      const gmailApplySpy = vi
+        .spyOn(GmailOAuthInboxProvider.prototype, 'ApplyAction')
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, UpdatedCount: 1 });
+
       const user = makeAliceUser();
       const service = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
 
-      // Teams DM & Teams Channels MUST reject Archive and Delete
+      // Teams DM & Teams Channels MUST reject Archive (both CanArchiveThread AND UpdateAccessibleThread) and Delete
       expect((await service.CanArchiveThread(Provider, user, '70000000-0000-4000-8000-000000000003')).Allowed).toBe(false);
       expect((await service.CanArchiveThread(Provider, user, '70000000-0000-4000-8000-000000000004')).Allowed).toBe(false);
+      expect(
+        (await service.UpdateAccessibleThread(Provider, user, '70000000-0000-4000-8000-000000000003', { Status: 'Archived', IsArchived: true })).Success,
+      ).toBe(false);
       expect((await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000003')).Success).toBe(false);
 
-      // Outlook allows Archive & Delete
+      // Outlook Delete fails closed when provider ApplyAction returns Success: false (status stays 'Open')
+      outlookApplySpy.mockResolvedValueOnce({ Success: false, PropagatedToSource: false, UpdatedCount: 0, ErrorMessage: 'Graph 503' });
+      const failedDel = await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000001');
+      expect(failedDel.Success).toBe(false);
+      expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000001')?.Status).toBe('Open');
+
+      // Outlook allows Archive & Delete, and protects Sent Items ('o-msg-sent' excluded from Delete payload)
       expect((await service.CanArchiveThread(Provider, user, '70000000-0000-4000-8000-000000000001')).Allowed).toBe(true);
       const delOutlook = await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000001');
       expect(delOutlook.Success).toBe(true);
       expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000001')?.Status).toBe('Trash');
+      const lastDeleteInput = outlookApplySpy.mock.calls.at(-1)?.[1];
+      expect(lastDeleteInput?.ProviderMessageIDs).toEqual(['o-msg-1']);
 
       // Aggregated ListDeletedItems returns BOTH Outlook and Gmail deleted threads
       const allDeleted = await service.ListDeletedItems(Provider, user, { SyncFromProvider: false, IncludeViewCounts: true });
@@ -585,37 +628,57 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
       });
       expect(outlookOnlyDeleted.Threads.map((t) => t.ID)).toEqual(['70000000-0000-4000-8000-000000000001']);
 
-      // Restore Outlook thread back to Inbox
+      // PermanentDeleteThread fails closed without purging locally when provider ApplyAction fails
+      gmailApplySpy.mockResolvedValueOnce({ Success: false, PropagatedToSource: false, UpdatedCount: 0, ErrorMessage: 'Gmail 403 scope missing' });
+      const failedPerm = await service.PermanentDeleteThread(Provider, user, '70000000-0000-4000-8000-000000000002');
+      expect(failedPerm.Success).toBe(false);
+      expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000002')?.DeletionState).toBe('Active');
+
+      // Restore Outlook thread back to Inbox (also excludes Sent Items 'o-msg-sent')
       const restoreRes = await service.RestoreThread(Provider, user, '70000000-0000-4000-8000-000000000001');
       expect(restoreRes.Success).toBe(true);
       expect(Tables['MJ: Inbox Threads'].find((t) => t.ID === '70000000-0000-4000-8000-000000000001')?.Status).toBe('Open');
+      expect(outlookApplySpy.mock.calls.at(-1)?.[1]?.ProviderMessageIDs).toEqual(['o-msg-1']);
 
-      // Delete Outlook again then verify EmptyTrash fail-closed when provider errors, then succeeds across Outlook + Gmail
+      // RestoreThread rejects non-Trash thread
+      expect((await service.RestoreThread(Provider, user, '70000000-0000-4000-8000-000000000001')).Success).toBe(false);
+
+      // Delete Outlook again then verify EmptyTrash fail-closed cases (ErrorMessage, empty-message failure, HasMore pagination truncation)
       await service.DeleteThread(Provider, user, '70000000-0000-4000-8000-000000000001');
 
       const outlookEmptySpy = vi
         .spyOn(OutlookGraphInboxProvider.prototype, 'EmptyTrash')
-        .mockResolvedValueOnce({ Success: false, DeletedCount: 0, ErrorMessage: 'Graph 401 expired token' })
-        .mockResolvedValue({ Success: true, DeletedCount: 1 });
+        .mockResolvedValueOnce({ Success: false, PropagatedToSource: false, DeletedCount: 0, ErrorMessage: 'Graph 401 expired token' })
+        .mockResolvedValueOnce({ Success: false, PropagatedToSource: false, DeletedCount: 0 })
+        .mockResolvedValueOnce({ Success: true, PropagatedToSource: true, DeletedCount: 1000, HasMore: true })
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, DeletedCount: 1 });
       const gmailEmptySpy = vi
         .spyOn(GmailOAuthInboxProvider.prototype, 'EmptyTrash')
-        .mockResolvedValue({ Success: true, DeletedCount: 1 });
+        .mockResolvedValue({ Success: true, PropagatedToSource: true, DeletedCount: 1 });
 
-      // Account-scoped EmptyTrash on Outlook fails closed without hiding local Outlook trash thread
+      // 1) Explicit error -> fails closed without hiding local Outlook trash thread
       const failedOutlookEmpty = await service.EmptyTrash(Provider, user, { AccountID: ACCT_OUTLOOK_ID });
       expect(failedOutlookEmpty.Success).toBe(false);
       expect(failedOutlookEmpty.ErrorMessage).toContain('Graph 401');
       expect(outlookEmptySpy).toHaveBeenCalledTimes(1);
       expect(gmailEmptySpy).toHaveBeenCalledTimes(0);
+
+      // 2) Success: false with NO ErrorMessage -> STILL fails closed!
+      const silentFailEmpty = await service.EmptyTrash(Provider, user, { AccountID: ACCT_OUTLOOK_ID });
+      expect(silentFailEmpty.Success).toBe(false);
+
+      // 3) HasMore: true (page cap reached) -> STILL fails closed without purging remaining local rows!
+      const truncatedEmpty = await service.EmptyTrash(Provider, user, { AccountID: ACCT_OUTLOOK_ID });
+      expect(truncatedEmpty.Success).toBe(false);
       const stillInTrash = await service.ListDeletedItems(Provider, user, { SyncFromProvider: false });
       expect(stillInTrash.Threads).toHaveLength(2);
 
-      // Cross-provider EmptyTrash succeeds across BOTH Outlook and Gmail (and ignores Teams DM/Channels)
+      // 4) Cross-provider EmptyTrash succeeds across BOTH Outlook and Gmail (and ignores Teams DM/Channels)
       const emptyRes = await service.EmptyTrash(Provider, user);
       expect(emptyRes.Success).toBe(true);
       expect(emptyRes.DeletedCount).toBe(2);
       expect(emptyRes.EmptiedAccounts.map((a) => a.ProviderName).sort()).toEqual(['Gmail', 'Outlook']);
-      expect(outlookEmptySpy).toHaveBeenCalledTimes(2);
+      expect(outlookEmptySpy).toHaveBeenCalledTimes(4);
       expect(gmailEmptySpy).toHaveBeenCalledTimes(1);
 
       const afterEmpty = await service.ListDeletedItems(Provider, user, { SyncFromProvider: false });
@@ -629,6 +692,58 @@ describe('Provider-Capability-Driven Archive, Delete, and Trash (Server)', () =>
       expect(InboxEmptyTrashServerOperation).toBeDefined();
       expect(InboxArchiveOrSnoozeServerOperation).toBeDefined();
       expect(new InboxChannelRegistry().ResolveDriver('LocalJsonMultiSource')).toBeInstanceOf(LocalJsonMultiSourceInboxProvider);
+    });
+
+    it('fails closed on PermanentDelete and EmptyTrash when AllowProviderWriteback is disabled or caller lacks update permission', async () => {
+      const { Provider, Tables } = createInMemoryInboxProvider({
+        ChannelTypes: [
+          { ID: CH_OUTLOOK_ID, Name: 'OutlookGraph', DisplayName: 'Outlook', DriverClass: 'OutlookGraph', IsActive: true },
+        ],
+        Accounts: [
+          { ID: ACCT_OUTLOOK_ID, ChannelTypeID: CH_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice Outlook', AddressOrHandle: 'alice@contoso.test', IsActive: true },
+        ],
+        Threads: [
+          { ID: '70000000-0000-4000-8000-000000000010', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Trashed Policy Thread', Status: 'Trash', DeletionState: 'Active', IsArchived: false, IsRead: true, LastMessageAt: '2026-12-30T10:00:00.000Z' },
+        ],
+        Messages: [
+          { ID: '80000000-0000-4000-8000-000000000010', ThreadID: '70000000-0000-4000-8000-000000000010', AccountID: ACCT_OUTLOOK_ID, OwnerUserID: USER_ALICE_ID, ProviderMessageID: 'o-pol-1', Direction: 'Inbound', SourceChannelKind: 'Email', SenderName: 'Bob', SenderAddress: 'bob@contoso.test', IsRead: true, IsDraft: false, OutboxState: 'None' },
+        ],
+      });
+      // Disable provider writeback via Org governance policy
+      Tables['MJ: Inbox Governance Policies'].push({
+        ID: '99000000-0000-4000-8000-000000000001',
+        Name: 'No Writeback Org Policy',
+        ScopeLevel: 'Organization',
+        Priority: 10,
+        IsActive: true,
+        ConfigJSON: JSON.stringify({ AllowProviderWriteback: false }),
+      });
+
+      const user = makeAliceUser();
+      const service = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
+
+      const permDenied = await service.PermanentDeleteThread(Provider, user, '70000000-0000-4000-8000-000000000010');
+      expect(permDenied.Success).toBe(false);
+      expect(permDenied.ErrorMessage).toContain('writeback is disabled');
+      expect(Tables['MJ: Inbox Threads'][0]?.DeletionState).toBe('Active');
+
+      const emptyDenied = await service.EmptyTrash(Provider, user);
+      expect(emptyDenied.Success).toBe(false);
+      expect(emptyDenied.ErrorMessage).toContain('writeback is disabled');
+      expect(Tables['MJ: Inbox Threads'][0]?.DeletionState).toBe('Active');
+
+      // Permission denied when CheckPermissions returns false
+      const restrictedProvider = {
+        ...Provider,
+        EntityByName: (name: string) => ({
+          ...(Provider.EntityByName(name) as unknown as Record<string, unknown>),
+          CheckPermissions: () => false,
+        }),
+      } as unknown as IMetadataProvider;
+      expect((await service.DeleteThread(restrictedProvider, user, '70000000-0000-4000-8000-000000000010')).Success).toBe(false);
+      expect((await service.RestoreThread(restrictedProvider, user, '70000000-0000-4000-8000-000000000010')).Success).toBe(false);
+      expect((await service.PermanentDeleteThread(restrictedProvider, user, '70000000-0000-4000-8000-000000000010')).Success).toBe(false);
+      expect((await service.EmptyTrash(restrictedProvider, user)).Success).toBe(false);
     });
   });
 });

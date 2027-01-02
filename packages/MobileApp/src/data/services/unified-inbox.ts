@@ -292,6 +292,13 @@ export function BuildUnifiedInboxMessagesExtraFilter(threadId: string, userId: s
     ].join(' AND ');
 }
 
+/** Short TTL cache for channel capabilities from `Inbox.ListChannels` per user to avoid redundant RPCs on list refresh. */
+const MOBILE_CHANNEL_CAPS_CACHE_TTL_MS = 60_000; // 60s avoids per-refresh RPC chatter while picking up newly connected channels promptly
+const mobileChannelCapsCache = new Map<
+    string,
+    { readonly ExpiresAtMs: number; readonly CapsByTypeId: UUIDMap<InboxThreadCapabilities>; readonly DriverByTypeId: UUIDMap<string> }
+>();
+
 /**
  * Parses `CapabilitiesJSON` from `MJ: Inbox Channel Types` / `Inbox.ListChannels` into
  * strongly-typed mobile {@link InboxThreadCapabilities} with zero hardcoded provider names.
@@ -435,25 +442,48 @@ async function loadThreadEnrichmentMap(
 
     const accountMap = new UUIDMap<UnifiedInboxAccountRow>();
     const channelCapsByTypeId = new UUIDMap<InboxThreadCapabilities>();
-    const opProvider = resolveRemoteOperationProvider(md);
-    if (opProvider && accountIds.length > 0) {
-        try {
-            const listChannelsRes = await opProvider.RouteOperation<
-                { IncludeInactive?: boolean },
-                { ChannelTypesJSON?: string; AccountsJSON?: string }
-            >(INBOX_REMOTE_OPS.ListChannels, { IncludeInactive: false }, contextUser ? { user: contextUser } : {});
-            if (listChannelsRes.Success && listChannelsRes.Output?.ChannelTypesJSON) {
-                const parsedTypes = JSON.parse(listChannelsRes.Output.ChannelTypesJSON) as UnifiedInboxChannelTypeRow[];
-                if (Array.isArray(parsedTypes)) {
-                    for (const ct of parsedTypes) {
-                        if (!ct?.ID) continue;
-                        const caps = ParseMobileChannelCapabilities(ct.CapabilitiesJSON);
-                        if (caps) channelCapsByTypeId.Set(ct.ID, caps);
+    const driverByTypeId = new UUIDMap<string>();
+    const cacheKey = NormalizeUUID(userId) || 'anon';
+    const cachedCaps = mobileChannelCapsCache.get(cacheKey);
+    const nowMs = Date.now();
+    if (cachedCaps && cachedCaps.ExpiresAtMs > nowMs && cachedCaps.CapsByTypeId.Size > 0) {
+        for (const [k, v] of cachedCaps.CapsByTypeId) {
+            channelCapsByTypeId.Set(k, v);
+        }
+        for (const [k, v] of cachedCaps.DriverByTypeId) {
+            driverByTypeId.Set(k, v);
+        }
+    } else {
+        const opProvider = resolveRemoteOperationProvider(md);
+        if (opProvider && accountIds.length > 0) {
+            try {
+                const listChannelsRes = await opProvider.RouteOperation<
+                    { IncludeInactive?: boolean },
+                    { ChannelTypesJSON?: string; AccountsJSON?: string }
+                >(INBOX_REMOTE_OPS.ListChannels, { IncludeInactive: false }, contextUser ? { user: contextUser } : {});
+                if (listChannelsRes.Success && listChannelsRes.Output?.ChannelTypesJSON) {
+                    const parsedTypes = JSON.parse(listChannelsRes.Output.ChannelTypesJSON) as Array<
+                        UnifiedInboxChannelTypeRow & { DriverClass?: string | null }
+                    >;
+                    if (Array.isArray(parsedTypes)) {
+                        for (const ct of parsedTypes) {
+                            if (!ct?.ID) continue;
+                            const caps = ParseMobileChannelCapabilities(ct.CapabilitiesJSON);
+                            if (caps) channelCapsByTypeId.Set(ct.ID, caps);
+                            if (ct.DriverClass) driverByTypeId.Set(ct.ID, ct.DriverClass);
+                        }
+                        if (channelCapsByTypeId.Size > 0) {
+                            mobileChannelCapsCache.set(cacheKey, {
+                                ExpiresAtMs: nowMs + MOBILE_CHANNEL_CAPS_CACHE_TTL_MS,
+                                CapsByTypeId: channelCapsByTypeId,
+                                DriverByTypeId: driverByTypeId,
+                            });
+                        }
                     }
                 }
+            } catch {
+                // Fall back cleanly to entity RunView lookup below.
             }
-        } catch {
-            // Fall back cleanly to entity RunView lookup below.
         }
     }
 
@@ -532,7 +562,24 @@ async function loadThreadEnrichmentMap(
         const acct = row.AccountID ? accountMap.Get(row.AccountID) : undefined;
         const msg = latestMessageByThread.Get(row.ID);
         const channelSource = acct?.ChannelType ?? msg?.SourceChannelKind ?? row.ChannelDisplayName ?? row.SourceChannelKind;
-        const resolvedCaps = acct?.ChannelTypeID ? channelCapsByTypeId.Get(acct.ChannelTypeID) : undefined;
+        let resolvedCaps = acct?.ChannelTypeID ? channelCapsByTypeId.Get(acct.ChannelTypeID) : undefined;
+        const driverClass = acct?.ChannelTypeID ? driverByTypeId.Get(acct.ChannelTypeID) : undefined;
+        const rawSourceKind = (msg?.SourceChannelKind ?? row.SourceChannelKind ?? '').trim().toLowerCase();
+        // Multi-source synthetic container (LocalJsonMultiSource) carries mixed Email + Chat threads under one channel type;
+        // chat-kind threads must not inherit mail Archive/Delete/Trash capabilities.
+        if (
+            resolvedCaps &&
+            driverClass === 'LocalJsonMultiSource' &&
+            (rawSourceKind === 'teams' || rawSourceKind === 'slack' || rawSourceKind === 'collaboration')
+        ) {
+            resolvedCaps = {
+                SupportsArchive: false,
+                SupportsDelete: false,
+                SupportsTrash: false,
+                SupportsRestoreFromTrash: false,
+                SupportsEmptyTrash: false,
+            };
+        }
         enrichmentMap.Set(row.ID, {
             SenderName: msg?.SenderName ?? msg?.SenderAddress ?? acct?.DisplayLabel ?? null,
             Channel: channelSource ? NormalizeInboxChannel(channelSource) : null,
