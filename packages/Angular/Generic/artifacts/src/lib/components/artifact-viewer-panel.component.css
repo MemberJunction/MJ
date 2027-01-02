@@ -12,6 +12,7 @@
 }
 
 .panel-header {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1071,9 +1072,16 @@
     gap: 2px;
   }
 
+  .version-control {
+    position: static;
+  }
+
   .version-dropdown {
-    right: 0;
-    max-width: calc(100vw - 24px);
+    left: 8px;
+    right: 8px;
+    top: calc(100% + 4px);
+    min-width: 0;
+    max-width: none;
   }
 
   .tab-navigation {
