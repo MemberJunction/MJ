@@ -205,8 +205,7 @@ async function withActiveRecipientInterAgentPolicy(
 
     let hasBodyError = false;
     let bodyError: unknown;
-    let hasCleanupError = false;
-    let cleanupError: unknown;
+    const cleanupErrors: unknown[] = [];
 
     try {
         if (resolved.RequiredTemplateToOnboard) {
@@ -225,6 +224,9 @@ async function withActiveRecipientInterAgentPolicy(
                 `${checkId}: onboarding temporary personal agent instance for '${template.Name}' failed: ${tempAgent.LatestResult?.CompleteMessage ?? ''}`,
             );
             createdTempAgentId = tempAgent.ID;
+            // Register immediately on creation so bundle Teardown ALWAYS deletes this agent even if
+            // disabling or policy cleanup fails.
+            fx().CreatedTempAgentIds.push(createdTempAgentId);
             recipientAgentId = tempAgent.ID;
             await AIEngine.Instance.Config(true, ctx.User);
         }
@@ -282,63 +284,130 @@ async function withActiveRecipientInterAgentPolicy(
         bodyError = err;
     } finally {
         try {
-            if (createdPolId) {
-                const e = await prov(ctx).GetEntityObject<BaseEntity>('MJ: AI Agent User Policies', ctx.User);
-                const loaded = await e.InnerLoad(CompositeKey.FromID(createdPolId)); // first-pk-ok: MJ: AI Agent User Policies single PK ID
-                Assert(loaded, `${checkId}: failed reloading temporary recipient policy '${createdPolId}' for cleanup`);
-                const deleted = await e.Delete();
-                Assert(
-                    deleted,
-                    `${checkId}: failed deleting temporary recipient policy '${createdPolId}': ${e.LatestResult?.CompleteMessage ?? ''}`,
-                );
-            } else if (priorSnapshot) {
-                const e = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
-                const loaded = await e.InnerLoad(CompositeKey.FromID(priorSnapshot.ID)); // first-pk-ok: MJ: AI Agent User Policies single PK ID
-                Assert(loaded, `${checkId}: failed reloading existing recipient policy '${priorSnapshot.ID}' for restoration`);
-                e.Status = priorSnapshot.Status;
-                e.CoordinationMode = priorSnapshot.CoordinationMode;
-                e.AllowInterAgentCoordination = priorSnapshot.AllowInterAgentCoordination;
-                e.Settings = priorSnapshot.Settings;
-                const restored = await e.Save();
-                Assert(
-                    restored,
-                    `${checkId}: failed restoring existing recipient policy '${priorSnapshot.ID}': ${e.LatestResult?.CompleteMessage ?? ''}`,
-                );
+            // 1. Policy cleanup (independent try/catch so a failure here NEVER skips disabling the temporary agent)
+            try {
+                if (createdPolId) {
+                    const e = await prov(ctx).GetEntityObject<BaseEntity>('MJ: AI Agent User Policies', ctx.User);
+                    const loaded = await e.InnerLoad(CompositeKey.FromID(createdPolId)); // first-pk-ok: MJ: AI Agent User Policies single PK ID
+                    Assert(loaded, `${checkId}: failed reloading temporary recipient policy '${createdPolId}' for cleanup`);
+                    const deleted = await e.Delete();
+                    Assert(
+                        deleted,
+                        `${checkId}: failed deleting temporary recipient policy '${createdPolId}': ${e.LatestResult?.CompleteMessage ?? ''}`,
+                    );
+                } else if (priorSnapshot) {
+                    const e = await prov(ctx).GetEntityObject<MJAIAgentUserPolicyEntity>('MJ: AI Agent User Policies', ctx.User);
+                    const loaded = await e.InnerLoad(CompositeKey.FromID(priorSnapshot.ID)); // first-pk-ok: MJ: AI Agent User Policies single PK ID
+                    Assert(loaded, `${checkId}: failed reloading existing recipient policy '${priorSnapshot.ID}' for restoration`);
+                    e.Status = priorSnapshot.Status;
+                    e.CoordinationMode = priorSnapshot.CoordinationMode;
+                    e.AllowInterAgentCoordination = priorSnapshot.AllowInterAgentCoordination;
+                    e.Settings = priorSnapshot.Settings;
+                    const restored = await e.Save();
+                    Assert(
+                        restored,
+                        `${checkId}: failed restoring existing recipient policy '${priorSnapshot.ID}': ${e.LatestResult?.CompleteMessage ?? ''}`,
+                    );
+                }
+            } catch (err: unknown) {
+                cleanupErrors.push(err);
             }
+
+            // 2. Temporary personal agent disablement (independent try/catch; hard DELETE is deferred to bundle Teardown)
             if (createdTempAgentId) {
-                // Disable immediately so subsequent checks never resolve this temporary instance,
-                // then defer hard DELETE to bundle Teardown after referencing requests/channels/routines are removed.
-                const agentEntity = await prov(ctx).GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
-                const loaded = await agentEntity.InnerLoad(CompositeKey.FromID(createdTempAgentId)); // first-pk-ok: MJ: AI Agents single PK ID
-                Assert(loaded, `${checkId}: failed reloading temporary personal agent '${createdTempAgentId}' for cleanup`);
-                agentEntity.Status = 'Disabled';
-                const disabled = await agentEntity.Save();
-                Assert(
-                    disabled,
-                    `${checkId}: failed disabling temporary personal agent '${createdTempAgentId}': ${agentEntity.LatestResult?.CompleteMessage ?? ''}`,
-                );
-                fx().CreatedTempAgentIds.push(createdTempAgentId);
-                await AIEngine.Instance.Config(true, ctx.User);
+                try {
+                    const agentEntity = await prov(ctx).GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+                    const loaded = await agentEntity.InnerLoad(CompositeKey.FromID(createdTempAgentId)); // first-pk-ok: MJ: AI Agents single PK ID
+                    Assert(loaded, `${checkId}: failed reloading temporary personal agent '${createdTempAgentId}' for cleanup`);
+                    agentEntity.Status = 'Disabled';
+                    const disabled = await agentEntity.Save();
+                    Assert(
+                        disabled,
+                        `${checkId}: failed disabling temporary personal agent '${createdTempAgentId}': ${agentEntity.LatestResult?.CompleteMessage ?? ''}`,
+                    );
+                    await AIEngine.Instance.Config(true, ctx.User);
+                } catch (err: unknown) {
+                    cleanupErrors.push(err);
+                }
             }
-        } catch (err: unknown) {
-            hasCleanupError = true;
-            cleanupError = err;
         } finally {
             clearRecipientCaches();
         }
     }
 
-    if (hasBodyError && hasCleanupError) {
+    if (hasBodyError && cleanupErrors.length > 0) {
         throw new AggregateError(
-            [bodyError, cleanupError],
+            [bodyError, ...cleanupErrors],
             `${checkId}: check failed AND recipient policy cleanup failed`,
         );
     }
     if (hasBodyError) {
         throw bodyError;
     }
-    if (hasCleanupError) {
-        throw cleanupError;
+    if (cleanupErrors.length === 1) {
+        throw cleanupErrors[0];
+    }
+    if (cleanupErrors.length > 1) {
+        throw new AggregateError(
+            cleanupErrors,
+            `${checkId}: multiple recipient policy/agent cleanup failures`,
+        );
+    }
+}
+
+/**
+ * Discovers any `AgentWake` routines created for an Agent Channel (`workstreamKey = channel-<id>`)
+ * and registers them on `fx().CreatedRoutineIds` so bundle Teardown cleans them up before deleting
+ * temporary personal agents.
+ */
+async function registerChannelWakeRoutines(
+    ctx: IntegrationCheckContext,
+    channelId: string,
+    wakeResults?: ReadonlyArray<{ routineID?: string | null }>,
+): Promise<void> {
+    const pushUnique = (id: string | null | undefined): void => {
+        if (!id || typeof id !== 'string') return;
+        if (!fx().CreatedRoutineIds.some((existing) => UUIDsEqual(existing, id))) {
+            fx().CreatedRoutineIds.push(id);
+        }
+    };
+    for (const r of wakeResults ?? []) {
+        pushUnique(r?.routineID);
+    }
+    const workstreamKey = `channel-${channelId}`;
+    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<{
+        ID: string;
+        WakeConfiguration?: string | null;
+        WakeConfigurationObject?: { workstreamKey?: string; resumeState?: { channelID?: string } } | null;
+    }>(
+        {
+            EntityName: 'MJ: User Routines',
+            ExtraFilter: `TargetType = 'AgentWake' AND WakeConfiguration LIKE '%${EscapeSQLString(workstreamKey)}%'`,
+            Fields: ['ID', 'WakeConfiguration'],
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        ctx.User,
+    );
+    if (!res.Success) {
+        return;
+    }
+    for (const row of res.Results ?? []) {
+        const cfgObj =
+            row.WakeConfigurationObject ??
+            (typeof row.WakeConfiguration === 'string'
+                ? SafeJSONParse<{ workstreamKey?: string; resumeState?: { channelID?: string } }>(row.WakeConfiguration)
+                : null);
+        if (cfgObj) {
+            const matchesWorkstream = cfgObj.workstreamKey === workstreamKey;
+            const matchesChannel = Boolean(
+                cfgObj.resumeState?.channelID && UUIDsEqual(cfgObj.resumeState.channelID, channelId),
+            );
+            if (!matchesWorkstream && !matchesChannel) {
+                continue;
+            }
+        }
+        pushUnique(row.ID);
     }
 }
 
@@ -667,10 +736,14 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                     input('MaxConsecutiveAgentTurns', 1),
                 ]);
                 Assert(openRes.Success, `Open Agent Channel failed: ${openRes.Message}`);
-                const opened = JSON.parse(openRes.Message ?? '{}') as { ChannelID?: string };
+                const opened = JSON.parse(openRes.Message ?? '{}') as {
+                    ChannelID?: string;
+                    WakeResults?: Array<{ routineID?: string | null }>;
+                };
                 Assert(!!opened.ChannelID, 'Open Agent Channel must return ChannelID');
                 const channelId = opened.ChannelID!;
                 fx().CreatedChannelIds.push(channelId);
+                await registerChannelWakeRoutines(ctx, channelId, opened.WakeResults);
 
                 // Simulate two agent turns hitting MaxConsecutiveAgentTurns = 1 → Paused For Human
                 const agentReplyRun = new RunActionParams();
@@ -684,6 +757,8 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                 ];
                 const turn1 = await ActionEngineServer.Instance.RunAction(agentReplyRun);
                 Assert(turn1.Success, `Agent turn 1 failed: ${turn1.Message}`);
+                const turn1Payload = SafeJSONParse<{ WakeResults?: Array<{ routineID?: string | null }> }>(turn1.Message ?? '');
+                await registerChannelWakeRoutines(ctx, channelId, turn1Payload?.WakeResults);
 
                 const agentReplyRun2 = new RunActionParams();
                 agentReplyRun2.Action = agentReplyRun.Action;
@@ -707,6 +782,7 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                 humanDetail.Role = 'User';
                 humanDetail.Message = 'Human stepping in to resume coordination.';
                 Assert(await humanDetail.Save(), `human ConversationDetail save failed: ${humanDetail.LatestResult?.CompleteMessage}`);
+                await registerChannelWakeRoutines(ctx, channelId);
 
                 const reloaded = await prov(ctx).GetEntityObject<MJAgentChannelEntity>('MJ: Agent Channels', ctx.User);
                 Assert(await reloaded.Load(channelId), 'could not reload Agent Channel');
@@ -759,6 +835,7 @@ export const ChiefOfStaffChecks: NamedCheck[] = [
                 // Step 1: User A sends inter-agent coordination request to User B
                 const sendRes = await runAction(ctx, 'Send Inter-Agent Request', ctx.User, [
                     input('AgentID', fx().AgentID),
+                    input('TargetAgentID', fx().AgentID),
                     input('TargetUserID', other.ID),
                     input('Subject', `COS13 Sync ${SUBJECT_TAG}`),
                     input('Message', 'Please confirm Q4 launch milestone status.'),
@@ -1062,6 +1139,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
         for (const id of f.CreatedSuggestionIds) await del('MJ: AI Agent Suggestions', id);
         for (const channelId of f.CreatedChannelIds) {
             try {
+                await registerChannelWakeRoutines(ctx, channelId);
                 const details = await new RunView().RunView<{ ID: string }>({
                     EntityName: 'MJ: Conversation Details',
                     ExtraFilter: `ConversationID='${channelId}'`,
@@ -1112,12 +1190,38 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('chief-of-staff', {
             await del('MJ: AI Agent User Policies', f.PolicyID);
             AgentUserPolicyEngine.Instance.ClearCache(f.AgentID, user.ID);
         }
+        const tempAgentCleanupErrors: string[] = [];
         if (f.CreatedTempAgentIds.length > 0) {
-            for (const id of f.CreatedTempAgentIds) await del('MJ: AI Agents', id);
+            const uniqueTempAgentIds = Array.from(new Set(f.CreatedTempAgentIds));
+            for (const id of uniqueTempAgentIds) {
+                try {
+                    const e = await provider.GetEntityObject<BaseEntity>('MJ: AI Agents', user);
+                    const loaded = await e.InnerLoad(CompositeKey.FromID(id)); // first-pk-ok: MJ: AI Agents single PK ID
+                    if (loaded) {
+                        const deleted = await e.Delete();
+                        if (!deleted) {
+                            tempAgentCleanupErrors.push(
+                                `failed deleting temporary personal agent '${id}': ${e.LatestResult?.CompleteMessage ?? 'Delete returned false'}`,
+                            );
+                        }
+                    }
+                } catch (err: unknown) {
+                    tempAgentCleanupErrors.push(
+                        `exception deleting temporary personal agent '${id}': ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                }
+            }
             try {
                 await AIEngine.Instance.Config(true, user);
-            } catch { /* best-effort cleanup */ }
+            } catch (err: unknown) {
+                tempAgentCleanupErrors.push(
+                    `failed refreshing AIEngine after temporary personal agent teardown: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
         }
         fixture = null;
+        if (tempAgentCleanupErrors.length > 0) {
+            throw new Error(`chief-of-staff Teardown failed: ${tempAgentCleanupErrors.join('; ')}`);
+        }
     }
 });
