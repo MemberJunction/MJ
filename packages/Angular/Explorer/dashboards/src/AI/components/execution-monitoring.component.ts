@@ -17,6 +17,7 @@ import { RunView, CompositeKey } from '@memberjunction/core';
 import { ResourceData } from "@memberjunction/core-entities";
 import { MJAIPromptRunEntityExtended, MJAIAgentRunEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 
 export interface DrillDownTab {
@@ -65,7 +66,7 @@ export interface ExecutionMonitoringState {
  * AI Monitor Resource - displays AI execution monitoring and analytics
  * Extends BaseResourceComponent to work with the resource type system
  */
-// @RegisterClass removed — AIOverviewHubComponent now registers as 'AIMonitorResource'
+@RegisterClass(BaseResourceComponent, 'AIExecutionMonitoringResource')
 @Component({
   standalone: false,
   selector: 'app-execution-monitoring',
@@ -2819,4 +2820,9 @@ export class ExecutionMonitoringComponent extends BaseResourceComponent implemen
   async GetResourceIconClass(data: ResourceData): Promise<string> {
     return 'fa-solid fa-chart-line';
   }
+}
+
+/** Tree-shaking prevention for AIExecutionMonitoringResource */
+export function LoadExecutionMonitoringResource(): void {
+  // intentionally empty
 }

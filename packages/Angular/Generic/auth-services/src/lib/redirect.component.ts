@@ -56,6 +56,14 @@ export class RedirectComponent implements OnInit {
       try {
         // Handle the callback for the current auth provider
         await this.authService.handleCallback();
+        // Restore any safe same-origin deep link (e.g. /app/inbox?notification=<id>) stashed before login.
+        const returnUrl = this.authService.consumePostLoginReturnUrl();
+        if (returnUrl) {
+          const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          if (returnUrl !== currentRelative) {
+            window.location.replace(returnUrl);
+          }
+        }
       } catch (error) {
         console.error('Error handling auth callback:', error);
       } finally {

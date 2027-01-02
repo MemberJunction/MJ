@@ -2,7 +2,7 @@ import { Component, inject, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetec
 import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
 import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine, DashboardEngine } from '@memberjunction/core-entities';
+import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJProjectEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine, DashboardEngine } from '@memberjunction/core-entities';
 import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
@@ -60,6 +60,7 @@ import { debounceTime, filter, take } from 'rxjs/operators';
                 (conversationSelected)="onConversationSelected($event)"
                 (conversationDeleted)="onConversationDeleted($event)"
                 (newConversationRequested)="onNewConversationRequested()"
+                (NewConversationInProjectRequested)="OnNewConversationInProjectRequested($event)"
                 (pinSidebarRequested)="pinSidebar()"
                 (unpinSidebarRequested)="unpinSidebar()"
                 (refreshRequested)="onRefreshRequested()"
@@ -92,6 +93,7 @@ import { debounceTime, filter, take } from 'rxjs/operators';
               [DefaultAgentId]="DefaultChatAgentId"
               [AccessDeniedMessage]="ConversationAccessDeniedMessage"
               [isNewConversation]="isNewUnsavedConversation"
+              [PendingProjectId]="PendingProjectId"
               [pendingMessage]="pendingMessageToSend"
               [pendingAttachments]="pendingAttachmentsToSend"
               [pendingArtifactId]="pendingArtifactId"
@@ -167,12 +169,26 @@ import { debounceTime, filter, take } from 'rxjs/operators';
     }
 
     .chat-conversations-container {
+      --mj-chat-font-sans: var(--mj-inbox-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif);
       display: flex;
       width: 100%;
       height: 100%;
       flex: 1;
       overflow: hidden;
       position: relative;
+      font-family: var(--mj-chat-font-sans);
+      font-size: 0.875rem;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    .chat-conversations-container button,
+    .chat-conversations-container input,
+    .chat-conversations-container textarea,
+    .chat-conversations-container select {
+      font-family: inherit;
     }
 
     .conversation-sidebar {
@@ -1204,6 +1220,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * Handle conversation selection from the list
    */
   async OnConversationSelected(conversationId: string): Promise<void> {
+    this.PendingProjectId = null;
     await this.selectConversation(conversationId);
     this.IsNewUnsavedConversation = false;
     this.updateUrl();
@@ -1458,12 +1475,16 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     }
   }
 
+  /** Optional target Project ID queued when starting a new unsaved conversation inside a project. */
+  public PendingProjectId: string | null = null;
+
   /**
    * Handle new conversation request from the list
    */
   OnNewConversationRequested(): void {
     this.SelectedConversationId = null;
     this.SelectedConversation = null;
+    this.PendingProjectId = null;
     this.IsNewUnsavedConversation = true;
     this.updateUrl();
     this.NotifyDisplayNameChanged('New Conversation');
@@ -1472,6 +1493,16 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     if (this.IsMobileView || !this.IsSidebarPinned) {
       this.CollapseSidebar();
     }
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Handle "New chat in project" from the list: opens the unsaved new-chat view
+   * scoped to `project.ID` so no DB record is written until the first message is sent.
+   */
+  OnNewConversationInProjectRequested(project: MJProjectEntity): void {
+    this.OnNewConversationRequested();
+    this.PendingProjectId = project.ID;
     this.cdr.detectChanges();
   }
 
@@ -1615,6 +1646,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.SelectedConversationId = event.conversation.ID;
     this.SelectedConversation = event.conversation;
     this.IsNewUnsavedConversation = false;
+    this.PendingProjectId = null;
     this.bridge.SetActiveFromWorkspace(event.conversation.ID);
     this.updateUrl();
     this.updateTabTitle();

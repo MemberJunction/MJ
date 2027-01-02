@@ -341,6 +341,80 @@ class StubArtifactTransferDialogComponent {
   @Output() Closed = new EventEmitter<void>();
 }
 
+@Component({
+  standalone: false,
+  selector: 'mj-project-hub-view',
+  template: '',
+})
+class StubProjectHubViewComponent {
+  @Input() public ProjectID: string | null = null;
+  @Input() public AllProjects: unknown[] = [];
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public OpenRecord = new EventEmitter<unknown>();
+  @Output() public OpenProject = new EventEmitter<string>();
+  @Output() public ProjectChanged = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-project-card',
+  template: '',
+})
+class StubProjectCardComponent {
+  @Input() public Project: unknown = null;
+  @Input() public Density = 'rich';
+  @Input() public ShowPinToggle = false;
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public OpenProject = new EventEmitter<{ ID: string }>();
+  @Output() public PinToggle = new EventEmitter<unknown>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-project-pill',
+  template: '',
+})
+class StubProjectPillComponent {
+  @Input() public LinkSummary: unknown = null;
+  @Input() public Size = 'xs';
+  @Output() public OpenHub = new EventEmitter<{ ID: string }>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-link-to-project-dialog',
+  template: '',
+})
+class StubLinkToProjectDialogComponent {
+  @Input() public Visible = false;
+  @Input() public EntityName = '';
+  @Input() public RecordID = '';
+  @Input() public DisplayLabel: string | null = null;
+  @Input() public Provider: IMetadataProvider | null = null;
+  @Output() public VisibleChange = new EventEmitter<boolean>();
+  @Output() public Linked = new EventEmitter<unknown>();
+  @Output() public Unlinked = new EventEmitter<unknown>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-dialog',
+  template: '<ng-content></ng-content>',
+})
+class StubDialogComponent {
+  @Input() public Visible = false;
+  @Input() public Title = '';
+  @Input() public Width = '';
+  @Output() public Close = new EventEmitter<void>();
+}
+
+@Component({
+  standalone: false,
+  selector: 'mj-dialog-actions',
+  template: '<ng-content></ng-content>',
+})
+class StubDialogActionsComponent {}
+
 const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
   StubEmptyStateComponent,
   StubLoadingComponent,
@@ -362,14 +436,20 @@ const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
   StubArtifactShareModalComponent,
   StubArtifactCollectionPickerModalComponent,
   StubArtifactTransferDialogComponent,
+  StubProjectHubViewComponent,
+  StubProjectCardComponent,
+  StubProjectPillComponent,
+  StubLinkToProjectDialogComponent,
+  StubDialogComponent,
+  StubDialogActionsComponent,
   StubSplitComponent,
   StubSplitAreaComponent,
 ];
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith',
-  Email: 'amith@example.com',
+  Name: 'Alex',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 async function flushAsync(): Promise<void> {

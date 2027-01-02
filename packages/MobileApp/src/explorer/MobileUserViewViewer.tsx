@@ -1,0 +1,738 @@
+/**
+ * @fileoverview Reusable live Mobile View Viewer rendering `MJ: User Views` in
+ * Chart (bar, line, area, pie/donut, dual-axis combo), Cards, and Table modes.
+ *
+ * Shared between:
+ * - Data Explorer → Views → View Detail (`/explorer/view/[id]`)
+ * - Chat → User View Artifact Viewer (with 1-tap "Open in Data Explorer" button)
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+    ActivityIndicator,
+    Pressable,
+    ScrollView,
+    StyleSheet,
+    Text,
+    View,
+    useWindowDimensions,
+} from 'react-native';
+import { router } from 'expo-router';
+import { Icons } from '@/components/Icon';
+import { ViewChart } from '@/components/charts/ViewChart';
+import {
+    LoadSavedViewExecution,
+    type LoadedSavedViewExecution,
+    type MobileViewDisplayMode,
+    type SavedViewExecutionResult,
+    type SavedViewExecutionTarget,
+} from '@/data/services/views';
+import { useMJ } from '@/providers/mj-provider';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
+
+/** Props for {@link MobileUserViewViewer}. */
+export interface MobileUserViewViewerProps {
+    /** Target saved view ID or live entity view configuration. */
+    readonly Target: SavedViewExecutionTarget;
+    /** When true, shows a 1-tap "Open in Data Explorer" button (used inside Chat artifact viewer). */
+    readonly ShowOpenInExplorer?: boolean;
+    /** Optional callback invoked before navigating out (e.g. to close an enclosing modal). */
+    readonly OnBeforeNavigate?: () => void;
+    /** Optional callback notified whenever the loaded view title/subtitle updates. */
+    readonly OnHeaderMetaChange?: (meta: { Title: string; Subtitle: string }) => void;
+}
+
+const MODE_OPTIONS: ReadonlyArray<{ readonly Key: MobileViewDisplayMode; readonly Label: string }> = [
+    { Key: 'chart', Label: 'Chart' },
+    { Key: 'cards', Label: 'Cards' },
+    { Key: 'table', Label: 'Table' },
+];
+
+/**
+ * Pure presentational body for {@link MobileUserViewViewer}, exported for unit testing
+ * without requiring live provider hooks.
+ */
+export function MobileUserViewViewerBody({
+    Result,
+    Loading,
+    LoadingMore,
+    ActiveMode,
+    ShowOpenInExplorer,
+    OnSwitchMode,
+    OnRefresh,
+    OnLoadMore,
+    OnOpenRecord,
+    OnOpenInExplorer,
+}: {
+    readonly Result: SavedViewExecutionResult | null;
+    readonly Loading: boolean;
+    readonly LoadingMore: boolean;
+    readonly ActiveMode: MobileViewDisplayMode;
+    readonly ShowOpenInExplorer?: boolean;
+    readonly OnSwitchMode: (mode: MobileViewDisplayMode) => void;
+    readonly OnRefresh: () => void;
+    readonly OnLoadMore?: () => void;
+    readonly OnOpenRecord: (entityName: string, recordId: string) => void;
+    readonly OnOpenInExplorer?: (loaded: LoadedSavedViewExecution) => void;
+}) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { width } = useWindowDimensions();
+    const chartWidth = Math.max(240, width - 60);
+
+    if (Loading && !Result) {
+        return (
+            <View style={styles.centerBox} testID="view-viewer-loading">
+                <ActivityIndicator color={Colors.brand} />
+                <Text style={styles.statusMuted}>Loading view…</Text>
+            </View>
+        );
+    }
+
+    if (!Result) {
+        return (
+            <View style={styles.centerBox}>
+                <Text style={styles.statusMuted}>No view selected.</Text>
+            </View>
+        );
+    }
+
+    if (Result.Status === 'permission-denied') {
+        return (
+            <View style={styles.alertBox} accessibilityRole="alert">
+                <Text style={styles.alertWarn}>{Result.Message}</Text>
+            </View>
+        );
+    }
+
+    if (Result.Status === 'not-found' || Result.Status === 'error') {
+        return (
+            <View style={styles.errorBox} accessibilityRole="alert">
+                <Text style={styles.alertError}>{Result.Message}</Text>
+                <Pressable style={styles.retryBtn} onPress={OnRefresh} accessibilityRole="button">
+                    <Text style={styles.retryText}>Retry</Text>
+                </Pressable>
+            </View>
+        );
+    }
+
+    return (
+        <View style={styles.root} testID="mobile-user-view-viewer">
+            {/* Toolbar: Mode Switcher (Chart | Cards | Table) + Refresh */}
+            <View style={styles.toolbar}>
+                <View style={styles.segmented} accessibilityRole="tablist">
+                    {MODE_OPTIONS.map((opt) => {
+                        const selected = ActiveMode === opt.Key;
+                        return (
+                            <Pressable
+                                key={opt.Key}
+                                testID={`view-mode-${opt.Key}`}
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected }}
+                                style={[styles.segBtn, selected && styles.segBtnActive]}
+                                onPress={() => OnSwitchMode(opt.Key)}
+                            >
+                                <Text style={[styles.segText, selected && styles.segTextActive]}>
+                                    {opt.Label}
+                                </Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+
+                <Pressable
+                    testID="view-refresh-btn"
+                    style={({ pressed }) => [styles.refreshBtn, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Refresh view"
+                    onPress={OnRefresh}
+                >
+                    {Loading ? (
+                        <ActivityIndicator size="small" color={Colors.brand} />
+                    ) : (
+                        <Text style={styles.refreshText}>Refresh</Text>
+                    )}
+                </Pressable>
+            </View>
+
+            {/* Metadata strip */}
+            <View style={styles.metaStrip}>
+                <View style={styles.entityPill}>
+                    <Icons.Database size={12} color={Colors.brand} strokeWidth={2.2} />
+                    <Text style={styles.entityPillText} numberOfLines={1}>
+                        {Result.EntityDisplayName}
+                    </Text>
+                </View>
+                {Result.TotalRowCount !== null ? (
+                    <Text style={styles.metaCount}>
+                        {Result.TotalRowCount.toLocaleString()} record{Result.TotalRowCount === 1 ? '' : 's'}
+                    </Text>
+                ) : null}
+                {Result.ActiveMode === 'chart' && Result.ChartConfig ? (
+                    <View style={styles.typePill}>
+                        <Text style={styles.typePillText}>
+                            {Result.ChartConfig.ChartType.toUpperCase()}
+                        </Text>
+                    </View>
+                ) : null}
+            </View>
+
+            {/* 1-tap Open in Data Explorer CTA (shown inside Chat User View artifacts) */}
+            {ShowOpenInExplorer && OnOpenInExplorer ? (
+                <Pressable
+                    testID="open-in-data-explorer-btn"
+                    style={({ pressed }) => [styles.explorerCta, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open in Data Explorer"
+                    onPress={() => OnOpenInExplorer(Result)}
+                >
+                    <Icons.Grid size={15} color={Colors.inverse} strokeWidth={2.2} />
+                    <Text style={styles.explorerCtaText}>Open in Data Explorer</Text>
+                    <Icons.ChevronRight size={15} color={Colors.inverse} strokeWidth={2.4} />
+                </Pressable>
+            ) : null}
+
+            {/* Chart sampling cap notice when matching rows exceed MAX_CHART_AGGREGATION_ROWS */}
+            {ActiveMode === 'chart' && Result.Truncated ? (
+                <View style={styles.alertBox} testID="view-chart-truncated-banner" accessibilityRole="alert">
+                    <Text style={styles.alertWarn}>
+                        Showing first {Result.LoadedRowCount.toLocaleString()} of{' '}
+                        {(Result.TotalRowCount ?? Result.LoadedRowCount).toLocaleString()} matching records
+                        (chart sampling limit). Switch to Table or Cards to browse all rows.
+                    </Text>
+                </View>
+            ) : null}
+
+            {/* Active view body */}
+            {Loading && Result.ActiveMode !== ActiveMode ? (
+                <View style={styles.centerBox} testID="view-mode-switching">
+                    <ActivityIndicator color={Colors.brand} />
+                    <Text style={styles.statusMuted}>Loading {ActiveMode} view…</Text>
+                </View>
+            ) : ActiveMode === 'chart' ? (
+                <View style={styles.chartCard}>
+                    {Result.ChartProjection && Result.ChartConfig ? (
+                        <ViewChart
+                            Projection={Result.ChartProjection}
+                            Config={Result.ChartConfig}
+                            Width={chartWidth}
+                            Title={Result.ChartTitle}
+                            ShowDataLabels={Result.ShowDataLabels}
+                            ShowLegend={Result.ShowLegend}
+                            PrimaryAxisLabel={Result.PrimaryValueLabel}
+                            SecondaryAxisLabel={Result.SecondaryValueLabel}
+                        />
+                    ) : (
+                        <Text style={styles.statusMuted}>Loading chart…</Text>
+                    )}
+                </View>
+            ) : Result.Rows.length === 0 ? (
+                <View style={styles.centerBox}>
+                    <Text style={styles.statusMuted}>No records match this view.</Text>
+                </View>
+            ) : ActiveMode === 'cards' ? (
+                <View style={styles.cardsList} testID="view-cards-list">
+                    {Result.Rows.map((row, idx) => (
+                        <Pressable
+                            key={row.RecordId || `card-${idx}`}
+                            testID={`view-card-row-${idx}`}
+                            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Open ${row.Title}`}
+                            disabled={!row.RecordId}
+                            onPress={() => row.RecordId && OnOpenRecord(Result.EntityName, row.RecordId)}
+                        >
+                            <View style={styles.cardHeader}>
+                                <Text style={styles.cardTitle} numberOfLines={1}>
+                                    {row.Title}
+                                </Text>
+                                <Icons.ChevronRight size={15} color={Colors.ink3} strokeWidth={2} />
+                            </View>
+                            {row.Fields.slice(0, 4).map((f) => (
+                                <View key={f.Key} style={styles.cardFieldRow}>
+                                    <Text style={styles.cardFieldLabel} numberOfLines={1}>
+                                        {f.Label}
+                                    </Text>
+                                    <Text style={styles.cardFieldValue} numberOfLines={2}>
+                                        {f.Value}
+                                    </Text>
+                                </View>
+                            ))}
+                        </Pressable>
+                    ))}
+                </View>
+            ) : (
+                <ScrollView
+                    horizontal
+                    directionalLockEnabled
+                    nestedScrollEnabled
+                    showsHorizontalScrollIndicator
+                    style={styles.tableScroll}
+                    testID="view-table-list"
+                >
+                    <View style={styles.table}>
+                        <View style={[styles.tableRow, styles.tableHeaderRow]}>
+                            {Result.Columns.map((col) => (
+                                <View key={col.Key} style={styles.tableCell}>
+                                    <Text style={styles.tableHeaderText} numberOfLines={1}>
+                                        {col.Label}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
+                        {Result.Rows.map((row, rIdx) => (
+                            <Pressable
+                                key={row.RecordId || `tr-${rIdx}`}
+                                testID={`view-table-row-${rIdx}`}
+                                style={({ pressed }) => [
+                                    styles.tableRow,
+                                    rIdx % 2 === 1 && styles.tableAltRow,
+                                    pressed && styles.tableRowPressed,
+                                ]}
+                                disabled={!row.RecordId}
+                                accessibilityRole="button"
+                                onPress={() => row.RecordId && OnOpenRecord(Result.EntityName, row.RecordId)}
+                            >
+                                {Result.Columns.map((col) => (
+                                    <View key={col.Key} style={styles.tableCell}>
+                                        <Text style={styles.tableCellText} numberOfLines={2}>
+                                            {row.Cells[col.Key] ?? '—'}
+                                        </Text>
+                                    </View>
+                                ))}
+                            </Pressable>
+                        ))}
+                    </View>
+                </ScrollView>
+            )}
+
+            {/* Pagination footer for Cards / Table */}
+            {ActiveMode !== 'chart' && Result.HasMore && OnLoadMore ? (
+                <Pressable
+                    style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
+                    disabled={LoadingMore}
+                    accessibilityRole="button"
+                    onPress={OnLoadMore}
+                >
+                    {LoadingMore ? (
+                        <ActivityIndicator size="small" color={Colors.brand} />
+                    ) : (
+                        <Text style={styles.loadMoreText}>Load more records</Text>
+                    )}
+                </Pressable>
+            ) : null}
+        </View>
+    );
+}
+
+/**
+ * Stateful live Mobile View Viewer with race-safe epoch guards, mode switching,
+ * Refresh, Load More pagination, and tap-to-open record navigation.
+ */
+export function MobileUserViewViewer({
+    Target,
+    ShowOpenInExplorer = false,
+    OnBeforeNavigate,
+    OnHeaderMetaChange,
+}: MobileUserViewViewerProps) {
+    const { status } = useMJ();
+    const [modeOverride, setModeOverride] = useState<MobileViewDisplayMode | undefined>(undefined);
+    const [result, setResult] = useState<SavedViewExecutionResult | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const requestEpochRef = useRef(0);
+
+    const viewId = Target.ViewID;
+    const entityName = Target.EntityName;
+    const extraFilter = Target.ExtraFilter;
+    const viewTypeOverride = Target.ViewTypeOverride;
+    const titleOverride = Target.TitleOverride;
+
+    const load = useCallback(
+        async (requestedMode?: MobileViewDisplayMode, forceRefresh = false) => {
+            if (status !== 'ready') return;
+            const epoch = ++requestEpochRef.current;
+            setLoading(true);
+            try {
+                const res = await LoadSavedViewExecution(
+                    {
+                        ViewID: viewId,
+                        EntityName: entityName,
+                        ExtraFilter: extraFilter,
+                        ViewTypeOverride: viewTypeOverride,
+                        TitleOverride: titleOverride,
+                    },
+                    {
+                        ModeOverride: requestedMode,
+                        StartRow: 0,
+                        ForceRefreshView: forceRefresh,
+                    },
+                );
+                if (requestEpochRef.current !== epoch) return;
+                setResult(res);
+                if (res.Status === 'ok') {
+                    OnHeaderMetaChange?.({
+                        Title: res.ViewName,
+                        Subtitle: `${res.EntityDisplayName} · ${res.ViewTypeLabel}`,
+                    });
+                }
+            } finally {
+                if (requestEpochRef.current === epoch) {
+                    setLoading(false);
+                }
+            }
+        },
+        [status, viewId, entityName, extraFilter, viewTypeOverride, titleOverride, OnHeaderMetaChange],
+    );
+
+    useEffect(() => {
+        setModeOverride(undefined);
+        void load(undefined, false);
+    }, [load]);
+
+    const activeMode: MobileViewDisplayMode =
+        modeOverride ?? (result?.Status === 'ok' ? result.ActiveMode : 'table');
+
+    const handleSwitchMode = useCallback(
+        (nextMode: MobileViewDisplayMode) => {
+            if (nextMode === activeMode && result?.Status === 'ok') return;
+            setModeOverride(nextMode);
+            void load(nextMode, false);
+        },
+        [activeMode, result, load],
+    );
+
+    const handleRefresh = useCallback(() => {
+        void load(modeOverride, true);
+    }, [load, modeOverride]);
+
+    const handleLoadMore = useCallback(async () => {
+        if (
+            status !== 'ready' ||
+            loading ||
+            loadingMore ||
+            !result ||
+            result.Status !== 'ok' ||
+            !result.HasMore ||
+            result.ActiveMode === 'chart'
+        ) {
+            return;
+        }
+        const epoch = requestEpochRef.current;
+        setLoadingMore(true);
+        try {
+            const nextPage = await LoadSavedViewExecution(
+                {
+                    ViewID: viewId,
+                    EntityName: entityName,
+                    ExtraFilter: extraFilter,
+                    ViewTypeOverride: viewTypeOverride,
+                    TitleOverride: titleOverride,
+                },
+                {
+                    ModeOverride: result.ActiveMode,
+                    StartRow: result.NextStartRow,
+                },
+            );
+            if (requestEpochRef.current !== epoch) return;
+            if (nextPage.Status === 'ok') {
+                setResult((prev) => {
+                    if (!prev || prev.Status !== 'ok') return nextPage;
+                    const seen = new Set(prev.Rows.map((r) => r.RecordId));
+                    const merged = [...prev.Rows, ...nextPage.Rows.filter((r) => !seen.has(r.RecordId))];
+                    return {
+                        ...nextPage,
+                        Rows: merged,
+                    };
+                });
+            }
+        } finally {
+            if (requestEpochRef.current === epoch) {
+                setLoadingMore(false);
+            }
+        }
+    }, [status, loading, loadingMore, result, viewId, entityName, extraFilter, viewTypeOverride, titleOverride]);
+
+    const handleOpenRecord = useCallback(
+        (targetEntityName: string, recordId: string) => {
+            OnBeforeNavigate?.();
+            router.push({ pathname: '/explorer/record/[id]', params: { id: recordId, entity: targetEntityName } });
+        },
+        [OnBeforeNavigate],
+    );
+
+    const handleOpenInExplorer = useCallback(
+        (loaded: LoadedSavedViewExecution) => {
+            OnBeforeNavigate?.();
+            if (loaded.ViewID) {
+                router.push({ pathname: '/explorer/view/[id]', params: { id: loaded.ViewID } });
+            } else {
+                router.push({
+                    pathname: '/explorer/entity/[name]',
+                    params: {
+                        name: loaded.EntityName,
+                        ...(extraFilter ? { filter: extraFilter } : {}),
+                    },
+                });
+            }
+        },
+        [OnBeforeNavigate, extraFilter],
+    );
+
+    return (
+        <MobileUserViewViewerBody
+            Result={result}
+            Loading={loading}
+            LoadingMore={loadingMore}
+            ActiveMode={activeMode}
+            ShowOpenInExplorer={ShowOpenInExplorer}
+            OnSwitchMode={handleSwitchMode}
+            OnRefresh={handleRefresh}
+            OnLoadMore={handleLoadMore}
+            OnOpenRecord={handleOpenRecord}
+            OnOpenInExplorer={handleOpenInExplorer}
+        />
+    );
+}
+
+const createStyles = (Colors: MobileColorPalette) =>
+    StyleSheet.create({
+        root: { gap: 12 },
+        centerBox: { paddingVertical: 36, alignItems: 'center', gap: 10 },
+        statusMuted: { fontSize: 13.5, color: Colors.ink3, textAlign: 'center' },
+        alertBox: {
+            backgroundColor: Colors.warnSoft,
+            borderRadius: Radius.lg,
+            padding: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.warn,
+        },
+        alertWarn: { fontSize: 13, color: Colors.warn, lineHeight: 19 },
+        errorBox: {
+            backgroundColor: Colors.dangerSoft,
+            borderRadius: Radius.lg,
+            padding: 14,
+            gap: 10,
+            alignItems: 'center',
+        },
+        alertError: { fontSize: 13, color: Colors.danger, textAlign: 'center', lineHeight: 19 },
+        retryBtn: {
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface,
+        },
+        retryText: { fontSize: 13, fontWeight: Type.semibold, color: Colors.brand },
+
+        toolbar: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+        },
+        segmented: {
+            flexDirection: 'row',
+            backgroundColor: Colors.surface2,
+            borderRadius: Radius.pill,
+            padding: 3,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        segBtn: {
+            paddingHorizontal: 13,
+            paddingVertical: 6,
+            borderRadius: Radius.pill,
+        },
+        segBtnActive: {
+            backgroundColor: Colors.brand,
+        },
+        segText: {
+            fontSize: 12.5,
+            fontWeight: Type.semibold,
+            color: Colors.ink2,
+        },
+        segTextActive: {
+            color: Colors.inverse,
+        },
+        refreshBtn: {
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            minWidth: 68,
+            alignItems: 'center',
+        },
+        refreshText: {
+            fontSize: 12.5,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
+        },
+        pressed: { opacity: 0.78 },
+
+        metaStrip: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+        },
+        entityPill: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            backgroundColor: Colors.brandSoft,
+            paddingHorizontal: 9,
+            paddingVertical: 3,
+            borderRadius: Radius.pill,
+        },
+        entityPillText: {
+            fontSize: 11.5,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
+        },
+        metaCount: {
+            fontSize: 12,
+            color: Colors.ink3,
+            fontWeight: Type.medium,
+        },
+        typePill: {
+            backgroundColor: Colors.surface2,
+            paddingHorizontal: 8,
+            paddingVertical: 2,
+            borderRadius: Radius.pill,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        typePillText: {
+            fontSize: 10.5,
+            fontWeight: Type.bold,
+            color: Colors.ink2,
+            letterSpacing: 0.4,
+        },
+
+        explorerCta: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            backgroundColor: Colors.brand,
+            paddingVertical: 11,
+            paddingHorizontal: 16,
+            borderRadius: Radius.lg,
+            ...Shadow.card,
+        },
+        explorerCtaText: {
+            fontSize: 14,
+            fontWeight: Type.semibold,
+            color: Colors.inverse,
+        },
+
+        chartCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            padding: 14,
+            ...Shadow.card,
+        },
+
+        cardsList: { gap: 8 },
+        card: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            padding: 13,
+            gap: 6,
+            ...Shadow.card,
+        },
+        cardHeader: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            marginBottom: 2,
+        },
+        cardTitle: {
+            flex: 1,
+            fontSize: 14.5,
+            fontWeight: Type.semibold,
+            color: Colors.ink,
+        },
+        cardFieldRow: {
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            gap: 10,
+        },
+        cardFieldLabel: {
+            fontSize: 12,
+            color: Colors.ink3,
+            maxWidth: '44%',
+        },
+        cardFieldValue: {
+            flex: 1,
+            fontSize: 12.5,
+            color: Colors.ink,
+            fontWeight: Type.medium,
+            textAlign: 'right',
+        },
+
+        tableScroll: {
+            borderRadius: Radius.lg,
+        },
+        table: {
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            borderRadius: Radius.lg,
+            overflow: 'hidden',
+        },
+        tableRow: {
+            flexDirection: 'row',
+        },
+        tableHeaderRow: {
+            backgroundColor: Colors.surface2,
+        },
+        tableAltRow: {
+            backgroundColor: Colors.bg,
+        },
+        tableRowPressed: {
+            backgroundColor: Colors.brandSoft,
+        },
+        tableCell: {
+            width: 132,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
+            borderRightWidth: StyleSheet.hairlineWidth,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            justifyContent: 'center',
+        },
+        tableHeaderText: {
+            fontSize: 11.5,
+            fontWeight: Type.bold,
+            color: Colors.ink2,
+        },
+        tableCellText: {
+            fontSize: 12.5,
+            color: Colors.ink,
+        },
+
+        loadMoreBtn: {
+            alignSelf: 'center',
+            paddingHorizontal: 20,
+            paddingVertical: 10,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            marginTop: 4,
+        },
+        loadMoreText: {
+            fontSize: 13,
+            fontWeight: Type.semibold,
+            color: Colors.brand,
+        },
+    });

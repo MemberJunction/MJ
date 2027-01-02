@@ -1,11 +1,12 @@
 import type { RecordPreviewData } from '@memberjunction/record-preview-core';
+import type { ChannelSubscriptionConfig } from '../engines/channel-subscription.engine.js';
 
 /**
  * Pure L0 Unified Inbox data models (zero framework, zero DOM, zero MJ runtime deps).
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'calendar';
+export type InboxViewKey = 'inbox' | 'needsYou' | 'notifications' | 'unread' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments' | 'trash' | 'calendar';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -42,7 +43,41 @@ export type InboxGovernanceScopeLevel = 'Organization' | 'Department' | 'Role' |
 export type InboxUISlotName = 'TopBannerSlot' | 'InlineThreadSlot' | 'RightRailSlot';
 
 /** Thread action verbs supported by the workspace. */
-export type InboxThreadActionKind = 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar';
+export type InboxThreadActionKind =
+  | 'MarkRead'
+  | 'MarkUnread'
+  | 'Archive'
+  | 'Reopen'
+  | 'Snooze'
+  | 'Star'
+  | 'Unstar'
+  | 'Delete'
+  | 'Restore'
+  | 'PermanentDelete';
+
+/** Request payload for emptying deleted items across one or more trash-capable accounts. */
+export interface InboxEmptyTrashRequest {
+  AccountID?: string | null;
+  ChannelTypeID?: string | null;
+}
+
+/** Per-account outcome entry inside {@link InboxEmptyTrashResult}. */
+export interface InboxEmptyTrashAccountOutcome {
+  AccountID: string;
+  DisplayLabel: string;
+  ProviderName: string;
+  DeletedCount: number;
+  Success: boolean;
+  ErrorMessage?: string | null;
+}
+
+/** Result returned after emptying Deleted items across trash-capable providers. */
+export interface InboxEmptyTrashResult {
+  Success: boolean;
+  DeletedCount: number;
+  EmptiedAccounts: InboxEmptyTrashAccountOutcome[];
+  ErrorMessage?: string | null;
+}
 
 /** Optional metadata passed alongside a thread action (e.g. explicit Snooze target timestamp). */
 export interface InboxThreadActionOptions {
@@ -57,10 +92,24 @@ export interface InboxReactionCapabilities {
   Supported: boolean;
   /**
    * When non-null, restricts the UI reaction picker and server-side validator to this exact
-   * ordered set of provider-supported emojis (e.g. M365 Outlook Email's 6 reactions).
-   * When null and Supported=true, any standard emoji is allowed.
+   * ordered set of provider-supported emojis (e.g. a restricted provider's allowlist).
+   * When null and Supported=true, any standard Unicode emoji is allowed.
    */
   AllowedEmojis: ReadonlyArray<string> | null;
+  /**
+   * Explicit indicator that the provider accepts full Unicode emoji reactions (`AllowedEmojis === null`).
+   */
+  SupportsFullUnicodeReactions?: boolean;
+  /**
+   * When true, validates that added reactions normalize to an actual Unicode emoji (rejecting
+   * arbitrary ASCII text or unknown `:shortcodes:` before calling providers like Microsoft Graph).
+   */
+  RequireUnicodeEmoji?: boolean;
+  /**
+   * Ordered quick-reaction emojis surfaced in the hover bar for one-click access while full
+   * Unicode reactions remain available via the `+` emoji picker (e.g. Teams' 6 quick emojis).
+   */
+  QuickReactions?: ReadonlyArray<string>;
   /** Whether a user can toggle/remove their own reaction after adding it. */
   SupportsRemove?: boolean;
   /** Optional provider hint for display/tooltips (e.g. max distinct reactions per message per user). */
@@ -98,6 +147,14 @@ export interface InboxChannelCapabilitiesModel {
   SupportsRichFormatting?: boolean;
   /** Whether threads from this provider can be archived / reopened (defaults to `true`). */
   SupportsArchive?: boolean;
+  /** Whether threads/messages from this provider can be deleted (moved to Trash or deleted; defaults to `false`). */
+  SupportsDelete?: boolean;
+  /** Whether this provider exposes a Deleted Items / Trash folder aggregated in the `Deleted` view (defaults to `false`). */
+  SupportsTrash?: boolean;
+  /** Whether deleted items from this provider can be restored back to Inbox (defaults to `SupportsTrash`). */
+  SupportsRestoreFromTrash?: boolean;
+  /** Whether this provider supports permanently emptying its Deleted Items / Trash folder (defaults to `false`). */
+  SupportsEmptyTrash?: boolean;
   /** Whether threads from this provider can be snoozed (defaults to `true`). */
   SupportsSnooze?: boolean;
   /** Whether threads from this provider can be starred / unstarred (defaults to `true`). */
@@ -406,6 +463,8 @@ export interface InboxAccountModel {
   GroupLabel?: string | null;
   /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
   IncludedFolders?: string[];
+  /** Configured channel subscription (for channel-based providers such as Teams Channels and Slack). */
+  ChannelSubscription?: ChannelSubscriptionConfig;
   /** Whether MJ tags/categories mirror back to the source channel (e.g. Outlook categories). */
   SyncTagsToSource?: boolean;
   /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
@@ -440,6 +499,12 @@ export interface InboxSyncAccountResult {
   ReauthNotified?: boolean;
   /** Next scheduled background sync timestamp after this attempt. */
   NextBackgroundSyncAt?: string | null;
+  /** True when the provider lacks tenant-admin-consented OAuth scopes (e.g. Teams `ChannelMessage.Read.All`). */
+  AdminConsentRequired?: boolean;
+  /** Missing delegated OAuth scopes reported during graceful scope degradation. */
+  MissingScopes?: string[];
+  /** Human-readable scope degradation message (non-fatal; does not mark sibling channels broken). */
+  ScopeStatusMessage?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -612,6 +677,8 @@ export interface InboxWorkspaceLayoutPrefs {
   SchedulingOpen?: boolean;
   /** Active Scheduling & Booking sub-view (`'team' | 'booking'`, default `'team'`). */
   SchedulingSubView?: InboxSchedulingSubViewMode;
+  /** Recently used reaction emojis persisted per user via `UserInfoEngine` (MRU order, default `[]`). */
+  RecentReactionEmojis?: string[];
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -784,6 +851,10 @@ export function NormalizeInboxLayoutPrefs(
   const schedulingSubView: InboxSchedulingSubViewMode = isSchedulingSubViewMode(rawSchedulingSubView)
     ? rawSchedulingSubView
     : previous?.SchedulingSubView ?? 'team';
+  const rawRecentEmojis = raw?.RecentReactionEmojis ?? raw?.recentReactionEmojis;
+  const recentReactionEmojis = Array.isArray(rawRecentEmojis)
+    ? normalizeRecentReactionEmojiList(rawRecentEmojis)
+    : [...(previous?.RecentReactionEmojis ?? [])];
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -826,18 +897,42 @@ export function NormalizeInboxLayoutPrefs(
     HiddenCalendarSourceIDs: hiddenCalendarSourceIDs,
     SchedulingOpen: schedulingOpen,
     SchedulingSubView: schedulingSubView,
+    RecentReactionEmojis: recentReactionEmojis,
   };
+}
+
+/** Maximum number of recently used reaction emojis stored per user in `Inbox/UserSettings` (matches `DEFAULT_MAX_RECENT_EMOJIS`). */
+const MAX_PERSISTED_RECENT_REACTION_EMOJIS = 16; // matches DEFAULT_MAX_RECENT_EMOJIS (2 compact 8-column rows in UserInfoEngine)
+
+function normalizeRecentReactionEmojiList(raw: ReadonlyArray<unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.length > 32) continue;
+    const key = trimmed.replace(/\uFE0F/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= MAX_PERSISTED_RECENT_REACTION_EMOJIS) break;
+  }
+  return out;
 }
 
 function isInboxViewKey(value: unknown): value is InboxViewKey {
   return (
     value === 'inbox' ||
+    value === 'needsYou' ||
+    value === 'notifications' ||
+    value === 'unread' ||
     value === 'needsReply' ||
     value === 'starred' ||
     value === 'snoozed' ||
     value === 'archive' ||
     value === 'sent' ||
     value === 'attachments' ||
+    value === 'trash' ||
     value === 'calendar'
   );
 }
@@ -953,6 +1048,9 @@ export interface InboxUserSettings {
   };
   Privacy: {
     TrustedImageSenders: string[];
+  };
+  Reactions?: {
+    RecentEmojis: string[];
   };
 }
 
@@ -1313,6 +1411,13 @@ export function ParseInboxUserSettings(
         if (privacy && Array.isArray(privacy['TrustedImageSenders'])) {
           base.Privacy.TrustedImageSenders = normalizeTrustedSenderList(privacy['TrustedImageSenders']);
         }
+        const reactions = asPlainObject(parsed['Reactions']);
+        if (reactions && Array.isArray(reactions['RecentEmojis'])) {
+          const normalizedRecents = normalizeRecentReactionEmojiList(reactions['RecentEmojis']);
+          if (normalizedRecents.length > 0) {
+            base.Reactions = { RecentEmojis: normalizedRecents };
+          }
+        }
         return base;
       }
     } catch {
@@ -1387,6 +1492,7 @@ export function InboxUserSettingsToLayoutPrefs(
     AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
     AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
+    RecentReactionEmojis: [...(settings.Reactions?.RecentEmojis ?? [])],
   });
 }
 
@@ -1395,11 +1501,12 @@ export function ApplyLayoutPrefsToInboxUserSettings(
   current: InboxUserSettings,
   prefs: InboxWorkspaceLayoutPrefs,
 ): InboxUserSettings {
+  const { Reactions: currentReactions, ...baseCurrent } = current;
   const showMyDay = prefs.ShowMyDayRail ?? current.Calendar?.ShowMyDayRail ?? current.Layout.ShowMyDayRail ?? false;
   const calendarViewMode =
     prefs.CalendarViewMode ?? current.Calendar?.ViewMode ?? current.Layout.CalendarViewMode ?? 'week';
   return {
-    ...current,
+    ...baseCurrent,
     Version: 1,
     Layout: {
       RailMode: prefs.NavMode,
@@ -1464,6 +1571,13 @@ export function ApplyLayoutPrefsToInboxUserSettings(
           ? normalizeTrustedSenderList(prefs.TrustedImageSenders)
           : [...current.Privacy.TrustedImageSenders],
     },
+    ...(() => {
+      const nextRecents =
+        prefs.RecentReactionEmojis !== undefined
+          ? normalizeRecentReactionEmojiList(prefs.RecentReactionEmojis)
+          : normalizeRecentReactionEmojiList(currentReactions?.RecentEmojis ?? []);
+      return nextRecents.length > 0 ? { Reactions: { RecentEmojis: nextRecents } } : {};
+    })(),
   };
 }
 
@@ -1481,6 +1595,12 @@ export interface InboxParticipantModel {
 export interface InboxMessageReactionUserModel {
   ID?: string;
   Name: string;
+  /** Optional email address or handle for secondary display and avatar lookup. */
+  Email?: string;
+  /** Stable self-identity flag indicating the current viewer/user. */
+  IsSelf?: boolean;
+  /** Optional ISO-8601 timestamp when this reaction was added. */
+  ReactedAt?: string;
 }
 
 /** Video conferencing provider inferred from a meeting join URL. */
@@ -1503,7 +1623,10 @@ export type InboxMeetingMessageType = 'Request' | 'Response' | 'Cancellation' | 
 /** Action verb sent when responding to a meeting invite. */
 export type InboxMeetingRsvpAction = 'Accept' | 'TentativelyAccept' | 'Decline';
 
-/** Organizer descriptor on a normalized meeting invite. */
+/** Specific RSVP decision carried on a Meeting Response notice (`Accepted` / `Tentative` / `Declined`). */
+export type InboxMeetingResponseVerb = 'Accepted' | 'Tentative' | 'Declined';
+
+/** Organizer or responder descriptor on a normalized meeting invite/response. */
 export interface InboxMeetingOrganizerModel {
   Name?: string;
   Email: string;
@@ -1544,8 +1667,12 @@ export interface InboxMeetingInviteModel {
   JoinUrl?: string;
   /** Recognized conferencing provider for {@link JoinUrl}. */
   JoinProvider?: InboxMeetingJoinProvider;
-  /** Meeting organizer (name + email). */
+  /** Meeting organizer (name + email). Never populated with the responder on `Response` messages. */
   Organizer?: InboxMeetingOrganizerModel;
+  /** Attendee who sent a `MeetingMessageType === 'Response'` notice (strictly separate from `Organizer`). */
+  Responder?: InboxMeetingOrganizerModel;
+  /** Specific decision sent by {@link Responder} on a `Response` message (`Accepted` / `Tentative` / `Declined`). */
+  ResponseVerb?: InboxMeetingResponseVerb;
   /** Attendee list with role and current RSVP status. */
   Attendees: InboxMeetingAttendeeModel[];
   /** Current user's RSVP status. */
@@ -1729,6 +1856,79 @@ export interface InboxAttachmentModel {
   SourceLabel?: string | null;
 }
 
+/** Well-known built-in channel type ID for native MemberJunction Notifications. */
+export const INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID = 'mj-native-notifications';
+
+/** Well-known driver class for the built-in native Notifications channel plugin. */
+export const INBOX_NOTIFICATIONS_DRIVER_CLASS = 'MJNotifications';
+
+/** Well-known synthetic account ID attached to native notification items inside Unified Inbox. */
+export const INBOX_NOTIFICATIONS_ACCOUNT_ID = 'mj-native-notifications-account';
+
+/** Return true when `thread` represents a native MemberJunction Notification inside the unified stream. */
+export function IsNotificationThread(
+  thread: Pick<InboxThreadModel, 'ItemKind' | 'ChannelDriverClass'> | null | undefined,
+): boolean {
+  if (!thread) return false;
+  return (
+    thread.ItemKind === 'notification' ||
+    thread.ChannelDriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS
+  );
+}
+
+/** Return true when `channel` represents the built-in native Notifications channel plugin. */
+export function IsNotificationsChannel(
+  channel: Pick<InboxChannelTypeModel, 'ID' | 'DriverClass'> | null | undefined,
+): boolean {
+  if (!channel) return false;
+  return (
+    channel.DriverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS ||
+    channel.ID.trim().toLowerCase() === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID
+  );
+}
+
+/** Return true when a channel identifier string refers to the built-in Notifications channel (`'notifications'` or `INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID`). */
+export function IsNotificationsChannelID(channelId: string | null | undefined): boolean {
+  const norm = (channelId ?? '').trim().toLowerCase();
+  return norm === INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID || norm === 'notifications';
+}
+
+/** Build the always-active built-in native Notifications channel plugin descriptor. */
+export function BuildNativeNotificationsChannelType(): InboxChannelTypeModel {
+  return {
+    ID: INBOX_NOTIFICATIONS_CHANNEL_TYPE_ID,
+    Name: 'Notifications',
+    DisplayName: 'Notifications',
+    DriverClass: INBOX_NOTIFICATIONS_DRIVER_CLASS,
+    Category: 'FirstParty',
+    AuthMode: 'Native',
+    Icon: 'fa-solid fa-bell',
+    IsActive: true,
+    Capabilities: {
+      Shape: 'Ticket',
+      SupportsRichHtml: false,
+      SupportsRichFormatting: false,
+      SupportsArchive: false,
+      SupportsDelete: false,
+      SupportsTrash: false,
+      SupportsRestoreFromTrash: false,
+      SupportsEmptyTrash: false,
+      SupportsSnooze: false,
+      SupportsStar: false,
+      SupportsTags: false,
+      SupportsThreads: false,
+      SupportsAttachments: false,
+      SupportsOutboundAttachments: false,
+      SupportsNewConversation: false,
+      SupportsCalendar: false,
+      SupportsQuoteReply: false,
+      ReadStateMode: 'LocalOnly',
+      CachePolicy: 'NoCache',
+      ExternalAudienceAware: false,
+    },
+  };
+}
+
 /** Individual channel source kind for multi-source threads and messages. */
 export type InboxSourceChannelKind =
   | 'Email'
@@ -1742,6 +1942,7 @@ export type InboxSourceChannelKind =
   | 'Community'
   | 'Portal'
   | 'Ticket'
+  | 'Notifications'
   | 'Other';
 
 /** Canonical Inbox channel type used by provider capability contracts. */
@@ -1804,9 +2005,45 @@ export interface InboxMessageModel extends InboxRecordSources {
   RuleEvaluationJSON?: string | null;
 }
 
-/** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
+/** Thread or native Notification item rendered in the unified stream and detail pane. */
+/** Lightweight Cross-App Project reference displayed on Inbox threads & left-rail filters. */
+export interface InboxProjectLinkModel {
+  ProjectID: string;
+  ProjectName: string;
+  ProjectColor?: string | null;
+  ProjectIcon?: string | null;
+}
+
+/** Accessible Cross-App Project entry shown in the Unified Inbox left-rail Projects filter. */
+export interface InboxProjectFilterModel {
+  ID: string;
+  Name: string;
+  Color?: string | null;
+  Icon?: string | null;
+}
+
 export interface InboxThreadModel extends InboxRecordSources {
   ID: string;
+  /** Cross-App Projects linked to this thread (`MJ: Project Record Links`). */
+  Projects?: InboxProjectLinkModel[];
+  /** Item discriminator (`'thread'` default; `'notification'` for native MemberJunction Notifications). */
+  ItemKind?: 'thread' | 'notification';
+  /** True when the item requires action from the user and belongs in the pinned `Needs you` section. */
+  NeedsAction?: boolean;
+  /** ISO timestamp when a notification's action was completed (moves item out of `Needs you`). */
+  ActionCompletedAt?: string | null;
+  /** Underlying `MJ: User Notifications.ID` when `ItemKind === 'notification'`. */
+  NotificationID?: string | null;
+  /** Font Awesome icon class for the notification row avatar (e.g. `fa-solid fa-comment-dots`). */
+  NotificationIconClass?: string | null;
+  /** Validated hex accent color from `MJ: User Notification Types.Color` (e.g. `#EA580C`). */
+  NotificationColor?: string | null;
+  /** Source application label shown on notification rows (e.g. `AI`, `Data Explorer`, `Admin`). */
+  NotificationSourceAppName?: string | null;
+  /** Notification type label (e.g. `Agent Feedback Request`, `Resource Shared`). */
+  NotificationTypeName?: string | null;
+  /** Normalized notification priority (`'Low' | 'Normal' | 'High'`). */
+  NotificationPriority?: 'Low' | 'Normal' | 'High' | null;
   AccountID: string;
   ChannelTypeID: string;
   ChannelDisplayName: string;
@@ -1818,6 +2055,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   Snippet: string;
   SenderName: string;
   SenderAddress: string;
+  /** Optional external provider user ID (e.g. Microsoft Entra / Teams AAD user ID) for primary sender avatar resolution. */
+  SenderExternalUserID?: string | null;
   /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
   LastMessageDirection?: 'Inbound' | 'Outbound' | null;
   /** ISO timestamp of the latest inbound non-draft message (used by `BumpOnOwnReply` sorting). */
@@ -1860,6 +2099,14 @@ export interface InboxThreadModel extends InboxRecordSources {
   Capabilities?: InboxChannelCapabilitiesModel | null;
   /** Optional provider-supplied chat/channel icon URL (e.g. Teams channel or group icon). */
   ChannelIconUrl?: string | null;
+  /** Canonical alias for custom thread/channel/group-chat avatar icon URL when assigned in the source provider. */
+  ThreadAvatarUrl?: string | null;
+  /** Structured parent Team / Workspace / Space name for `channel-threaded` conversations (e.g. `"Northstar Industrial"`). */
+  ContainerName?: string | null;
+  /** Structured sub-container / channel / room name without leading `#` (e.g. `"General"`). */
+  SubContainerName?: string | null;
+  /** Strictly validated `https://` deep-link URL to open this post/channel directly in the source provider. */
+  ContainerDeepLinkUrl?: string | null;
   /** Server-authoritative reaction capabilities for this thread's provider and channel type. */
   ReactionCapabilities?: InboxReactionCapabilities;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
@@ -2035,7 +2282,8 @@ export type InboxRuleActionType =
   | 'SnoozeMinutes'
   | 'CategoryName'
   | 'Priority'
-  | 'Collapse';
+  | 'Collapse'
+  | 'LinkToProjectID';
 
 /** Deterministic T0 Inbox rule (`MJ: Inbox Rules`, zero AI). */
 export interface InboxRuleModel {
@@ -2431,12 +2679,22 @@ export interface InboxWorkspaceViewCounts {
   Inbox: number;
   /** Authoritative unread open thread count in the Inbox view (drives the Inbox left-rail badge). */
   InboxUnread?: number;
+  /** Authoritative open Needs you count across threads and notifications. */
+  NeedsYou?: number;
+  /** Authoritative total notification count. */
+  Notifications?: number;
+  /** Authoritative unread notification count (drives Notifications left-rail badge). */
+  NotificationsUnread?: number;
+  /** Authoritative combined unread count across threads and notifications. */
+  Unread?: number;
   NeedsReply: number;
   Starred: number;
   Snoozed: number;
   Archive: number;
   Sent: number;
   Attachments: number;
+  /** Authoritative count of items currently in Deleted (Trash) across trash-capable accounts. */
+  Trash?: number;
   /** Optional per-custom-view counts keyed by lowercase `MJ: User Views.ID`. */
   CustomViews?: Record<string, number>;
 }
@@ -2466,6 +2724,8 @@ export interface InboxWorkspaceData {
   LastPlanRevisionID?: string | null;
   /** Standard & custom `MJ: User Views` backing the calm Inbox left-rail views primitive. */
   UserViews?: InboxUserViewModel[];
+  /** Accessible Cross-App Projects surfaced in the Inbox left-rail filter section. */
+  Projects?: ReadonlyArray<InboxProjectFilterModel>;
   SlotContributions: InboxSlotContributionModel[];
   /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
   SlotContributionsThreadID?: string | null;
@@ -2474,7 +2734,15 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialAccountID?: string | null;
   InitialThreadID?: string | null;
+  /** When true, native MemberJunction Notifications are enabled so the 3-pane workspace always renders even with 0 external accounts connected. */
+  NotificationsEnabled?: boolean;
+  /** When true, renders the calm, dismissible "Connect Email & Teams" invitation banner inside the standard 3-pane shell. */
+  ShowConnectAccountsBanner?: boolean;
+  /** When true, a deep-linked `?notification=<id>` could not be found or is forbidden and the reading pane shows the fail-closed unavailable card. */
+  NotificationDeepLinkUnavailable?: boolean;
   IsLoading?: boolean;
+  /** True while a stale-while-revalidate refresh is in flight over already-rendered data (never flashes skeletons). */
+  IsRefreshing?: boolean;
   /** Thread ID currently fetching full messages over the network (never set for cached hits). */
   LoadingThreadID?: string | null;
   LoadError?: string | null;

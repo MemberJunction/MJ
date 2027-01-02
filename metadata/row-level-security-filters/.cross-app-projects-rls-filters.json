@@ -1,0 +1,62 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Project Record Links - Readable Projects",
+      "Description": "Allows reading MJ: Project Record Links for projects the current user owns, shares via RecordAccessGrant, or can read as Public/Everyone.",
+      "FilterText": "([ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ProjectID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N'Public' OR ([rag_b].[PrincipalType] = N'Everyone' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = '{{UserID}}' AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')))) OR EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = '{{UserID}}'))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = '{{UserID}}' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanRead\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())) OR \"ProjectID\" IN (SELECT rag_b.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag_b WHERE rag_b.\"EntityID\" = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND rag_b.\"RecordUUID\" IS NOT NULL AND rag_b.\"CanRead\" = TRUE AND (rag_b.\"ExpiresAt\" IS NULL OR rag_b.\"ExpiresAt\" > NOW()) AND (rag_b.\"PrincipalType\" = 'Public' OR (rag_b.\"PrincipalType\" = 'Everyone' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" AS eu WHERE eu.\"ID\" = '{{UserID}}' AND eu.\"ID\" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')))) OR EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = '{{UserID}}'))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "0FD335B5-533F-4F43-AA3C-2A2DE03D4777"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Project Record Links - Editable Projects",
+      "Description": "Restricts creating, updating, or deleting MJ: Project Record Links to projects the current user owns or holds Edit/Owner RecordAccessGrant on.",
+      "FilterText": "(EXISTS (SELECT 1 FROM [__mj].[Project] AS [p] WHERE [p].[ID] = [ProjectID] AND [p].[OwnerUserID] = '{{UserID}}') OR [ProjectID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanUpdate] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(EXISTS (SELECT 1 FROM \"__mj\".\"Project\" AS p WHERE p.\"ID\" = \"ProjectID\" AND p.\"OwnerUserID\" = '{{UserID}}') OR \"ProjectID\" IN (SELECT rag.\"RecordUUID\" FROM \"__mj\".\"RecordAccessGrant\" AS rag INNER JOIN \"__mj\".\"UserEffectivePrincipal\" AS uep ON uep.\"PrincipalType\" = rag.\"PrincipalType\" AND uep.\"PrincipalID\" = rag.\"PrincipalID\" WHERE rag.\"EntityID\" = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND rag.\"RecordUUID\" IS NOT NULL AND uep.\"UserID\" = '{{UserID}}' AND (uep.\"ExpiresAt\" IS NULL OR uep.\"ExpiresAt\" > NOW()) AND rag.\"CanUpdate\" = TRUE AND uep.\"MaxVisibilityTier\" <= rag.\"MaxVisibilityTier\" AND (rag.\"InheritUpHierarchy\" = TRUE OR uep.\"ViaHierarchy\" = FALSE) AND (rag.\"ExpiresAt\" IS NULL OR rag.\"ExpiresAt\" > NOW())))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "2C6EFA2F-56D6-4CD5-8450-251041AD204F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Agent User Policy Projects - Own Policy Rows Only",
+      "Description": "Inherits the parent MJ: AI Agent User Policies ownership rule so users can only view or modify project scope entries on their own agent user policies.",
+      "FilterText": "EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicy] [p] WHERE [p].[ID] = [AIAgentUserPolicyID] AND [p].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicy\" p WHERE p.\"ID\" = \"AIAgentUserPolicyID\" AND p.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "E8841EA6-E586-46C4-8482-382092078295"
+    }
+  }
+]

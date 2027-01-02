@@ -141,6 +141,9 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.UpdateApply,
     DESKTOP_IPC_CHANNELS.NotifyShow,
     DESKTOP_IPC_CHANNELS.NotifySetBadge,
+    DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings,
+    DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings,
+    DESKTOP_IPC_CHANNELS.NotifySetResidentSettings,
     DESKTOP_IPC_CHANNELS.DeepLinkOpenExternal,
     DESKTOP_IPC_CHANNELS.ShellNavigate,
     DESKTOP_IPC_CHANNELS.ShellTearOffDashboard,
@@ -182,6 +185,7 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.CompanionHideMiniBar,
     DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState,
     DESKTOP_IPC_CHANNELS.CompanionMiniBarAction,
+    DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead,
     DESKTOP_IPC_CHANNELS.CompanionQuitApp,
     DESKTOP_IPC_CHANNELS.ControlGetState,
     DESKTOP_IPC_CHANNELS.ControlRequestLease,
@@ -212,6 +216,7 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent,
     DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent,
     DESKTOP_IPC_CHANNELS.CompanionStateChanged,
+    DESKTOP_IPC_CHANNELS.CompanionNotificationActionEvent,
     DESKTOP_IPC_CHANNELS.ControlStateChanged,
     DESKTOP_IPC_CHANNELS.ControlConsentRequested,
     DESKTOP_IPC_CHANNELS.ControlAuditEntryEmitted,
@@ -565,7 +570,68 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         return serializeNotificationDispatchResult(res);
     });
     handlers.set(DESKTOP_IPC_CHANNELS.NotifySetBadge, (payload) => {
-        return options.NotificationManager.SetBadgeCount(parseNonNegativeInteger(payload, 'BadgeCount'));
+        const count = options.NotificationManager.SetBadgeCount(parseNonNegativeInteger(payload, 'BadgeCount'));
+        options.TrayController?.SetUnreadCount(count);
+        options.AppShell.UpdateTaskbarBadge(count);
+        return count;
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings, async (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings);
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings);
+        if (!options.MediaPermissionsManager) {
+            return false;
+        }
+        return options.MediaPermissionsManager.OpenSystemPreferences('notifications');
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings, (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings);
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings);
+        const settings = options.AppShell.GetResidentSettings();
+        return {
+            KeepRunningInBackground: settings.KeepRunningInBackground,
+            LaunchAtLogin: settings.LaunchAtLogin,
+            WindowsTrayNoticeShown: settings.WindowsTrayNoticeShown,
+            PausedUntilIso: settings.PausedUntilIso,
+        };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotifySetResidentSettings, async (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.NotifySetResidentSettings);
+        if (!IsPlainObject(payload)) {
+            throw new DesktopSecurityError('Invalid IPC payload: NotifySetResidentSettings requires an object.');
+        }
+        const keepRunning = expectOptionalBoolean(payload, 'KeepRunningInBackground', 'KeepRunningInBackground');
+        const launchAtLogin = expectOptionalBoolean(payload, 'LaunchAtLogin', 'LaunchAtLogin');
+        const rawPausedUntil = Reflect.get(payload, 'PausedUntilIso');
+        let pausedUntilIso: string | null | undefined;
+        if (rawPausedUntil === null) {
+            pausedUntilIso = null;
+        } else if (typeof rawPausedUntil === 'string') {
+            const trimmed = rawPausedUntil.trim();
+            if (!trimmed) {
+                pausedUntilIso = null;
+            } else {
+                const parsedMs = Date.parse(trimmed);
+                if (!Number.isFinite(parsedMs) || !/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+                    throw new DesktopSecurityError(
+                        'Invalid IPC payload: "PausedUntilIso" must be a valid ISO-8601 timestamp or null.'
+                    );
+                }
+                pausedUntilIso = new Date(parsedMs).toISOString();
+            }
+        } else if (rawPausedUntil !== undefined) {
+            throw new DesktopSecurityError('Invalid IPC payload: "PausedUntilIso" must be an ISO string or null.');
+        }
+        const updated = await options.AppShell.SetResidentSettings({
+            ...(keepRunning !== undefined ? { KeepRunningInBackground: keepRunning } : {}),
+            ...(launchAtLogin !== undefined ? { LaunchAtLogin: launchAtLogin } : {}),
+            ...(pausedUntilIso !== undefined ? { PausedUntilIso: pausedUntilIso } : {}),
+        });
+        return {
+            KeepRunningInBackground: updated.KeepRunningInBackground,
+            LaunchAtLogin: updated.LaunchAtLogin,
+            WindowsTrayNoticeShown: updated.WindowsTrayNoticeShown,
+            PausedUntilIso: updated.PausedUntilIso,
+        };
     });
 
     handlers.set(DESKTOP_IPC_CHANNELS.DeepLinkOpenExternal, async (payload) => {
@@ -855,6 +921,11 @@ function registerCompanionIpcHandlers(
         }
         const updated = options.MiniBarController.UpdateCompanionSummary(patch);
         options.TrayController?.SetInboxAvailable(updated.InboxAvailable !== false);
+        if (patch.UnreadNotificationCount !== undefined) {
+            options.NotificationManager.SetBadgeCount(updated.UnreadNotificationCount);
+            options.TrayController?.SetUnreadCount(updated.UnreadNotificationCount);
+            options.AppShell.UpdateTaskbarBadge(updated.UnreadNotificationCount);
+        }
         const serialized = SerializeCompanionSummaryState(updated);
         broadcast(DESKTOP_IPC_CHANNELS.CompanionStateChanged, serialized);
         return serialized;
@@ -886,6 +957,23 @@ function registerCompanionIpcHandlers(
         const action = parseMiniBarAction(payload);
         const updated = await options.MiniBarController.DispatchAction(action);
         return SerializeRealtimeMiniBarState(updated);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead, (payload, context) => {
+        assertBundledShellSender(context, DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead);
+        if (!IsPlainObject(payload)) {
+            throw new DesktopSecurityError('Invalid IPC payload: CompanionMarkNotificationRead requires an object.');
+        }
+        const notificationId = expectNonEmptyString(Reflect.get(payload, 'NotificationId'), 'NotificationId');
+        const actionPayload: JsonObject = {
+            Action: 'mark-read',
+            NotificationId: notificationId,
+        };
+        // Route strictly to the primary Explorer window so tear-off/secondary windows do not issue duplicate Saves (Opus N1).
+        const mainWin = options.AppShell.MainWindow;
+        if (mainWin && !mainWin.IsDestroyed()) {
+            mainWin.Send(DESKTOP_IPC_CHANNELS.CompanionNotificationActionEvent, actionPayload);
+        }
+        return true;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.CompanionQuitApp, (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
@@ -1727,7 +1815,7 @@ function serializeUpdateSnapshot(snapshot: UpdateStateSnapshot): JsonObject {
 
 function serializeNotificationDispatchResult(res: {
     readonly Delivered: boolean;
-    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb';
+    readonly SuppressedReason?: 'unsupported' | 'do-not-disturb' | 'screen-share' | 'paused';
     readonly BadgeCount: number;
 }): JsonObject {
     const out: JsonObject = {
@@ -1795,11 +1883,17 @@ function parseAskMediaPermissionKind(value: RuntimeValue): 'microphone' | 'camer
 }
 
 function parseSystemPreferencesPane(value: RuntimeValue): DesktopSystemPreferencesPane {
-    if (value === 'screen' || value === 'accessibility' || value === 'microphone' || value === 'camera') {
+    if (
+        value === 'screen' ||
+        value === 'accessibility' ||
+        value === 'microphone' ||
+        value === 'camera' ||
+        value === 'notifications'
+    ) {
         return value;
     }
     throw new DesktopSecurityError(
-        'Invalid IPC payload: SystemPreferencesPane must be screen, accessibility, microphone, or camera.'
+        'Invalid IPC payload: SystemPreferencesPane must be screen, accessibility, microphone, camera, or notifications.'
     );
 }
 
@@ -1835,6 +1929,7 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
         RecordKey: expectOptionalString(payload, 'RecordKey', 'RecordKey'),
         AppSlug: expectOptionalString(payload, 'AppSlug', 'AppSlug'),
         InboxThreadKey: expectOptionalString(payload, 'InboxThreadKey', 'InboxThreadKey'),
+        NotificationId: expectOptionalString(payload, 'NotificationId', 'NotificationId'),
         ...(webPath !== undefined ? { WebPath: webPath } : {}),
         ...(route ? { Route: route } : {}),
     };
@@ -2050,6 +2145,11 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
                 `Invalid IPC payload: "${label}[${idx}].Kind" must be thread, record, notification, or approval.`
             );
         }
+        const rawPriority = Reflect.get(item, 'Priority');
+        const priority: 'Low' | 'Normal' | 'High' | undefined =
+            rawPriority === 'Low' || rawPriority === 'Normal' || rawPriority === 'High'
+                ? rawPriority
+                : undefined;
         return {
             Id: expectNonEmptyString(Reflect.get(item, 'Id'), `${label}[${idx}].Id`),
             Kind: kind,
@@ -2059,6 +2159,12 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
             RecordKey: expectOptionalString(item, 'RecordKey', `${label}[${idx}].RecordKey`),
             ConversationId: expectOptionalString(item, 'ConversationId', `${label}[${idx}].ConversationId`),
             DeepLinkUrl: expectOptionalString(item, 'DeepLinkUrl', `${label}[${idx}].DeepLinkUrl`),
+            NotificationId: expectOptionalString(item, 'NotificationId', `${label}[${idx}].NotificationId`),
+            NeedsAction: expectOptionalBoolean(item, 'NeedsAction', `${label}[${idx}].NeedsAction`),
+            ...(priority ? { Priority: priority } : {}),
+            IsUnread: expectOptionalBoolean(item, 'IsUnread', `${label}[${idx}].IsUnread`),
+            CreatedAt: expectOptionalString(item, 'CreatedAt', `${label}[${idx}].CreatedAt`),
+            InboxPath: expectOptionalString(item, 'InboxPath', `${label}[${idx}].InboxPath`),
         };
     });
 }
@@ -2098,7 +2204,7 @@ function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseReq
     };
 }
 
-function assertConnectWorkspaceSender(
+function assertBundledShellSender(
     context: ElectronIpcInvokeContext | undefined,
     channel: string
 ): void {
@@ -2108,6 +2214,13 @@ function assertConnectWorkspaceSender(
             `IPC channel "${channel}" is restricted to trusted "${BUNDLED_SHELL_ORIGIN}" shell windows.`
         );
     }
+}
+
+function assertConnectWorkspaceSender(
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    assertBundledShellSender(context, channel);
 }
 
 function assertDisplayPickerSender(

@@ -4,12 +4,12 @@
     "packages/MJServer/src/resolvers",
     "packages/MJServer/src/generic"
   ],
-  "resolverFileCount": 85,
-  "operationCount": 392,
+  "resolverFileCount": 86,
+  "operationCount": 396,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
-    "maxMissingAuthNegative": 366,
+    "maxMissingAuthNegative": 349,
     "operations": [
       "AcceptHandoffOffer",
       "AcceptListInvitation",
@@ -1423,6 +1423,32 @@
       "authNegativeTestIds": [],
       "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
+    "GetNotificationAdminChannelsStatus": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Query",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
+    },
+    "GetNotificationClientConfig": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Query",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
+    },
     "GetQueryData": {
       "resolverFile": "QueryResolver.ts",
       "sourceDir": "resolvers",
@@ -1656,8 +1682,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationApplyAllBatch": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1665,8 +1693,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationApplySchema": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1674,8 +1704,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationApplySchemaBatch": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1683,8 +1715,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationCancelSync": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1701,8 +1735,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationCreateEntityMaps": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1791,8 +1827,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationGenerateAction": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1800,8 +1838,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationGetActiveOperations": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1854,8 +1894,10 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationGetRun": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -1999,8 +2041,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationReactivateConnection": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2017,8 +2061,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationSchemaEvolution": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2026,8 +2072,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationSchemaPreview": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2053,8 +2101,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationStartSync": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2062,8 +2112,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "IntegrationTailRunEvents": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2125,8 +2177,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "InterpretRemoteBrowserPage": {
       "resolverFile": "RemoteBrowserActionResolver.ts",
@@ -2475,8 +2529,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "PreviewSearch": {
       "resolverFile": "SearchKnowledgeResolver.ts",
@@ -2766,6 +2822,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "ReportNotificationClientPresence": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "RequestParticipantUnmute": {
       "resolverFile": "MeetingResolver.ts",
@@ -3162,8 +3231,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "RunRuntimeSchemaUpdateBatch": {
       "resolverFile": "RSUResolver.ts",
@@ -3171,8 +3242,10 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": false,
-      "authNegativeTestIds": []
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "RunTagHealth": {
       "resolverFile": "TagGovernanceResolver.ts",
@@ -3401,6 +3474,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "SendNotificationChannelTest": {
+      "resolverFile": "NotificationClientConfigResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
     },
     "SetHomeConversation": {
       "resolverFile": "HomeConversationResolver.ts",

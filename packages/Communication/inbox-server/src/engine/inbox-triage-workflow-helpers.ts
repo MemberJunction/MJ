@@ -567,6 +567,13 @@ export function IntersectCommittedRuleAutomationsWithLiveRules(
       item,
     );
   }
+  const liveProjectByKey = new Map<string, (typeof live.LinkProjects)[number]>();
+  for (const item of live.LinkProjects ?? []) {
+    liveProjectByKey.set(
+      `${item.RuleID.trim().toLowerCase()}|${item.ProjectID.trim().toLowerCase()}`,
+      item,
+    );
+  }
 
   return {
     ...committed,
@@ -583,6 +590,12 @@ export function IntersectCommittedRuleAutomationsWithLiveRules(
     TriggerAgents: committed.TriggerAgents.flatMap((item) => {
       const match = liveAgentByKey.get(
         `${item.RuleID.trim().toLowerCase()}|${item.AgentID.trim().toLowerCase()}`,
+      );
+      return match ? [match] : [];
+    }),
+    LinkProjects: (committed.LinkProjects ?? []).flatMap((item) => {
+      const match = liveProjectByKey.get(
+        `${item.RuleID.trim().toLowerCase()}|${item.ProjectID.trim().toLowerCase()}`,
       );
       return match ? [match] : [];
     }),

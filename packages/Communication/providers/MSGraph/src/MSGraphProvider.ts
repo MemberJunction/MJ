@@ -706,6 +706,20 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Resolve the sender email address for a Microsoft Graph message, falling back cleanly from
+     * `from` -> `sender` -> first non-empty `replyTo` address for Exchange Online automatic replies
+     * and system messages where Graph omits `from`.
+     */
+    private resolveMessageFromAddress(message: Message): string {
+        const fromAddr = message.from?.emailAddress?.address?.trim();
+        if (fromAddr) return fromAddr;
+        const senderAddr = message.sender?.emailAddress?.address?.trim();
+        if (senderAddr) return senderAddr;
+        const replyToAddr = message.replyTo?.find((r) => Boolean(r.emailAddress?.address?.trim()))?.emailAddress?.address?.trim();
+        return replyToAddr || '';
+    }
+
+    /**
      * #5811 — `Outbound` when the message sits in the mailbox's Sent Items, or when the mailbox being
      * read is its `sender` or `from` (mail sent on someone's behalf has from = that person,
      * sender = this mailbox); otherwise `Inbound`.
@@ -1138,7 +1152,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // back-compat with the old code when this typo existed
 
             return {
-                From: msgTyped.from?.emailAddress?.address || '',
+                From: this.resolveMessageFromAddress(msgTyped),
                 To: primaryToRecipient,
                 ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),
                 CCRecipients: this.extractRecipientAddresses(msgTyped.ccRecipients),
@@ -3054,7 +3068,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                         Headers: await this.GetHeadersWithEmail(client, emailToUse,
                             { IncludeHeaders: true, NumMessages: 1 }, params.MessageID, this.getUserBaseUri(creds, emailToUse))
                     } : {}),
-                    From: msgTyped.from?.emailAddress?.address || '',
+                    From: this.resolveMessageFromAddress(msgTyped),
                     To: replyTo.length > 0 ? replyTo[0] : '',
                     ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),
                     CCRecipients: this.extractRecipientAddresses(msgTyped.ccRecipients),
@@ -3888,7 +3902,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             }
 
             const messages = response.value.map((msg: Message) => ({
-                From: msg.from?.emailAddress?.address || '',
+                From: this.resolveMessageFromAddress(msg),
                 To: msg.toRecipients?.[0]?.emailAddress?.address || '',
                 ToRecipients: this.extractRecipientAddresses(msg.toRecipients),
                 CCRecipients: this.extractRecipientAddresses(msg.ccRecipients),

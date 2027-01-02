@@ -19,7 +19,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // ---------------------------------------------------------------------------
 
 vi.mock('@memberjunction/ai', async () => {
-    const { ApplyEmbeddingInputPrefix } = await vi.importActual<typeof import('@memberjunction/ai')>('@memberjunction/ai');
+    const {
+        ApplyEmbeddingInputPrefix,
+        GetActiveAIPrivacyScope,
+        RunWithAuthorizedPrivacyDriver,
+        MarkDriverPrivacyVerified,
+        RunWithAIPrivacyScope,
+    } = await vi.importActual<typeof import('@memberjunction/ai')>('@memberjunction/ai');
     const ChatMessageRole = {
         system: 'system',
         user: 'user',
@@ -48,6 +54,11 @@ vi.mock('@memberjunction/ai', async () => {
         createBase64DataUrl: vi.fn(),
         parseBase64DataUrl: vi.fn(),
         ApplyEmbeddingInputPrefix,
+        GetActiveAIPrivacyScope,
+        RegisterAIPrivacyDirectEvaluator: vi.fn(),
+        RunWithAuthorizedPrivacyDriver,
+        MarkDriverPrivacyVerified,
+        RunWithAIPrivacyScope,
     };
 });
 

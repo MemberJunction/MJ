@@ -6,8 +6,8 @@
  */
 
 import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { AIEngine } from '@memberjunction/aiengine';
-import { BaseReranker, BaseResult, BuildCancellationErrorInfo, ErrorAnalyzer } from '@memberjunction/ai';
+import { AIEngine, AIPrivacyViolationError } from '@memberjunction/aiengine';
+import { BaseReranker, BaseResult, BuildCancellationErrorInfo, ErrorAnalyzer, RunWithAuthorizedPrivacyDriver } from '@memberjunction/ai';
 import type { AIErrorType, ModelUsage, RerankParams, RerankResponse } from '@memberjunction/ai';
 import { AIModelSelectionInfo, AIPromptParams } from '@memberjunction/ai-core-plus';
 import type {
@@ -283,8 +283,10 @@ export class AIRerankerRunner extends BaseModelRunner {
 
     /** Selects the candidate to run (see SelectCandidate), or returns an error listing every candidate. */
     private selectCandidate(request: RerankRequest, candidates: ModelVendorCandidate[]): RerankSelection | string {
-        const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidate(
+        const { Candidate: selected, CredentialAvailability: credentialAvailability } = this.SelectCandidateWithPrivacy(
             candidates,
+            request.Prompt,
+            request.PromptParams,
             c => this.HasCredentialsAvailable(c.driverClass, request.Prompt.ID, c.model.ID, c.vendorId, request.PromptParams),
             true
         );
@@ -341,14 +343,23 @@ export class AIRerankerRunner extends BaseModelRunner {
             return this.cancelledAttempt();
         }
         let apiKey = '';
-        if (this.DriverRequiresCredentials(candidate.driverClass)) {
-            try {
-                apiKey = await this.ResolveCredentialForExecution(candidate.driverClass, request.Prompt.ID, candidate.model.ID, candidate.vendorId, request.PromptParams);
-            } catch (err: unknown) {
-                return this.failedAttempt(err instanceof Error ? err.message : String(err), 'Authentication');
+        let requirementIds: ReadonlyArray<string> | undefined;
+        try {
+            const verified = await this.ResolveAndVerifyDriverCredential(
+                candidate,
+                request.Prompt,
+                request.PromptParams,
+                this.DriverRequiresCredentials(candidate.driverClass)
+            );
+            apiKey = verified.apiKey;
+            requirementIds = verified.requirementIds;
+        } catch (err: unknown) {
+            if (err instanceof AIPrivacyViolationError) {
+                throw err;
             }
+            return this.failedAttempt(err instanceof Error ? err.message : String(err), 'Authentication');
         }
-        const driver = this.createDriver(candidate, apiKey, request.Params);
+        const driver = RunWithAuthorizedPrivacyDriver(requirementIds, () => this.createDriver(candidate, apiKey, request.Params));
         if (typeof driver === 'string') {
             return this.failedAttempt(driver, 'ModelError');
         }

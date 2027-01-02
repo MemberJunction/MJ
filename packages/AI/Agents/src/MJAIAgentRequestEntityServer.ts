@@ -67,6 +67,7 @@ import {
 import { MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { ComposeAgentRequestUserMessage } from './helpers/AgentApprovalFormBridgeHelper';
+import { DispatchAgentRequestLifecycleNotificationIfNeeded } from './helpers/AgentRequestNotificationBridge';
 import { ContainsApprovalBindingMarker, ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
@@ -468,6 +469,14 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         const wasNewRecord = !this.IsSaved;
         const wasRequested = wasNewRecord ? statusField?.Value === 'Requested' : this.storedStringField('Status') === 'Requested';
         const isNowResponded = RESPONDED_STATUSES.includes(this.Status);
+        const isNowTerminal = TERMINAL_CANON_REQUEST_STATUSES.has(this.Status);
+        const previousAssigneeUserId = wasNewRecord ? null : this.storedStringField('RequestForUserID');
+        const assigneeChanged =
+            !wasNewRecord &&
+            wasRequested &&
+            this.Status === 'Requested' &&
+            this.RequestForUserID !== previousAssigneeUserId &&
+            !(this.RequestForUserID && previousAssigneeUserId && UUIDsEqual(this.RequestForUserID, previousAssigneeUserId));
         const isDirectClientCrud = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
         const canonFamily = this.canonGovernanceFamily();
         const isNonWakingCanon = canonFamily !== 'none';
@@ -522,13 +531,31 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             }
         }
 
+        const notifyParams = {
+            Request: this,
+            WasNewRecord: wasNewRecord,
+            WasRequested: wasRequested,
+            IsNowTerminal: isNowTerminal,
+            AssigneeChanged: assigneeChanged,
+            IsDirectClientCrud: isDirectClientCrud,
+            IsNonWakingCanon: isNonWakingCanon,
+            PreviousAssigneeUserID: previousAssigneeUserId,
+            Provider: md,
+            ContextUser: this.ContextCurrentUser,
+        };
+
         if (isProposalSettlement && wasRequested && isNowResponded && directSettlementUserId === null && !isAutoPromotionClose) {
-            return this.saveProposalSettlementRequest(options, isDirectClientCrud, answeredByProvider, actingUserResult.User, md);
+            const settled = await this.saveProposalSettlementRequest(options, isDirectClientCrud, answeredByProvider, actingUserResult.User, md);
+            if (settled) DispatchAgentRequestLifecycleNotificationIfNeeded({ ...notifyParams, IsNowTerminal: true });
+            return settled;
         }
 
         if (wasRequested && isNowResponded && (canonFamily === 'instance_constraint_conflict' || canonFamily === 'constraint_dispute' || canonFamily === 'audit')) {
             const handled = await this.authorizeOrHandleNonProposalCanonResponse(canonFamily, options, answeredByProvider, actingUserResult.User, md);
-            if (handled !== null) return handled;
+            if (handled !== null) {
+                if (handled) DispatchAgentRequestLifecycleNotificationIfNeeded({ ...notifyParams, IsNowTerminal: true });
+                return handled;
+            }
         }
 
         this.answeredByProviderForSave = answeredByProvider;
@@ -540,6 +567,8 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
         if (!baseSaved) return false;
         if (wasRequested && isNowResponded && this.HumanTaskProvider && !answeredByProvider) this.withdrawProviderTask();
+        DispatchAgentRequestLifecycleNotificationIfNeeded(notifyParams);
+
         if (isNonWakingCanon) return true;
 
         this.dispatchPostSaveAgentWake(wasNewRecord, wasRequested, isNowResponded, md);

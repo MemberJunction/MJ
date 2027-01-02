@@ -36,7 +36,7 @@ describe('MultiInstanceResolverHelpers', () => {
         });
 
         it('returns <base>_<instanceCode> in PerInstance mode when InstanceCode is set', () => {
-            expect(DeriveConnectionSchemaName('rasa', 'bluecypress', 'Per Instance')).toBe('rasa_bluecypress');
+            expect(DeriveConnectionSchemaName('rasa', 'northstar', 'Per Instance')).toBe('rasa_northstar');
             expect(DeriveConnectionSchemaName('rasa', 'pushingsend', 'Per Instance')).toBe('rasa_pushingsend');
         });
 
@@ -51,9 +51,9 @@ describe('MultiInstanceResolverHelpers', () => {
         });
 
         it('returns a <=25-char prefix ending with ": " in PerInstance mode', () => {
-            const prefixes = BuildSchemaInfoPrefixForConnection('Rasa', 'bluecypress', 'Per Instance', 'rasa_bluecypress');
+            const prefixes = BuildSchemaInfoPrefixForConnection('Rasa', 'northstar', 'Per Instance', 'rasa_northstar');
             expect(prefixes).toBeDefined();
-            const val = prefixes!['rasa_bluecypress'];
+            const val = prefixes!['rasa_northstar'];
             expect(val).toBeDefined();
             expect(val.length).toBeLessThanOrEqual(25);
             expect(val.endsWith(': ')).toBe(true);
@@ -141,7 +141,7 @@ describe('MultiInstanceResolverHelpers', () => {
         it('keeps single-column natural PK in PerInstance mode', () => {
             const existing = new Map();
             const out = ApplyMultiInstancePrimaryKeys(
-                [makeTargetConfig({ SchemaName: 'rasa_bluecypress' })],
+                [makeTargetConfig({ SchemaName: 'rasa_northstar' })],
                 'Per Instance',
                 existing
             );
@@ -159,7 +159,7 @@ describe('MultiInstanceResolverHelpers', () => {
 
         it('blocks a second Shared connection targeting a legacy single-PK table already mapped by another connection', () => {
             const err = CheckLegacySharedTableOverwriteConflict(
-                'ci-bluecypress',
+                'ci-northstar',
                 'Shared',
                 [{ SchemaName: 'rasa', TableName: 'Blast' }],
                 legacyMap,
@@ -181,7 +181,7 @@ describe('MultiInstanceResolverHelpers', () => {
 
         it('allows multiple Shared connections when the table has a composite PK with __mj_integration_InstanceCode', () => {
             const err = CheckLegacySharedTableOverwriteConflict(
-                'ci-bluecypress',
+                'ci-northstar',
                 'Shared',
                 [{ SchemaName: 'rasa', TableName: 'Blast' }],
                 compositeMap,
@@ -192,7 +192,7 @@ describe('MultiInstanceResolverHelpers', () => {
 
         it('always allows PerInstance mode', () => {
             const err = CheckLegacySharedTableOverwriteConflict(
-                'ci-bluecypress',
+                'ci-northstar',
                 'Per Instance',
                 [{ SchemaName: 'rasa', TableName: 'Blast' }],
                 legacyMap,

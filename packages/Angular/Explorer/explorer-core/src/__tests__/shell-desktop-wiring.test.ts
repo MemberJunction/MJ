@@ -395,8 +395,18 @@ describe('ShellComponent desktop wiring helpers', () => {
     });
 
     it('maps MJUserNotificationEntity records into valid DesktopCompanionRecentItem entries', () => {
-      const mockNotifications: readonly Pick<MJUserNotificationEntity, 'ID' | 'Title' | 'Message' | 'ResourceRecordID'>[] = [
-        { ID: 'n-1', Title: 'Approval Needed', Message: 'Review Q4 budget', ResourceRecordID: 'rec-42' },
+      const createdAt = new Date('2026-12-31T18:00:00.000Z');
+      const mockNotifications = [
+        {
+          ID: 'n-1',
+          Title: 'Approval Needed',
+          Message: 'Review Q4 budget',
+          ResourceRecordID: 'rec-42',
+          NeedsAction: true,
+          Priority: 'High' as const,
+          Unread: true,
+          __mj_CreatedAt: createdAt,
+        },
         { ID: 'n-2', Title: 'Ping', Message: 'Ping', ResourceRecordID: null },
         { ID: '  ', Title: 'Invalid empty ID', Message: null, ResourceRecordID: null },
       ];
@@ -406,13 +416,21 @@ describe('ShellComponent desktop wiring helpers', () => {
           Id: 'n-1',
           Kind: 'notification',
           Title: 'Approval Needed',
+          NotificationId: 'n-1',
+          InboxPath: '/app/inbox?notification=n-1',
           Subtitle: 'Review Q4 budget',
           RecordKey: 'rec-42',
+          NeedsAction: true,
+          Priority: 'High',
+          IsUnread: true,
+          CreatedAt: '2026-12-31T18:00:00.000Z',
         },
         {
           Id: 'n-2',
           Kind: 'notification',
           Title: 'Ping',
+          NotificationId: 'n-2',
+          InboxPath: '/app/inbox?notification=n-2',
         },
       ]);
       expect(MapUserNotificationsToCompanionItems(null)).toEqual([]);
@@ -714,12 +732,26 @@ describe('ShellComponent desktop lifecycle & template integration', () => {
     expect(html).toContain('(click)="OnDesktopUpdateRestartClick()"');
 
     expect(css).toContain('.mj-desktop-drag-region');
+    expect(css).toMatch(/(?:^|[\s;{])app-region\s*:\s*drag;/m);
     expect(css).toContain('-webkit-app-region: drag;');
+    expect(css).toMatch(/(?:^|[\s;{])app-region\s*:\s*no-drag;/m);
     expect(css).toContain('-webkit-app-region: no-drag;');
     expect(css).toContain('var(--mj-desktop-titlebar-inset-left, 0px)');
     expect(css).toContain('var(--mj-desktop-titlebar-inset-right, 0px)');
     expect(css).toContain('.shell-container[data-desktop-host="true"] > .shell-region-top');
     expect(css).toContain('.desktop-update-pill');
     expect(css).toContain('.shell-container--tearoff');
+
+    // Regression guard: parse every no-drag rule selector block and ensure open-space layout wrappers are never opted out
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const noDragSelectors = Array.from(strippedCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g))
+      .filter((m) => /(?:-webkit-)?app-region\s*:\s*no-drag\b/.test(m[2]))
+      .map((m) => m[1])
+      .join('\n');
+    expect(noDragSelectors).not.toMatch(/\bmj-app-nav\b/);
+    expect(noDragSelectors).not.toMatch(/\bmj-app-switcher\b/);
+    expect(noDragSelectors).not.toMatch(/\bmj-records-hub-pill\b/);
+    expect(noDragSelectors).not.toMatch(/\.header-actions\b/);
+    expect(noDragSelectors).not.toMatch(/\.nav-bar-apps\b/);
   });
 });

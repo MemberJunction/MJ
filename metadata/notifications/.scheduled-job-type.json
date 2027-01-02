@@ -6,8 +6,8 @@
     "DefaultEmail": false,
     "DefaultSMS": false,
     "AllowUserPreference": true,
-    "Icon": "fa-calendar-check",
-    "Color": "#00897B",
+    "Icon": "fa-solid fa-calendar-check",
+    "Color": "#0D9488",
     "AutoExpireDays": 14,
     "Priority": 20
   },

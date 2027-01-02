@@ -19,9 +19,10 @@ const storedParents = new Map<string, string | null>();
 const deleteReads = {
     /** Folder IDs that pass the caller's Delete row filter. */
     Deletable: new Set<string>(),
-    /** The folder's direct subfolders and conversations. */
+    /** The folder's direct subfolders, conversations, and polymorphic project record links. */
     Folders: [] as Array<{ ID: string }>,
     Conversations: [] as Array<{ ID: string }>,
+    RecordLinks: [] as Array<{ ID: string }>,
     /** Every ExtraFilter read, for asserting what was asked. */
     Filters: [] as string[],
 };
@@ -40,7 +41,12 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         public async RunViews(params: Array<{ EntityName: string }>) {
             return params.map((p) => ({
                 Success: true,
-                Results: p.EntityName === 'MJ: Projects' ? deleteReads.Folders : deleteReads.Conversations,
+                Results:
+                    p.EntityName === 'MJ: Projects'
+                        ? deleteReads.Folders
+                        : p.EntityName === 'MJ: Project Record Links'
+                          ? deleteReads.RecordLinks
+                          : deleteReads.Conversations,
             }));
         }
     }
@@ -195,6 +201,7 @@ describe('MJProjectEntityServer — Delete moves what the folder holds, in the d
         public TransactionGroup: unknown = null;
         public LatestResult = { CompleteMessage: '' };
         public SavedWith: { ParentID: string | null; ProjectID: string | null; Group: unknown } | null = null;
+        public DeletedWithGroup: unknown = null;
         constructor(public EntityName: string, public LoadedAs: unknown) {}
         public async Load(id: string): Promise<boolean> {
             this.ID = id;
@@ -202,6 +209,10 @@ describe('MJProjectEntityServer — Delete moves what the folder holds, in the d
         }
         public async Save(): Promise<boolean> {
             this.SavedWith = { ParentID: this.ParentID, ProjectID: this.ProjectID, Group: this.TransactionGroup };
+            return true;
+        }
+        public async Delete(): Promise<boolean> {
+            this.DeletedWithGroup = this.TransactionGroup;
             return true;
         }
     }
@@ -235,6 +246,7 @@ describe('MJProjectEntityServer — Delete moves what the folder holds, in the d
         deleteReads.Deletable = new Set(['folder-a']);
         deleteReads.Folders = [{ ID: 'others-subfolder' }];
         deleteReads.Conversations = [{ ID: 'others-conversation' }];
+        deleteReads.RecordLinks = [{ ID: 'linked-record-1' }];
         deleteReads.Filters = [];
     });
 
@@ -245,10 +257,13 @@ describe('MJProjectEntityServer — Delete moves what the folder holds, in the d
 
         const child = moved.find((r) => r.EntityName === 'MJ: Projects');
         const conversation = moved.find((r) => r.EntityName === 'MJ: Conversations');
+        const recordLink = moved.find((r) => r.EntityName === 'MJ: Project Record Links');
         expect(child?.LoadedAs).toEqual({ ID: 'system' });
         expect(child?.SavedWith).toEqual({ ParentID: 'parent-p', ProjectID: 'folder-a', Group: group });
         expect(conversation?.SavedWith?.ProjectID).toBeNull();
         expect(conversation?.SavedWith?.Group).toBe(group);
+        expect(recordLink?.LoadedAs).toEqual({ ID: 'system' });
+        expect(recordLink?.DeletedWithGroup).toBe(group);
         expect(deleteCalls(entity)).toEqual([group]);
         expect(group.Submit).toHaveBeenCalledTimes(1);
         // The caller's own Delete filter decided, against this folder.
@@ -279,6 +294,7 @@ describe('MJProjectEntityServer — Delete moves what the folder holds, in the d
     it('deletes an empty folder directly', async () => {
         deleteReads.Folders = [];
         deleteReads.Conversations = [];
+        deleteReads.RecordLinks = [];
         const entity = deletable({ canDelete: true, filter: '' });
 
         expect(await entity.Delete()).toBe(true);

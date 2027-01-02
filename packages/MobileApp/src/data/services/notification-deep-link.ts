@@ -33,6 +33,11 @@ export type MobileDeepLinkTarget =
     | { readonly IsPluginRoute?: false; readonly Pathname: '/explorer/dashboard/[id]'; readonly Params: { readonly Id: string } }
     | { readonly IsPluginRoute?: false; readonly Pathname: '/explorer/record/[id]'; readonly Params: { readonly Id: string; readonly Entity?: string } }
     | { readonly IsPluginRoute?: false; readonly Pathname: '/apps/[appId]'; readonly Params: { readonly AppId: string } }
+    | {
+          readonly IsPluginRoute?: false;
+          readonly Pathname: '/(tabs)/(inbox)/inbox';
+          readonly Params?: { readonly NotificationId?: string; readonly ThreadKey?: string };
+      }
     | { readonly IsPluginRoute: true; readonly Pathname: string; readonly Params?: Readonly<Record<string, string>> };
 
 function readStringField(obj: object, key: string): string | undefined {
@@ -78,9 +83,20 @@ export function ExtractDeepLinkFromNotificationData(
     const resourceRecordId = readStringField(data, 'ResourceRecordId') ?? readStringField(data, 'resourceRecordId');
     const route = readStringField(data, 'Route') ?? readStringField(data, 'route');
     const url = readStringField(data, 'Url') ?? readStringField(data, 'url');
-    const config = parseConfigObject(
+    const inboxUrl = readStringField(data, 'InboxUrl') ?? readStringField(data, 'inboxUrl');
+    const notificationId = readStringField(data, 'NotificationID') ?? readStringField(data, 'notificationId');
+    const parsedConfig = parseConfigObject(
         (Reflect.get(data, 'Config') ?? Reflect.get(data, 'resourceConfiguration')) as RuntimeValue,
     );
+    const configEntries: JsonObject = { ...(parsedConfig ?? {}) };
+    if (notificationId) {
+        configEntries.notificationId = notificationId;
+    }
+    if (inboxUrl) {
+        configEntries.inboxUrl = inboxUrl;
+    }
+    const config: JsonObject | undefined =
+        Object.keys(configEntries).length > 0 ? configEntries : undefined;
 
     if (!entityName && !resourceTypeId && !resourceRecordId && !route && !url && !config) {
         return null;
@@ -164,6 +180,7 @@ const KNOWN_ROUTE_HEADS = new Set([
     'app',
     'explorer',
     'resource',
+    'inbox',
 ]);
 
 function normalizePathAndQuery(rawPathOrUrl: string): { Path: string; Query: URLSearchParams } | null {
@@ -191,6 +208,13 @@ function normalizePathAndQuery(rawPathOrUrl: string): { Path: string; Query: URL
 
 function unwrapPrefixSegments(segments: string[]): string[] {
     let cursor = segments;
+    if (
+        cursor.length >= 2 &&
+        cursor[0].toLowerCase() === 'app' &&
+        cursor[1].toLowerCase() === 'inbox'
+    ) {
+        return cursor.slice(1);
+    }
     if (cursor.length >= 3 && cursor[0].toLowerCase() === 'app' && KNOWN_ROUTE_HEADS.has(cursor[1].toLowerCase())) {
         cursor = cursor.slice(1);
     }
@@ -220,6 +244,21 @@ function matchPathRoute(
         return null;
     }
 
+    if (head === 'inbox') {
+        const notificationId = readSafeQueryParam(pathAndQuery.Query, 'notification', 'notificationId', 'NotificationID');
+        const threadKey = rest.length === 1 && IsNonEmptyString(rest[0]) ? rest[0] : undefined;
+        if (rest.length > 1) {
+            return null;
+        }
+        const params: { readonly NotificationId?: string; readonly ThreadKey?: string } = {
+            ...(notificationId ? { NotificationId: notificationId } : {}),
+            ...(threadKey ? { ThreadKey: threadKey } : {}),
+        };
+        return {
+            Pathname: '/(tabs)/(inbox)/inbox',
+            ...(Object.keys(params).length > 0 ? { Params: params } : {}),
+        };
+    }
     if (head === 'chat' || head === 'conversations' || head === 'conversation') {
         if (rest.length === 0 || (head === 'chat' && rest.length === 1 && rest[0].toLowerCase() === 'conversations')) {
             const convId = readSafeQueryParam(pathAndQuery.Query, 'conversationId', 'ConversationID');
@@ -425,10 +464,34 @@ export function ResolveMobileRouteFromDeepLink(
         }
     }
 
-    return resolveFromEntityAndRecord(
+    const entityTarget = resolveFromEntityAndRecord(
         deepLink.EntityName,
         deepLink.ResourceTypeId,
         deepLink.ResourceRecordId,
         deepLink.Config,
     );
+    if (entityTarget) {
+        return entityTarget;
+    }
+
+    // Fallback to inboxUrl only after resource entity/record deep-linking returns null
+    // (e.g. TitleOnly/Generic privacy pushes or notifications without a resource target).
+    const fallbackInboxUrl = readConfigString(deepLink.Config, 'inboxUrl', 'InboxUrl');
+    if (fallbackInboxUrl && IsOSNotificationDeepLink({ Url: fallbackInboxUrl })) {
+        const parsed = normalizePathAndQuery(fallbackInboxUrl);
+        const inboxTarget = parsed ? matchPathRoute(parsed, fallbackEntity) : null;
+        if (inboxTarget) {
+            return inboxTarget;
+        }
+    }
+
+    const fallbackNotificationId = readConfigString(deepLink.Config, 'notificationId', 'NotificationID');
+    if (fallbackNotificationId && isSafeRouteSegment(fallbackNotificationId)) {
+        return {
+            Pathname: '/(tabs)/(inbox)/inbox',
+            Params: { NotificationId: fallbackNotificationId },
+        };
+    }
+
+    return null;
 }

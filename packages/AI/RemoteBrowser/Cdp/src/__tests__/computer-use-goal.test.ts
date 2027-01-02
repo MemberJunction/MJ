@@ -90,7 +90,7 @@ describe('CdpRemoteBrowserSession.RunComputerUseGoal', () => {
 
   it('forwards the acting ContextUser to the engine so MJ prompts run as that user', async () => {
     const { session } = buildSession();
-    const user = { ID: 'user-1', Email: 'amith@bluecypress.io' } as unknown as UserInfo;
+    const user = { ID: 'user-1', Email: 'alex.morgan@northstar.example' } as unknown as UserInfo;
     await session.RunComputerUseGoal('do it', { ContextUser: user });
     expect(engine.ContextUser).toBe(user);
   });

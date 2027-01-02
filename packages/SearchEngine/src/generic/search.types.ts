@@ -8,6 +8,7 @@
  * @module @memberjunction/search-engine
  */
 import type { UserInfo } from '@memberjunction/core';
+import type { ProjectPolicyScope } from '@memberjunction/core-entities';
 
 /**
  * Source types that can contribute to search results.
@@ -137,6 +138,17 @@ export interface SearchParams {
      * lookup separately via the resolver caller.
      */
     AIAgentID?: string | null;
+    /**
+     * Optional single Project ID to constrain search results to records belonging
+     * to that Project (via `MJ: Project Record Links` or direct `ProjectID` FKs).
+     */
+    ProjectID?: string | null;
+    /**
+     * Optional explicit Project access scope (`All` | `Include` | `Exclude`).
+     * Intersected with `ProjectID` and any active `AIAgentUserPolicy` project scope
+     * whenever `AIAgentID` is provided.
+     */
+    ProjectScope?: ProjectPolicyScope | null;
     /**
      * Optional ID of the AI Skill active for this search. Stamped onto the SearchExecutionLog
      * row alongside `AIAgentID`.

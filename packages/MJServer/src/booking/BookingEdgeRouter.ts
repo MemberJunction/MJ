@@ -50,6 +50,7 @@ import {
 import { IsHoneypotTrapPopulated } from '../publicEdge/HoneypotValidator.js';
 import { TurnstileVerifier } from '../publicEdge/TurnstileVerifier.js';
 import { BuildFrameAncestorsCsp } from '../publicEdge/PublicEdgeGuard.js';
+import { ResolveAllowedConnectedAccountOrigin } from '../oauth/connectedAccountOrigins.js';
 
 /** Pre-auth SSR page mount path for public & team booking links (`/book/:profile/:event`). */
 export const BOOKING_PAGE_MOUNT_PATH = '/book';
@@ -141,8 +142,13 @@ export interface BookingEdgeRouterOptions {
     ApiBaseUrl?: string;
     /** Base URL for public booking pages (default: `/book`). */
     PublicBookingBaseUrl?: string;
-    /** Optional allowed CORS origins for cross-origin MJ Pages embeds. */
+    /** Optional allowed CORS origins for cross-origin Explorer & MJ Pages booking calls. */
     AllowedOrigins?: readonly string[];
+    /**
+     * When `true` (local wildcard dev mode only), allows any `http:` loopback origin
+     * (`localhost`, `127.0.0.1`, `[::1]`, any port) without enabling credentials.
+     */
+    AllowAnyLoopbackOrigin?: boolean;
     /** Optional allowed iframe frame-ancestors domains for embeds. */
     AllowedFrameAncestors?: readonly string[];
     /** Optional trusted proxy CIDR list for client IP resolution. */
@@ -271,17 +277,27 @@ function setSecurityHeaders(
     }
 }
 
-function applyPublicCors(req: Request, res: Response, allowedOrigins?: readonly string[]): void {
+function applyPublicCors(
+    req: Request,
+    res: Response,
+    allowedOrigins?: readonly string[],
+    allowAnyLoopbackOrigin = false,
+): boolean {
     const origin = ReadRequestHeader(req, 'origin');
-    if (!origin || !allowedOrigins || allowedOrigins.length === 0) {
-        return;
+    if (!origin) {
+        return true;
     }
-    if (allowedOrigins.includes(origin)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
+    const matchedOrigin = ResolveAllowedConnectedAccountOrigin(origin, allowedOrigins ?? [], {
+        AllowAnyLoopbackOrigin: allowAnyLoopbackOrigin,
+    });
+    if (matchedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', matchedOrigin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        return true;
     }
+    return false;
 }
 
 async function resolveBookingContext(options: BookingEdgeRouterOptions): Promise<BookingRequestContext | null> {
@@ -1185,8 +1201,18 @@ export function CreateBookingApiRouter(options: BookingEdgeRouterOptions = {}): 
 
     router.use((req: Request, res: Response, next) => {
         setSecurityHeaders(res, null);
-        applyPublicCors(req, res, options.AllowedOrigins);
+        const originAllowed = applyPublicCors(
+            req,
+            res,
+            options.AllowedOrigins,
+            options.AllowAnyLoopbackOrigin === true,
+        );
         if (req.method === 'OPTIONS') {
+            if (!originAllowed) {
+                res.setHeader('Vary', 'Origin');
+                res.status(403).end();
+                return;
+            }
             res.status(204).end();
             return;
         }

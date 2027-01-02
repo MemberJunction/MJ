@@ -1,0 +1,169 @@
+<mj-dialog
+  [Visible]="Visible"
+  Title="Link to Project"
+  Width="520px"
+  (Close)="Close()">
+  <div class="mj-ltp-body">
+    @if (DisplayLabel) {
+      <div class="mj-ltp-target">
+        <span class="mj-ltp-target__badge">{{ EntityName }}</span>
+        <span class="mj-ltp-target__title">{{ DisplayLabel }}</span>
+      </div>
+    }
+
+    @if (ErrorMessage) {
+      <div class="mj-ltp-error" role="alert">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+        <span>{{ ErrorMessage }}</span>
+      </div>
+    }
+
+    @if (LinkedSummaries.length > 0) {
+      <div class="mj-ltp-section">
+        <div class="mj-ltp-label">Already Linked</div>
+        <div class="mj-ltp-linked-pills">
+          @for (item of LinkedSummaries; track item.ProjectID) {
+            <mj-project-pill
+              [LinkSummary]="item"
+              Size="sm"
+              [ShowHoverCard]="false"
+              [ShowUnlinkButton]="item.LinkSource === 'record-link'"
+              (UnlinkProject)="OnUnlinkExisting(item)">
+            </mj-project-pill>
+          }
+        </div>
+      </div>
+    }
+
+    <div class="mj-ltp-section">
+      <div class="mj-ltp-section-header">
+        <label class="mj-ltp-label" for="mj-ltp-search">Choose Project</label>
+        <button
+          type="button"
+          mjButton
+          variant="flat"
+          size="sm"
+          (click)="ToggleCreateInline()">
+          <i [class]="ShowCreateInline ? 'fa-solid fa-list' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          {{ ShowCreateInline ? 'Pick existing' : 'New project' }}
+        </button>
+      </div>
+
+      @if (ShowCreateInline) {
+        <div class="mj-ltp-create-box">
+          <input
+            type="text"
+            class="mj-ltp-input"
+            [(ngModel)]="NewProjectName"
+            placeholder="Project name (e.g. Q1 Board Prep)"
+            maxlength="255" />
+          <div class="mj-ltp-color-row">
+            @for (swatch of ColorPalette; track swatch.Key) {
+              <button
+                type="button"
+                class="mj-ltp-swatch mj-proj-tone-{{ swatch.Key }}"
+                [class.mj-ltp-swatch--active]="NewProjectColor === swatch.Hex"
+                [title]="swatch.Label"
+                [attr.aria-label]="swatch.Label"
+                (click)="NewProjectColor = swatch.Hex">
+              </button>
+            }
+          </div>
+        </div>
+      } @else {
+        <input
+          id="mj-ltp-search"
+          type="text"
+          class="mj-ltp-input"
+          [(ngModel)]="SearchQuery"
+          placeholder="Filter accessible projects..." />
+
+        <div class="mj-ltp-list" role="listbox" aria-label="Accessible projects">
+          @if (Loading) {
+            <div class="mj-ltp-empty">Loading projects...</div>
+          } @else if (FilteredProjects.length === 0) {
+            <div class="mj-ltp-empty">No other projects available. Create a new project above.</div>
+          } @else {
+            @for (proj of FilteredProjects; track proj.ID) {
+              <button
+                type="button"
+                role="option"
+                class="mj-ltp-row mj-proj-tone-{{ ResolveColorKey(proj.Color) }}"
+                [class.mj-ltp-row--selected]="IsSelected(proj.ID)"
+                [attr.aria-selected]="IsSelected(proj.ID)"
+                (click)="SelectProject(proj.ID)">
+                <span class="mj-ltp-row__icon">
+                  <i [class]="ResolveIcon(proj.Icon)" aria-hidden="true"></i>
+                </span>
+                <span class="mj-ltp-row__text">
+                  <span class="mj-ltp-row__name">{{ proj.Name }}</span>
+                  @if (proj.Description) {
+                    <span class="mj-ltp-row__desc">{{ proj.Description }}</span>
+                  }
+                </span>
+                @if (IsSelected(proj.ID)) {
+                  <i class="fa-solid fa-check mj-ltp-row__check" aria-hidden="true"></i>
+                }
+              </button>
+            }
+          }
+        </div>
+      }
+    </div>
+
+    <div class="mj-ltp-grid">
+      <div class="mj-ltp-field">
+        <label class="mj-ltp-label" for="mj-ltp-type">Relationship</label>
+        <select id="mj-ltp-type" class="mj-ltp-select" [(ngModel)]="SelectedLinkTypeName">
+          @if (LinkTypes.length === 0) {
+            <option value="Reference">Reference</option>
+            <option value="Member">Member</option>
+            <option value="Deliverable">Deliverable</option>
+            <option value="Source">Source</option>
+            <option value="Output">Output</option>
+          } @else {
+            @for (lt of LinkTypes; track lt.ID) {
+              <option [value]="lt.Name">{{ lt.Name }}</option>
+            }
+          }
+        </select>
+      </div>
+      <div class="mj-ltp-field mj-ltp-field--pin">
+        <label class="mj-ltp-checkbox">
+          <input type="checkbox" [(ngModel)]="IsPinned" />
+          <span>Pin to Project Overview</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="mj-ltp-section">
+      <label class="mj-ltp-label" for="mj-ltp-notes">Notes (optional)</label>
+      <input
+        id="mj-ltp-notes"
+        type="text"
+        class="mj-ltp-input"
+        [(ngModel)]="Notes"
+        placeholder="Why does this item belong in the project?" />
+    </div>
+  </div>
+
+  <mj-dialog-actions>
+    <button
+      type="button"
+      mjButton
+      variant="primary"
+      [disabled]="!CanSubmit"
+      (click)="OnConfirmLink()">
+      <i class="fa-solid fa-link" aria-hidden="true"></i>
+      {{ Saving ? 'Linking...' : (ShowCreateInline ? 'Create & Link' : 'Link to Project') }}
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="outline"
+      [disabled]="Saving"
+      (click)="Close()">
+      Cancel
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

@@ -27,6 +27,8 @@ import type {
 import { MobileInboxStore, UseMobileInboxStore, type MobileInboxStoreSnapshot } from '@/inbox/inbox-store';
 import {
     ApplyInboxTriageAction,
+    CanArchiveInboxThread,
+    CanDeleteInboxThread,
     CommitPendingInboxUndo,
     ComputeInboxFilterCounts,
     CreateInitialInboxState,
@@ -58,13 +60,15 @@ export type MobileInboxSurfaceMode = 'inbox' | 'calendar' | 'scheduling';
 /** Callback invoked when a triage action commits after the 10-second Undo window. */
 export type InboxTriageCommitHandler = (
     threadKey: string,
-    kind: 'archive' | 'snooze',
+    kind: 'archive' | 'snooze' | 'delete',
 ) => Promise<void>;
 
 /** Props for {@link MobileInboxScreen}. */
 export interface MobileInboxScreenProps {
     /** Optional deep-linked thread key (`/inbox/:threadKey`). */
     readonly InitialThreadKey?: string | null;
+    /** Optional deep-linked notification ID (`/inbox?notificationId=<id>`), opening the notification immediately. */
+    readonly InitialNotificationId?: string | null;
     /** Optional injected threads for deterministic unit/component testing (bypasses live store). */
     readonly InitialThreads?: readonly InboxThreadItem[];
     /** Optional commit callback used alongside injected `InitialThreads`. */
@@ -141,6 +145,7 @@ const SURFACE_TABS: ReadonlyArray<{
  */
 export function MobileInboxScreen({
     InitialThreadKey = null,
+    InitialNotificationId = null,
     InitialThreads,
     OnCommitTriage,
     OnMarkRead,
@@ -177,7 +182,7 @@ export function MobileInboxScreen({
     );
     const [fixtureHasAttachmentsOnly, setFixtureHasAttachmentsOnly] = useState<boolean>(false);
     const [fixtureDensity, setFixtureDensity] = useState<InboxDensity>('comfortable');
-    const [openThreadKey, setOpenThreadKey] = useState<string | null>(null);
+    const [openThreadKey, setOpenThreadKey] = useState<string | null>(InitialNotificationId ?? null);
     const [searchQuery, setSearchQuery] = useState<string>(InitialSearchQuery);
     const [activeMode, setActiveMode] = useState<MobileInboxSurfaceMode>(
         InitialActiveMode ?? 'inbox',
@@ -186,6 +191,7 @@ export function MobileInboxScreen({
     const [calendarFocusEventID, setCalendarFocusEventID] = useState<string | null>(null);
     const [sheetThreadKey, setSheetThreadKey] = useState<string | null>(null);
     const [sheetInitialRecordID, setSheetInitialRecordID] = useState<string | null>(null);
+    const [sheetInitialEntityName, setSheetInitialEntityName] = useState<string | null>(null);
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     // Keep deep-linked selection synchronized and refresh/resolve absent warm deep-linked threads.
@@ -195,15 +201,34 @@ export function MobileInboxScreen({
         }
     }, [isFixtureMode, InitialThreadKey]);
 
+    // Deep-linked OS push tap (`/inbox?notificationId=<id>`): switch to Notifications source
+    // (including across cold starts before first Refresh), ensure the exact notification is
+    // loaded, and open its detail card immediately.
+    useEffect(() => {
+        if (!InitialNotificationId) {
+            return;
+        }
+        setActiveMode('inbox');
+        setOpenThreadKey(InitialNotificationId);
+        if (!isFixtureMode) {
+            void MobileInboxStore.Instance.EnsureThreadVisible(
+                InitialNotificationId,
+                undefined,
+                undefined,
+                { PreferredSource: 'notifications' },
+            );
+        }
+    }, [isFixtureMode, InitialNotificationId]);
+
     // Sync persisted `ActiveView` & `SchedulingOpen` from `UserInfoEngine.Instance` when no explicit initial mode/deep-link was forced.
     useEffect(() => {
-        if (isFixtureMode || userSwitchedModeRef.current || InitialThreadKey) return;
+        if (isFixtureMode || userSwitchedModeRef.current || InitialThreadKey || InitialNotificationId) return;
         if (storeSnapshot.SchedulingOpen) {
             setActiveMode('scheduling');
         } else if (storeSnapshot.ActiveView === 'calendar') {
             setActiveMode('calendar');
         }
-    }, [isFixtureMode, InitialThreadKey, storeSnapshot.ActiveView, storeSnapshot.SchedulingOpen]);
+    }, [isFixtureMode, InitialThreadKey, InitialNotificationId, storeSnapshot.ActiveView, storeSnapshot.SchedulingOpen]);
 
     // Clear in-memory CalendarWindowCache on unmount in live mode so user/screen teardown drops cached windows.
     useEffect(() => {
@@ -218,7 +243,7 @@ export function MobileInboxScreen({
         : {
               ...storeSnapshot.State,
               AiExtensionEnabled: AiExtensionEnabled || storeSnapshot.State.AiExtensionEnabled,
-              SelectedThreadKey: InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
+              SelectedThreadKey: InitialNotificationId ?? InitialThreadKey ?? storeSnapshot.State.SelectedThreadKey,
           };
 
     const commitFixturePending = useCallback(
@@ -328,6 +353,10 @@ export function MobileInboxScreen({
 
     const handleArchive = useCallback(
         (threadKey: string) => {
+            const target = state.Threads.find((t) => UUIDsEqual(t.ThreadKey, threadKey));
+            if (target && !CanArchiveInboxThread(target)) {
+                return;
+            }
             if (openThreadKey && UUIDsEqual(openThreadKey, threadKey)) {
                 setOpenThreadKey(null);
             }
@@ -337,7 +366,25 @@ export function MobileInboxScreen({
                 MobileInboxStore.Instance.ApplyTriage(threadKey, 'archive', Date.now());
             }
         },
-        [isFixtureMode, openThreadKey],
+        [isFixtureMode, openThreadKey, state.Threads],
+    );
+
+    const handleDelete = useCallback(
+        (threadKey: string) => {
+            const target = state.Threads.find((t) => UUIDsEqual(t.ThreadKey, threadKey));
+            if (!target || !CanDeleteInboxThread(target)) {
+                return;
+            }
+            if (openThreadKey && UUIDsEqual(openThreadKey, threadKey)) {
+                setOpenThreadKey(null);
+            }
+            if (isFixtureMode) {
+                setFixtureState((prev) => ApplyInboxTriageAction(prev, threadKey, 'delete', Date.now()));
+            } else {
+                MobileInboxStore.Instance.ApplyTriage(threadKey, 'delete', Date.now());
+            }
+        },
+        [isFixtureMode, openThreadKey, state.Threads],
     );
 
     const handleSnooze = useCallback(
@@ -389,7 +436,7 @@ export function MobileInboxScreen({
                 setFixtureState((prev) =>
                     UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'confirm'),
                 );
-            } else if (link.LinkID) {
+            } else if (link.LinkID || (link.LinkIDs && link.LinkIDs.length > 0)) {
                 void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'confirm');
             }
         },
@@ -402,7 +449,7 @@ export function MobileInboxScreen({
                 setFixtureState((prev) =>
                     UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'dismiss'),
                 );
-            } else if (link.LinkID) {
+            } else if (link.LinkID || (link.LinkIDs && link.LinkIDs.length > 0)) {
                 void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'dismiss');
             }
         },
@@ -597,6 +644,7 @@ export function MobileInboxScreen({
                 OnSnooze={handleSnooze}
                 OnToggleStar={handleToggleStar}
                 OnArchive={handleArchive}
+                OnDelete={handleDelete}
                 OnOpenEntityRecord={handleOpenEntity}
                 OnConfirmLinkedEntity={handleConfirmLinkedEntity}
                 OnDismissLinkedEntity={handleDismissLinkedEntity}
@@ -879,9 +927,11 @@ export function MobileInboxScreen({
                                 OnSnooze={handleSnooze}
                                 OnToggleStar={handleToggleStar}
                                 OnArchive={handleArchive}
+                                OnDelete={handleDelete}
                                 OnOpenConnectedSheet={(t, link) => {
                                     setSheetThreadKey(t.ThreadKey);
                                     setSheetInitialRecordID(link?.RecordID ?? t.LinkedEntities[0]?.RecordID ?? null);
+                                    setSheetInitialEntityName(link?.EntityName ?? t.LinkedEntities[0]?.EntityName ?? null);
                                 }}
                                 OnOpenEntityRecord={handleOpenEntity}
                             />
@@ -893,7 +943,12 @@ export function MobileInboxScreen({
             {state.PendingUndo ? (
                 <View style={styles.undoBanner} testID="inbox-undo-banner">
                     <Text style={styles.undoCopy} numberOfLines={1}>
-                        {state.PendingUndo.Kind === 'archive' ? 'Archived' : 'Snoozed'} ·{' '}
+                        {state.PendingUndo.Kind === 'archive'
+                            ? 'Archived'
+                            : state.PendingUndo.Kind === 'delete'
+                              ? 'Deleted'
+                              : 'Snoozed'}{' '}
+                        ·{' '}
                         {state.PendingUndo.Thread.Subject} ({undoSeconds}s)
                     </Text>
                     <Pressable
@@ -911,9 +966,13 @@ export function MobileInboxScreen({
                 Visible={Boolean(activeSheetThread)}
                 Links={activeSheetThread?.LinkedEntities ?? []}
                 InitialSelectedRecordID={sheetInitialRecordID}
+                InitialSelectedEntityName={sheetInitialEntityName}
                 OnClose={() => setSheetThreadKey(null)}
                 OnConfirmLink={
-                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                    isFixtureMode ||
+                    activeSheetThread?.LinkedEntities.some((l) =>
+                        Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)),
+                    )
                         ? (link) => {
                               if (activeSheetThread) {
                                   handleConfirmLinkedEntity(activeSheetThread.ThreadKey, link);
@@ -922,7 +981,10 @@ export function MobileInboxScreen({
                         : undefined
                 }
                 OnDismissLink={
-                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                    isFixtureMode ||
+                    activeSheetThread?.LinkedEntities.some((l) =>
+                        Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)),
+                    )
                         ? (link) => {
                               if (activeSheetThread) {
                                   handleDismissLinkedEntity(activeSheetThread.ThreadKey, link);

@@ -1,0 +1,283 @@
+<div class="channel-picker" data-testid="channel-subscription-picker">
+  @if (IsLoading) {
+    <div class="channel-picker-loading" role="status" aria-busy="true" data-testid="channel-picker-loading">
+      <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+      <span>Loading channels...</span>
+    </div>
+  } @else {
+    @if (HasScopeIssue || WarningMessage) {
+      <div class="channel-picker-callout channel-picker-callout--warning" role="status" data-testid="channel-picker-notice">
+        <i class="fa-solid fa-triangle-exclamation channel-picker-callout-icon" aria-hidden="true"></i>
+        <div class="channel-picker-callout-body">
+          <div class="channel-picker-callout-title">Additional permissions required</div>
+          <div class="channel-picker-callout-desc">
+            {{ WarningMessage || 'Your current sign-in token is missing delegated channel permissions. Reconnect this account to grant access.' }}
+          </div>
+          @if (MissingScopes.length > 0) {
+            <div class="channel-picker-scope-chips" data-testid="channel-picker-missing-scopes">
+              @for (scope of MissingScopes; track scope) {
+                <span class="channel-picker-scope-chip">{{ scope }}</span>
+              }
+            </div>
+          }
+          <div class="channel-picker-callout-actions">
+            <button
+              type="button"
+              class="channel-picker-reconnect-btn"
+              data-testid="channel-picker-reconnect"
+              (click)="RequestReconnect()"
+            >
+              <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
+              <span>Reconnect &amp; Grant Permissions</span>
+            </button>
+            <button
+              type="button"
+              class="channel-picker-cancel-btn"
+              data-testid="channel-picker-retry"
+              (click)="LoadChannels()"
+            >
+              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+              <span>Retry Discovery</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (ErrorMessage && !HasScopeIssue) {
+      <div class="channel-picker-callout channel-picker-callout--error" role="alert" data-testid="channel-picker-error">
+        <i class="fa-solid fa-circle-exclamation channel-picker-callout-icon" aria-hidden="true"></i>
+        <div class="channel-picker-callout-body">
+          <div class="channel-picker-callout-title">Unable to load channels</div>
+          <div class="channel-picker-callout-desc">{{ ErrorMessage }}</div>
+          <div class="channel-picker-callout-actions">
+            <button
+              type="button"
+              class="channel-picker-cancel-btn"
+              data-testid="channel-picker-retry"
+              (click)="LoadChannels()"
+            >
+              <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+              <span>Retry Discovery</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+
+    <div class="channel-picker-card">
+      <div class="channel-picker-row">
+        <div class="channel-picker-row-text">
+          <span class="channel-picker-label">Channel sync mode</span>
+          <p class="channel-picker-hint" data-testid="channel-picker-hint">{{ ModeHintText }}</p>
+        </div>
+        <div
+          class="channel-picker-segmented"
+          role="group"
+          [attr.aria-label]="'Channel sync mode' + (AccountLabel ? ' for ' + AccountLabel : '')"
+        >
+          @for (opt of ModeOptions; track opt.Value) {
+            <button
+              type="button"
+              class="channel-picker-seg-btn"
+              [class.is-active]="DraftSubscription.Mode === opt.Value"
+              [attr.aria-pressed]="DraftSubscription.Mode === opt.Value"
+              [attr.data-testid]="'channel-picker-mode-' + opt.Value"
+              [disabled]="IsSaving"
+              (click)="SelectMode(opt.Value)"
+            >
+              {{ opt.Label }}
+            </button>
+          }
+        </div>
+      </div>
+
+      @if (DraftSubscription.Mode !== 'none') {
+        <div class="channel-picker-row channel-picker-row--divider">
+          <div class="channel-picker-row-text">
+            <span class="channel-picker-label">Message filter</span>
+            <p class="channel-picker-hint">
+              Choose whether every channel post appears in your Inbox or only threads you're mentioned/participating in.
+            </p>
+          </div>
+          <div
+            class="channel-picker-segmented"
+            role="group"
+            [attr.aria-label]="'Message filter' + (AccountLabel ? ' for ' + AccountLabel : '')"
+          >
+            @for (opt of FilterOptions; track opt.Value) {
+              <button
+                type="button"
+                class="channel-picker-seg-btn"
+                [class.is-active]="DraftSubscription.FilterMode === opt.Value"
+                [attr.aria-pressed]="DraftSubscription.FilterMode === opt.Value"
+                [attr.data-testid]="'channel-picker-filter-' + opt.Value"
+                [disabled]="IsSaving"
+                (click)="SelectFilterMode(opt.Value)"
+              >
+                {{ opt.Label }}
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+
+    @if (DraftSubscription.Mode === 'none') {
+      @if (!IsDiscoveryBlocked) {
+        <div class="channel-picker-callout channel-picker-callout--info" data-testid="channel-picker-off-callout">
+          <i class="fa-solid fa-circle-info channel-picker-callout-icon" aria-hidden="true"></i>
+          <div class="channel-picker-callout-body">
+            <div class="channel-picker-callout-title">Channel syncing is currently turned off</div>
+            <div class="channel-picker-callout-desc">
+              Your account is connected, but no channels are being pulled into Unified Inbox yet. Choose All channels (recommended) or Selected only to customize your channels.
+            </div>
+            <div class="channel-picker-callout-actions">
+              <button
+                type="button"
+                class="channel-picker-save-btn"
+                data-testid="channel-picker-enable-all"
+                [disabled]="IsSaving"
+                (click)="EnableAllChannelsAndCustomize()"
+              >
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                <span>Enable All Channels &amp; Customize</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+    } @else {
+      <div class="channel-picker-card">
+        <div class="channel-picker-toolbar">
+          <div class="channel-picker-search-wrap">
+            <i class="fa-solid fa-magnifying-glass channel-picker-search-icon" aria-hidden="true"></i>
+            <input
+              type="search"
+              class="channel-picker-search"
+              placeholder="Filter teams or channels..."
+              aria-label="Filter teams or channels"
+              data-testid="channel-picker-search"
+              [value]="SearchQuery"
+              (input)="OnSearchInput($event)"
+            />
+          </div>
+          @if (VisibleChannels.length > 0) {
+            <div class="channel-picker-bulk-links">
+              <button
+                type="button"
+                class="channel-picker-link-btn"
+                data-testid="channel-picker-select-all"
+                [disabled]="IsSaving"
+                (click)="SelectAllVisible()"
+              >
+                Select all ({{ VisibleChannels.length }})
+              </button>
+              <button
+                type="button"
+                class="channel-picker-link-btn"
+                data-testid="channel-picker-suppress-all"
+                [disabled]="IsSaving"
+                (click)="SuppressAllVisible()"
+              >
+                {{ DraftSubscription.Mode === 'all_except_suppressed' ? 'Suppress all' : 'Clear all' }}
+              </button>
+            </div>
+          }
+        </div>
+
+        @if (VisibleGroups.length === 0) {
+          <div class="channel-picker-empty" data-testid="channel-picker-empty">
+            @if (Channels.length === 0) {
+              No channels discovered for this account.
+            } @else {
+              No channels match "{{ SearchQuery }}".
+            }
+          </div>
+        } @else {
+          <div class="channel-picker-groups">
+            @for (group of VisibleGroups; track group.GroupName) {
+              <div class="channel-picker-group">
+                <div class="channel-picker-group-hdr">
+                  <span class="channel-picker-group-title">{{ group.GroupName }}</span>
+                  <span class="channel-picker-group-count">
+                    {{ group.IncludedCount }} of {{ group.Channels.length }} included
+                  </span>
+                </div>
+                <div class="channel-picker-grid">
+                  @for (ch of group.Channels; track ch.ID) {
+                    <label class="channel-picker-item">
+                      <span class="channel-picker-item-left">
+                        <input
+                          type="checkbox"
+                          [attr.data-testid]="'channel-picker-checkbox-' + ch.ID"
+                          [checked]="IsChannelChecked(ch.ID)"
+                          [disabled]="IsSaving"
+                          (change)="OnToggleChannel(ch.ID, $event)"
+                        />
+                        @if (ch.IsPrivate) {
+                          <i class="fa-solid fa-lock channel-picker-item-icon" aria-hidden="true"></i>
+                        } @else {
+                          <i class="fa-solid fa-hashtag channel-picker-item-icon" aria-hidden="true"></i>
+                        }
+                        <span class="channel-picker-item-name">{{ ch.Name }}</span>
+                      </span>
+                      <span class="channel-picker-tags">
+                        @if (ch.IsPrivate) {
+                          <span class="channel-picker-pill">Private</span>
+                        }
+                        @if (ch.IsShared) {
+                          <span class="channel-picker-pill">Shared</span>
+                        }
+                        @if (IsChannelSuppressed(ch.ID)) {
+                          <span class="channel-picker-pill channel-picker-pill--suppressed">Suppressed</span>
+                        }
+                      </span>
+                    </label>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    <div class="channel-picker-footer">
+      <div class="channel-picker-footer-status" data-testid="channel-picker-footer-status">
+        @if (IsDiscoveryBlocked) {
+          <span>Reconnect required before channel preferences can be saved.</span>
+        } @else if (HasUnsavedChanges) {
+          <span class="channel-picker-unsaved-dot" aria-hidden="true"></span>
+          <span>Unsaved changes ({{ IncludedChannelsCount }} of {{ Channels.length }} channels included)</span>
+        } @else {
+          <span>All changes saved</span>
+        }
+      </div>
+      <div class="channel-picker-footer-actions">
+        <button
+          type="button"
+          class="channel-picker-save-btn"
+          data-testid="channel-picker-save"
+          [disabled]="IsSaving"
+          (click)="Save()"
+        >
+          @if (IsSaving) {
+            Saving...
+          } @else {
+            Save Changes
+          }
+        </button>
+        <button
+          type="button"
+          class="channel-picker-cancel-btn"
+          data-testid="channel-picker-cancel"
+          [disabled]="IsSaving"
+          (click)="Cancel()"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  }
+</div>

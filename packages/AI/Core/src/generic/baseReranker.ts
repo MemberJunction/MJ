@@ -14,6 +14,7 @@
  */
 
 import { BaseModel } from './baseModel';
+import { AssertBaseModelPrivacyGuard } from './privacyGuard';
 import { RerankParams, RerankResponse, RerankResult } from './reranker.types';
 import { BuildCancellationErrorInfo, DescribeCancellation, IsRequestAborted } from './cancellation.js';
 
@@ -70,6 +71,7 @@ export abstract class BaseReranker extends BaseModel {
      * @returns Promise resolving to RerankResponse with reranked results
      */
     public async Rerank(params: RerankParams): Promise<RerankResponse> {
+        AssertBaseModelPrivacyGuard(this, 'Rerank');
         const startTime = Date.now();
 
         try {

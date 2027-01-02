@@ -48,6 +48,61 @@ export interface PlatformCredentialRequest extends PlatformCredentialTarget {
     Logger?: PlatformCredentialLogger;
 }
 
+/** The source tier within MJ Credentials that resolved a platform credential. */
+export type PlatformCredentialSource = 'PromptModelBinding' | 'ModelVendorBinding' | 'VendorBinding' | 'VendorDefault';
+
+/** Identity-preserving result from {@link ResolvePlatformAICredentialDetailed}. */
+export interface ResolvedPlatformAICredential {
+    Value: string;
+    CredentialID: string;
+    CredentialName: string;
+    Source: PlatformCredentialSource;
+}
+
+/** Non-decrypting identity peek returned by {@link PeekPlatformAICredentialIdentity}. */
+export interface PeekedPlatformAICredential {
+    CredentialID: string;
+    CredentialName: string;
+    Source: PlatformCredentialSource;
+}
+
+/**
+ * Identity-preserving version of {@link ResolvePlatformAICredential}. Resolves the most specific
+ * platform MJ Credential for the target and returns its decrypted formatted value alongside its
+ * `CredentialID`, `CredentialName`, and `Source` tier.
+ */
+export async function ResolvePlatformAICredentialDetailed(
+    request: PlatformCredentialRequest
+): Promise<ResolvedPlatformAICredential | undefined> {
+    await CredentialEngine.Instance.Config(false, request.ContextUser);
+
+    if (request.PromptModelID) {
+        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('PromptModel', request.PromptModelID);
+        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(PromptModel)', 'PromptModelBinding', request);
+        if (result) return result;
+    }
+
+    for (const modelVendorID of request.ModelVendorIDs ?? []) {
+        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('ModelVendor', modelVendorID);
+        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(ModelVendor)', 'ModelVendorBinding', request);
+        if (result) return result;
+    }
+
+    if (request.VendorID) {
+        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('Vendor', request.VendorID);
+        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(Vendor)', 'VendorBinding', request);
+        if (result) return result;
+    }
+
+    const defaultCredential = request.VendorID ? FindVendorDefaultCredential(request.VendorID) : null;
+    if (defaultCredential) {
+        const result = await tryResolveCredential(defaultCredential, 'type-based default', 'VendorDefault', request, false);
+        if (result) return result;
+    }
+
+    return undefined;
+}
+
 /**
  * Resolves the most specific platform MJ Credential for the target: PromptModel bindings, then
  * ModelVendor bindings, then Vendor bindings (each in binding priority order, failing over to the
@@ -61,33 +116,56 @@ export interface PlatformCredentialRequest extends PlatformCredentialTarget {
  * @returns The credential value, or `undefined` when no platform credential applies.
  */
 export async function ResolvePlatformAICredential(request: PlatformCredentialRequest): Promise<string | undefined> {
-    await CredentialEngine.Instance.Config(false, request.ContextUser);
+    const detailed = await ResolvePlatformAICredentialDetailed(request);
+    return detailed?.Value;
+}
 
-    if (request.PromptModelID) {
-        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('PromptModel', request.PromptModelID);
-        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(PromptModel)', request);
-        if (result) return result;
+/**
+ * Non-decrypting pre-flight twin of {@link ResolvePlatformAICredentialDetailed}. Returns the
+ * `CredentialID`, `CredentialName`, and `Source` of the highest-priority active, unexpired
+ * platform credential for `target`, or `null` when none is configured. Used during model
+ * selection so privacy evaluation knows which credential-linked vendor agreement applies without
+ * decrypting secrets on every candidate.
+ */
+export function PeekPlatformAICredentialIdentity(target: PlatformCredentialTarget): PeekedPlatformAICredential | null {
+    const pickFirstUsable = (
+        bindings: MJAICredentialBindingEntity[],
+        source: PlatformCredentialSource
+    ): PeekedPlatformAICredential | null => {
+        for (const binding of bindings) {
+            const cred = CredentialEngine.Instance.getCredentialById?.(binding.CredentialID);
+            if (!cred) {
+                // CredentialEngine may not be loaded in unit tests that stub bindings directly; still preserve ID
+                if (binding.CredentialID) {
+                    return { CredentialID: binding.CredentialID, CredentialName: binding.CredentialID, Source: source };
+                }
+                continue;
+            }
+            if (!cred.IsActive) continue;
+            const exp = CredentialEngine.Instance.GetExpirationStatus?.(cred);
+            if (exp && !exp.usable) continue;
+            return { CredentialID: cred.ID, CredentialName: cred.Name, Source: source };
+        }
+        return null;
+    };
+
+    if (target.PromptModelID) {
+        const picked = pickFirstUsable(AIEngine.Instance.GetCredentialBindingsForTarget('PromptModel', target.PromptModelID), 'PromptModelBinding');
+        if (picked) return picked;
     }
-
-    for (const modelVendorID of request.ModelVendorIDs ?? []) {
-        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('ModelVendor', modelVendorID);
-        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(ModelVendor)', request);
-        if (result) return result;
+    for (const modelVendorID of target.ModelVendorIDs ?? []) {
+        const picked = pickFirstUsable(AIEngine.Instance.GetCredentialBindingsForTarget('ModelVendor', modelVendorID), 'ModelVendorBinding');
+        if (picked) return picked;
     }
-
-    if (request.VendorID) {
-        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('Vendor', request.VendorID);
-        const result = await tryBindingsWithFailover(bindings, 'AICredentialBinding(Vendor)', request);
-        if (result) return result;
+    if (target.VendorID) {
+        const picked = pickFirstUsable(AIEngine.Instance.GetCredentialBindingsForTarget('Vendor', target.VendorID), 'VendorBinding');
+        if (picked) return picked;
+        const defaultCred = FindVendorDefaultCredential(target.VendorID);
+        if (defaultCred) {
+            return { CredentialID: defaultCred.ID, CredentialName: defaultCred.Name, Source: 'VendorDefault' };
+        }
     }
-
-    const defaultCredential = request.VendorID ? FindVendorDefaultCredential(request.VendorID) : null;
-    if (defaultCredential) {
-        const result = await tryResolveCredential(defaultCredential, 'type-based default', request, false);
-        if (result) return result;
-    }
-
-    return undefined;
+    return null;
 }
 
 /**
@@ -132,9 +210,10 @@ export function FindVendorDefaultCredential(vendorID: string): MJCredentialEntit
 /** Tries each binding in priority order until one resolves. */
 async function tryBindingsWithFailover(
     bindings: MJAICredentialBindingEntity[],
-    source: string,
+    sourceLabel: string,
+    sourceTier: PlatformCredentialSource,
     request: PlatformCredentialRequest
-): Promise<string | null> {
+): Promise<ResolvedPlatformAICredential | null> {
     for (let i = 0; i < bindings.length; i++) {
         const binding = bindings[i];
         const credential = CredentialEngine.Instance.getCredentialById(binding.CredentialID);
@@ -142,7 +221,7 @@ async function tryBindingsWithFailover(
             status(request, `   ⚠️ Credential ${binding.CredentialID} not found (priority ${binding.Priority}), trying next...`);
             continue;
         }
-        const result = await tryResolveCredential(credential, `${source} priority ${binding.Priority}`, request, i < bindings.length - 1);
+        const result = await tryResolveCredential(credential, `${sourceLabel} priority ${binding.Priority}`, sourceTier, request, i < bindings.length - 1);
         if (result) return result;
     }
     return null;
@@ -151,10 +230,11 @@ async function tryBindingsWithFailover(
 /** Resolves one credential; `null` (never a throw) when it is inactive, expired or unreadable. */
 async function tryResolveCredential(
     credential: MJCredentialEntity,
-    source: string,
+    sourceLabel: string,
+    sourceTier: PlatformCredentialSource,
     request: PlatformCredentialRequest,
     hasMoreBindings: boolean
-): Promise<string | null> {
+): Promise<ResolvedPlatformAICredential | null> {
     try {
         if (!isCredentialUsable(credential, request)) {
             return null;
@@ -167,23 +247,28 @@ async function tryResolveCredential(
         const formatted = FormatCredentialValuesForAIDriver(resolved.values);
         if (!formatted) {
             if (hasMoreBindings) {
-                status(request, `   ⚠️ Credential "${credential.Name}" from ${source} resolved with empty values, trying next...`);
+                status(request, `   ⚠️ Credential "${credential.Name}" from ${sourceLabel} resolved with empty values, trying next...`);
             } else {
                 request.Logger?.Failure(
                     new Error(`Credential "${credential.Name}" resolved with empty values`),
-                    { credentialId: credential.ID, credentialName: credential.Name, source }
+                    { credentialId: credential.ID, credentialName: credential.Name, source: sourceLabel }
                 );
             }
             return null;
         }
-        status(request, `   🔐 Using credential from ${source}: "${credential.Name}"`);
-        return formatted;
+        status(request, `   🔐 Using credential from ${sourceLabel}: "${credential.Name}"`);
+        return {
+            Value: formatted,
+            CredentialID: credential.ID,
+            CredentialName: credential.Name,
+            Source: sourceTier,
+        };
     } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         if (hasMoreBindings) {
-            status(request, `   ⚠️ Failed to resolve credential "${credential.Name}" from ${source}: ${err.message}, trying next...`);
+            status(request, `   ⚠️ Failed to resolve credential "${credential.Name}" from ${sourceLabel}: ${err.message}, trying next...`);
         } else {
-            request.Logger?.Failure(err, { credentialId: credential.ID, credentialName: credential.Name, source });
+            request.Logger?.Failure(err, { credentialId: credential.ID, credentialName: credential.Name, source: sourceLabel });
         }
         return null;
     }

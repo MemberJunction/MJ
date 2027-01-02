@@ -634,10 +634,27 @@
                   {{ SelectedTranscript.SegmentCount }} segments · {{ SelectedTranscript.WordCount }} words
                 </span>
               }
+              @for (pLink of SelectedSessionProjects; track pLink.ProjectID) {
+                <mj-project-pill
+                  [LinkSummary]="pLink"
+                  Size="xs"
+                  (OpenHub)="OnOpenProjectPill($event.ID)">
+                </mj-project-pill>
+              }
             </div>
           </div>
 
           <div class="detail-header-actions">
+            <button
+              mjButton
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="notetaker-save-to-project-btn"
+              (click)="OpenSaveRecapToProject()">
+              <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
+              Save recap &amp; action items to Project
+            </button>
             @if (CanRetryTranscriptionForSelected) {
               <button
                 mjButton
@@ -1070,3 +1087,15 @@
     }
   </section>
 </div>
+
+<mj-link-to-project-dialog
+  [Visible]="ShowSaveToProjectDialog"
+  EntityName="MJ: Notetaker Sessions"
+  [RecordID]="SelectedSession?.ID || ''"
+  [DisplayLabel]="SelectedSession?.Title || 'Meeting Session'"
+  DefaultLinkType="Source"
+  [Provider]="Provider"
+  (VisibleChange)="ShowSaveToProjectDialog = $event"
+  (Linked)="OnSessionLinkedToProject($event)"
+  (Unlinked)="OnSessionUnlinkedFromProject()">
+</mj-link-to-project-dialog>

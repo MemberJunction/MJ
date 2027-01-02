@@ -291,8 +291,33 @@ export class MJInboxComposeModalController {
     this.Render();
   }
 
-  public Open(): void {
+  public Open(prefill?: { To?: InboxParticipantModel[] }): boolean {
+    const wasOpen = this.options.IsOpen;
     this.Update({ IsOpen: true });
+    if (prefill?.To && prefill.To.length > 0) {
+      if (wasOpen && this.hasUserAuthoredDraftContent()) {
+        return false;
+      }
+      const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
+      const accountAddr = this.draft.AccountAddress ?? null;
+      const seeded: InboxParticipantModel[] = prefill.To.filter((p) => Boolean(p.Address?.trim())).map((p) => ({
+        Name: p.Name?.trim() || p.Address.trim(),
+        Address: p.Address.trim(),
+        Role: 'To',
+        IsExternal: IsAddressExternal(p.Address.trim(), internalDomains, accountAddr),
+      }));
+      if (seeded.length > 0) {
+        this.draft = {
+          ...this.draft,
+          To: seeded,
+          ServerAudienceHash: null,
+          ExternalAcknowledged: false,
+        };
+        this.Render();
+        void this.refreshAudiencePreview();
+      }
+    }
+    return true;
   }
 
   /** Clear any tracked source draft reference after that draft row was explicitly discarded. */

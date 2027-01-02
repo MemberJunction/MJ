@@ -14,7 +14,8 @@
  */
 
 import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
-import type { ChatMessage, ChatMessageContent, IRealtimeSession } from '@memberjunction/ai';
+import { RunWithAIPrivacyScope, type ChatMessage, type ChatMessageContent, type IRealtimeSession } from '@memberjunction/ai';
+import { CollectAgentPrivacyRequirementIDs } from './helpers/AgentPrivacyScope.js';
 import type {
     AgentAction,
     AgentChatMessage,
@@ -295,8 +296,20 @@ export class BaseAgent extends BaseAgentContextBase {
                 params.contextUser,
             );
             this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
-            const runBody = (): Promise<ExecuteAgentResult<R>> =>
-                ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
+            const privacyRequirementIds = CollectAgentPrivacyRequirementIDs(params);
+            const runBody = (): Promise<ExecuteAgentResult<R>> => {
+                const exec = () => ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
+                if (privacyRequirementIds.length > 0 || params.configurationId) {
+                    return RunWithAIPrivacyScope(
+                        {
+                            RequirementIDs: privacyRequirementIds,
+                            ConfigurationId: params.configurationId,
+                        },
+                        exec
+                    );
+                }
+                return exec();
+            };
             const runWithUser = (): Promise<ExecuteAgentResult<R>> =>
                 params.contextUser
                     ? RLSSessionContext.Instance.RunWithUser(params.contextUser, runBody)

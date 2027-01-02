@@ -37,6 +37,7 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/StaticNumericLiteralCompliance.test.ts \
   src/__tests__/RawSqlPoolCompliance.test.ts \
   src/__tests__/PromptRunWriterCompliance.test.ts \
+  src/__tests__/NotificationWriterCompliance.test.ts \
   src/__tests__/RemoteOperationSurfaceCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
@@ -97,6 +98,7 @@ if [ "$status" -ne 0 ]; then
   echo "  primary-key assumptions         -> .claude/rules/data-access.md (Primary keys: never assume a column named ID)"
   echo "  entity serialization at egress  -> guides/FIELD_LEVEL_SECURITY_GUIDE.md (Building on field-level security)"
   echo "  AI Prompt Run written as a user -> build it with GetPromptRunLogEntityObject (@memberjunction/ai-core-plus), MJ#7634"
+  echo "  direct MJ: User Notifications   -> route through NotificationEngine.Instance.SendNotification (@memberjunction/notifications)"
   echo "  raw SQL Server pool.request()   -> route SQL through SQLServerDataProvider.ExecuteSQL / ExecuteSQLWithPool (never bypass executeSQLCore)"
   echo "  platform-name branch (SQL path) -> read the fact from the dialect's facets (@memberjunction/sql-dialect)"
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"

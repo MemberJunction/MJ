@@ -59,6 +59,18 @@ export class FakeElectronAppHost implements ElectronAppHost {
     public Packaged = true;
     public BadgeCount = 0;
     public RegisteredProtocols: string[] = [];
+    public AppUserModelId: string | null = null;
+    public LoginItemSettings: {
+        OpenAtLogin: boolean;
+        OpenAsHidden?: boolean;
+        WasOpenedAtLogin?: boolean;
+        WasOpenedAsHidden?: boolean;
+        Args?: readonly string[];
+    } = {
+        OpenAtLogin: false,
+    };
+    public LastGetLoginItemOptions: { readonly Args?: readonly string[] } | undefined;
+    public FocusCalls = 0;
     public RelaunchCalls: ElectronRelaunchOptions[] = [];
     public QuitCount = 0;
     public readonly UserDataPath: string;
@@ -96,6 +108,43 @@ export class FakeElectronAppHost implements ElectronAppHost {
             this.RegisteredProtocols.push(protocol);
         }
         return true;
+    }
+
+    public SetAppUserModelId(appId: string): void {
+        this.AppUserModelId = appId;
+    }
+
+    public GetLoginItemSettings(options?: { readonly Args?: readonly string[] }): {
+        readonly OpenAtLogin: boolean;
+        readonly OpenAsHidden?: boolean;
+        readonly WasOpenedAtLogin?: boolean;
+        readonly WasOpenedAsHidden?: boolean;
+    } {
+        this.LastGetLoginItemOptions = options;
+        return {
+            OpenAtLogin: this.LoginItemSettings.OpenAtLogin,
+            ...(this.LoginItemSettings.OpenAsHidden !== undefined
+                ? { OpenAsHidden: this.LoginItemSettings.OpenAsHidden }
+                : {}),
+            ...(this.LoginItemSettings.WasOpenedAtLogin !== undefined
+                ? { WasOpenedAtLogin: this.LoginItemSettings.WasOpenedAtLogin }
+                : {}),
+            ...(this.LoginItemSettings.WasOpenedAsHidden !== undefined
+                ? { WasOpenedAsHidden: this.LoginItemSettings.WasOpenedAsHidden }
+                : {}),
+        };
+    }
+
+    public SetLoginItemSettings(settings: {
+        readonly OpenAtLogin: boolean;
+        readonly OpenAsHidden?: boolean;
+        readonly Args?: readonly string[];
+    }): void {
+        this.LoginItemSettings = { ...settings };
+    }
+
+    public Focus(): void {
+        this.FocusCalls += 1;
     }
 
     public RequestSingleInstanceLock(): boolean {
@@ -148,12 +197,14 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     public Minimized = false;
     public Maximized = false;
     public FullScreen = false;
+    public OverlayBadgeCount = 0;
     public AlwaysOnTop: boolean;
     public AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
     public IgnoreMouseEvents = false;
     public ForwardMouseEvents = false;
     private bounds: DisplayBounds;
     private readonly listeners = new Map<ElectronWindowEventName, Set<() => void>>();
+    private readonly beforeCloseListeners = new Set<(preventDefault: () => void) => void>();
 
     constructor(id: number, options: ElectronBrowserWindowOptions) {
         this.Id = id;
@@ -196,7 +247,33 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     }
 
     public Close(): void {
+        let prevented = false;
+        for (const listener of Array.from(this.beforeCloseListeners)) {
+            listener(() => {
+                prevented = true;
+            });
+        }
+        if (prevented) {
+            return;
+        }
         this.Destroy();
+    }
+
+    public OnBeforeClose(listener: (preventDefault: () => void) => void): () => void {
+        this.beforeCloseListeners.add(listener);
+        return () => this.beforeCloseListeners.delete(listener);
+    }
+
+    public Restore(): void {
+        this.Minimized = false;
+    }
+
+    public IsMinimized(): boolean {
+        return this.Minimized;
+    }
+
+    public SetOverlayBadge(count: number): void {
+        this.OverlayBadgeCount = count;
     }
 
     public Destroy(): void {
@@ -430,6 +507,7 @@ export class FakeGlobalShortcutHost implements ElectronGlobalShortcutHost {
 export class FakeTrayHost implements ElectronTrayHost {
     public ToolTip = '';
     public Title = '';
+    public UnreadBadgeCount = 0;
     public MenuItems: readonly ElectronTrayMenuItem[] = [];
     public Bounds: DisplayBounds = { X: 1620, Y: 0, Width: 28, Height: 24 };
     public Destroyed = false;
@@ -441,6 +519,10 @@ export class FakeTrayHost implements ElectronTrayHost {
 
     public SetTitle(title: string): void {
         this.Title = title;
+    }
+
+    public SetUnreadBadge(count: number): void {
+        this.UnreadBadgeCount = count;
     }
 
     public SetContextMenu(items: readonly ElectronTrayMenuItem[]): void {

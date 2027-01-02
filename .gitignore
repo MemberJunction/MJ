@@ -122,6 +122,7 @@ Schema Files/
 # Keep hand-written documentation alongside generated TypeDoc output.
 /docs/*
 !/docs/assets/
+!/docs/images/
 !/docs/decisions/
 !/docs/performance/
 !/docs/telemetry-shareable-schema.md
@@ -220,7 +221,7 @@ packages/MJExplorer/src/environments/environment.development.ts.msal.bak
 packages/DBAutoDoc/autocare-config.json
 
 # Local test/credential directories
-amith-sf/
+# Local scratch directories
 benchmark-*/
 !packages/TestingFramework/integration-test-suite/benchmark-logs/
 !packages/TestingFramework/integration-test-suite/benchmark-logs/**

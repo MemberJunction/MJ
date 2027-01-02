@@ -277,4 +277,142 @@ describe('MJConnectAccountDialogComponent (Shared L2 Connect Account Dialog)', (
         expect(savedBindings[0]).toMatchObject({ TargetEntityID: 'ent-apps', TargetRecordID: 'app-kh', IsEnabled: true });
         expect(savedBindings[1]).toMatchObject({ TargetEntityID: 'ent-agents', TargetRecordID: 'agent-cos-1', IsEnabled: true });
     });
+
+    it('ReconnectTarget auto-jumps directly to Step 2 Reconnect with matched account and missing OAuth scopes pre-selected', async () => {
+        const m365Type: ConnectDialogAccountTypeItem = {
+            ...makeM365Type(),
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Mail.ReadWrite', label: 'Outlook Email' },
+                { scope: 'Team.ReadBasic.All', label: 'Teams List' },
+                { scope: 'Channel.ReadBasic.All', label: 'Teams Channels' },
+                { scope: 'ChannelMessage.Read.All', label: 'Teams Channel Messages' },
+            ],
+        };
+        const existingAccount = {
+            ID: 'uca-alex-m365',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Alex Northstar Industrial M365',
+            ExternalEmail: 'alex.morgan@northstar.example',
+            Status: 'Connected',
+            Scopes: 'User.Read Mail.ReadWrite',
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const clientStub = {
+            LoadConnectDialogCatalog: vi.fn(async () => ({
+                AccountTypes: [m365Type],
+                ConnectedAccounts: [existingAccount],
+                AccountBindings: [],
+                AgentTargets: [],
+                ApplicationTargets: [],
+                InboxChannelTypes: [],
+                InboxAccounts: [
+                    {
+                        ID: 'inbox-teams-ch-1',
+                        ChannelTypeID: TEAMS_CHANNEL_ID,
+                        UserConnectedAccountID: 'uca-alex-m365',
+                        DisplayLabel: 'Teams Channels',
+                        AddressOrHandle: 'alex.morgan@northstar.example',
+                        IsActive: true,
+                    },
+                ],
+            })),
+        } as unknown as ConnectedAccountsClientService;
+
+        const fixture = RenderComponentFixture(MJConnectAccountDialogComponent, {
+            imports: [MJConnectAccountDialogComponent],
+            providers: [{ provide: ConnectedAccountsClientService, useValue: clientStub }],
+            inputs: {
+                Controlled: false,
+                ReconnectTarget: {
+                    InboxAccountId: 'inbox-teams-ch-1',
+                    DriverClass: 'TeamsDelegatedChannels',
+                    EmailOrHandle: 'alex.morgan@northstar.example',
+                    RequiredScopes: [
+                        'Team.ReadBasic.All',
+                        'Channel.ReadBasic.All',
+                        'ChannelMessage.Read.All',
+                    ],
+                },
+                Visible: true,
+            },
+        });
+
+        await vi.waitFor(() => {
+            expect(fixture.componentInstance.Step).toBe('configure');
+        });
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.DialogTitle).toBe('Reconnect Microsoft 365');
+        expect(fixture.componentInstance.ExistingAccount?.ID).toBe('uca-alex-m365');
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Team.ReadBasic.All')).toBe(true);
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Channel.ReadBasic.All')).toBe(true);
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('ChannelMessage.Read.All')).toBe(true);
+    });
+
+    it('Opus H2 & L2: ReconnectTarget never overwrites a sibling account when email does not match exactly and drops unknown scopes', async () => {
+        const m365Type: ConnectDialogAccountTypeItem = {
+            ...makeM365Type(),
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Team.ReadBasic.All', label: 'Teams List' },
+            ],
+        };
+        const accountA = {
+            ID: 'uca-m365-a',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Personal alice@contoso.com mirror',
+            ExternalEmail: 'other-a@contoso.com',
+            Status: 'Connected',
+        } as unknown as MJUserConnectedAccountEntity;
+        const accountB = {
+            ID: 'uca-m365-b',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Work Account B',
+            ExternalEmail: 'other-b@contoso.com',
+            Status: 'Connected',
+        } as unknown as MJUserConnectedAccountEntity;
+
+        const clientStub = {
+            LoadConnectDialogCatalog: vi.fn(async () => ({
+                AccountTypes: [m365Type],
+                ConnectedAccounts: [accountA, accountB],
+                AccountBindings: [],
+                AgentTargets: [],
+                ApplicationTargets: [],
+                InboxChannelTypes: [],
+                InboxAccounts: [],
+            })),
+        } as unknown as ConnectedAccountsClientService;
+
+        const fixture = RenderComponentFixture(MJConnectAccountDialogComponent, {
+            imports: [MJConnectAccountDialogComponent],
+            providers: [{ provide: ConnectedAccountsClientService, useValue: clientStub }],
+            inputs: {
+                Controlled: false,
+                ReconnectTarget: {
+                    InboxAccountId: 'inbox-unlinked',
+                    DriverClass: 'TeamsDelegatedChannels',
+                    EmailOrHandle: 'alice@contoso.com',
+                    RequiredScopes: ['Team.ReadBasic.All', 'Unknown.Injected.Scope'],
+                },
+                Visible: true,
+            },
+        });
+
+        await vi.waitFor(() => {
+            expect(fixture.componentInstance.Step).toBe('configure');
+        });
+        fixture.detectChanges();
+
+        // Never falls back to fuzzy label match or typeAccounts[0] (Opus H2)
+        expect(fixture.componentInstance.ExistingAccount).toBeNull();
+        expect(fixture.componentInstance.DialogTitle).toBe('Connect Microsoft 365');
+        // Known scope selected, unknown scope dropped (Opus L2)
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Team.ReadBasic.All')).toBe(true);
+        expect(fixture.componentInstance.SelectedOAuthScopes.has('Unknown.Injected.Scope')).toBe(false);
+    });
 });

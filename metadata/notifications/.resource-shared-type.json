@@ -8,10 +8,14 @@
     "AllowUserPreference": true,
     "EmailTemplateID": "@lookup:MJ: Templates.Name=Resource Shared - Email",
     "SMSTemplateID": null,
-    "Icon": "fa-share-nodes",
-    "Color": "#2196F3",
+    "Icon": "fa-solid fa-share-nodes",
+    "Color": "#2563EB",
     "AutoExpireDays": 30,
-    "Priority": 10
+    "Priority": 10,
+    "DefaultPriority": "Normal",
+    "DefaultNeedsAction": false,
+    "CardDriverClass": "ShareNotificationCard",
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "818FF354-9067-4FF5-AEB3-D49EADD4E067"

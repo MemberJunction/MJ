@@ -28,6 +28,10 @@ import {
   type InboxMeetingInviteModel,
 } from '@memberjunction/inbox-core';
 import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-parser.js';
+import {
+  ExtractVerifiedNotificationDedupFromHeaders,
+  SanitizeAllowedOutboundNotificationHeaders,
+} from '../feed/notification-email-dedup.js';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
@@ -59,6 +63,8 @@ import {
   type InboxChannelCapabilities,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
+  type InboxEmptyTrashProviderResult,
+  type InboxListDeletedItemsProviderResult,
   type InboxDispatchInput,
   type InboxDispatchReceipt,
   type InboxExecuteProviderActionInput,
@@ -700,6 +706,7 @@ export interface BuildGmailRfc2822MessageParams {
   References?: string | null;
   CorrelationThreadID?: string | null;
   CorrelationMessageID?: string | null;
+  ExtraHeaders?: Record<string, string>;
   Attachments?: ReadonlyArray<InboxOutboundAttachment>;
   BoundarySeed?: string;
   Date?: Date;
@@ -745,6 +752,15 @@ export function BuildGmailRfc2822Message(params: BuildGmailRfc2822MessageParams)
   }
   if (params.CorrelationMessageID && sanitizeHeaderValue(params.CorrelationMessageID)) {
     headers.push(`X-MJ-Message-ID: ${sanitizeHeaderValue(params.CorrelationMessageID)}`);
+  }
+  const safeExtraHeaders = SanitizeAllowedOutboundNotificationHeaders(params.ExtraHeaders);
+  if (safeExtraHeaders) {
+    for (const [name, val] of Object.entries(safeExtraHeaders)) {
+      const safeVal = sanitizeHeaderValue(val);
+      if (safeVal) {
+        headers.push(`${name}: ${safeVal}`);
+      }
+    }
   }
   headers.push('MIME-Version: 1.0');
 
@@ -1013,7 +1029,7 @@ async function gmailFetchJson<T>(
   accessToken: string,
   pathAndQuery: string,
   operation: string,
-  init?: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number },
+  init?: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number },
 ): Promise<T> {
   const url = `${GMAIL_API_BASE_URL}${pathAndQuery}`;
   const method = init?.method ?? 'GET';
@@ -1040,7 +1056,14 @@ async function gmailFetchJson<T>(
     const retryAfterSeconds = ParseRetryAfterSeconds(res.headers.get('retry-after'));
     throw createGmailHttpError(operation, res.status, errBody, res.statusText, retryAfterSeconds);
   }
-  return (await res.json()) as T;
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text || !text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 function isGmailHttpError(err: unknown): err is GmailHttpError {
@@ -1152,6 +1175,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
     SupportsSnoozeFolderMirror: true,
+    SupportsArchive: true,
+    SupportsDelete: true,
+    SupportsTrash: true,
+    SupportsRestoreFromTrash: true,
+    SupportsEmptyTrash: true,
   };
 
   /**
@@ -1487,9 +1515,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     msgId: string,
     mailbox: string,
     extracted: ReturnType<typeof ExtractGmailMimeContent>,
+    envelope?: { SenderEmail?: string | null; SenderName?: string | null; Subject?: string | null },
   ): Promise<InboxMeetingInviteModel | null> {
+    const icsOptions = {
+      SelfEmail: mailbox,
+      SenderEmail: envelope?.SenderEmail,
+      SenderName: envelope?.SenderName,
+      FallbackSubject: envelope?.Subject,
+    };
     for (const rawIcs of extracted.InlineCalendarParts) {
-      const parsed = ParseIcsCalendarInvite(rawIcs, { SelfEmail: mailbox });
+      const parsed = ParseIcsCalendarInvite(rawIcs, icsOptions);
       if (parsed) return parsed;
     }
     for (const calAtt of extracted.CalendarAttachments) {
@@ -1500,9 +1535,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           'messages.attachments.get(ics)',
         );
         if (resp?.data) {
-          const parsed = ParseIcsCalendarInvite(DecodeGmailBase64UrlToUtf8(resp.data), {
-            SelfEmail: mailbox,
-          });
+          const parsed = ParseIcsCalendarInvite(DecodeGmailBase64UrlToUtf8(resp.data), icsOptions);
           if (parsed) return parsed;
         }
       } catch (err) {
@@ -1590,6 +1623,15 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
     }
 
+    const notificationDedup = ExtractVerifiedNotificationDedupFromHeaders(headers);
+    const extraMeta: Record<string, unknown> = {};
+    if (meetingInvite) {
+      extraMeta['meetingInvite'] = meetingInvite;
+    }
+    if (notificationDedup) {
+      extraMeta['mjNotification'] = notificationDedup;
+    }
+
     return {
       ProviderThreadID: msg.threadId?.trim() || msg.id,
       ProviderMessageID: msg.id,
@@ -1612,7 +1654,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       IsArchived: isArchived,
       OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
-      ...(meetingInvite ? { ExtraMetadata: { meetingInvite } } : {}),
+      ...(Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };
   }
@@ -1758,7 +1800,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       }
 
       const extracted = ExtractGmailMimeContent(fullMsg.payload);
-      const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted);
+      const msgHeaders = fullMsg.payload?.headers ?? [];
+      const parsedFromHeader = ParseRfc5322Address(getGmailHeaderValue(msgHeaders, 'From') ?? '');
+      const rawSubjectHeader = getGmailHeaderValue(msgHeaders, 'Subject');
+      const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted, {
+        SenderEmail: parsedFromHeader?.Address ?? null,
+        SenderName: parsedFromHeader?.Name ?? null,
+        Subject: rawSubjectHeader ? DecodeRfc2047EncodedWords(rawSubjectHeader).trim() : null,
+      });
       items.push(
         this.mapGmailMessageToSyncItem(
           fullMsg,
@@ -2011,6 +2060,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       References: threading.References,
       CorrelationThreadID: shouldStampCorrelation ? input.CorrelationThreadID : null,
       CorrelationMessageID: shouldStampCorrelation ? input.CorrelationMessageID : null,
+      ...(input.ExtraHeaders ? { ExtraHeaders: input.ExtraHeaders } : {}),
       Attachments: input.Attachments,
     });
 
@@ -2558,6 +2608,66 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       case 'Unstar':
         modifyBody = { removeLabelIds: ['STARRED'] };
         break;
+      case 'Delete':
+      case 'Restore':
+      case 'PermanentDelete': {
+        for (const msgId of remainingIds) {
+          try {
+            if (input.Action === 'Delete') {
+              await gmailFetchJson<GmailMessageResource>(
+                auth.AccessToken,
+                `/messages/${encodeURIComponent(msgId)}/trash`,
+                'messages.trash',
+                { method: 'POST' },
+              );
+            } else if (input.Action === 'Restore') {
+              await gmailFetchJson<GmailMessageResource>(
+                auth.AccessToken,
+                `/messages/${encodeURIComponent(msgId)}/untrash`,
+                'messages.untrash',
+                { method: 'POST' },
+              );
+              await gmailFetchJson<GmailMessageResource>(
+                auth.AccessToken,
+                `/messages/${encodeURIComponent(msgId)}/modify`,
+                'messages.modify(Restore:INBOX)',
+                { method: 'POST', body: { addLabelIds: ['INBOX'] } },
+              );
+            } else {
+              try {
+                await gmailFetchJson<void>(
+                  auth.AccessToken,
+                  `/messages/${encodeURIComponent(msgId)}`,
+                  'messages.delete',
+                  { method: 'DELETE' },
+                );
+              } catch (delErr) {
+                if (isGmailHttpError(delErr) && delErr.StatusCode === 404) {
+                  // Already deleted in Gmail
+                } else if (isGmailHttpError(delErr) && delErr.StatusCode === 403) {
+                  throw new Error(
+                    "Gmail permanent deletion requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently delete messages.",
+                  );
+                } else {
+                  throw delErr;
+                }
+              }
+            }
+            updatedCount++;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`GmailOAuthInboxProvider.ApplyAction(${input.Action}) failed for '${msgId}': ${message}`);
+            errors.push(message);
+          }
+        }
+        return {
+          Success: errors.length === 0,
+          PropagatedToSource: updatedCount > 0,
+          UpdatedCount: updatedCount,
+          ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+          ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+        };
+      }
       default:
         return {
           Success: errors.length === 0,
@@ -2589,6 +2699,197 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       PropagatedToSource: updatedCount > 0,
       UpdatedCount: updatedCount,
       ...(snoozeMirrorOutcomes.length > 0 ? { SnoozeMirrorOutcomes: snoozeMirrorOutcomes } : {}),
+      ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
+    };
+  }
+
+  public override async ListDeletedItems(
+    ctx: InboxChannelProviderContext,
+    options?: { Limit?: number },
+  ): Promise<InboxListDeletedItemsProviderResult> {
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const maxResults = Math.max(1, Math.min(50, Math.floor(options?.Limit ?? 50)));
+    try {
+      const listRes = await gmailFetchJson<{ messages?: Array<{ id?: string; threadId?: string }> }>(
+        auth.AccessToken,
+        `/messages?labelIds=TRASH&includeSpamTrash=true&maxResults=${maxResults}`,
+        'messages.list(TRASH)',
+      );
+      const ids = (listRes.messages ?? [])
+        .map((m) => m.id?.trim())
+        .filter((id): id is string => Boolean(id));
+      if (ids.length === 0) {
+        return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+      }
+
+      const catalog = await this.fetchLabelCatalog(auth.AccessToken);
+      const items: NormalizedSyncItem[] = [];
+      for (const msgId of ids) {
+        try {
+          const fullMsg = await gmailFetchJson<GmailMessageResource>(
+            auth.AccessToken,
+            `/messages/${encodeURIComponent(msgId)}?format=full`,
+            'messages.get(TRASH)',
+          );
+          const extracted = ExtractGmailMimeContent(fullMsg.payload);
+          const mapped = this.mapGmailMessageToSyncItem(
+            fullMsg,
+            auth.Mailbox,
+            catalog,
+            ctx.InternalDomains ?? [],
+            extracted,
+            null,
+          );
+          items.push({ ...mapped, IsDeleted: true, IsArchived: false });
+        } catch (err) {
+          if (isGmailHttpError(err) && err.StatusCode === 404) {
+            continue;
+          }
+          LogError(
+            `GmailOAuthInboxProvider.ListDeletedItems skipped message '${msgId}': ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      if (items.length === 0) {
+        return { Success: true, SyncedThreads: 0, SyncedMessages: 0 };
+      }
+      const persisted = await PersistNormalizedSyncItems(
+        { ...ctx, ChannelDriver: this },
+        items,
+        'GmailOAuthInboxProvider.ListDeletedItems',
+      );
+      return {
+        Success: true,
+        SyncedThreads: persisted.SyncedThreads,
+        SyncedMessages: persisted.SyncedMessages,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public override async EmptyTrash(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxEmptyTrashProviderResult> {
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        DeletedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const allIds: string[] = [];
+    let pageToken: string | undefined;
+    const maxPages = 20;
+    try {
+      for (let page = 0; page < maxPages; page++) {
+        const query =
+          `/messages?labelIds=TRASH&includeSpamTrash=true&maxResults=100` +
+          (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+        const listRes = await gmailFetchJson<{
+          messages?: Array<{ id?: string }>;
+          nextPageToken?: string;
+        }>(auth.AccessToken, query, 'messages.list(TRASH:empty)');
+        for (const row of listRes.messages ?? []) {
+          if (row.id?.trim()) allIds.push(row.id.trim());
+        }
+        pageToken = listRes.nextPageToken?.trim() || undefined;
+        if (!pageToken) break;
+      }
+    } catch (err) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        DeletedCount: 0,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const hasMore = Boolean(pageToken);
+    if (allIds.length === 0) {
+      return { Success: !hasMore, PropagatedToSource: true, DeletedCount: 0, ...(hasMore ? { HasMore: true } : {}) };
+    }
+
+    let deletedCount = 0;
+    const errors: string[] = [];
+    const batchSize = 500; // Gmail messages.batchDelete allows up to 1,000 IDs per call; 500 keeps payload sizes modest
+    let scopeDenied = false;
+    for (let i = 0; i < allIds.length && !scopeDenied; i += batchSize) {
+      const chunk = allIds.slice(i, i + batchSize);
+      try {
+        await gmailFetchJson<void>(
+          auth.AccessToken,
+          '/messages/batchDelete',
+          'messages.batchDelete(TRASH)',
+          { method: 'POST', body: { ids: chunk } },
+        );
+        deletedCount += chunk.length;
+      } catch (batchErr) {
+        if (isGmailHttpError(batchErr) && batchErr.StatusCode === 403) {
+          errors.push(
+            "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
+          );
+          scopeDenied = true;
+          break;
+        }
+        for (const msgId of chunk) {
+          try {
+            await gmailFetchJson<void>(
+              auth.AccessToken,
+              `/messages/${encodeURIComponent(msgId)}`,
+              'messages.delete(TRASH)',
+              { method: 'DELETE' },
+            );
+            deletedCount++;
+          } catch (delErr) {
+            if (isGmailHttpError(delErr) && delErr.StatusCode === 404) {
+              deletedCount++;
+            } else if (isGmailHttpError(delErr) && delErr.StatusCode === 403) {
+              errors.push(
+                "Gmail Empty Deleted requires the 'https://mail.google.com/' OAuth scope. Reconnect Google with full Gmail access to permanently empty Trash.",
+              );
+              scopeDenied = true;
+              break;
+            } else {
+              errors.push(delErr instanceof Error ? delErr.message : String(delErr));
+            }
+          }
+        }
+      }
+    }
+
+    if (hasMore) {
+      errors.push(
+        'Gmail Trash has more items than could be emptied in one pass; run Empty Deleted again to finish.',
+      );
+    }
+    return {
+      Success: errors.length === 0 && !hasMore,
+      PropagatedToSource: deletedCount > 0,
+      DeletedCount: deletedCount,
+      ...(hasMore ? { HasMore: true } : {}),
       ...(errors.length > 0 ? { ErrorMessage: errors.join('; ') } : {}),
     };
   }

@@ -255,7 +255,7 @@ describe('Deliverable 1 — Sandboxed HTML & Formatted Markdown Attachment Previ
 });
 
 describe('Deliverable 2 — In-Inbox + Connect Account triggers (Channel Registry, Empty State, Left Rail)', () => {
-  it('renders + Connect Account as leftmost primary button in Channel Registry modal and invokes OnConnectAccount', () => {
+  it('renders + Connect Account primary button in Connected Accounts modal header & empty state and invokes OnConnectAccount', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const onConnect = vi.fn();
@@ -270,13 +270,17 @@ describe('Deliverable 2 — In-Inbox + Connect Account triggers (Channel Registr
     });
     ctrl.Mount(host);
 
-    const footerActions = host.querySelectorAll<HTMLButtonElement>('.mj-inbox-modal-footer .mj-inbox-modal-actions button');
-    expect(footerActions.length).toBeGreaterThanOrEqual(2);
-    // Primary action button ALWAYS leftmost
-    expect(footerActions[0]!.dataset['testid']).toBe('inbox-channels-connect-account-btn');
-    expect(footerActions[0]!.textContent).toContain('Connect Account');
+    const headerConnectBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-header-connect-btn"]');
+    expect(headerConnectBtn).not.toBeNull();
+    expect(headerConnectBtn!.textContent).toContain('Connect Account');
 
-    footerActions[0]!.click();
+    // Sticky footer still keeps primary Save Changes left of Cancel
+    const footerActions = host.querySelectorAll<HTMLButtonElement>('.mj-inbox-modal-footer .mj-inbox-modal-actions button');
+    expect(footerActions.length).toBe(2);
+    expect(footerActions[0]!.dataset['testid']).toBe('inbox-channels-save-btn');
+    expect(footerActions[1]!.dataset['testid']).toBe('inbox-channels-cancel-btn');
+
+    headerConnectBtn!.click();
     expect(onConnect).toHaveBeenCalledTimes(1);
     expect(ctrl.GetIsOpen()).toBe(false);
 

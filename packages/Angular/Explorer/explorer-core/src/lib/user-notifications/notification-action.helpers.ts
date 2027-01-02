@@ -315,6 +315,7 @@ export async function MarkNotificationAsRead(
     notificationEntity = notification;
   } else {
     const md = provider ?? Metadata.Provider;
+    // notification-writer-ok: client-side read-state toggle on caller's own notification
     notificationEntity = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications');
     await notificationEntity.Load(notificationId);
     notificationEntity.Unread = !bRead;
@@ -395,9 +396,12 @@ export async function HandlePushNotificationToastClick(
     }
     if (entity) {
       void MarkNotificationAsRead(entity, true, null, deps.Provider);
-      if (NavigateToNotificationTarget(entity, deps)) {
-        return true;
-      }
+    }
+    if (await openInboxNotification(notificationId, deps)) {
+      return true;
+    }
+    if (entity && NavigateToNotificationTarget(entity, deps)) {
+      return true;
     }
   }
 
@@ -689,10 +693,39 @@ async function openMjSchemeDeepLink(
   if (kind === 'record' && segments.length === 2) {
     return openEntityRecordByDeepLink(segments[0], segments[1], deps);
   }
+  if (kind === 'inbox') {
+    const notificationId = parsed.searchParams.get('notification') ?? parsed.searchParams.get('notificationId') ?? '';
+    return openInboxNotification(notificationId, deps);
+  }
+  if (kind === 'open' && segments.length > 0) {
+    const targetPath = `/${segments.join('/')}${parsed.search}`;
+    return openRelativeRouteDeepLink(targetPath, deps);
+  }
   if (kind === 'approval' && segments.length === 1) {
     return openApprovalRequest(segments[0], deps);
   }
   return false;
+}
+
+async function openInboxNotification(
+  notificationId: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const inboxApp = deps.AppManager.GetAppByName('Inbox') ?? deps.AppManager.GetAppByPath?.('inbox');
+  if (!inboxApp) {
+    return false;
+  }
+  const trimmedId = notificationId.trim();
+  const queryParams: Record<string, string> = trimmedId ? { notification: trimmedId } : {};
+  const navItems = await inboxApp.GetNavItems?.();
+  const defaultNavName = navItems?.find((n) => n.isDefault)?.Label ?? navItems?.[0]?.Label ?? 'Inbox';
+  await deps.NavigationService.OpenNavItemByName(
+    defaultNavName,
+    queryParams,
+    inboxApp.ID,
+    Object.keys(queryParams).length > 0 ? { queryParams } : undefined,
+  );
+  return true;
 }
 
 async function openRelativeRouteDeepLink(
@@ -737,6 +770,10 @@ async function openAppRouteSegments(
     return false;
   }
   const section = segments[0].toLowerCase();
+  if (section === 'inbox') {
+    const notificationId = searchParams.get('notification') ?? searchParams.get('notificationId') ?? '';
+    return openInboxNotification(notificationId, deps);
+  }
   if (section === 'chat' || section === 'conversations') {
     return openChatRouteSegments(segments.slice(1), searchParams, deps);
   }

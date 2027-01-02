@@ -52,6 +52,10 @@ export interface InboxRuleActions {
   SmartOverrideInstructions?: string;
   /** Optional `MJ: AI Prompts.ID` used for the second-pass Smart-Model Final Override. */
   SmartOverridePromptID?: string;
+  /** Optional `MJ: Projects.ID` to link the matched thread into via `ProjectRecordLink`. */
+  LinkToProjectID?: string;
+  /** Optional `MJ: Project Link Types.Name` (default `'Reference'`) used with `LinkToProjectID`. */
+  LinkToProjectTypeName?: string;
 }
 
 /**
@@ -102,6 +106,14 @@ export interface MatchedRuleAgentTrigger {
   AgentID: string;
 }
 
+/** Compiled Cross-App Project link emitted by a matched deterministic rule. */
+export interface MatchedRuleProjectLink {
+  RuleID: string;
+  RuleName: string;
+  ProjectID: string;
+  LinkTypeName?: string;
+}
+
 /**
  * Aggregated deterministic rule outcomes for a single message/thread evaluation.
  */
@@ -122,6 +134,7 @@ export interface InboxRuleEvaluationResult {
   ProviderActions: MatchedRuleProviderAction[];
   TriggerActions: MatchedRuleActionTrigger[];
   TriggerAgents: MatchedRuleAgentTrigger[];
+  LinkProjects: MatchedRuleProjectLink[];
   SmartOverridePromptID: string | null;
   SmartOverrideInstructions: string | null;
 }
@@ -197,6 +210,8 @@ export function ValidateInboxRuleJson(
     'TriggerAgentID',
     'SmartOverridePromptID',
     'SmartOverrideInstructions',
+    'LinkToProjectID',
+    'LinkToProjectTypeName',
   ] as const) {
     const val = actions[field];
     if (val !== undefined && val !== null && typeof val !== 'string') {
@@ -291,6 +306,7 @@ export function EvaluateDeterministicRules(
     ProviderActions: [],
     TriggerActions: [],
     TriggerAgents: [],
+    LinkProjects: [],
     SmartOverridePromptID: null,
     SmartOverrideInstructions: null,
   };
@@ -477,6 +493,21 @@ function applyRuleActions(
       RuleName: rule.Name,
       AgentID: actions.TriggerAgentID.trim(),
     });
+  }
+  if (typeof actions.LinkToProjectID === 'string' && actions.LinkToProjectID.trim()) {
+    const projectId = actions.LinkToProjectID.trim();
+    if (!target.LinkProjects.some((lp) => UUIDsEqual(lp.ProjectID, projectId))) {
+      const linkTypeName =
+        typeof actions.LinkToProjectTypeName === 'string' && actions.LinkToProjectTypeName.trim()
+          ? actions.LinkToProjectTypeName.trim()
+          : undefined;
+      target.LinkProjects.push({
+        RuleID: rule.ID,
+        RuleName: rule.Name,
+        ProjectID: projectId,
+        ...(linkTypeName ? { LinkTypeName: linkTypeName } : {}),
+      });
+    }
   }
   if (
     typeof actions.SmartOverridePromptID === 'string' &&

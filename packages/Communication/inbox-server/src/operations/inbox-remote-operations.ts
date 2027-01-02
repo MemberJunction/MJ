@@ -1,4 +1,5 @@
 import { UUIDMap } from '@memberjunction/global';
+import type { ChannelSubscriptionConfig } from '@memberjunction/inbox-core';
 import { StripSenderCandidatesFromMetadataJSON } from '../front-door/front-door-context.js';
 import { ResolveEffectiveInboxCachePolicy } from '../registries/base-channel-provider.js';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
@@ -18,13 +19,16 @@ import {
   InboxDraftReplyOperation,
   InboxGetAgentSlotContributionsOperation,
   InboxGetEffectiveGovernancePolicyOperation,
+  InboxGetNotificationOperation,
   InboxGetThreadOperation,
   InboxListChannelsOperation,
+  InboxListFeedOperation,
   InboxListRulesOperation,
   InboxListSnapshotsForRecordOperation,
   InboxListThreadsOperation,
   InboxMarkReadOperation,
   InboxPreviewAudienceOperation,
+  InboxPreviewNotificationEmailOperation,
   InboxPreviewPromotionOperation,
   InboxReplyToThreadOperation,
   InboxResolveEntityHovercardOperation,
@@ -33,6 +37,7 @@ import {
   InboxSearchOperation,
   InboxSendDraftOperation,
   InboxSendMessageOperation,
+  InboxSendTestNotificationEmailOperation,
   InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
@@ -50,10 +55,14 @@ import {
   type InboxGetAgentSlotContributionsOutput,
   type InboxGetEffectiveGovernancePolicyInput,
   type InboxGetEffectiveGovernancePolicyOutput,
+  type InboxGetNotificationInput,
+  type InboxGetNotificationOutput,
   type InboxGetThreadInput,
   type InboxGetThreadOutput,
   type InboxListChannelsInput,
   type InboxListChannelsOutput,
+  type InboxListFeedInput,
+  type InboxListFeedOutput,
   type InboxListRulesInput,
   type InboxListRulesOutput,
   type InboxListSnapshotsForRecordInput,
@@ -63,6 +72,8 @@ import {
   type InboxMarkReadInput,
   type InboxPreviewAudienceInput,
   type InboxPreviewAudienceOutput,
+  type InboxPreviewNotificationEmailInput,
+  type InboxPreviewNotificationEmailOutput,
   type InboxPreviewPromotionInput,
   type InboxPreviewPromotionOutput,
   type InboxReplyToThreadInput,
@@ -76,6 +87,8 @@ import {
   type InboxSendDraftInput,
   type InboxSendMessageInput,
   type InboxSendMessageOutput,
+  type InboxSendTestNotificationEmailInput,
+  type InboxSendTestNotificationEmailOutput,
   type InboxSetStarredInput,
   type InboxSimpleActionOutput,
   type InboxSubmitLinkFeedbackInput,
@@ -99,8 +112,10 @@ import type {
 import { IsAccountCoveredByOrgBackgroundSync, MAX_BACKGROUND_SYNC_INTERVAL_MINUTES } from '../engine/inbox-background-sync-policy.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
+import { UnifiedFeedService } from '../feed/unified-feed-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
+let cachedSharedUnifiedFeedService: UnifiedFeedService | null = null;
 
 /**
  * Lazily construct the shared `InboxService` so module import succeeds cleanly before
@@ -108,6 +123,13 @@ let cachedSharedInboxService: InboxService | null = null;
  */
 export function GetSharedInboxService(): InboxService {
   return getSharedInboxService();
+}
+
+export function GetSharedUnifiedFeedService(): UnifiedFeedService {
+  if (!cachedSharedUnifiedFeedService) {
+    cachedSharedUnifiedFeedService = new UnifiedFeedService(getSharedInboxService());
+  }
+  return cachedSharedUnifiedFeedService;
 }
 
 function getSharedInboxService(): InboxService {
@@ -319,11 +341,13 @@ export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
   }
 }
 
-/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context and authoritative caller-visible audience recipients (R5-L2). */
+/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context, authoritative caller-visible audience recipients (R5-L2), and resolved custom channel/chat icon URLs. */
 export interface InboxGetThreadOutputWithAudience extends InboxGetThreadOutput {
   FrontDoorContextJSON?: string;
   AudienceRecipientsJSON?: string;
   ReactionCapabilitiesJSON?: string;
+  ChannelIconUrl?: string | null;
+  ThreadAvatarUrl?: string | null;
 }
 
 /** Typed extension of {@link InboxPreviewAudienceInput} carrying an optional caller-owned draft ID (R5-L2). */
@@ -384,6 +408,8 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
         ? { AudienceRecipientsJSON: JSON.stringify(res.AudienceRecipients) }
         : {}),
       ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
+      ...(res.ChannelIconUrl ? { ChannelIconUrl: res.ChannelIconUrl } : {}),
+      ...(res.ThreadAvatarUrl ? { ThreadAvatarUrl: res.ThreadAvatarUrl } : {}),
     };
   }
 }
@@ -731,25 +757,39 @@ export class InboxArchiveOrSnoozeServerOperation extends InboxArchiveOrSnoozeOpe
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
+    const service = getSharedInboxService();
     if (input.Operation === 'Archive') {
-      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      const capCheck = await service.CanArchiveThread(provider, user, input.ThreadID);
+      if (!capCheck.Allowed) {
+        return { Success: false, ErrorMessage: capCheck.ErrorMessage ?? 'Archiving is not supported by this channel.' };
+      }
+      return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
         Status: 'Archived',
         IsArchived: true,
         SnoozedUntil: null,
       });
+    }
+    if (input.Operation === 'Delete') {
+      return await service.DeleteThread(provider, user, input.ThreadID);
+    }
+    if (input.Operation === 'Restore') {
+      return await service.RestoreThread(provider, user, input.ThreadID);
+    }
+    if (input.Operation === 'PermanentDelete') {
+      return await service.PermanentDeleteThread(provider, user, input.ThreadID);
     }
     if (input.Operation === 'Snooze') {
       const validation = ParseAndValidateSnoozeUntil(input.SnoozedUntil);
       if (!validation.Success || !validation.Date) {
         return { Success: false, ErrorMessage: validation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.' };
       }
-      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
         Status: 'Snoozed',
         IsArchived: false,
         SnoozedUntil: validation.Date,
       });
     }
-    return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+    return await service.UpdateAccessibleThread(provider, user, input.ThreadID, {
       Status: 'Open',
       IsArchived: false,
       SnoozedUntil: null,
@@ -1277,13 +1317,13 @@ function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] 
 }
 
 function normalizeComposeTargetInput(
-  target: InboxComposeTargetInput | undefined,
+  target: InboxComposeTargetInput | InboxComposeTarget | undefined,
 ): { Ok: true; Target: InboxComposeTarget | null } | { Ok: false; Error: string } {
   if (target === undefined || target === null) {
     return { Ok: true, Target: null };
   }
   if (typeof target !== 'object' || Array.isArray(target)) {
-    return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams).' };
+    return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams | TeamsChannel | GoogleChat).' };
   }
   if (target.Source === 'Email') {
     return { Ok: true, Target: { Source: 'Email' } };
@@ -1307,7 +1347,31 @@ function normalizeComposeTargetInput(
     }
     return { Ok: true, Target: { Source: 'Teams', ChatID: target.ChatID.trim() } };
   }
-  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, or Teams.' };
+  if (target.Source === 'TeamsChannel') {
+    if (typeof target.TeamID !== 'string' || !target.TeamID.trim() || typeof target.ChannelID !== 'string' || !target.ChannelID.trim()) {
+      return { Ok: false, Error: 'TeamsChannel ComposeTarget requires non-empty TeamID and ChannelID.' };
+    }
+    return {
+      Ok: true,
+      Target: { Source: 'TeamsChannel', TeamID: target.TeamID.trim(), ChannelID: target.ChannelID.trim() },
+    };
+  }
+  if (target.Source === 'GoogleChat') {
+    const spaceId = typeof target.SpaceID === 'string' ? target.SpaceID.trim() : '';
+    if (!spaceId) {
+      return { Ok: false, Error: 'GoogleChat ComposeTarget requires a non-empty SpaceID.' };
+    }
+    const rawThreadId = typeof target.ThreadID === 'string' ? target.ThreadID.trim() : '';
+    return {
+      Ok: true,
+      Target: {
+        Source: 'GoogleChat',
+        SpaceID: spaceId,
+        ThreadID: rawThreadId || null,
+      },
+    };
+  }
+  return { Ok: false, Error: 'Unsupported ComposeTarget.Source. Expected Email, Slack, Teams, TeamsChannel, or GoogleChat.' };
 }
 
 function normalizeCalendarResponseInput(
@@ -1447,6 +1511,53 @@ export class InboxGetParticipantAvatarServerOperation extends BaseRemotableOpera
       AccountID: input.AccountID,
       UserIdentifier: input.UserIdentifier,
     });
+  }
+}
+
+export interface InboxGetPersonProfileInput {
+  Email?: string | null;
+  DisplayName?: string | null;
+  ExternalUserID?: string | null;
+  AccountID?: string | null;
+  ProviderType?: string | null;
+  BypassCache?: boolean;
+}
+
+export interface InboxGetPersonProfileOutput {
+  Success: boolean;
+  ProfileJSON?: string;
+  Cached?: boolean;
+  Cacheable?: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetPersonProfile')
+export class InboxGetPersonProfileServerOperation extends BaseRemotableOperation<
+  InboxGetPersonProfileInput,
+  InboxGetPersonProfileOutput
+> {
+  public readonly OperationKey = 'Inbox.GetPersonProfile';
+
+  protected override async InternalExecute(
+    input: InboxGetPersonProfileInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetPersonProfileOutput> {
+    const res = await getSharedInboxService().GetPersonProfile(provider, user, {
+      Email: input.Email,
+      DisplayName: input.DisplayName,
+      ExternalUserID: input.ExternalUserID,
+      AccountID: input.AccountID,
+      ProviderType: input.ProviderType,
+      BypassCache: Boolean(input.BypassCache),
+    });
+    return {
+      Success: res.Success,
+      ProfileJSON: JSON.stringify(res.Profile),
+      Cached: res.Cached,
+      Cacheable: res.Cacheable,
+      ErrorMessage: res.ErrorMessage,
+    };
   }
 }
 
@@ -2216,6 +2327,101 @@ export class InboxSearchRecipientsServerOperation extends BaseRemotableOperation
   }
 }
 
+export interface InboxListDiscoverableChannelsOpInput {
+  AccountID: string;
+}
+
+export interface InboxListDiscoverableChannelsOpOutput {
+  Success: boolean;
+  AccountID: string;
+  ChannelsJSON: string;
+  SubscriptionJSON: string;
+  AdminConsentRequired?: boolean;
+  MissingScopesJSON?: string;
+  WarningMessage?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListDiscoverableChannels')
+export class InboxListDiscoverableChannelsServerOperation extends BaseRemotableOperation<
+  InboxListDiscoverableChannelsOpInput,
+  InboxListDiscoverableChannelsOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ListDiscoverableChannels';
+
+  protected override async InternalExecute(
+    input: InboxListDiscoverableChannelsOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListDiscoverableChannelsOpOutput> {
+    const res = await getSharedInboxService().ListDiscoverableChannels(provider, user, input.AccountID);
+    return {
+      Success: res.Success,
+      AccountID: res.AccountID,
+      ChannelsJSON: JSON.stringify(res.Channels),
+      SubscriptionJSON: JSON.stringify(res.Subscription),
+      ...(res.AdminConsentRequired ? { AdminConsentRequired: true } : {}),
+      ...(res.MissingScopes && res.MissingScopes.length > 0
+        ? { MissingScopesJSON: JSON.stringify(res.MissingScopes) }
+        : {}),
+      ...(res.WarningMessage ? { WarningMessage: res.WarningMessage } : {}),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+}
+
+export interface InboxUpdateChannelSubscriptionOpInput {
+  AccountID: string;
+  SubscriptionJSON?: string;
+  Subscription?: ChannelSubscriptionConfig;
+  ResetCursor?: boolean;
+}
+
+export interface InboxUpdateChannelSubscriptionOpOutput {
+  Success: boolean;
+  AccountID: string;
+  SubscriptionJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.UpdateChannelSubscription')
+export class InboxUpdateChannelSubscriptionServerOperation extends BaseRemotableOperation<
+  InboxUpdateChannelSubscriptionOpInput,
+  InboxUpdateChannelSubscriptionOpOutput
+> {
+  public readonly OperationKey = 'Inbox.UpdateChannelSubscription';
+
+  protected override async InternalExecute(
+    input: InboxUpdateChannelSubscriptionOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxUpdateChannelSubscriptionOpOutput> {
+    let parsedSubscription: unknown = input.Subscription;
+    if (parsedSubscription === undefined && typeof input.SubscriptionJSON === 'string') {
+      try {
+        parsedSubscription = JSON.parse(input.SubscriptionJSON) as unknown;
+      } catch {
+        return {
+          Success: false,
+          AccountID: input.AccountID,
+          ErrorMessage: 'SubscriptionJSON is not valid JSON.',
+        };
+      }
+    }
+    const res = await getSharedInboxService().UpdateChannelSubscription(provider, user, {
+      AccountID: input.AccountID,
+      Subscription: parsedSubscription,
+      ResetCursor: Boolean(input.ResetCursor),
+    });
+    return {
+      Success: res.Success,
+      AccountID: res.AccountID,
+      ...(res.Subscription ? { SubscriptionJSON: JSON.stringify(res.Subscription) } : {}),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
+  }
+}
+
 export interface InboxCheckAgentEmailAvailabilityInput {
   LocalPart: string;
   Domain: string;
@@ -2247,5 +2453,179 @@ export class InboxCheckAgentEmailAvailabilityServerOperation extends BaseRemotab
     user: UserInfo,
   ): Promise<InboxCheckAgentEmailAvailabilityOutput> {
     return getSharedInboxService().CheckAgentEmailAvailability(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListFeed')
+export class InboxListFeedServerOperation extends InboxListFeedOperation {
+  protected override async InternalExecute(
+    input: InboxListFeedInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListFeedOutput> {
+    return GetSharedUnifiedFeedService().ListFeed(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetNotification')
+export class InboxGetNotificationServerOperation extends InboxGetNotificationOperation {
+  protected override async InternalExecute(
+    input: InboxGetNotificationInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetNotificationOutput> {
+    return GetSharedUnifiedFeedService().GetOwnedNotification(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.PreviewNotificationEmail')
+export class InboxPreviewNotificationEmailServerOperation extends InboxPreviewNotificationEmailOperation {
+  protected override async InternalExecute(
+    input: InboxPreviewNotificationEmailInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxPreviewNotificationEmailOutput> {
+    return GetSharedUnifiedFeedService().PreviewNotificationEmail(provider, user, input);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SendTestNotificationEmail')
+export class InboxSendTestNotificationEmailServerOperation extends InboxSendTestNotificationEmailOperation {
+  protected override async InternalExecute(
+    input: InboxSendTestNotificationEmailInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSendTestNotificationEmailOutput> {
+    return GetSharedUnifiedFeedService().SendTestNotificationEmail(provider, user, input);
+  }
+}
+
+export interface InboxListDeletedItemsOpInput {
+  AccountID?: string;
+  ChannelTypeID?: string;
+  StartRow?: number;
+  Limit?: number;
+  IncludeViewCounts?: boolean;
+  SyncFromProvider?: boolean;
+}
+
+export interface InboxListDeletedItemsOpOutput extends InboxListThreadsOutput {
+  ViewCountsJSON?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListDeletedItems')
+export class InboxListDeletedItemsServerOperation extends BaseRemotableOperation<
+  InboxListDeletedItemsOpInput,
+  InboxListDeletedItemsOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ListDeletedItems';
+
+  protected override async InternalExecute(
+    input: InboxListDeletedItemsOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListDeletedItemsOpOutput> {
+    const res = await getSharedInboxService().ListDeletedItems(provider, user, input);
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
+    return {
+      ThreadsJSON: JSON.stringify(safeRows),
+      ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
+      TotalCount: res.TotalCount,
+      ...(res.ViewCounts ? { ViewCountsJSON: JSON.stringify(res.ViewCounts) } : {}),
+    };
+  }
+}
+
+export interface InboxThreadIdOpInput {
+  ThreadID: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.DeleteThread')
+export class InboxDeleteThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.DeleteThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().DeleteThread(provider, user, input.ThreadID);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.RestoreThread')
+export class InboxRestoreThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.RestoreThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().RestoreThread(provider, user, input.ThreadID);
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.PermanentDeleteThread')
+export class InboxPermanentDeleteThreadServerOperation extends BaseRemotableOperation<
+  InboxThreadIdOpInput,
+  InboxSimpleActionOutput
+> {
+  public readonly OperationKey = 'Inbox.PermanentDeleteThread';
+
+  protected override async InternalExecute(
+    input: InboxThreadIdOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return getSharedInboxService().PermanentDeleteThread(provider, user, input.ThreadID);
+  }
+}
+
+export interface InboxEmptyTrashOpInput {
+  AccountID?: string;
+  ChannelTypeID?: string;
+}
+
+export interface InboxEmptyTrashOpOutput {
+  Success: boolean;
+  DeletedCount: number;
+  ProviderDeletedCount: number;
+  EmptiedAccountsJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.EmptyTrash')
+export class InboxEmptyTrashServerOperation extends BaseRemotableOperation<
+  InboxEmptyTrashOpInput,
+  InboxEmptyTrashOpOutput
+> {
+  public readonly OperationKey = 'Inbox.EmptyTrash';
+
+  protected override async InternalExecute(
+    input: InboxEmptyTrashOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxEmptyTrashOpOutput> {
+    const res = await getSharedInboxService().EmptyTrash(provider, user, {
+      AccountID: input.AccountID,
+      ChannelTypeID: input.ChannelTypeID,
+    });
+    return {
+      Success: res.Success,
+      DeletedCount: res.DeletedCount,
+      ProviderDeletedCount: res.ProviderDeletedCount,
+      EmptiedAccountsJSON: JSON.stringify(res.EmptiedAccounts),
+      ...(res.ErrorMessage ? { ErrorMessage: res.ErrorMessage } : {}),
+    };
   }
 }

@@ -1,0 +1,786 @@
+<div class="mj-nac-shell" data-testid="notification-admin-channels">
+  <!-- Header -->
+  <div class="mj-nac-header">
+    <div>
+      <h2 class="mj-nac-title">Notification Channels &amp; Outbound Setup</h2>
+      <p class="mj-nac-subtitle">
+        Live outbound delivery readiness across Email, Teams, Slack, Browser Web Push, Mobile Push, and SMS — plus per-type channel defaults and one-click live verification.
+      </p>
+    </div>
+    <div class="mj-nac-header-actions">
+      <button
+        type="button"
+        class="mj-nac-btn"
+        data-testid="nac-open-preview-btn"
+        (click)="OpenEmailPreviewRequested.emit()">
+        <i class="fa-solid fa-envelope-open-text" aria-hidden="true"></i>
+        Branded Email Preview
+      </button>
+      <button
+        type="button"
+        class="mj-nac-btn"
+        data-testid="nac-open-providers-btn"
+        (click)="OpenProvidersRequested.emit()">
+        <i class="fa-solid fa-server" aria-hidden="true"></i>
+        Providers &amp; Ingress
+      </button>
+      <button
+        type="button"
+        class="mj-nac-btn mj-nac-btn-primary"
+        data-testid="nac-refresh-btn"
+        [disabled]="IsLoading"
+        (click)="Refresh()">
+        <i class="fa-solid fa-rotate" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
+        {{ IsLoading ? 'Checking...' : 'Refresh Status' }}
+      </button>
+    </div>
+  </div>
+
+  @if (ErrorMessage) {
+    <div class="mj-nac-banner mj-nac-banner-error" role="alert" data-testid="nac-error">
+      <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+      <span>{{ ErrorMessage }}</span>
+    </div>
+  }
+
+  <!-- APP_BASE_URL & Global Posture Banner -->
+  @if (ChannelStatus) {
+    @if (!ChannelStatus.AppBaseUrlConfigured) {
+      <div class="mj-nac-banner mj-nac-banner-warning" role="status" data-testid="nac-app-base-url-warning">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <div class="mj-nac-banner-body">
+          <strong>Public Link Health Check: APP_BASE_URL is unset</strong>
+          <span>{{ ChannelStatus.AppBaseUrlWarning }}</span>
+        </div>
+      </div>
+    } @else {
+      <div class="mj-nac-banner mj-nac-banner-ok" role="status" data-testid="nac-app-base-url-ok">
+        <i class="fa-solid fa-link" aria-hidden="true"></i>
+        <div class="mj-nac-banner-body">
+          <strong>Public Deep-Link Base URL Verified:</strong>
+          <code>{{ ChannelStatus.AppBaseUrl }}</code>
+        </div>
+        <div class="mj-nac-banner-meta">
+          <span class="mj-nac-pill mj-nac-pill-info" data-testid="nac-privacy-floor">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            Lock-screen privacy floor: {{ ChannelStatus.MinPrivacyMode }}
+          </span>
+          <span class="mj-nac-pill mj-nac-pill-neutral" data-testid="nac-readiness-rollup">
+            {{ ReadinessSummary.ReadyCount }}/{{ ReadinessSummary.TotalChannels }} channels ready
+          </span>
+        </div>
+      </div>
+    }
+  }
+
+  <!-- Outbound Channels Readiness Grid -->
+  @if (ChannelStatus) {
+    <section class="mj-nac-section" aria-label="Outbound Channel Readiness">
+      <div class="mj-nac-section-header">
+        <h3 class="mj-nac-section-title">Outbound Channel Configuration Status</h3>
+        <div class="mj-nac-rollup-chips">
+          <span class="mj-nac-pill mj-nac-pill-ok">{{ ReadinessSummary.ReadyCount }} Ready</span>
+          <span class="mj-nac-pill mj-nac-pill-warn">{{ ReadinessSummary.WarningCount }} Needs Attention</span>
+          <span class="mj-nac-pill mj-nac-pill-muted">{{ ReadinessSummary.UnconfiguredCount }} Not Configured</span>
+        </div>
+      </div>
+
+      <div class="mj-nac-channel-grid" data-testid="nac-channel-grid">
+        <!-- 1. Email -->
+        <article class="mj-nac-card" data-testid="nac-card-email">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-email">
+                <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">Email</h4>
+                <div class="mj-nac-card-meta">SendGrid · MS Graph · Postmark · SMTP</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.Email.Status">
+              {{ BadgeLabel(ChannelStatus.Email.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.Email.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>Active Provider</dt>
+              <dd [title]="ChannelStatus.Email.ConfiguredProviderSource">{{ ChannelStatus.Email.ConfiguredProviderName }}</dd>
+            </div>
+            <div>
+              <dt>From Address</dt>
+              <dd [title]="ChannelStatus.Email.FromEmail"><code class="mj-nac-truncate">{{ ChannelStatus.Email.FromEmail }}</code></dd>
+            </div>
+            <div>
+              <dt>Public Link Health</dt>
+              <dd>
+                @if (ChannelStatus.AppBaseUrlConfigured) {
+                  <span class="mj-nac-inline-ok"><i class="fa-solid fa-check" aria-hidden="true"></i> Configured</span>
+                } @else {
+                  <span class="mj-nac-inline-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> APP_BASE_URL unset</span>
+                }
+              </dd>
+            </div>
+            <div>
+              <dt>Agent Inbox Reply Routing</dt>
+              <dd>
+                @if (ChannelStatus.Email.AgentInboxRoutingRegistered) {
+                  <span class="mj-nac-inline-ok">
+                    {{ ChannelStatus.Email.ActiveAgentInboxAccountCount }} active mailbox{{ ChannelStatus.Email.ActiveAgentInboxAccountCount === 1 ? '' : 'es' }}
+                  </span>
+                } @else {
+                  <span class="mj-nac-dim">Not registered</span>
+                }
+              </dd>
+            </div>
+          </dl>
+
+          <div class="mj-nac-provider-pills">
+            @for (prov of ChannelStatus.Email.Providers; track prov.Name) {
+              <span
+                class="mj-nac-mini-pill"
+                [class.is-selected]="prov.IsSelected"
+                [class.is-ready]="prov.Status === 'Active' && prov.SupportsSending && prov.CredentialConfigured">
+                {{ prov.Name }}
+                @if (prov.Status === 'Active' && prov.CredentialConfigured) {
+                  <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                }
+              </span>
+            }
+          </div>
+
+          <div class="mj-nac-inline-field">
+            <label class="mj-nac-label" for="nac-email-agent-sender">Agent Inbox / Mailbox Sender (for reply routing)</label>
+            <select
+              id="nac-email-agent-sender"
+              class="mj-nac-select"
+              data-testid="nac-agent-inbox-sender-select"
+              [value]="SelectedAgentInboxAccountId"
+              (change)="OnAgentInboxSenderChange($event)">
+              <option value="">Default System Email Provider ({{ ChannelStatus.Email.FromEmail }})</option>
+              @for (acct of AgentInboxAccounts; track acct.ID) {
+                <option [value]="acct.ID">{{ acct.DisplayLabel }} ({{ acct.AddressOrHandle }})</option>
+              }
+            </select>
+          </div>
+
+          @if (ChannelStatus.Email.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.Email.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+
+        <!-- 2. Microsoft Teams -->
+        <article class="mj-nac-card" data-testid="nac-card-teams">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-teams">
+                <i class="fa-solid fa-comments" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">Microsoft Teams</h4>
+                <div class="mj-nac-card-meta">Proactive Bot DMs &amp; Scoped Channels</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.Teams.Status">
+              {{ BadgeLabel(ChannelStatus.Teams.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.Teams.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>Bot Adapter</dt>
+              <dd>{{ ChannelStatus.Teams.AdapterRegistered ? 'Registered on MJAPI' : 'Not registered' }}</dd>
+            </div>
+            <div>
+              <dt>Active Messaging Apps</dt>
+              <dd>{{ ChannelStatus.Teams.ActiveAppCount }} ({{ ChannelStatus.Teams.WebhookConfiguredCount }} webhook{{ ChannelStatus.Teams.WebhookConfiguredCount === 1 ? '' : 's' }})</dd>
+            </div>
+            <div>
+              <dt>Reachable DM Users</dt>
+              <dd>{{ ChannelStatus.Teams.ReachableUserCount }} / {{ ChannelStatus.TotalActiveUsers }} active users</dd>
+            </div>
+            <div>
+              <dt>Scoped Channel Targets</dt>
+              <dd>{{ ChannelStatus.Teams.ScopedTargetCount }} target{{ ChannelStatus.Teams.ScopedTargetCount === 1 ? '' : 's' }}</dd>
+            </div>
+          </dl>
+
+          @if (ChannelStatus.Teams.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.Teams.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+
+        <!-- 3. Slack -->
+        <article class="mj-nac-card" data-testid="nac-card-slack">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-slack">
+                <i class="fa-brands fa-slack" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">Slack</h4>
+                <div class="mj-nac-card-meta">Bot DMs, Webhooks &amp; Channel Broadcasts</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.Slack.Status">
+              {{ BadgeLabel(ChannelStatus.Slack.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.Slack.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>Bot Adapter</dt>
+              <dd>{{ ChannelStatus.Slack.AdapterRegistered ? 'Registered on MJAPI' : 'Not registered' }}</dd>
+            </div>
+            <div>
+              <dt>Active Messaging Apps</dt>
+              <dd>{{ ChannelStatus.Slack.ActiveAppCount }} ({{ ChannelStatus.Slack.WebhookConfiguredCount }} webhook{{ ChannelStatus.Slack.WebhookConfiguredCount === 1 ? '' : 's' }})</dd>
+            </div>
+            <div>
+              <dt>Reachable DM Users</dt>
+              <dd>{{ ChannelStatus.Slack.ReachableUserCount }} / {{ ChannelStatus.TotalActiveUsers }} active users</dd>
+            </div>
+            <div>
+              <dt>Scoped Channel Targets</dt>
+              <dd>{{ ChannelStatus.Slack.ScopedTargetCount }} target{{ ChannelStatus.Slack.ScopedTargetCount === 1 ? '' : 's' }}</dd>
+            </div>
+          </dl>
+
+          @if (ChannelStatus.Slack.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.Slack.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+
+        <!-- 4. Browser Web Push (VAPID) -->
+        <article class="mj-nac-card" data-testid="nac-card-web-push">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-webpush">
+                <i class="fa-solid fa-globe" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">Browser Web Push (VAPID)</h4>
+                <div class="mj-nac-card-meta">RFC 8291/8292 Closed-Tab Delivery</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.WebPush.Status">
+              {{ BadgeLabel(ChannelStatus.WebPush.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.WebPush.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>VAPID Keypair</dt>
+              <dd>{{ ChannelStatus.WebPush.VapidConfigured ? 'Configured (subject + keypair)' : 'Missing VAPID env/config' }}</dd>
+            </div>
+            <div>
+              <dt>Public Key</dt>
+              <dd class="mj-nac-key-row">
+                <code data-testid="nac-vapid-preview">{{ VapidPreview(ChannelStatus.WebPush.VapidPublicKey) }}</code>
+                @if (ChannelStatus.WebPush.VapidPublicKey) {
+                  <button
+                    type="button"
+                    class="mj-nac-icon-btn"
+                    data-testid="nac-copy-vapid-btn"
+                    [attr.aria-label]="VapidCopied ? 'VAPID public key copied' : 'Copy VAPID public key'"
+                    (click)="CopyVapidPublicKey()">
+                    <i class="fa-solid" [class.fa-check]="VapidCopied" [class.fa-copy]="!VapidCopied" aria-hidden="true"></i>
+                  </button>
+                }
+              </dd>
+            </div>
+            <div>
+              <dt>Provider ({{ ChannelStatus.WebPush.ProviderName }})</dt>
+              <dd>{{ ChannelStatus.WebPush.ProviderActive ? 'Active & send-capable' : 'Inactive' }}</dd>
+            </div>
+            <div>
+              <dt>Active Subscriptions</dt>
+              <dd>{{ ChannelStatus.WebPush.ActiveDeviceCount }} browser{{ ChannelStatus.WebPush.ActiveDeviceCount === 1 ? '' : 's' }}</dd>
+            </div>
+          </dl>
+
+          @if (ChannelStatus.WebPush.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.WebPush.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+
+        <!-- 5. Mobile Push (Expo APNs/FCM) -->
+        <article class="mj-nac-card" data-testid="nac-card-mobile-push">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-mobilepush">
+                <i class="fa-solid fa-mobile-screen-button" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">Mobile Push (Expo APNs/FCM)</h4>
+                <div class="mj-nac-card-meta">Native iOS &amp; Android Push Gateway</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.MobilePush.Status">
+              {{ BadgeLabel(ChannelStatus.MobilePush.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.MobilePush.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>Push Provider</dt>
+              <dd>{{ ChannelStatus.MobilePush.ProviderName }} ({{ ChannelStatus.MobilePush.ProviderActive ? 'Active' : 'Inactive' }})</dd>
+            </div>
+            <div>
+              <dt>Expo Access Token</dt>
+              <dd>{{ ChannelStatus.MobilePush.ExpoAccessTokenConfigured ? 'Configured' : 'Not set (optional in dev)' }}</dd>
+            </div>
+            <div>
+              <dt>Registered Mobile Devices</dt>
+              <dd>{{ ChannelStatus.MobilePush.ActiveDeviceCount }} total ({{ ChannelStatus.MobilePush.IOSDeviceCount }} iOS · {{ ChannelStatus.MobilePush.AndroidDeviceCount }} Android)</dd>
+            </div>
+            <div>
+              <dt>Lock-Screen Privacy</dt>
+              <dd>Org floor: {{ ChannelStatus.MinPrivacyMode }}</dd>
+            </div>
+          </dl>
+
+          @if (ChannelStatus.MobilePush.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.MobilePush.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+
+        <!-- 6. SMS (Twilio / Failover Chain) -->
+        <article class="mj-nac-card" data-testid="nac-card-sms">
+          <div class="mj-nac-card-head">
+            <div class="mj-nac-card-ident">
+              <span class="mj-nac-channel-icon mj-nac-icon-sms">
+                <i class="fa-solid fa-comment-sms" aria-hidden="true"></i>
+              </span>
+              <div>
+                <h4 class="mj-nac-card-title">SMS (Twilio / Carrier Chain)</h4>
+                <div class="mj-nac-card-meta">Failover Carrier Pipeline</div>
+              </div>
+            </div>
+            <span class="mj-nac-status-badge" [class]="'mj-nac-status-badge is-' + ChannelStatus.SMS.Status">
+              {{ BadgeLabel(ChannelStatus.SMS.Status) }}
+            </span>
+          </div>
+
+          <p class="mj-nac-card-summary">{{ ChannelStatus.SMS.Summary }}</p>
+
+          <dl class="mj-nac-kv">
+            <div>
+              <dt>Configured Chain</dt>
+              <dd>{{ ChannelStatus.SMS.ConfiguredProviders.join(' → ') }}</dd>
+            </div>
+            <div>
+              <dt>Active Carriers</dt>
+              <dd>{{ ChannelStatus.SMS.ActiveProviders.length > 0 ? ChannelStatus.SMS.ActiveProviders.join(', ') : 'None active' }}</dd>
+            </div>
+            <div>
+              <dt>Twilio Credentials</dt>
+              <dd>{{ ChannelStatus.SMS.TwilioConfigured ? 'Configured' : 'Not detected' }}</dd>
+            </div>
+            <div>
+              <dt>Message Type</dt>
+              <dd>{{ ChannelStatus.SMS.MessageTypeName }}</dd>
+            </div>
+          </dl>
+
+          @if (ChannelStatus.SMS.Warnings.length > 0) {
+            <ul class="mj-nac-warnings">
+              @for (w of ChannelStatus.SMS.Warnings; track w) {
+                <li><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ w }}</li>
+              }
+            </ul>
+          }
+        </article>
+      </div>
+    </section>
+  }
+
+  <!-- One-Click Live Multi-Channel Test Send -->
+  <section class="mj-nac-card mj-nac-test-panel" data-testid="nac-test-send-panel" aria-label="Live Multi-Channel Test Send">
+    <div class="mj-nac-section-header">
+      <div>
+        <h3 class="mj-nac-section-title">One-Click Live Test Send</h3>
+        <p class="mj-nac-section-sub">
+          Dispatches a real notification strictly to your own admin account across selected channels so you can verify delivery end-to-end.
+        </p>
+      </div>
+      <span class="mj-nac-pill mj-nac-pill-neutral">
+        <i class="fa-solid fa-reply" aria-hidden="true"></i>
+        Sender: {{ SelectedAgentInboxLabel }}
+      </span>
+    </div>
+
+    <div class="mj-nac-test-controls">
+      <div class="mj-nac-field">
+        <label class="mj-nac-label" for="nac-test-type">Notification Type</label>
+        <select
+          id="nac-test-type"
+          class="mj-nac-select"
+          data-testid="nac-test-type-select"
+          [value]="SelectedTestTypeId"
+          (change)="OnTestTypeChange($event)">
+          @for (t of NotificationTypes; track t.ID) {
+            <option [value]="t.ID" [selected]="t.ID === SelectedTestTypeId">{{ t.Name }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="mj-nac-field">
+        <label class="mj-nac-label" for="nac-test-title">Test Title</label>
+        <input
+          id="nac-test-title"
+          type="text"
+          class="mj-nac-input"
+          data-testid="nac-test-title-input"
+          [value]="TestSampleTitle"
+          (input)="OnTestTitleInput($event)" />
+      </div>
+
+      <div class="mj-nac-field mj-nac-field-wide">
+        <label class="mj-nac-label" for="nac-test-message">Test Message</label>
+        <input
+          id="nac-test-message"
+          type="text"
+          class="mj-nac-input"
+          data-testid="nac-test-message-input"
+          [value]="TestSampleMessage"
+          (input)="OnTestMessageInput($event)" />
+      </div>
+    </div>
+
+    <div class="mj-nac-test-footer">
+      <div class="mj-nac-channel-toggles" role="group" aria-label="Target channels for live test">
+        <label class="mj-nac-chip-toggle" [class.is-checked]="TestChannelInApp">
+          <input
+            type="checkbox"
+            data-testid="nac-test-ch-inapp"
+            [checked]="TestChannelInApp"
+            (change)="TestChannelInApp = !TestChannelInApp" />
+          <i class="fa-solid fa-bell" aria-hidden="true"></i>
+          <span>In-App</span>
+        </label>
+        <label class="mj-nac-chip-toggle" [class.is-checked]="TestChannelEmail">
+          <input
+            type="checkbox"
+            data-testid="nac-test-ch-email"
+            [checked]="TestChannelEmail"
+            (change)="TestChannelEmail = !TestChannelEmail" />
+          <i class="fa-solid fa-envelope" aria-hidden="true"></i>
+          <span>Email</span>
+        </label>
+        <label class="mj-nac-chip-toggle" [class.is-checked]="TestChannelMessaging">
+          <input
+            type="checkbox"
+            data-testid="nac-test-ch-messaging"
+            [checked]="TestChannelMessaging"
+            (change)="TestChannelMessaging = !TestChannelMessaging" />
+          <i class="fa-solid fa-comments" aria-hidden="true"></i>
+          <span>Teams / Slack</span>
+        </label>
+        <label class="mj-nac-chip-toggle" [class.is-checked]="TestChannelPush">
+          <input
+            type="checkbox"
+            data-testid="nac-test-ch-push"
+            [checked]="TestChannelPush"
+            (change)="TestChannelPush = !TestChannelPush" />
+          <i class="fa-solid fa-mobile-screen-button" aria-hidden="true"></i>
+          <span>Push (Web + Mobile)</span>
+        </label>
+        <label class="mj-nac-chip-toggle" [class.is-checked]="TestChannelSMS">
+          <input
+            type="checkbox"
+            data-testid="nac-test-ch-sms"
+            [checked]="TestChannelSMS"
+            (change)="TestChannelSMS = !TestChannelSMS" />
+          <i class="fa-solid fa-comment-sms" aria-hidden="true"></i>
+          <span>SMS</span>
+        </label>
+      </div>
+
+      <button
+        type="button"
+        class="mj-nac-btn mj-nac-btn-primary"
+        data-testid="nac-send-test-btn"
+        [disabled]="IsSendingTest || !HasSelectedTestChannel"
+        (click)="SendLiveTest()">
+        <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+        {{ IsSendingTest ? 'Dispatching Test...' : 'Send Live Test to Me' }}
+      </button>
+    </div>
+
+    @if (TestSendError) {
+      <div class="mj-nac-banner mj-nac-banner-error" role="alert" data-testid="nac-test-error">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+        <span>{{ TestSendError }}</span>
+      </div>
+    }
+
+    @if (LastTestResult) {
+      <div
+        class="mj-nac-test-receipt"
+        [class.is-success]="LastTestResult.Success"
+        [class.is-warning]="!LastTestResult.Success"
+        role="status"
+        data-testid="nac-test-result">
+        <div class="mj-nac-receipt-head">
+          <strong>
+            <i class="fa-solid" [class.fa-circle-check]="LastTestResult.Success" [class.fa-triangle-exclamation]="!LastTestResult.Success" aria-hidden="true"></i>
+            {{ LastTestResult.Success ? 'Live test notification dispatched' : 'Test dispatch completed with diagnostics' }}
+          </strong>
+        </div>
+        <div class="mj-nac-receipt-badges">
+          <span class="mj-nac-pill" [class.mj-nac-pill-ok]="!!LastTestResult.InAppNotificationID" [class.mj-nac-pill-muted]="!LastTestResult.InAppNotificationID">
+            In-App: {{ LastTestResult.InAppNotificationID ? 'Created' : 'Skipped' }}
+          </span>
+          <span class="mj-nac-pill" [class.mj-nac-pill-ok]="LastTestResult.EmailSent" [class.mj-nac-pill-muted]="!LastTestResult.EmailSent">
+            Email: {{ LastTestResult.EmailSent ? 'Dispatched' : 'Not sent' }}
+          </span>
+          <span class="mj-nac-pill" [class.mj-nac-pill-ok]="LastTestResult.MessagingSent" [class.mj-nac-pill-muted]="!LastTestResult.MessagingSent">
+            Teams/Slack: {{ LastTestResult.MessagingSent ? 'Dispatched' : 'Not sent' }}
+          </span>
+          <span class="mj-nac-pill" [class.mj-nac-pill-ok]="LastTestResult.PushSent" [class.mj-nac-pill-muted]="!LastTestResult.PushSent">
+            Push: {{ LastTestResult.PushSucceeded }}/{{ LastTestResult.PushAttempted }} delivered
+          </span>
+          <span class="mj-nac-pill" [class.mj-nac-pill-ok]="LastTestResult.SMSSent" [class.mj-nac-pill-muted]="!LastTestResult.SMSSent">
+            SMS: {{ LastTestResult.SMSSent ? 'Dispatched' : 'Not sent' }}
+          </span>
+        </div>
+        @if (LastTestResult.Errors.length > 0) {
+          <ul class="mj-nac-warnings">
+            @for (err of LastTestResult.Errors; track err) {
+              <li><i class="fa-solid fa-circle-info" aria-hidden="true"></i> {{ err }}</li>
+            }
+          </ul>
+        }
+      </div>
+    }
+  </section>
+
+  <!-- Per-Type Channel Defaults Matrix -->
+  <section class="mj-nac-card mj-nac-matrix-section" data-testid="nac-type-defaults-matrix" aria-label="Per-Type Channel Defaults Matrix">
+    <div class="mj-nac-matrix-toolbar">
+      <div>
+        <h3 class="mj-nac-section-title">Per-Type Channel Defaults Matrix</h3>
+        <p class="mj-nac-section-sub">
+          Toggle default delivery channels, triage priority, and <strong>Needs Action</strong> behavior for every <code>MJ: User Notification Types</code> record. Changes persist immediately via <code>BaseEntity</code>.
+        </p>
+      </div>
+      <div class="mj-nac-matrix-controls">
+        <div class="mj-nac-search-wrap">
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+          <input
+            type="search"
+            class="mj-nac-input mj-nac-search-input"
+            placeholder="Filter notification types..."
+            data-testid="nac-type-search"
+            [value]="SearchText"
+            (input)="OnSearchInput($event)" />
+        </div>
+      </div>
+    </div>
+
+    <div class="mj-nac-filter-bar" role="tablist" aria-label="Filter notification types">
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'all'" (click)="SetFilter('all')">
+        All ({{ NotificationTypes.length }})
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'needs-action'" (click)="SetFilter('needs-action')">
+        Needs Action
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'email'" (click)="SetFilter('email')">
+        Email On
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'messaging'" (click)="SetFilter('messaging')">
+        Teams/Slack On
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'push'" (click)="SetFilter('push')">
+        Push On
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'desktop-os'" (click)="SetFilter('desktop-os')">
+        Desktop OS On
+      </button>
+      <button type="button" class="mj-nac-filter-chip" [class.is-active]="ActiveFilter === 'sms'" (click)="SetFilter('sms')">
+        SMS On
+      </button>
+    </div>
+
+    <div class="mj-nac-table-scroll">
+      <table class="mj-nac-table">
+        <thead>
+          <tr>
+            <th scope="col" class="col-type">Notification Type</th>
+            <th scope="col" class="col-toggle">In-App</th>
+            <th scope="col" class="col-toggle">Email</th>
+            <th scope="col" class="col-toggle">SMS</th>
+            <th scope="col" class="col-toggle">Teams / Slack</th>
+            <th scope="col" class="col-toggle">Push</th>
+            <th scope="col" class="col-toggle">Desktop OS</th>
+            <th scope="col" class="col-priority">Priority</th>
+            <th scope="col" class="col-toggle">Needs Action</th>
+            <th scope="col" class="col-state">State</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of FilteredNotificationTypes; track row.ID) {
+            <tr [attr.data-testid]="'nac-type-row-' + row.ID" [class.is-saving]="row.IsSaving">
+              <td class="col-type">
+                <div class="mj-nac-type-cell">
+                  <span
+                    class="mj-nac-type-badge"
+                    [style.--mj-notif-type-color]="row.AccentColor || 'var(--mj-brand-primary)'">
+                    <i [class]="row.IconClass" aria-hidden="true"></i>
+                  </span>
+                  <div class="mj-nac-type-text">
+                    <div class="mj-nac-type-name">{{ row.Name }}</div>
+                    @if (row.Description) {
+                      <div class="mj-nac-type-desc">{{ row.Description }}</div>
+                    }
+                    @if (row.SaveError) {
+                      <div class="mj-nac-row-error" role="alert">{{ row.SaveError }}</div>
+                    }
+                  </div>
+                </div>
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default In-App'"
+                  [attr.data-testid]="'nac-toggle-inapp-' + row.ID"
+                  [checked]="row.DefaultInApp"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultInApp', $event)" />
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default Email'"
+                  [attr.data-testid]="'nac-toggle-email-' + row.ID"
+                  [checked]="row.DefaultEmail"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultEmail', $event)" />
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default SMS'"
+                  [attr.data-testid]="'nac-toggle-sms-' + row.ID"
+                  [checked]="row.DefaultSMS"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultSMS', $event)" />
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default Teams and Slack'"
+                  [attr.data-testid]="'nac-toggle-messaging-' + row.ID"
+                  [checked]="row.DefaultMessaging"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultMessaging', $event)" />
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default Push'"
+                  [attr.data-testid]="'nac-toggle-push-' + row.ID"
+                  [checked]="row.DefaultPush"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultPush', $event)" />
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default Desktop OS'"
+                  [attr.data-testid]="'nac-toggle-desktopos-' + row.ID"
+                  [checked]="row.DefaultDesktopOS"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultDesktopOS', $event)" />
+              </td>
+              <td class="col-priority">
+                <select
+                  class="mj-nac-select mj-nac-priority-select"
+                  [attr.aria-label]="row.Name + ' Default Priority'"
+                  [attr.data-testid]="'nac-priority-' + row.ID"
+                  [value]="row.DefaultPriority"
+                  [disabled]="row.IsSaving"
+                  (change)="OnChangeTypePriority(row, $event)">
+                  @for (p of PriorityOptions; track p) {
+                    <option [value]="p" [selected]="p === row.DefaultPriority">{{ p }}</option>
+                  }
+                </select>
+              </td>
+              <td class="col-toggle">
+                <input
+                  type="checkbox"
+                  class="mj-nac-switch"
+                  [attr.aria-label]="row.Name + ' Default Needs Action'"
+                  [attr.data-testid]="'nac-toggle-needsaction-' + row.ID"
+                  [checked]="row.DefaultNeedsAction"
+                  [disabled]="row.IsSaving"
+                  (change)="OnToggleTypeBoolean(row, 'DefaultNeedsAction', $event)" />
+              </td>
+              <td class="col-state">
+                @if (row.IsSaving) {
+                  <span class="mj-nac-state-saving">Saving...</span>
+                } @else if (row.JustSaved) {
+                  <span class="mj-nac-state-saved" [attr.data-testid]="'nac-saved-' + row.ID">
+                    <i class="fa-solid fa-check" aria-hidden="true"></i> Saved
+                  </span>
+                } @else if (row.SaveError) {
+                  <span class="mj-nac-state-error">Error</span>
+                } @else {
+                  <span class="mj-nac-dim">—</span>
+                }
+              </td>
+            </tr>
+          } @empty {
+            <tr>
+              <td colspan="10" class="mj-nac-empty-cell">
+                @if (IsLoading) {
+                  Loading notification types...
+                } @else {
+                  No notification types match the current filter.
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>

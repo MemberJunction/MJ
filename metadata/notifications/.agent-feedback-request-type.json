@@ -7,9 +7,13 @@
     "DefaultSMS": false,
     "AllowUserPreference": true,
     "Icon": "fa-solid fa-comment-dots",
-    "Color": "#FF9800",
+    "Color": "#EA580C",
     "AutoExpireDays": 30,
-    "Priority": 5
+    "Priority": 5,
+    "DefaultPriority": "High",
+    "DefaultNeedsAction": true,
+    "CardDriverClass": "AgentRequestNotificationCard",
+    "WrapInBrandKit": true
   },
   "primaryKey": {
     "ID": "972C9F5F-4A9F-4D80-BA5E-6015145F2426"

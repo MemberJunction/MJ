@@ -16,6 +16,9 @@
     "ios": {
       "bundleIdentifier": "org.memberjunction.mobile",
       "supportsTablet": true,
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
+      },
       "privacyManifests": {
         "NSPrivacyTracking": false,
         "NSPrivacyTrackingDomains": [],
@@ -41,7 +44,8 @@
       },
       "infoPlist": {
         "UIBackgroundModes": [
-          "audio"
+          "audio",
+          "remote-notification"
         ],
         "NSMicrophoneUsageDescription": "MJ Mobile uses your microphone for live voice conversations with agents and meetings.",
         "NSCameraUsageDescription": "MJ Mobile uses the camera for video meetings and capturing photos to attach to conversations and records.",
@@ -57,6 +61,7 @@
         "backgroundColor": "#0F2A44"
       },
       "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
         "android.permission.RECORD_AUDIO",
         "android.permission.CAMERA",
         "android.permission.MODIFY_AUDIO_SETTINGS",

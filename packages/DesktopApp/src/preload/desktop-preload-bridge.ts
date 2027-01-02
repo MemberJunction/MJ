@@ -67,6 +67,9 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     UpdateStateChanged: 'mj:update:state-changed',
     NotifyShow: 'mj:notify:show',
     NotifySetBadge: 'mj:notify:set-badge',
+    NotifyOpenOSSettings: 'mj:notify:open-os-settings',
+    NotifyGetResidentSettings: 'mj:notify:get-resident-settings',
+    NotifySetResidentSettings: 'mj:notify:set-resident-settings',
     NotifyActionClicked: 'mj:notify:action-clicked',
     DeepLinkOpenExternal: 'mj:deeplink:open-external',
     DeepLinkReceived: 'mj:deeplink:received',
@@ -119,6 +122,8 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     CompanionMiniBarActionEvent: 'mj:companion:minibar-action-event',
     CompanionQuickSummonEvent: 'mj:companion:quick-summon-event',
     CompanionStateChanged: 'mj:companion:state-changed',
+    CompanionMarkNotificationRead: 'mj:companion:mark-notification-read',
+    CompanionNotificationActionEvent: 'mj:companion:notification-action',
     CompanionQuitApp: 'mj:companion:quit-app',
     ControlGetState: 'mj:control:get-state',
     ControlRequestLease: 'mj:control:request-lease',
@@ -217,6 +222,9 @@ export interface DesktopPreloadUpdatesBridge {
 export interface DesktopPreloadNotificationsBridge {
     Show(payload: JsonObject): Promise<void>;
     SetBadgeCount(count: number): Promise<void>;
+    OpenOSSettings(): Promise<boolean>;
+    GetResidentSettings(): Promise<JsonObject>;
+    SetResidentSettings(patch: JsonObject): Promise<JsonObject>;
     OnActionClicked(listener: (payload: JsonValue | undefined) => void): () => void;
 }
 
@@ -296,11 +304,13 @@ export interface DesktopPreloadCompanionBridge {
     HideMiniBar(): Promise<void>;
     UpdateMiniBarState(patch: JsonObject): Promise<JsonObject>;
     SendMiniBarAction(action: string): Promise<JsonObject>;
+    MarkNotificationRead(notificationId: string): Promise<boolean>;
     QuitApp(): Promise<void>;
     OnMiniBarStateChanged(listener: (payload: JsonObject) => void): () => void;
     OnMiniBarAction(listener: (action: string) => void): () => void;
     OnQuickSummon(listener: (payload: JsonObject) => void): () => void;
     OnCompanionStateChanged(listener: (payload: JsonObject) => void): () => void;
+    OnNotificationAction(listener: (payload: JsonObject) => void): () => void;
 }
 
 /** Opt-in OS desktop control bridge exposed on `window.mjDesktopBridge.Control` (ADR-6). */
@@ -699,6 +709,18 @@ export function CreateFrozenDesktopPreloadBridge(
         SetBadgeCount: async (count: number) => {
             await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotifySetBadge, Math.max(0, Math.floor(count)));
         },
+        OpenOSSettings: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotifyOpenOSSettings);
+            return res === true;
+        },
+        GetResidentSettings: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotifyGetResidentSettings);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        SetResidentSettings: async (patch: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotifySetResidentSettings, patch);
+            return isPlainJsonObject(res) ? res : {};
+        },
         OnActionClicked: (listener: (payload: JsonValue | undefined) => void) =>
             subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotifyActionClicked, listener),
     });
@@ -956,6 +978,16 @@ function createFrozenCompanionBridge(
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, action);
             return isPlainJsonObject(res) ? res : {};
         },
+        MarkNotificationRead: async (notificationId: string) => {
+            const trimmed = typeof notificationId === 'string' ? notificationId.trim() : '';
+            if (!trimmed) {
+                return false;
+            }
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMarkNotificationRead, {
+                NotificationId: trimmed,
+            });
+            return res === true;
+        },
         QuitApp: async () => {
             await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
         },
@@ -979,6 +1011,12 @@ function createFrozenCompanionBridge(
             }),
         OnCompanionStateChanged: (listener: (payload: JsonObject) => void) =>
             subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnNotificationAction: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionNotificationActionEvent, (payload) => {
                 if (isPlainJsonObject(payload)) {
                     listener(payload);
                 }

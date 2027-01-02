@@ -35,7 +35,7 @@ const SINGULAR_RESOURCE_TYPE_LABELS: Record<string, string> = {
     'user views': 'View',
     queries: 'Query',
     records: 'Record',
-    projects: 'Folder',
+    projects: 'Project',
 };
 
 function resolveSingularResourceTypeLabel(rawLabel: string | null | undefined): string {
@@ -105,6 +105,13 @@ function buildResourceShareExtraConfiguration(
         return {
             type: 'user-view',
             viewId: resourceRecordId,
+            ...base,
+        };
+    }
+    if (normalized === 'projects' || normalized === 'project') {
+        return {
+            type: 'project',
+            projectId: resourceRecordId,
             ...base,
         };
     }
@@ -297,13 +304,19 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                 ? statusField.OldValue.trim().toLowerCase()
                 : '';
             const statusChangedfromRequested = Boolean(this.IsSaved && statusField?.Dirty && previousStatus === 'requested');
-            // New direct share (or re-granting a previously revoked share) for an approved user target.
+            // New direct share (or re-granting a previously revoked share) for an approved user or role target.
             // Captured before `super.Save()` since `IsSaved` and dirty flags reset afterwards.
+            const isNewOrRegrantedApproved =
+                this.Status === 'Approved' &&
+                (!this.IsSaved || (Boolean(statusField?.Dirty) && previousStatus === 'revoked'));
             const newApprovedUserShare =
                 this.Type === 'User' &&
                 !!this.UserID &&
-                this.Status === 'Approved' &&
-                (!this.IsSaved || (Boolean(statusField?.Dirty) && previousStatus === 'revoked'));
+                isNewOrRegrantedApproved;
+            const newApprovedRoleShare =
+                this.Type === 'Role' &&
+                !!this.RoleID &&
+                isNewOrRegrantedApproved;
 
             // just in case, config the engine but it probably already has been configured in which case nothing will happen
             const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(p, ResourcePermissionEngine) as ResourcePermissionEngine;
@@ -402,6 +415,36 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: grantorId,
                                 GranteeUserID: this.UserID!,
+                                GranteeType: 'User',
+                                ResourceTypeLabel: resourceTypeLabel,
+                                ResourceTypeName: resourceTypeName,
+                                ResourceName: recordName,
+                                ResourceRecordID: this.ResourceRecordID,
+                                PermissionLevel: this.PermissionLevel ?? undefined,
+                                ActionsSummary: this.PermissionLevel
+                                    ? `${this.PermissionLevel} access`
+                                    : undefined,
+                                ExtraConfiguration: buildResourceShareExtraConfiguration(
+                                    resourceTypeName,
+                                    this.ResourceRecordID,
+                                    this.ID,
+                                    this.PermissionLevel
+                                ),
+                            });
+                        }
+                        return true;
+                    }
+                    else if (newApprovedRoleShare) {
+                        const grantorId = this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID;
+                        if (grantorId && this.RoleID) {
+                            MarkEntityShareNotificationDispatched(this);
+                            void CreateShareNotification({
+                                Provider: p,
+                                ContextUser: this.ContextCurrentUser,
+                                GrantorUserID: grantorId,
+                                GranteeUserID: '',
+                                GranteeType: 'Role',
+                                GranteeRoleOrTeamID: this.RoleID,
                                 ResourceTypeLabel: resourceTypeLabel,
                                 ResourceTypeName: resourceTypeName,
                                 ResourceName: recordName,

@@ -2508,7 +2508,7 @@
         <button class="mj-btn ghost icon-only sm" title="Live Debugger Console" onclick="switchSurface('debugger')">
           <i class="fa-solid fa-bug"></i>
         </button>
-        <div class="mj-avatar" title="Amith · Owner">AN</div>
+        <div class="mj-avatar" title="Alex · Owner">AM</div>
       </div>
     </header>
 
@@ -3209,7 +3209,7 @@
         triggerLabel: 'Mon 6:00 AM ET',
         entryPoints: [
           { source: 'Scheduled Job', detail: 'Weekly Monday 06:00 America/New_York' },
-          { source: 'User Routine', detail: 'Amith · Weekly Schema Hygiene' }
+          { source: 'User Routine', detail: 'Alex · Weekly Schema Hygiene' }
         ],
         chain: [
           { label: 'Action', cls: 'action' },
@@ -3705,7 +3705,7 @@
         steps: [
           { id: 's1', name: 'Find Undocumented', kind: 'action', status: 'complete', start: 0, dur: 3.1, worker: 'worker-03', note: '18 fields', x: 30, y: 88 },
           { id: 's2', name: 'Propose Field Docs', kind: 'foreach', status: 'complete', start: 3.2, dur: 19.6, worker: 'llm-pool-b', note: '18/18 ok', x: 290, y: 88 },
-          { id: 's3', name: 'Data Steward Sign-Off', kind: 'person', status: 'waiting', start: 23.0, dur: 22.0, worker: 'Amith N.', note: 'Awaiting Approval', x: 560, y: 88 },
+          { id: 's3', name: 'Data Steward Sign-Off', kind: 'person', status: 'waiting', start: 23.0, dur: 22.0, worker: 'Alex M.', note: 'Awaiting Approval', x: 560, y: 88 },
           { id: 's4', name: 'Apply Descriptions', kind: 'action', status: 'pending', start: 45.0, dur: 0, worker: '—', note: 'Blocked on Person', x: 830, y: 88 }
         ],
         edges: [
@@ -4665,7 +4665,7 @@
         const comboOpts = step.kind === 'prompt'
           ? ['Longform Writer v3', 'SEO Metadata Polisher', 'Executive Brief Summarizer']
           : step.kind === 'person'
-          ? ['Role: Editorial Lead', 'Role: Data Steward', 'User: Amith N.']
+          ? ['Role: Editorial Lead', 'Role: Data Steward', 'User: Alex M.']
           : step.kind === 'decision'
           ? ['Brand Compliance Evaluator', 'Risk & Fraud Classifier', 'Support Severity Router']
           : ['Web Search', 'CMS Publish', 'CMS Unpublish Draft', 'Slack Notify', 'Get Records'];
@@ -5209,7 +5209,7 @@
       s.status = 'complete';
       s.eligible = false;
       s.dur = '1.9s';
-      s.output = { approved: true, reviewerEmail: 'amith@bluecypress.io', taintCleared: true };
+      s.output = { approved: true, reviewerEmail: 'alex.morgan@northstar.example', taintCleared: true };
       const s7 = dbgState.steps.find(x => x.id === 'd7');
       if (s7 && stepId === 'd6') s7.eligible = true;
       pushFrame('TaskStatusChanged', s.name, `Targeted Step(taskID) executed → Complete (1.9s)`);

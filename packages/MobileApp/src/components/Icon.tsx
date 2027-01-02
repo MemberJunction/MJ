@@ -116,6 +116,8 @@ export const Icons = {
     ExternalLink: (p: IconProps) => (<D {...p}><Path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6" /><Polyline points="15 3 21 3 21 9" /><Path d="M10 14L21 3" /></D>),
     /** Archive — 1-tap inbox archive action glyph. */
     Archive: (p: IconProps) => (<D {...p}><Rect x={2} y={3} width={20} height={5} rx={1} /><Path d="M4 8v11a2 2 0 002 2h12a2 2 0 002-2V8M10 12h4" /></D>),
+    /** Trash — inbox delete action glyph. */
+    Trash: (p: IconProps) => (<D {...p}><Path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6M10 11v6M14 11v6" /></D>),
     /** Clock — 1-tap inbox snooze action glyph. */
     Clock: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={9} /><Polyline points="12 7 12 12 15.5 14" /></D>),
     /** Monitor — Desktop Explorer surface glyph. */

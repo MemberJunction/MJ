@@ -594,8 +594,8 @@ teaches nothing and reviews badly.
 
 This pattern is the standard for **all MemberJunction repositories** — MJ core, every
 BizApps Open App (`bizapps-common`, `bizapps-orders`, `bizapps-accounting`,
-`bizapps-contracts`, and their siblings), and every other Blue Cypress product built
-on MJ, including BCSaaS. It is also the **recommended pattern for external teams**
+`bizapps-contracts`, and their siblings), and every other downstream application built
+on MJ. It is also the **recommended pattern for external teams**
 building on MemberJunction. The guide and the layer table apply as written, and the gate is
 **installable rather than copyable**:
 

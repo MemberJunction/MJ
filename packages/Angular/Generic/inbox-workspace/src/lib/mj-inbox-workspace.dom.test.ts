@@ -2959,6 +2959,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -3092,6 +3093,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -3120,6 +3122,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       // Cycle 8 F-1: Clicking Save with NO changes in the Governance modal MUST NOT call Inbox.SaveGovernancePolicy
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-preferences"]')!.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
@@ -4618,7 +4621,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                 { ID: chId, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true },
               ]),
               AccountsJSON: JSON.stringify([
-                { ID: acctId, ChannelTypeID: chId, AccountScope: 'Personal', DisplayLabel: 'Work Mail', AddressOrHandle: 'amith@acme.internal', HealthStatus: 'Healthy', IsActive: true },
+                { ID: acctId, ChannelTypeID: chId, AccountScope: 'Personal', DisplayLabel: 'Work Mail', AddressOrHandle: 'alex@acme.internal', HealthStatus: 'Healthy', IsActive: true },
               ]),
             },
           };
@@ -4693,8 +4696,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                     ThreadID: ghostThreadId,
                     MessageKind: 'Original',
                     Direction: 'Outbound',
-                    SenderName: 'Amith',
-                    SenderAddress: 'amith@acme.internal',
+                    SenderName: 'Alex',
+                    SenderAddress: 'alex@acme.internal',
                     RecipientsJSON: '[]',
                     Subject: 'Ghost Compose Thread',
                     BodyPlainText: 'Discarded draft text',
@@ -5916,7 +5919,7 @@ describe('Connected Inbox layout preferences', () => {
                 ChannelTypeID: 'ch-outlook',
                 AccountScope: 'Personal',
                 DisplayLabel: 'Work Outlook',
-                AddressOrHandle: 'amith@bluecypress.io',
+                AddressOrHandle: 'alex.morgan@northstar.example',
                 HealthStatus: 'Healthy',
                 IsActive: true,
               },
@@ -5925,7 +5928,7 @@ describe('Connected Inbox layout preferences', () => {
                 ChannelTypeID: 'ch-outlook',
                 AccountScope: 'Personal',
                 DisplayLabel: 'Second Account',
-                AddressOrHandle: 'amith2@bluecypress.io',
+                AddressOrHandle: 'alex2@northstar.example',
                 HealthStatus: 'Healthy',
                 IsActive: true,
               },
@@ -6321,7 +6324,7 @@ describe('Connected Inbox layout preferences', () => {
                   ChannelTypeID: 'ch-outlook',
                   AccountScope: 'Personal',
                   DisplayLabel: 'Work',
-                  AddressOrHandle: 'amith@bluecypress.io',
+                  AddressOrHandle: 'alex.morgan@northstar.example',
                   HealthStatus: 'Healthy',
                   IsActive: true,
                 },
@@ -6538,7 +6541,7 @@ describe('Connected Inbox layout preferences', () => {
                   ChannelType: 'TeamsDelegatedChat',
                   AccountScope: 'Personal',
                   DisplayLabel: 'Alex — Teams',
-                  AddressOrHandle: 'alex@bluecypress.io',
+                  AddressOrHandle: 'alex@northstar.example',
                   HealthStatus: 'Healthy',
                   IsActive: true,
                 },
@@ -6571,7 +6574,7 @@ describe('Connected Inbox layout preferences', () => {
                 {
                   ThreadID: thrTeamsId,
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   Participants: [],
                   HasSentMessage: false,
                   MessagesPerHour: 1,
@@ -6611,7 +6614,7 @@ describe('Connected Inbox layout preferences', () => {
                   Direction: 'Inbound',
                   SourceChannelKind: 'Teams',
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   RecipientsJSON: '[]',
                   Subject: 'Partner Sync',
                   BodyPlainText: 'Initial internal kick-off.',
@@ -6619,8 +6622,8 @@ describe('Connected Inbox layout preferences', () => {
                   OutboxState: 'None',
                   MetadataJSON: JSON.stringify({
                     chatParticipants: [
-                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                      { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
                     ],
                   }),
                 },
@@ -6631,7 +6634,7 @@ describe('Connected Inbox layout preferences', () => {
                   Direction: 'Inbound',
                   SourceChannelKind: 'Teams',
                   SenderName: 'Sam Patel',
-                  SenderAddress: 'sam@bluecypress.io',
+                  SenderAddress: 'sam@northstar.example',
                   RecipientsJSON: '[]',
                   Subject: 'Partner Sync',
                   BodyPlainText: 'Welcome Vendor Guest!',
@@ -6639,8 +6642,8 @@ describe('Connected Inbox layout preferences', () => {
                   OutboxState: 'None',
                   MetadataJSON: JSON.stringify({
                     chatParticipants: [
-                      { Name: 'Alex Morgan', Address: 'alex@bluecypress.io', IsSelf: true, IsExternal: false },
-                      { Name: 'Sam Patel', Address: 'sam@bluecypress.io', IsSelf: false, IsExternal: false },
+                      { Name: 'Alex Morgan', Address: 'alex@northstar.example', IsSelf: true, IsExternal: false },
+                      { Name: 'Sam Patel', Address: 'sam@northstar.example', IsSelf: false, IsExternal: false },
                       { Name: 'Vendor Guest', Address: 'guest@partner.io', IsSelf: false, IsExternal: true },
                     ],
                   }),
@@ -6673,7 +6676,7 @@ describe('Connected Inbox layout preferences', () => {
             ResultCode: 'SUCCESS',
             Output: {
               EffectivePolicyJSON: JSON.stringify({
-                InternalDomains: ['bluecypress.io'],
+                InternalDomains: ['northstar.example'],
                 RequireExternalSendConfirm: true,
                 UndoWindowSeconds: 0,
               }),
@@ -6693,14 +6696,14 @@ describe('Connected Inbox layout preferences', () => {
     const hydrated = await adapter.HydrateThread(
       workspaceData.Threads[0]!,
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
 
     // Must extract chatParticipants from the NEWEST message (including Vendor Guest), NOT the oldest message!
     expect(hydrated.Participants.map((p) => p.Address)).toContain('guest@partner.io');
     expect(hydrated.AudienceHash).toBe('hmac-teams-latest-roster');
 
-    const draft = CreateThreadReplyDraft(hydrated, 'reply', 'alex@bluecypress.io', 'alex@bluecypress.io');
+    const draft = CreateThreadReplyDraft(hydrated, 'reply', 'alex@northstar.example', 'alex@northstar.example');
     const unackedVal = ValidateComposerDraft({ ...draft, BodyPlainText: 'Hi everyone!' }, workspaceData.Governance);
     expect(unackedVal.HasExternalRecipients).toBe(true);
     expect(unackedVal.RequiresExternalAck).toBe(true);
@@ -6754,7 +6757,7 @@ describe('Connected Inbox layout preferences', () => {
     const rehydratedNoHash = await new InboxRemoteDataAdapter(providerNoHash).HydrateThread(
       hydrated,
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(rehydratedNoHash.AudienceHash).toBeNull();
 
@@ -6798,7 +6801,7 @@ describe('Connected Inbox layout preferences', () => {
                 MessageKind: 'Original',
                 SourceChannelKind: 'Email',
                 SenderName: 'Alex Morgan',
-                SenderAddress: 'alex@bluecypress.io',
+                SenderAddress: 'alex@northstar.example',
                 // R3-M8: Address-only recipient (no Name property) must normalize safely without crashing!
                 RecipientsJSON: JSON.stringify([
                   { Address: 'queued@outside.io', Role: 'To', IsExternal: true },
@@ -6831,7 +6834,7 @@ describe('Connected Inbox layout preferences', () => {
         Participants: [{ Name: 'Stale Summary', Address: 'queued@outside.io', Role: 'To', IsExternal: true }],
       },
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(hydratedQueued.Participants).toHaveLength(0);
     expect(hydratedQueued.Messages[0]?.Recipients[0]?.Name).toBe('queued@outside.io');
@@ -6938,7 +6941,7 @@ describe('Connected Inbox layout preferences', () => {
         Participants: [{ Name: 'Stale', Address: 'stale@outside.io', Role: 'To', IsExternal: true }],
       },
       workspaceData.Accounts,
-      ['bluecypress.io'],
+      ['northstar.example'],
     );
     expect(hydratedR4.Participants).toEqual([]);
     expect(hydratedR4.AudienceHash).toBe('hmac-r4-auth');
@@ -7018,11 +7021,11 @@ describe('Connected Inbox layout preferences', () => {
     expect(strBoolPreview.Success).toBe(false);
     expect(strBoolPreview.AudienceHash).toBeNull();
 
-    const failedHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    const failedHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['northstar.example']);
     expect(failedHydrate.AudienceHash).toBeNull();
     expect(failedHydrate.AudienceRecipients).toBeNull();
 
-    const malformedRosterHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['bluecypress.io']);
+    const malformedRosterHydrate = await adapterR5.HydrateThread(hydratedR4, workspaceData.Accounts, ['northstar.example']);
     expect(malformedRosterHydrate.AudienceHash).toBeNull();
     expect(malformedRosterHydrate.AudienceRecipients).toBeNull();
   });
@@ -7519,6 +7522,141 @@ describe('Connected Inbox layout preferences', () => {
       failRemoteSearch = true;
       const fallback = await fixture.componentInstance.WorkspaceCallbacks.OnSearchRecipients!("o'%_[test]", 'acct-icf-cap');
       expect(Array.isArray(fallback)).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('mounts the decluttered 2-zone topbar, ⚙ Settings & Shortcuts menu, and middle-column AI Triage + inline filter in L3A connected workspace', async () => {
+    const provider = createMockProvider(async (key) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-1',
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'FirstParty',
+                  AuthMode: 'OAuthDelegated',
+                  CapabilitiesJSON: '{"Shape":"Mail"}',
+                  Icon: 'fa-solid fa-envelope',
+                  BrandToken: null,
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                  ChannelType: 'Outlook',
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-1',
+                  AccountID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  Subject: 'Quarterly Roadmap Sync',
+                  Snippet: 'Draft agenda attached.',
+                  SenderName: 'Maya Chen',
+                  SenderAddress: 'maya@acme.internal',
+                  LastActivityAt: '2026-12-30T10:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  MessageCount: 1,
+                },
+                {
+                  ID: 'thr-2',
+                  AccountID: 'acct-1',
+                  ChannelTypeID: 'ch-1',
+                  Subject: 'Vendor Invoice #4821',
+                  Snippet: 'Due net-30.',
+                  SenderName: 'Billing Desk',
+                  SenderAddress: 'billing@vendor.example',
+                  LastActivityAt: '2026-12-30T09:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 2,
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      const topbar = el.querySelector('header.mj-inbox-topbar')!;
+      expect(topbar.children).toHaveLength(2);
+      expect(topbar.querySelector('[data-testid="inbox-open-search-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-triage-unread-btn"]')).toBeNull();
+      expect(topbar.querySelector('[data-testid="inbox-open-shortcuts-btn"]')).toBeNull();
+
+      // ⚙ menu opens Preferences & Keyboard Shortcuts
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      expect(el.querySelector('[data-testid="inbox-settings-menu"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="inbox-settings-menu-preferences"]')).not.toBeNull();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-settings-menu-shortcuts"]')!.click();
+      expect(el.querySelector<HTMLElement>('[data-testid="inbox-utility-modal-shortcuts"]')?.dataset['open']).toBe(
+        'true',
+      );
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-utility-close"]')!.click();
+
+      // Middle-column thread list toolbar holds AI Triage Unread (with skip-auto-mark-read) + inline filter
+      const listPane = el.querySelector('[data-testid="inbox-thread-list"]')!;
+      const triageBtn = listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-triage-unread-btn"]')!;
+      expect(triageBtn).not.toBeNull();
+      expect(triageBtn.dataset['skipAutoMarkRead']).toBe('true');
+
+      listPane.querySelector<HTMLButtonElement>('[data-testid="inbox-list-filter-toggle"]')!.click();
+      const input = listPane.querySelector<HTMLInputElement>('[data-testid="inbox-list-filter-input"]')!;
+      input.value = 'Invoice';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(listPane.querySelectorAll('.mj-inbox-thread-row')).toHaveLength(1);
+      expect(listPane.querySelector('[data-testid="inbox-thread-row-thr-2"]')).not.toBeNull();
     } finally {
       fixture.destroy();
     }

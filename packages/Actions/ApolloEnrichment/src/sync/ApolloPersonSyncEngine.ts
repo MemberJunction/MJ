@@ -33,6 +33,7 @@ import type {
     PersonSyncInput,
     PersonSyncOptions,
     PersonSyncResult,
+    PersonTitleChangeEvent,
     StoredEmploymentRelationship,
     StoredOrganizationRecord,
     StoredPersonRecord,
@@ -253,6 +254,11 @@ export class ApolloPersonSyncEngine {
         const targetOrgName = input.TargetOrganizationName ?? match.Organization?.Name ?? null;
         const explicitTargetOrgName = input.TargetOrganizationName ?? null;
         const explicitTargetOrgDomain = input.TargetOrganizationDomain ?? null;
+        const targetResolvedFromMatch =
+            input.TargetOrganizationID == null &&
+            !explicitTargetOrgName?.trim() &&
+            !explicitTargetOrgDomain?.trim() &&
+            targetOrgID != null;
         const cascade = await this.resolveIdentityCascade(match);
 
         if (cascade.Kind === 'NeedsReview') {
@@ -262,6 +268,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 cascade,
                 options,
@@ -274,6 +281,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 options,
             );
@@ -291,6 +299,7 @@ export class ApolloPersonSyncEngine {
                 targetOrgName,
                 explicitTargetOrgName,
                 explicitTargetOrgDomain,
+                targetResolvedFromMatch,
                 observedAt,
                 options,
             ),
@@ -327,6 +336,12 @@ export class ApolloPersonSyncEngine {
             return buildNeedsReviewResult([existing.PersonID], resolvedOrg.Reason);
         }
 
+        const targetResolvedFromMatch =
+            input.TargetOrganizationID == null &&
+            !input.TargetOrganizationName?.trim() &&
+            !input.TargetOrganizationDomain?.trim() &&
+            resolvedOrg.OrganizationID != null;
+
         return this.syncExistingPerson(
             existing,
             ownershipOrConflict.MatchedBy,
@@ -335,6 +350,7 @@ export class ApolloPersonSyncEngine {
             input.TargetOrganizationName ?? match.Organization?.Name ?? null,
             input.TargetOrganizationName ?? null,
             input.TargetOrganizationDomain ?? null,
+            targetResolvedFromMatch,
             observedAt,
             options,
             { VerifiedByQueryChannel: input.VerifiedByQueryChannel, VerifiedByQueryValue: expectedQueryValue },
@@ -630,6 +646,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         cascade: Extract<CascadeOutcome, { Kind: 'NeedsReview' }>,
         options?: PersonSyncOptions,
@@ -645,6 +662,7 @@ export class ApolloPersonSyncEngine {
             targetOrgName,
             explicitTargetOrgName,
             explicitTargetOrgDomain,
+            targetResolvedFromMatch,
             observedAt,
             options,
         );
@@ -665,6 +683,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         options?: PersonSyncOptions,
     ): Promise<PersonSyncResult> {
@@ -716,6 +735,7 @@ export class ApolloPersonSyncEngine {
                         targetOrgName,
                         explicitTargetOrgName,
                         explicitTargetOrgDomain,
+                        targetResolvedFromMatch,
                         observedAt,
                         options,
                     ),
@@ -732,6 +752,7 @@ export class ApolloPersonSyncEngine {
                 ChangedFields: collectCreatedFieldNames(match, targetOrgID),
                 NoOp: false,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         } catch (error) {
@@ -747,6 +768,7 @@ export class ApolloPersonSyncEngine {
         targetOrgName: string | null,
         explicitTargetOrgName: string | null,
         explicitTargetOrgDomain: string | null,
+        targetResolvedFromMatch: boolean,
         observedAt: Date,
         options?: PersonSyncOptions,
         knownPersonVerification?: { VerifiedByQueryChannel?: Exclude<PersonMatchChannel, 'None'>; VerifiedByQueryValue?: string | null },
@@ -758,7 +780,17 @@ export class ApolloPersonSyncEngine {
         const guardOutcome = evaluateRelationshipPolicies(existing, targetOrgID, crossOrgPolicy, multiActivePolicy);
         if (guardOutcome) return guardOutcome;
 
-        const plan = buildPersonUpdatePlan(existing, matchedBy, match, targetOrgID, policy, multiActivePolicy, options?.WritableFields);
+        const canUpdateRelationshipTitle = typeof this.adapter.UpdateActiveRelationshipTitle === 'function';
+        const plan = buildPersonUpdatePlan(
+            existing,
+            matchedBy,
+            match,
+            targetOrgID,
+            policy,
+            multiActivePolicy,
+            canUpdateRelationshipTitle,
+            options?.WritableFields,
+        );
         const shouldSyncHistory = hasHistoryToSync(this.adapter, match, options);
 
         if (!plan.HasAnyDataChange && !shouldSyncHistory && !options?.StampEnrichedAtOnNoOp) {
@@ -772,6 +804,7 @@ export class ApolloPersonSyncEngine {
                 ChangedFields: [],
                 NoOp: true,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         }
@@ -841,7 +874,16 @@ export class ApolloPersonSyncEngine {
                     };
                 }
 
-                const freshPlan = buildPersonUpdatePlan(fresh, matchedBy, match, targetOrgID, policy, multiActivePolicy, options?.WritableFields);
+                const freshPlan = buildPersonUpdatePlan(
+                    fresh,
+                    matchedBy,
+                    match,
+                    targetOrgID,
+                    policy,
+                    multiActivePolicy,
+                    canUpdateRelationshipTitle,
+                    options?.WritableFields,
+                );
                 const minValidDate = latestStartDateOf(freshPlan.ActiveAtOtherOrgs);
                 const effectiveDate = ResolveEffectiveMoveDate(match, observedAt, {
                     TargetOrgName: explicitTargetOrgName,
@@ -897,14 +939,37 @@ export class ApolloPersonSyncEngine {
                   committedResult.EffectiveDate,
               )
             : null;
+        const titleChangeEvent = !finalPlan.IsMove
+            ? buildTitleChangeEvent({
+                  Existing: committedResult.FinalExisting,
+                  MatchedBy: matchedBy,
+                  Match: match,
+                  Plan: finalPlan,
+                  TargetOrgName: targetOrgName,
+                  ExplicitTargetOrgName: explicitTargetOrgName,
+                  ExplicitTargetOrgDomain: explicitTargetOrgDomain,
+                  TargetResolvedFromMatch: targetResolvedFromMatch,
+                  Policy: policy,
+                  CanUpdateRelationshipTitle: canUpdateRelationshipTitle,
+                  ObservedAt: observedAt,
+              })
+            : null;
 
-        // Notify OnMove AFTER commit and outside the persistence error handler so callback errors never mask a committed move.
+        // Notify OnMove / OnTitleChange AFTER commit and outside the persistence error handler so callback errors never mask committed persistence.
         let notificationError: string | null = null;
         if (moveEvent && options?.OnMove) {
             try {
                 await options.OnMove(moveEvent);
             } catch (error) {
                 notificationError = errorMessage(error);
+            }
+        }
+        if (titleChangeEvent && options?.OnTitleChange) {
+            try {
+                await options.OnTitleChange(titleChangeEvent);
+            } catch (error) {
+                const titleErr = errorMessage(error);
+                notificationError = notificationError ? `${notificationError}; ${titleErr}` : titleErr;
             }
         }
 
@@ -927,6 +992,7 @@ export class ApolloPersonSyncEngine {
             ChangedFields: changedFields,
             NoOp: !didWrite,
             MoveEvent: moveEvent,
+            TitleChangeEvent: titleChangeEvent,
             NotificationError: notificationError,
             Errors: [],
         };
@@ -1148,6 +1214,7 @@ function evaluateRelationshipPolicies(
                 ChangedFields: [],
                 NoOp: true,
                 MoveEvent: null,
+                TitleChangeEvent: null,
                 Errors: [],
             };
         }
@@ -1245,6 +1312,7 @@ function buildPersonUpdatePlan(
     targetOrgID: string | number | null,
     policy: FieldMergePolicy,
     multiActivePolicy: MultipleActiveEmployerPolicy,
+    canUpdateRelationshipTitle: boolean,
     writableFields?: ReadonlyArray<Exclude<keyof PersonFieldPatch, 'EnrichedAt'>>,
 ): PersonUpdatePlan {
     const activeAtTargetOrg = targetOrgID != null
@@ -1317,8 +1385,11 @@ function buildPersonUpdatePlan(
         changedFields.push('PrimaryEmail');
     }
 
-    const nextTitle = (scalarPatch.Title ?? match.Title ?? existing.Title) ?? null;
+    const incomingNonBlankTitle = nonBlankTitle(match.Title);
+    const nextTitle = nonBlankTitle(scalarPatch.Title) ?? incomingNonBlankTitle ?? nonBlankTitle(existing.Title);
     const shouldUpdateRelationshipTitle =
+        canUpdateRelationshipTitle &&
+        incomingNonBlankTitle !== null &&
         !isMove &&
         !shouldCreateRelationship &&
         activeAtTargetOrg !== null &&
@@ -1328,8 +1399,10 @@ function buildPersonUpdatePlan(
 
     if (isMove) changedFields.push('OrganizationMove');
     else if (shouldCreateRelationship) changedFields.push('ActiveRelationship');
-    else if (shouldEndOtherActiveAtSameTime) changedFields.push('EndCompetingRelationships');
-    else if (shouldUpdateRelationshipTitle) changedFields.push('RelationshipTitle');
+    else {
+        if (shouldEndOtherActiveAtSameTime) changedFields.push('EndCompetingRelationships');
+        if (shouldUpdateRelationshipTitle) changedFields.push('RelationshipTitle');
+    }
 
     return {
         ScalarPatch: scalarPatch,
@@ -1451,6 +1524,184 @@ function buildMoveEvent(
     };
 }
 
+function nonBlankTitle(value: string | null | undefined): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+interface TitleChangeEventContext {
+    Existing: StoredPersonRecord;
+    MatchedBy: PersonMatchChannel;
+    Match: ApolloPersonMatch;
+    Plan: PersonUpdatePlan;
+    TargetOrgName: string | null;
+    ExplicitTargetOrgName: string | null;
+    ExplicitTargetOrgDomain: string | null;
+    TargetResolvedFromMatch: boolean;
+    Policy: FieldMergePolicy;
+    CanUpdateRelationshipTitle: boolean;
+    ObservedAt: Date;
+}
+
+interface TitleDateMatchContext {
+    Match: ApolloPersonMatch;
+    NewTitle: string;
+    ObservedAt: Date;
+    ExplicitTargetOrgName: string | null;
+    ExplicitTargetOrgDomain: string | null;
+    StoredOrgName: string | null;
+    StoredOrgDomain: string | null;
+    TargetResolvedFromMatch: boolean;
+}
+
+/**
+ * Resolves the effective date for a same-organization title change / promotion.
+ * Uses the `StartDate` of a current Apollo employment entry matching `NewTitle` and the target employer:
+ * - Domain comparison (explicit or stored vs response) takes precedence over name punctuation differences.
+ * - When the target org was resolved directly from `Match.Organization` (no caller org hints), trusts the
+ *   response organization's `ApolloOrganizationID` even when the stored local org name varies (e.g. "Acme, Inc." vs "Acme").
+ * - Falls back to `ObservedAt` when employer alignment cannot be confirmed.
+ */
+function resolveEffectiveTitleChangeDate(ctx: TitleDateMatchContext): Date {
+    const normalizedNewTitle = NormalizeTitle(ctx.NewTitle);
+    if (!normalizedNewTitle) return ctx.ObservedAt;
+
+    const explicitName = ctx.ExplicitTargetOrgName?.trim().toLowerCase() || null;
+    const explicitDomain = ctx.ExplicitTargetOrgDomain?.trim().toLowerCase() || null;
+    const storedName = ctx.StoredOrgName?.trim().toLowerCase() || null;
+    const storedDomain = ctx.StoredOrgDomain?.trim().toLowerCase() || null;
+    const responseName = ctx.Match.Organization?.Name?.trim().toLowerCase() || null;
+    const responseDomain = ctx.Match.Organization?.Domain?.trim().toLowerCase() || null;
+    const responseApolloOrgID = ctx.Match.Organization?.ApolloOrganizationID?.trim() || null;
+
+    const targetDomain = explicitDomain ?? storedDomain;
+    const targetName = explicitName ?? storedName;
+
+    let responseMatchesTarget: boolean;
+    if (ctx.TargetResolvedFromMatch) {
+        responseMatchesTarget = true;
+    } else if (targetDomain !== null && responseDomain !== null) {
+        responseMatchesTarget = targetDomain === responseDomain;
+    } else if (explicitName !== null && responseName !== null) {
+        responseMatchesTarget = explicitName === responseName;
+    } else if (storedName !== null && responseName !== null) {
+        responseMatchesTarget = storedName === responseName;
+    } else {
+        responseMatchesTarget = false;
+    }
+
+    const acceptedNames = new Set<string>();
+    if (targetName) acceptedNames.add(targetName);
+    if (responseMatchesTarget && responseName) acceptedNames.add(responseName);
+
+    const acceptedDomains = new Set<string>();
+    if (targetDomain) acceptedDomains.add(targetDomain);
+    if (responseMatchesTarget && responseDomain) acceptedDomains.add(responseDomain);
+
+    const allowResponseOrgIdMatch = responseMatchesTarget && responseApolloOrgID !== null;
+
+    let latestMatchingStart: Date | null = null;
+    for (const entry of ctx.Match.Employment) {
+        if (!entry.IsCurrent || !entry.StartDate) continue;
+        if (NormalizeTitle(entry.Title) !== normalizedNewTitle) continue;
+
+        const entryOrgName = entry.OrganizationName?.trim().toLowerCase() || null;
+        const entryOrgDomain = entry.OrganizationDomain?.trim().toLowerCase() || null;
+        const entryApolloOrgID = entry.ApolloOrganizationID?.trim() || null;
+        const orgMatches =
+            (entryOrgDomain !== null && acceptedDomains.has(entryOrgDomain)) ||
+            (entryOrgName !== null && acceptedNames.has(entryOrgName)) ||
+            (allowResponseOrgIdMatch && entryApolloOrgID !== null && entryApolloOrgID === responseApolloOrgID);
+        if (!orgMatches) continue;
+
+        const parsedStart = new Date(entry.StartDate);
+        if (Number.isNaN(parsedStart.getTime())) continue;
+        if (!latestMatchingStart || parsedStart.getTime() > latestMatchingStart.getTime()) {
+            latestMatchingStart = parsedStart;
+        }
+    }
+
+    return latestMatchingStart ?? ctx.ObservedAt;
+}
+
+/** Computes the effective committed before/after title transition, or null when no genuine promotion/change occurred. */
+function resolveCommittedTitleTransition(
+    existing: StoredPersonRecord,
+    activeRel: StoredEmploymentRelationship,
+    plan: PersonUpdatePlan,
+    policy: FieldMergePolicy,
+    canUpdateRelationshipTitle: boolean,
+): { PreviousTitle: string | null; NewTitle: string } | null {
+    const existingPersonTitle = nonBlankTitle(existing.Title);
+    const existingRelTitle = nonBlankTitle(activeRel.Title);
+
+    // Under FillEmptyOnly, filling one blank title column while a curated non-empty title already exists on the
+    // companion column (Person.Title vs ActiveRelationship.Title) is a backfill, never a title promotion.
+    if (policy === 'FillEmptyOnly' && (existingPersonTitle !== null || existingRelTitle !== null)) {
+        return null;
+    }
+
+    const committedPersonTitle = plan.ChangedFields.includes('Title')
+        ? nonBlankTitle(plan.ScalarPatch.Title)
+        : existingPersonTitle;
+
+    let previousTitle: string | null;
+    let newTitle: string | null;
+    if (canUpdateRelationshipTitle) {
+        previousTitle = existingRelTitle ?? existingPersonTitle;
+        const committedRelTitle = plan.ShouldUpdateRelationshipTitle ? nonBlankTitle(plan.NextTitle) : existingRelTitle;
+        newTitle = committedRelTitle ?? committedPersonTitle;
+    } else {
+        previousTitle = existingPersonTitle ?? existingRelTitle;
+        newTitle = committedPersonTitle;
+    }
+
+    if (newTitle === null || NormalizeTitle(previousTitle) === NormalizeTitle(newTitle)) {
+        return null;
+    }
+    return { PreviousTitle: previousTitle, NewTitle: newTitle };
+}
+
+function buildTitleChangeEvent(ctx: TitleChangeEventContext): PersonTitleChangeEvent | null {
+    const { Existing, MatchedBy, Match, Plan, TargetOrgName, ExplicitTargetOrgName, ExplicitTargetOrgDomain, Policy, CanUpdateRelationshipTitle, ObservedAt } = ctx;
+
+    // Require an incoming non-blank title and established same-organization employment.
+    if (nonBlankTitle(Match.Title) === null || Plan.IsMove || Plan.ShouldCreateRelationship || !Plan.ActiveAtTargetOrg) {
+        return null;
+    }
+    if (!Plan.ChangedFields.includes('Title') && !Plan.ShouldUpdateRelationshipTitle) {
+        return null;
+    }
+
+    const activeRel = Plan.ActiveAtTargetOrg;
+    const transition = resolveCommittedTitleTransition(Existing, activeRel, Plan, Policy, CanUpdateRelationshipTitle);
+    if (!transition) {
+        return null;
+    }
+
+    const effectiveOrgName = activeRel.OrganizationName ?? TargetOrgName;
+    const effectiveDate = resolveEffectiveTitleChangeDate({
+        Match: Match,
+        NewTitle: transition.NewTitle,
+        ObservedAt: ObservedAt,
+        ExplicitTargetOrgName: ExplicitTargetOrgName,
+        ExplicitTargetOrgDomain: ExplicitTargetOrgDomain,
+        StoredOrgName: activeRel.OrganizationName,
+        StoredOrgDomain: activeRel.OrganizationDomain ?? null,
+        TargetResolvedFromMatch: ctx.TargetResolvedFromMatch,
+    });
+
+    return {
+        PersonID: Existing.PersonID,
+        OrganizationID: activeRel.OrganizationID,
+        OrganizationName: effectiveOrgName,
+        RelationshipID: activeRel.RelationshipID,
+        PreviousTitle: transition.PreviousTitle,
+        NewTitle: transition.NewTitle,
+        EffectiveDate: effectiveDate,
+        MatchedBy: MatchedBy,
+    };
+}
+
 function classifyUpdateAction(plan: PersonUpdatePlan, historyChanged: boolean): PersonSyncResult['Action'] {
     if (plan.IsMove) return 'MovedOrganization';
     if (!plan.HasAnyDataChange && !historyChanged) return 'Unchanged';
@@ -1507,6 +1758,7 @@ function buildSkippedResult(): PersonSyncResult {
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [],
     };
 }
@@ -1525,6 +1777,7 @@ function buildNeedsReviewResult(
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [],
     };
 }
@@ -1544,6 +1797,7 @@ function buildErrorResult(
         ChangedFields: [],
         NoOp: true,
         MoveEvent: null,
+        TitleChangeEvent: null,
         Errors: [message],
     };
 }

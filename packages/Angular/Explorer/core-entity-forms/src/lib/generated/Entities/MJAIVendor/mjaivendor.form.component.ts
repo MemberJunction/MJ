@@ -29,7 +29,8 @@ export class MJAIVendorFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentRuns', sectionName: 'AI Agent Runs', isExpanded: false },
             { sectionKey: 'mJScopedPromptConfigs', sectionName: 'Scoped Prompt Configs', isExpanded: false },
             { sectionKey: 'mJAIAgentHarnesses', sectionName: 'AI Agent Harnesses', isExpanded: false },
-            { sectionKey: 'mJAIPersonaVendors', sectionName: 'AI Persona Vendors', isExpanded: false }
+            { sectionKey: 'mJAIPersonaVendors', sectionName: 'AI Persona Vendors', isExpanded: false },
+            { sectionKey: 'mJAIVendorAgreements', sectionName: 'AI Vendor Agreements', isExpanded: false }
         ]);
     }
 }

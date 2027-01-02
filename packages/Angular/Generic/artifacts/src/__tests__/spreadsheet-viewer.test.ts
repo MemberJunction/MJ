@@ -474,7 +474,7 @@ describe('SpreadsheetArtifactViewerComponent — Multi-Select, Drag Selection & 
         Messages: [
           {
             DetailID: 'msg-1',
-            UserName: 'Amith Nagarajan',
+            UserName: 'Alex Morgan',
             Role: 'User',
             Message: 'Verify Q4 margin assumption here.',
             CreatedAt: '2026-11-12T15:00:00Z',

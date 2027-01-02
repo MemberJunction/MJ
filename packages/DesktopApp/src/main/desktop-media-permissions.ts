@@ -240,6 +240,8 @@ export function ResolveSystemPreferencesUrl(
                 return 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
             case 'camera':
                 return 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera';
+            case 'notifications':
+                return 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
         }
     }
     if (platform === 'win32') {
@@ -252,6 +254,8 @@ export function ResolveSystemPreferencesUrl(
                 return 'ms-settings:privacy-graphicscaptureprogrammatic';
             case 'accessibility':
                 return 'ms-settings:easeofaccess';
+            case 'notifications':
+                return 'ms-settings:notifications';
         }
     }
     return null;

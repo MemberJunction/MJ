@@ -102,14 +102,28 @@ function projectAttachments(
 
 function projectReactions(
   reactions: ReadonlyArray<InboxMessageReactionModel> | undefined,
-): ReadonlyArray<readonly [string, string, number, boolean, ReadonlyArray<readonly [string, string]>]> {
+): ReadonlyArray<
+  readonly [
+    string,
+    string,
+    number,
+    boolean,
+    ReadonlyArray<readonly [string, string, string, boolean, string]>,
+  ]
+> {
   if (!reactions || reactions.length === 0) return [];
   return reactions.map((r) => [
     r.Emoji,
     r.ReactionType,
     r.Count,
     Boolean(r.ReactedByMe),
-    (r.Users ?? []).map((u) => [normalizeIdKey(u.ID), u.Name ?? '']),
+    (r.Users ?? []).map((u) => [
+      normalizeIdKey(u.ID),
+      u.Name ?? '',
+      u.Email ?? '',
+      Boolean(u.IsSelf),
+      u.ReactedAt ?? '',
+    ]),
   ]);
 }
 
@@ -130,6 +144,8 @@ function projectMeetingInvite(
     invite.JoinUrl ?? '',
     invite.JoinProvider ?? '',
     invite.Organizer ? [invite.Organizer.Name ?? '', invite.Organizer.Email] : null,
+    invite.Responder ? [invite.Responder.Name ?? '', invite.Responder.Email] : null,
+    invite.ResponseVerb ?? '',
     (invite.Attendees ?? []).map((a) => [
       a.Name ?? '',
       a.Email,
@@ -165,6 +181,7 @@ export function ComputeInboxThreadRowFingerprint(
     normalizeIdKey(thread.AccountID),
     thread.SenderName,
     thread.SenderAddress,
+    thread.SenderExternalUserID ?? '',
     thread.LastMessageDirection ?? '',
     thread.LastMessageSenderName ?? '',
     thread.LastMessageSenderAddress ?? '',
@@ -180,12 +197,26 @@ export function ComputeInboxThreadRowFingerprint(
     thread.ChannelDisplayName,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
+    thread.Capabilities?.ConversationModel ?? '',
+    hashTextPayload(thread.ChannelIconUrl),
+    hashTextPayload(thread.ThreadAvatarUrl),
+    thread.ContainerName ?? '',
+    thread.SubContainerName ?? '',
+    thread.ContainerDeepLinkUrl ?? '',
+    thread.ItemKind ?? 'thread',
+    Boolean(thread.NeedsAction),
+    thread.ActionCompletedAt ?? '',
+    thread.NotificationIconClass ?? '',
+    thread.NotificationColor ?? '',
+    thread.NotificationSourceAppName ?? '',
+    thread.NotificationPriority ?? '',
     thread.IsExternalAudience,
     thread.TriagePriority ?? '',
     activeLinksCount,
     surface.ShouldCollapse,
     surface.HiddenCount,
     cleanTags,
+    (thread.Projects ?? []).map((p) => `${normalizeIdKey(p.ProjectID)}:${p.ProjectName}:${p.ProjectColor ?? ''}`),
     projectMeetingInvite(resolveThreadMeetingInviteForFingerprint(thread)),
   ]);
 }
@@ -264,10 +295,24 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.ChannelCategory,
     thread.ChannelShape,
     thread.SourceChannelKind ?? '',
+    thread.Capabilities?.ConversationModel ?? '',
+    hashTextPayload(thread.ChannelIconUrl),
+    hashTextPayload(thread.ThreadAvatarUrl),
+    thread.ContainerName ?? '',
+    thread.SubContainerName ?? '',
+    thread.ContainerDeepLinkUrl ?? '',
+    thread.ItemKind ?? 'thread',
+    Boolean(thread.NeedsAction),
+    thread.ActionCompletedAt ?? '',
+    thread.NotificationIconClass ?? '',
+    thread.NotificationColor ?? '',
+    thread.NotificationSourceAppName ?? '',
+    thread.NotificationPriority ?? '',
     thread.Subject,
     thread.Snippet,
     thread.SenderName,
     thread.SenderAddress,
+    thread.SenderExternalUserID ?? '',
     thread.LastMessageDirection ?? '',
     thread.LastMessageSenderName ?? '',
     thread.LastMessageSenderAddress ?? '',
@@ -289,6 +334,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.AudienceHash ?? '',
     projectParticipants(thread.AudienceRecipients ?? []),
     thread.Tags ?? [],
+    (thread.Projects ?? []).map((p) => `${normalizeIdKey(p.ProjectID)}:${p.ProjectName}`),
     thread.TriagePriority ?? '',
     thread.TriageCategoryName ?? '',
     thread.TriageSummary ?? '',

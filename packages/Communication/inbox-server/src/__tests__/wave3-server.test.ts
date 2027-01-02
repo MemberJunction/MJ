@@ -289,6 +289,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
         if (f.includes('NeedsReply = 1')) return { Success: true, Results: [], TotalRowCount: 7 };
         if (f.includes('IsStarred = 1')) return { Success: true, Results: [], TotalRowCount: 4 };
         if (f.includes("Status = 'Archived'")) return { Success: true, Results: [], TotalRowCount: 120 };
+        if (f.includes("Status = 'Trash'")) return { Success: true, Results: [], TotalRowCount: 6 };
         if (f.includes("Status = 'Snoozed' AND (SnoozedUntil IS NULL")) return { Success: true, Results: [], TotalRowCount: 2 };
         if (f.includes('aaaaaaaa-1111-4111-8111-111111111111')) return { Success: true, Results: [], TotalRowCount: 33 };
         if (f.includes('bbbbbbbb-2222-4222-8222-222222222222')) return { Success: true, Results: [], TotalRowCount: 9 };
@@ -308,6 +309,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
       Archive: 120,
       Sent: 33,
       Attachments: 9,
+      Trash: 6,
     });
     expect(runViewsSpy).toHaveBeenCalledTimes(1);
   });

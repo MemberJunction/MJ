@@ -1,6 +1,6 @@
 # MJExplorer Full-Stack Performance Audit
 
-**Branch:** `AN-BC/performance`
+**Branch:** `perf/audit`
 **Date Started:** 2026-03-23
 **Status:** In progress — 6 commits pushed, 31% TTI reduction achieved
 **Goal:** 50% faster load times, snappy interactions throughout
@@ -54,7 +54,7 @@ Both server (.env) and client (environment.ts) are configured for the headless A
 
 ---
 
-## Commits (6 total on AN-BC/performance)
+## Commits (6 total on perf/audit)
 
 ### Commit 1: `8686751` — Request Coalescing (biggest single win)
 **Files changed:**
@@ -206,7 +206,7 @@ Dataset status coalescing is configured on `GraphQLDataProvider`:
 
 ### Tools
 - **Playwright CLI** with `--headed --profile` for reproducible browser automation
-- **Auth0 headless login** with `da-robot-tester@bluecypress.io` for automated auth
+- **Auth0 headless login** with `dev-user@northstar.example` for automated auth
 - **Built-in TelemetryManager** for server-side query analysis
 - **`performance.now()` markers** in MJAPI serve() for startup waterfall
 

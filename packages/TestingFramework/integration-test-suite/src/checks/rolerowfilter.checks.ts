@@ -47,13 +47,27 @@ const ENTITY_ONE = 'MJ: Query Categories';
 const ENTITY_TWO = 'MJ: List Categories';
 const SHARED_ENTITIES = [ENTITY_ONE, ENTITY_TWO];
 
-/** Fixture SQL runner (server transport only — ctx.Pool is always present there). */
-async function Q<T>(ctx: IntegrationCheckContext, sqlText: string): Promise<T[]> {
-    if (!ctx.Pool) {
-        throw new Error('rolerowfilter checks require the server transport (no SQL pool on this context)');
+/** Whether the active provider targets PostgreSQL. */
+function isPg(ctx: IntegrationCheckContext): boolean {
+    return ctx.Provider instanceof DatabaseProviderBase && ctx.Provider.PlatformKey === 'postgresql';
+}
+
+/** Fixture SQL runner supporting both SQL Server (`ctx.Pool`) and PostgreSQL (`ExecuteSQL`). */
+async function Q<T>(ctx: IntegrationCheckContext, sqlText: string, isMutation = false): Promise<T[]> {
+    if (ctx.Pool) {
+        const result = await ctx.Pool.request().query(sqlText);
+        return result.recordset as T[];
     }
-    const result = await ctx.Pool.request().query(sqlText);
-    return result.recordset as T[];
+    if (ctx.Provider instanceof DatabaseProviderBase) {
+        const rows = await ctx.Provider.ExecuteSQL<T>(
+            sqlText,
+            undefined,
+            { description: 'rolerowfilter check SQL', isMutation },
+            ctx.User
+        );
+        return (rows ?? []) as T[];
+    }
+    throw new Error('rolerowfilter checks require the server transport (no SQL pool or database provider on this context)');
 }
 
 /** The core MJ schema name. */
@@ -89,8 +103,9 @@ function membershipFilterV1(schema: string): string {
 }
 
 /** A different but equivalent membership subquery: the edit RF1 makes. */
-function membershipFilterV2(schema: string): string {
-    return `UserID IN (SELECT u.ID FROM ${schema}.vwUsers u WHERE u.ID = '{{UserID}}' AND u.IsActive = 1)`;
+function membershipFilterV2(schema: string, pg = false): string {
+    const activeLiteral = pg ? 'TRUE' : '1';
+    return `UserID IN (SELECT u.ID FROM ${schema}.vwUsers u WHERE u.ID = '{{UserID}}' AND u.IsActive = ${activeLiteral})`;
 }
 
 /** Save, capturing the refusal message whether Save returns false or throws. */
@@ -222,7 +237,9 @@ async function buildFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixture)
 /** Best-effort removal of one table's fixture rows; never throws, so teardown always finishes. */
 async function deleteWhere(ctx: IntegrationCheckContext, table: string, where: string): Promise<void> {
     try {
-        await Q(ctx, `DELETE FROM [${SchemaOf(ctx)}].[${table}] WHERE ${where}`);
+        const s = SchemaOf(ctx);
+        const qualifiedTable = isPg(ctx) ? `"${s}"."${table}"` : `[${s}].[${table}]`;
+        await Q(ctx, `DELETE FROM ${qualifiedTable} WHERE ${where}`, true);
     } catch (e) {
         console.warn(`      ⚠ rolerowfilter teardown: deleting from ${table} failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -233,18 +250,30 @@ function idList(ids: string[]): string {
     return ids.length > 0 ? ids.map(id => `'${id}'`).join(',') : `'00000000-0000-0000-0000-000000000000'`;
 }
 
+/** Dialect-aware identifier quoting for raw teardown predicates. */
+function quoteIdent(ctx: IntegrationCheckContext, ident: string): string {
+    return isPg(ctx) ? `"${ident}"` : `[${ident}]`;
+}
+
 /** Removes everything the fixture created, in foreign-key order, then refreshes caches. */
 async function teardownFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixture): Promise<void> {
     const users = idList(fx.UserIDs);
-    await deleteWhere(ctx, 'ListCategory', `UserID IN (${users})`);
-    await deleteWhere(ctx, 'QueryCategory', `UserID IN (${users})`);
-    await deleteWhere(ctx, 'EntityPermission', `RoleID IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
-    await deleteWhere(ctx, 'RowLevelSecurityFilter', `Name LIKE '${fx.Tag}%'`);
-    await deleteWhere(ctx, 'UserRole', `UserID IN (${users})`);
-    await deleteWhere(ctx, 'UserApplicationEntity', `UserApplicationID IN (SELECT ID FROM [${SchemaOf(ctx)}].[UserApplication] WHERE UserID IN (${users}))`);
-    await deleteWhere(ctx, 'UserApplication', `UserID IN (${users})`);
-    await deleteWhere(ctx, 'User', `ID IN (${users})`);
-    await deleteWhere(ctx, 'Role', `ID IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
+    const s = SchemaOf(ctx);
+    const userIdCol = quoteIdent(ctx, 'UserID');
+    const roleIdCol = quoteIdent(ctx, 'RoleID');
+    const idCol = quoteIdent(ctx, 'ID');
+    const nameCol = quoteIdent(ctx, 'Name');
+    const userAppIdCol = quoteIdent(ctx, 'UserApplicationID');
+    const userAppTable = isPg(ctx) ? `"${s}"."UserApplication"` : `[${s}].[UserApplication]`;
+    await deleteWhere(ctx, 'ListCategory', `${userIdCol} IN (${users})`);
+    await deleteWhere(ctx, 'QueryCategory', `${userIdCol} IN (${users})`);
+    await deleteWhere(ctx, 'EntityPermission', `${roleIdCol} IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
+    await deleteWhere(ctx, 'RowLevelSecurityFilter', `${nameCol} LIKE '${fx.Tag}%'`);
+    await deleteWhere(ctx, 'UserRole', `${userIdCol} IN (${users})`);
+    await deleteWhere(ctx, 'UserApplicationEntity', `${userAppIdCol} IN (SELECT ${idCol} FROM ${userAppTable} WHERE ${userIdCol} IN (${users}))`);
+    await deleteWhere(ctx, 'UserApplication', `${userIdCol} IN (${users})`);
+    await deleteWhere(ctx, 'User', `${idCol} IN (${users})`);
+    await deleteWhere(ctx, 'Role', `${idCol} IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
     await refreshSecurity(ctx).catch(() => undefined);
 }
 
@@ -342,7 +371,7 @@ export async function CheckRf1SharedSubqueryRoleFilterEditable(ctx: IntegrationC
         }
         await assertScopedReads(ctx, fx, 'before the edit');
 
-        const newText = membershipFilterV2(SchemaOf(ctx));
+        const newText = membershipFilterV2(SchemaOf(ctx), isPg(ctx));
         const edit = await attemptEdit(ctx, fx.FilterID, newText);
         Assert(edit.Saved, `editing a shared subquery ROLE filter was refused (issue #5712): ${edit.Message}`);
         AssertEqual(edit.StoredText, newText, 'the edited FilterText must be what the database now holds');
@@ -420,8 +449,9 @@ async function createKeyScopeRule(ctx: IntegrationCheckContext, apiKeyId: string
 
 /** Removes the API key and its scope rules and usage logs. */
 async function deleteApiKey(ctx: IntegrationCheckContext, apiKeyId: string): Promise<void> {
-    await deleteWhere(ctx, 'APIKeyScope', `APIKeyID = '${apiKeyId}'`);
-    await deleteWhere(ctx, 'APIKeyUsageLog', `APIKeyID = '${apiKeyId}'`);
+    const apiKeyIdCol = quoteIdent(ctx, 'APIKeyID');
+    await deleteWhere(ctx, 'APIKeyScope', `${apiKeyIdCol} = '${apiKeyId}'`);
+    await deleteWhere(ctx, 'APIKeyUsageLog', `${apiKeyIdCol} = '${apiKeyId}'`);
     const key = await ctx.Provider.GetEntityObject<MJAPIKeyEntity>('MJ: API Keys', ctx.User);
     if (await key.Load(apiKeyId)) {
         await key.Delete().catch(() => undefined);
@@ -461,7 +491,7 @@ export async function CheckRf3ApiKeyFilterStaysStrict(ctx: IntegrationCheckConte
             Assert(/Dangerous SQL keyword detected: SELECT/.test(subquery.Message),
                 `the API-key subquery refusal must come from the subquery ban, got: '${subquery.Message}'`);
         } finally {
-            await deleteWhere(ctx, 'EntityPermission', `ID = '${fx.PermissionIDs[0]}'`);
+            await deleteWhere(ctx, 'EntityPermission', `${quoteIdent(ctx, 'ID')} = '${fx.PermissionIDs[0]}'`);
             await deleteApiKey(ctx, apiKeyId);
         }
     });

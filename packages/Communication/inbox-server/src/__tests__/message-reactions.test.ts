@@ -2,8 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseEntity, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   OUTLOOK_EMAIL_ALLOWED_EMOJIS,
-  TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   type InboxChannelType,
 } from '@memberjunction/inbox-core';
 import type {
@@ -13,6 +14,8 @@ import type {
 import {
   ApplyMessageReactionToggle,
   BaseInboxChannelProvider,
+  BuildTeamsChannelMessageProviderId,
+  BuildTeamsChannelThreadProviderId,
   GmailOAuthInboxProvider,
   InboxService,
   LocalJsonMultiSourceInboxProvider,
@@ -22,10 +25,12 @@ import {
   OutlookGraphInboxProvider,
   ParseOutlookGraphReactions,
   ParseSlackReactions,
+  ParseTeamsGraphReactions,
   ProjectReactionsForViewer,
   ReconcileSharedMailboxReactionsOnSync,
   SharedMailboxInboxProvider,
   SlackInboxProvider,
+  TeamsDelegatedChannelsInboxProvider,
   TeamsDelegatedChatInboxProvider,
   type InboxChannelProviderContext,
   type InboxChannelSyncResult,
@@ -271,15 +276,31 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       const teams = new TeamsDelegatedChatInboxProvider();
       expect(teams.GetReactionCapabilities('Teams')).toEqual({
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       });
       expect(teams.GetReactionCapabilities('Email').Supported).toBe(false);
+
+      const teamsChannels = new TeamsDelegatedChannelsInboxProvider();
+      expect(teamsChannels.GetReactionCapabilities('Teams')).toEqual({
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
+        SupportsRemove: true,
+      });
+      expect(teamsChannels.GetReactionCapabilities('Email').Supported).toBe(false);
 
       const slack = new SlackInboxProvider();
       expect(slack.GetReactionCapabilities('Slack')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
         SupportsRemove: true,
       });
       expect(slack.GetReactionCapabilities('Email').Supported).toBe(false);
@@ -288,6 +309,8 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(collab.GetReactionCapabilities('Collaboration')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
       expect(collab.GetReactionCapabilities('Email').Supported).toBe(false);
@@ -305,11 +328,16 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(local.GetReactionCapabilities('Slack')).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
       expect(local.GetReactionCapabilities('Teams')).toEqual({
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       });
     });
@@ -406,9 +434,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
   });
 
   describe('Microsoft Teams & Slack provider reactions', () => {
-    it('TeamsDelegatedChatInboxProvider supports both chat and team channel reaction endpoints and rejects disallowed emojis', async () => {
+    it('TeamsDelegatedChatInboxProvider & TeamsDelegatedChannelsInboxProvider support full Unicode emojis on chats, channel posts, AND channel replies', async () => {
       const teams = new TeamsDelegatedChatInboxProvider();
-      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
+      const teamsChannels = new TeamsDelegatedChannelsInboxProvider();
+      const ctx = makeChannelContext({ DriverClass: 'TeamsDelegatedChat', AccountID: ACCT_OUTLOOK_ID });
       const origFetch = globalThis.fetch;
       const calls: Array<{ url: string; body?: string }> = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -422,7 +451,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
       try {
-        // Channel message uses /teams/{teamId}/channels/{channelId}/messages/{messageId}/setReaction
+        // 1. Channel root message via TeamsDelegatedChat sends literal Unicode emoji
         const channelAdd = await teams.AddMessageReaction(ctx, {
           ThreadProviderID: 'teams-chan-1',
           ProviderMessageID: '1712345678',
@@ -440,18 +469,115 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
         );
         expect(calls[0]!.body).toBe(JSON.stringify({ reactionType: '😡' }));
 
-        // Disallowed emoji fails closed before calling fetch
-        const bad = await teams.AddMessageReaction(ctx, {
+        // 2. Arbitrary Unicode emoji like 🔥 / 🎉 / 🚀 is accepted on Teams chats
+        const chatFire = await teams.AddMessageReaction(ctx, {
           ThreadProviderID: 'teams-19:chat@thread.v2',
           ProviderMessageID: 'teams-19:chat@thread.v2-123',
           Emoji: '🔥',
           ChannelType: 'Teams',
         });
-        expect(bad.Success).toBe(false);
-        expect(calls).toHaveLength(1);
+        expect(chatFire).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[1]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/chats/19%3Achat%40thread.v2/messages/123/setReaction',
+        );
+        expect(calls[1]!.body).toBe(JSON.stringify({ reactionType: '🔥' }));
+
+        // 3. TeamsDelegatedChannelsInboxProvider sends literal Unicode emojis (NOT legacy 'like') on BOTH root posts AND threaded sub-message replies!
+        const chCtx = makeChannelContext({ DriverClass: 'TeamsDelegatedChannels', AccountID: ACCT_OUTLOOK_ID });
+        const threadProviderId = BuildTeamsChannelThreadProviderId('team-1', '19:chan@thread.tacv2', 'root-100');
+        const rootLike = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: BuildTeamsChannelMessageProviderId('team-1', '19:chan@thread.tacv2', 'root-100', 'root-100'),
+          Emoji: 'like',
+          ChannelType: 'Teams',
+        });
+        expect(rootLike).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[2]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/setReaction',
+        );
+        expect(calls[2]!.body).toBe(JSON.stringify({ reactionType: '👍' }));
+
+        const replyProviderMsgId = BuildTeamsChannelMessageProviderId('team-1', '19:chan@thread.tacv2', 'root-100', 'reply-200');
+        const replyPartyAdd = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: '🎉',
+          ChannelType: 'Teams',
+        });
+        expect(replyPartyAdd).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[3]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/replies/reply-200/setReaction',
+        );
+        expect(calls[3]!.body).toBe(JSON.stringify({ reactionType: '🎉' }));
+
+        const replyPartyRemove = await teamsChannels.RemoveMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: '🎉',
+          ChannelType: 'Teams',
+        });
+        expect(replyPartyRemove).toEqual({ Success: true, PropagatedToSource: true });
+        expect(calls[4]!.url).toBe(
+          'https://graph.microsoft.com/v1.0/teams/team-1/channels/19%3Achan%40thread.tacv2/messages/root-100/replies/reply-200/unsetReaction',
+        );
+        expect(calls[4]!.body).toBe(JSON.stringify({ reactionType: '🎉' }));
+
+        // 4. Non-emoji ASCII strings and unknown shortcodes are rejected fail-closed BEFORE calling Graph
+        const badAscii = await teams.AddMessageReaction(ctx, {
+          ThreadProviderID: 'teams-19:chat@thread.v2',
+          ProviderMessageID: 'teams-19:chat@thread.v2-123',
+          Emoji: 'foo',
+          ChannelType: 'Teams',
+        });
+        expect(badAscii.Success).toBe(false);
+        const badShortcode = await teamsChannels.AddMessageReaction(chCtx, {
+          ThreadProviderID: threadProviderId,
+          ProviderMessageID: replyProviderMsgId,
+          Emoji: ':shipit:',
+          ChannelType: 'Teams',
+        });
+        expect(badShortcode.Success).toBe(false);
+        expect(calls).toHaveLength(5);
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+
+    it('deduplicates Microsoft Graph legacy keys (like/heart/angry/celebrate) and raw Unicode emojis (👍/❤️/❤/😡/😠/🎉) into single buckets', () => {
+      const members = new Map([
+        ['entra-robert', { Name: 'Robert Smith', Address: 'robert@cheese-federation.org', ExternalUserID: 'entra-robert', IsExternal: false }],
+        ['entra-claire', { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', ExternalUserID: 'entra-claire', IsExternal: false, IsSelf: true }],
+      ]);
+
+      const parsed = ParseTeamsGraphReactions(
+        [
+          { reactionType: 'like', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '👍', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'heart', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '❤', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'angry', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '😠', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+          { reactionType: 'celebrate', user: { user: { id: 'entra-robert', displayName: 'Robert Smith' } } },
+          { reactionType: '🎉', user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } } },
+        ],
+        members,
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(parsed).toHaveLength(4);
+      expect(parsed.find((r) => r.Emoji === '👍')).toMatchObject({ ReactionType: 'like', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '❤️')).toMatchObject({ ReactionType: 'heart', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '😡')).toMatchObject({ ReactionType: 'angry', Count: 2, ReactedByMe: true });
+      expect(parsed.find((r) => r.Emoji === '🎉')).toMatchObject({ ReactionType: '🎉', Count: 2, ReactedByMe: true });
+
+      // Toggling '👍' off on a bucket stored as ReactionType 'like' updates cleanly with zero duplicates
+      const afterRemoveLike = ApplyMessageReactionToggle(
+        parsed,
+        '👍',
+        'remove',
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
+      );
+      expect(afterRemoveLike.find((r) => r.Emoji === '👍')).toMatchObject({ Count: 1, ReactedByMe: false });
     });
 
     it('SlackInboxProvider calls reactions.add / reactions.remove with shortcode mapping and parses Slack reactions', async () => {
@@ -515,7 +641,7 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
             ReactionType: 'tada',
             Count: 2,
             Users: [
-              { ID: 'U_CLAIRE', Name: 'Claire Dubois' },
+              { ID: 'U_CLAIRE', Name: 'Claire Dubois', IsSelf: true },
               { ID: 'U_MARCO', Name: 'Marco Bellini' },
             ],
             ReactedByMe: true,
@@ -528,9 +654,193 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
             ReactedByMe: false,
           },
         ]);
+
+        // Also supports rich SlackReactionUserProfile map preserving Email + IsSelf + ID fallback
+        const parsedProfiles = ParseSlackReactions(
+          [{ name: 'thumbsup', count: 2, users: ['U_CLAIRE', 'U_UNKNOWN'] }],
+          'U_CLAIRE',
+          new Map([['U_CLAIRE', { Name: 'Claire Dubois', Email: 'claire@cheese-federation.org' }]]),
+        );
+        expect(parsedProfiles).toEqual([
+          {
+            Emoji: '👍',
+            ReactionType: 'thumbsup',
+            Count: 2,
+            Users: [
+              { ID: 'U_CLAIRE', Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', IsSelf: true },
+              { ID: 'U_UNKNOWN', Name: 'U_UNKNOWN' },
+            ],
+            ReactedByMe: true,
+          },
+        ]);
       } finally {
         globalThis.fetch = origFetch;
       }
+    });
+
+    it('preserves Teams and Outlook reactor display names, emails, IsSelf, and ReactedAt timestamps', () => {
+      const members = new Map([
+        [
+          'entra-claire',
+          {
+            Name: 'Claire Dubois',
+            Address: 'claire@cheese-federation.org',
+            ExternalUserID: 'entra-claire',
+            IsExternal: false,
+            IsSelf: true,
+          },
+        ],
+        [
+          'entra-marco',
+          {
+            Name: 'Marco Bellini',
+            Address: 'marco@cheese-federation.org',
+            ExternalUserID: 'entra-marco',
+            IsExternal: false,
+          },
+        ],
+      ]);
+
+      const teamsParsed = ParseTeamsGraphReactions(
+        [
+          {
+            reactionType: 'like',
+            createdDateTime: '2026-12-30T15:10:00.000Z',
+            user: { user: { id: 'entra-claire', displayName: 'Claire Dubois' } },
+          },
+          {
+            reactionType: 'like',
+            createdDateTime: '2026-12-30T15:12:00.000Z',
+            user: { user: { id: 'entra-marco', displayName: 'Marco Bellini' } },
+          },
+        ],
+        members,
+        { UserID: 'entra-claire', Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(teamsParsed).toEqual([
+        {
+          Emoji: '👍',
+          ReactionType: 'like',
+          Count: 2,
+          ReactedByMe: true,
+          Users: [
+            {
+              ID: 'entra-claire',
+              Email: 'claire@cheese-federation.org',
+              Name: 'Claire Dubois',
+              IsSelf: true,
+              ReactedAt: '2026-12-30T15:10:00.000Z',
+            },
+            {
+              ID: 'entra-marco',
+              Email: 'marco@cheese-federation.org',
+              Name: 'Marco Bellini',
+              ReactedAt: '2026-12-30T15:12:00.000Z',
+            },
+          ],
+        },
+      ]);
+
+      const outlookParsed = ParseOutlookGraphReactions(
+        {
+          reactions: [
+            {
+              reactionType: 'heart',
+              createdDateTime: '2026-12-30T15:20:00.000Z',
+              user: { displayName: 'Elena Rossi', emailAddress: { address: 'elena@artisanal-dairy.example' } },
+            },
+          ],
+          singleValueExtendedProperties: [
+            {
+              id: OUTLOOK_REACTIONS_SUMMARY_EXT_PROP_ID,
+              value: JSON.stringify({
+                ReactionsSummary: [
+                  {
+                    ReactionType: 'celebrate',
+                    Reactors: [
+                      {
+                        Name: 'Claire Dubois',
+                        Email: 'claire@cheese-federation.org',
+                        CreatedDateTime: '2026-12-30T15:25:00.000Z',
+                      },
+                    ],
+                  },
+                ],
+              }),
+            },
+          ],
+        },
+        { Email: 'claire@cheese-federation.org', DisplayName: 'Claire Dubois' },
+      );
+
+      expect(outlookParsed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Emoji: '❤️',
+            Users: [
+              expect.objectContaining({
+                Name: 'Elena Rossi',
+                Email: 'elena@artisanal-dairy.example',
+                ReactedAt: '2026-12-30T15:20:00.000Z',
+              }),
+            ],
+          }),
+          expect.objectContaining({
+            Emoji: '🎉',
+            ReactedByMe: true,
+            Users: [
+              expect.objectContaining({
+                Name: 'Claire Dubois',
+                Email: 'claire@cheese-federation.org',
+                IsSelf: true,
+                ReactedAt: '2026-12-30T15:25:00.000Z',
+              }),
+            ],
+          }),
+        ]),
+      );
+
+      // ProjectReactionsForViewer strips stale IsSelf from other users on Org Shared / delegated mailboxes (M1)
+      // and never conflates two distinct users who share a display name (M6).
+      const projectedForMarco = ProjectReactionsForViewer(
+        [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 2,
+            ReactedByMe: true,
+            Users: [
+              { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois', IsSelf: true },
+              { ID: USER_MARCO_ID, Email: 'marco@cheese-federation.org', Name: 'Marco Bellini' },
+            ],
+          },
+        ],
+        { UserID: USER_MARCO_ID, Email: 'marco@cheese-federation.org', Name: 'Marco Bellini' },
+        { IsOrgShared: true },
+      );
+      expect(projectedForMarco[0]!.ReactedByMe).toBe(true);
+      expect(projectedForMarco[0]!.Users[0]!.IsSelf).toBeUndefined();
+      expect(projectedForMarco[0]!.Users[1]!.IsSelf).toBe(true);
+
+      const projectedNamesakes = ProjectReactionsForViewer(
+        [
+          {
+            Emoji: '👍',
+            ReactionType: 'like',
+            Count: 2,
+            ReactedByMe: true,
+            Users: [
+              { ID: 'u-chris-1', Email: 'chris.1@cheese-federation.org', Name: 'Chris Lee', IsSelf: true },
+              { ID: 'u-chris-2', Email: 'chris.2@cheese-federation.org', Name: 'Chris Lee' },
+            ],
+          },
+        ],
+        { UserID: 'u-chris-2', Email: 'chris.2@cheese-federation.org', Name: 'Chris Lee' },
+        { IsOrgShared: true },
+      );
+      expect(projectedNamesakes[0]!.Users[0]!.IsSelf).toBeUndefined();
+      expect(projectedNamesakes[0]!.Users[1]!.IsSelf).toBe(true);
     });
   });
 
@@ -704,6 +1014,8 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(collabCaps.Default).toEqual({
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       });
 
@@ -798,10 +1110,10 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(r2.Success).toBe(true);
       expect(r2.Reactions.map((r) => r.Emoji).sort()).toEqual(['🚀', '🧀'].sort());
 
-      // M5: SlackInboxProvider.SyncAccount fails loudly and DispatchMessage preserves thread_ts & rejects attachments
+      // M5: SlackInboxProvider.SyncAccount fails closed on unavailable OAuth token and DispatchMessage preserves thread_ts & rejects attachments
       const slack = new SlackInboxProvider();
       const slackCtx = makeChannelContext({ DriverClass: 'Slack', CapabilitiesJSON: '{"CachePolicy":"EncryptedBodyCache"}', AccountID: ACCT_OUTLOOK_ID });
-      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/not yet implemented/i);
+      await expect(slack.SyncAccount(slackCtx, false)).rejects.toThrow(/Delegated Slack OAuth token is unavailable/i);
       await expect(
         slack.DispatchMessage(slackCtx, {
           ThreadProviderID: 'slack-C01CHEESE::1700000123.000100',
@@ -845,6 +1157,101 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       expect(reconciled.reactions[0]!.Users).toEqual([
         { ID: USER_CLAIRE_ID, Email: 'claire@cheese-federation.org', Name: 'Claire Dubois' },
       ]);
+
+      // M1-b: Delegate Marco toggling 👍 on Claire's shared personal thread preserves Claire's row & IsSelf,
+      // does not stamp IsSelf on Marco's persisted entry, projects per-caller in the response, and removing
+      // Marco's 👍 leaves Claire's 👍 intact.
+      const { tables: delTables, provider: delProvider, service: delService } = buildServiceAndTables();
+      const ownerClaire = makeUser(USER_CLAIRE_ID, 'Claire Dubois', 'claire@cheese-federation.org');
+      const delegateMarco = makeUser(USER_MARCO_ID, 'Marco Bellini', 'marco@cheese-federation.org');
+      // Owner Claire reacts first with 👍
+      const claireAdd = await delService.ToggleMessageReaction(delProvider, ownerClaire, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'add',
+      });
+      expect(claireAdd.Success).toBe(true);
+
+      // Grant delegate Marco shared access to Claire's thread + conversation scope
+      delTables['MJ: Conversations']![0]!['UserID'] = USER_MARCO_ID;
+      vi.spyOn(
+        delService as unknown as {
+          loadAccessibleThreadWithStatus: () => Promise<{ Status: 'ok'; Thread: Record<string, unknown>; IsSharedGrant: boolean }>;
+        },
+        'loadAccessibleThreadWithStatus',
+      ).mockResolvedValue({
+        Status: 'ok',
+        Thread: delTables['MJ: Inbox Threads']!.find((t) => t['ID'] === THR_COLLAB_ID)!,
+        IsSharedGrant: true,
+      });
+      vi.spyOn(
+        delService as unknown as { loadAccount: () => Promise<Record<string, unknown>> },
+        'loadAccount',
+      ).mockResolvedValue(delTables['MJ: Inbox Accounts']!.find((a) => a['ID'] === ACCT_COLLAB_ID)!);
+      const msgRow = delTables['MJ: Inbox Messages']!.find((m) => m['ID'] === MSG_COLLAB_ID)!;
+      vi.spyOn(
+        delService as unknown as {
+          loadMessageForReactionMutation: () => Promise<Record<string, unknown>>;
+        },
+        'loadMessageForReactionMutation',
+      ).mockImplementation(async () => createEntityStub(msgRow));
+      vi.spyOn(
+        delService as unknown as {
+          persistMessageMetadataJsonTransform: (
+            _p: IMetadataProvider,
+            _u: UserInfo,
+            msg: Record<string, unknown>,
+            buildPatch: (liveBase: string | null | undefined) => Record<string, unknown> | null,
+            sharedNonOwner: boolean,
+          ) => Promise<boolean>;
+        },
+        'persistMessageMetadataJsonTransform',
+      ).mockImplementation(async (_p, _u, msg, buildPatch, sharedNonOwner) => {
+        expect(sharedNonOwner).toBe(true);
+        const liveBase = typeof msgRow['MetadataJSON'] === 'string' ? msgRow['MetadataJSON'] : '{}';
+        const patch = buildPatch(liveBase);
+        if (!patch) return false;
+        const merged = { ...(JSON.parse(liveBase) as Record<string, unknown>), ...patch };
+        msgRow['MetadataJSON'] = JSON.stringify(merged);
+        msg['MetadataJSON'] = msgRow['MetadataJSON'];
+        return true;
+      });
+
+      const marcoAdd = await delService.ToggleMessageReaction(delProvider, delegateMarco, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'add',
+      });
+      expect(marcoAdd.Success).toBe(true);
+      expect(marcoAdd.Reactions).toHaveLength(1);
+      expect(marcoAdd.Reactions[0]!.Count).toBe(2);
+      expect(marcoAdd.Reactions[0]!.ReactedByMe).toBe(true);
+      // In Marco's response, Claire's IsSelf is stripped and Marco's is projected as IsSelf=true.
+      const claireInMarcoRes = marcoAdd.Reactions[0]!.Users.find((u) => u.ID === USER_CLAIRE_ID);
+      const marcoInMarcoRes = marcoAdd.Reactions[0]!.Users.find((u) => u.ID === USER_MARCO_ID);
+      expect(claireInMarcoRes?.IsSelf).toBeUndefined();
+      expect(marcoInMarcoRes?.IsSelf).toBe(true);
+
+      // In persisted MetadataJSON, Claire's IsSelf survives while Marco's entry does NOT carry IsSelf=true.
+      const persistedAfterAdd = JSON.parse(
+        String(delTables['MJ: Inbox Messages']!.find((m) => m['ID'] === MSG_COLLAB_ID)!['MetadataJSON']),
+      ) as { reactions: Array<{ Users: Array<{ ID?: string; IsSelf?: boolean }> }> };
+      expect(persistedAfterAdd.reactions[0]!.Users.find((u) => u.ID === USER_CLAIRE_ID)?.IsSelf).toBe(true);
+      expect(persistedAfterAdd.reactions[0]!.Users.find((u) => u.ID === USER_MARCO_ID)?.IsSelf).toBeUndefined();
+
+      // When Marco removes 👍, Claire's 👍 survives untouched!
+      const marcoRemove = await delService.ToggleMessageReaction(delProvider, delegateMarco, {
+        MessageID: MSG_COLLAB_ID,
+        ReactionType: '👍',
+        Action: 'remove',
+      });
+      expect(marcoRemove.Success).toBe(true);
+      expect(marcoRemove.Reactions).toHaveLength(1);
+      expect(marcoRemove.Reactions[0]!.Count).toBe(1);
+      expect(marcoRemove.Reactions[0]!.ReactedByMe).toBe(false);
+      expect(marcoRemove.Reactions[0]!.Users).toHaveLength(1);
+      expect(marcoRemove.Reactions[0]!.Users[0]!.ID).toBe(USER_CLAIRE_ID);
+      expect(marcoRemove.Reactions[0]!.Users[0]!.IsSelf).toBeUndefined();
     });
   });
 });

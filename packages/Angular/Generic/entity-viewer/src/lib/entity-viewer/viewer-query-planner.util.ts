@@ -9,18 +9,23 @@ import {
 } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, ViewGridState } from '@memberjunction/core-entities';
 import {
-  CollectDisplayConfigRequiredFields,
+  NormalizeBuiltInViewTypeName,
+  VIEW_TYPE_DRIVER_BY_NAME,
   type IDisplayConfiguration,
 } from '@memberjunction/display-core';
 import {
   BuildCompositeKey,
+  CollectUniversalSettingsRequiredFields,
   ComputeFieldsList,
+  FindViewTypeConfigEntry,
+  NormalizeAndFilterProjectedFields,
+  ResolveViewTypeRequiredFields,
   ViewerQueryPlanner,
   type ExtendedCompositeFilterDescriptor,
   type ViewingRecord,
   type ViewerQueryPlan,
 } from '@memberjunction/viewing-core';
-import type { IViewRenderer } from '../view-types/view-type.contracts';
+import type { IViewRenderer, IViewTypeDescriptor } from '../view-types/view-type.contracts';
 
 /**
  * Per-viewer session state tracking total-row-count fingerprint memoization,
@@ -51,12 +56,16 @@ export interface EntityViewerQueryPlanRequest {
   GridState?: ViewGridState | null;
   /** Active dynamically-mounted renderer instance (used to query optional `GetRequiredFields`). */
   ActiveRenderer?: Partial<IViewRenderer> | null;
+  /** Active view-type descriptor (used to query optional `GetRequiredFields` before any renderer mounts). */
+  ActiveDescriptor?: Partial<IViewTypeDescriptor> | null;
   /** Opaque config object for the active view type. */
   ActiveViewTypeConfig?: IViewRenderer['config'];
   /** Optional canonical `IDisplayConfiguration` whose detail/drilldown panel bindings require parent-row fields. */
   DisplayConfig?: IDisplayConfiguration | null;
   /** Active view-type driver class name (e.g. `'GridViewType'`). */
   ActiveViewTypeKey?: string | null;
+  /** Active `MJ: View Types` row ID (UUID) used to resolve persisted per-view-type config without cross-view collision. */
+  ActiveViewTypeId?: string | null;
   /** Unpersisted structured filter AST override. */
   DraftFilter?: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null;
   /** Explicit host SQL `ExtraFilter` (ANDed unless `ReplaceViewWhereClause` is `true`). */
@@ -70,6 +79,8 @@ export interface EntityViewerQueryPlanRequest {
   PageSize: number;
   LoadAll: boolean;
   LoadAllMaxRows: number;
+  /** Optional search string when client-side text search is active (`serverSideFiltering: false`). */
+  ClientSearchActive?: boolean;
   ForceCount?: boolean;
   IncludeBinaryFields?: boolean;
   State: ViewerQueryCursorState;
@@ -122,62 +133,104 @@ export function ComputeFieldsSignature(fields: readonly string[] | null | undefi
     .join(',');
 }
 
-/**
- * Resolves the required `Fields` list for the active renderer (`IViewRenderer.GetRequiredFields`)
- * or Grid default columns, returning `null` when full non-binary fields are needed.
- */
-function appendMasterDetailParentFields(
-  entity: EntityInfo,
-  fields: readonly string[],
-  sources: ReadonlyArray<unknown>
-): string[] {
-  const referenced = CollectDisplayConfigRequiredFields(sources);
-  if (referenced.length === 0) {
-    return [...fields];
+function readViewDisplayStateConfigs(viewEntity: MJUserViewEntityExtended | null | undefined): unknown {
+  if (!viewEntity) {
+    return null;
   }
-  const out = [...fields];
-  const seenLower = new Set(out.map((f) => f.trim().toLowerCase()));
-  const entityFieldByLower = new Map(entity.Fields.map((f) => [f.Name.trim().toLowerCase(), f.Name]));
-  for (const refName of referenced) {
-    const lower = refName.trim().toLowerCase();
-    const canonicalName = entityFieldByLower.get(lower);
-    if (canonicalName && !seenLower.has(lower)) {
-      seenLower.add(lower);
-      out.push(canonicalName);
-    }
+  const fromObject = viewEntity.DisplayStateObject?.viewTypeConfigs;
+  if (fromObject) {
+    return fromObject;
   }
-  return out;
+  const raw = typeof viewEntity.DisplayState === 'string' ? viewEntity.DisplayState.trim() : '';
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { viewTypeConfigs?: unknown } | null;
+    return parsed?.viewTypeConfigs ?? null;
+  } catch {
+    return null;
+  }
 }
 
+function resolveEffectiveViewTypeConfig(args: {
+  ActiveViewTypeKey?: string | null;
+  ActiveViewTypeId?: string | null;
+  ActiveViewTypeConfig?: unknown;
+  DisplayConfig?: IDisplayConfiguration | null;
+  ViewEntity?: MJUserViewEntityExtended | null;
+}): Record<string, unknown> {
+  const explicit = args.ActiveViewTypeConfig;
+  if (explicit && typeof explicit === 'object' && !Array.isArray(explicit) && Object.keys(explicit).length > 0) {
+    return explicit as Record<string, unknown>;
+  }
+  const key = args.ActiveViewTypeKey?.trim();
+  if (!key) {
+    return {};
+  }
+  const canonical = NormalizeBuiltInViewTypeName(key);
+  const aliases: string[] = [key];
+  if (canonical) {
+    aliases.push(canonical, VIEW_TYPE_DRIVER_BY_NAME[canonical]);
+  }
+  const primaryId = args.ActiveViewTypeId?.trim() || key;
+
+  const lookupIn = (raw: unknown): Record<string, unknown> | null => {
+    const matched = FindViewTypeConfigEntry(raw, primaryId, aliases);
+    if (matched && Object.keys(matched.config).length > 0) {
+      return matched.config;
+    }
+    if (args.ActiveViewTypeId === undefined && args.ViewEntity?.ViewTypeID?.trim()) {
+      const byViewId = FindViewTypeConfigEntry(raw, args.ViewEntity.ViewTypeID.trim(), aliases);
+      if (byViewId && Object.keys(byViewId.config).length > 0) {
+        return byViewId.config;
+      }
+    }
+    return null;
+  };
+
+  return (
+    lookupIn(args.DisplayConfig?.viewTypeConfigs) ??
+    lookupIn(readViewDisplayStateConfigs(args.ViewEntity)) ??
+    {}
+  );
+}
+
+/**
+ * Resolves the required `Fields` list for the active renderer (`IViewRenderer.GetRequiredFields`),
+ * Grid defaults, active descriptor (`IViewTypeDescriptor.GetRequiredFields`), or built-in
+ * analytical view types (`ChartViewType`, `PivotViewType`), returning `null` when full
+ * non-binary fields are needed.
+ */
 export function ResolveRendererRequiredFields(args: {
   EntityInfo: EntityInfo;
+  User?: UserInfo | null;
   GridState?: ViewGridState | null;
   ViewEntity?: MJUserViewEntityExtended | null;
   ActiveRenderer?: Partial<IViewRenderer> | null;
+  ActiveDescriptor?: Partial<IViewTypeDescriptor> | null;
   ActiveViewTypeConfig?: IViewRenderer['config'];
   DisplayConfig?: IDisplayConfiguration | null;
   ActiveViewTypeKey?: string | null;
+  ActiveViewTypeId?: string | null;
+  OrderBy?: string | PlatformSQL | null;
+  ClientSearchActive?: boolean;
+  IncludeBinaryFields?: boolean;
 }): string[] | null {
-  const {
-    EntityInfo: entity,
-    ActiveRenderer,
-    ActiveViewTypeConfig,
-    DisplayConfig,
-    ActiveViewTypeKey,
-    GridState,
-    ViewEntity,
-  } = args;
-
-  const detailSources: ReadonlyArray<unknown> = [
-    ActiveViewTypeConfig,
-    DisplayConfig,
-    GridState,
-    ViewEntity?.DisplayState,
-  ];
+  const { EntityInfo: entity, User, ActiveRenderer, ActiveDescriptor, DisplayConfig, ActiveViewTypeKey, GridState, ViewEntity } = args;
+  const effectiveConfig = resolveEffectiveViewTypeConfig(args);
+  const detailSources: ReadonlyArray<unknown> = [effectiveConfig, args.ActiveViewTypeConfig, DisplayConfig, GridState, ViewEntity?.DisplayState];
+  const commonNormalizeOpts = {
+    OrderBy: args.OrderBy ?? ViewEntity?.OrderByClause ?? null,
+    DetailSources: detailSources,
+    DisplayConfig: DisplayConfig ?? null,
+    User,
+    IncludeBinaryFields: args.IncludeBinaryFields,
+  };
 
   if (ActiveRenderer?.GetRequiredFields) {
-    const required = ActiveRenderer.GetRequiredFields(entity, ActiveViewTypeConfig ?? {});
-    return required ? appendMasterDetailParentFields(entity, required, detailSources) : null;
+    const required = ActiveRenderer.GetRequiredFields(entity, effectiveConfig);
+    return required ? NormalizeAndFilterProjectedFields(entity, required, commonNormalizeOpts).Fields : null;
   }
 
   // Views declaring server Properties return all non-binary fields so property evaluation
@@ -186,20 +239,36 @@ export function ResolveRendererRequiredFields(args: {
     return null;
   }
 
-  // Default Grid mode before renderer mounts: narrow fields using GridState / saved View columns.
-  if (!ActiveViewTypeKey || ActiveViewTypeKey === 'GridViewType') {
+  const canonicalType = NormalizeBuiltInViewTypeName(ActiveViewTypeKey);
+  if (!ActiveViewTypeKey || canonicalType === 'Grid') {
     const savedCols = ViewEntity?.Columns?.filter((c) => !c.hidden).map((c) => c.Name) ?? null;
     const base = ComputeFieldsList(entity, GridState ?? null, savedCols);
-    const fieldSet = new Set<string>(base);
-    if (entity.Fields.some((f) => f.Name === '__mj_UpdatedAt')) {
-      fieldSet.add('__mj_UpdatedAt');
+    if (entity.Fields.some((f) => f.Name === '__mj_UpdatedAt') && !base.includes('__mj_UpdatedAt')) {
+      base.push('__mj_UpdatedAt');
     }
-    return appendMasterDetailParentFields(entity, Array.from(fieldSet), detailSources);
+    return NormalizeAndFilterProjectedFields(entity, base, {
+      ...commonNormalizeOpts,
+      EnsurePrimaryKeys: false,
+      ValidateAgainstEntity: false,
+    }).Fields;
   }
 
-  // Non-grid plug-ins (Chart, Pivot, Kanban, Calendar, Map, Timeline, Cards) inspect arbitrary
-  // configured dimensions, so omit column narrowing unless the renderer explicitly declares GetRequiredFields.
-  return null;
+  // Free-text client search scans across all columns on the row -> fall back to full fields.
+  if (args.ClientSearchActive || CollectUniversalSettingsRequiredFields(DisplayConfig).HasSearchText) {
+    return null;
+  }
+
+  if (ActiveDescriptor?.GetRequiredFields) {
+    const required = ActiveDescriptor.GetRequiredFields(entity, effectiveConfig);
+    if (required) {
+      return NormalizeAndFilterProjectedFields(entity, required, commonNormalizeOpts).Fields;
+    }
+  }
+
+  return ResolveViewTypeRequiredFields(entity, ActiveViewTypeKey, effectiveConfig, {
+    ...commonNormalizeOpts,
+    ClientSearchActive: args.ClientSearchActive,
+  });
 }
 
 /**
@@ -237,12 +306,18 @@ export function PlanEntityViewerQuery(
 
   const requiredFields = ResolveRendererRequiredFields({
     EntityInfo: entity,
+    User,
     GridState,
     ViewEntity,
     ActiveRenderer: request.ActiveRenderer,
+    ActiveDescriptor: request.ActiveDescriptor,
     ActiveViewTypeConfig: request.ActiveViewTypeConfig,
     DisplayConfig: request.DisplayConfig,
     ActiveViewTypeKey: request.ActiveViewTypeKey,
+    ActiveViewTypeId: request.ActiveViewTypeId,
+    OrderBy,
+    ClientSearchActive: request.ClientSearchActive,
+    IncludeBinaryFields,
   });
 
   const normalizedSortKey = normalizeSortKey(OrderBy);
@@ -261,6 +336,9 @@ export function PlanEntityViewerQuery(
     State.PageTailKeys.has(PageIndex - 1);
 
   const afterKey = canUseAfterKeyCursor ? (State.PageTailKeys.get(PageIndex - 1) ?? null) : null;
+  const isGridMode = !request.ActiveViewTypeKey || NormalizeBuiltInViewTypeName(request.ActiveViewTypeKey) === 'Grid';
+  const useStrictExplicitFields =
+    requiredFields !== null && (!isGridMode || Boolean(request.ActiveRenderer?.GetRequiredFields));
 
   const plan = ViewerQueryPlanner.Plan({
     EntityInfo: entity,
@@ -268,8 +346,9 @@ export function PlanEntityViewerQuery(
     ViewEntity,
     Properties,
     AlternateBaseView,
-    GridState: requiredFields === null ? undefined : GridState,
+    GridState: requiredFields === null || !isGridMode ? undefined : GridState,
     HostColumnFields: requiredFields === null ? undefined : requiredFields,
+    ExplicitFields: useStrictExplicitFields ? requiredFields : undefined,
     ViewTypeConfig: (request.ActiveViewTypeConfig as Record<string, unknown> | undefined) ?? null,
     DisplayConfig: request.DisplayConfig ?? null,
     DraftFilter,

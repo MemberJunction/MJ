@@ -22,6 +22,8 @@ export class MJProjectFormComponent extends BaseFormComponent {
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJProjects', sectionName: 'Projects', isExpanded: false },
+            { sectionKey: 'mJAIAgentUserPolicyProjects', sectionName: 'AI Agent User Policy Projects', isExpanded: false },
+            { sectionKey: 'mJProjectRecordLinks', sectionName: 'Project Record Links', isExpanded: false },
             { sectionKey: 'mJConversations', sectionName: 'Conversations', isExpanded: false },
             { sectionKey: 'mJTasks', sectionName: 'Tasks', isExpanded: false }
         ]);

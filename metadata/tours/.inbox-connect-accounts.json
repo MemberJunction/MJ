@@ -1,0 +1,54 @@
+[
+  {
+    "fields": {
+      "Name": "Connect Email & Teams in Inbox",
+      "TourKey": "comm.inbox-connect-accounts",
+      "Description": "Quick walkthrough showing how to connect your Email or Microsoft Teams account to Unified Inbox so external threads and MemberJunction notifications appear together.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Inbox",
+      "RunInAuthenticatedHosts": true,
+      "Status": "Active",
+      "EstimatedMinutes": 1,
+      "Priority": 60,
+      "DefaultGuideMode": "Visual",
+      "AllowAgentActions": false,
+      "StartLocation": {
+        "Application": "Inbox"
+      }
+    },
+    "primaryKey": {
+      "ID": "4A9C7E12-8B3F-4F2A-9D1C-5E8A2B7C4D91"
+    },
+    "relatedEntities": {
+      "MJ: Tour Steps": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "inbox-connect-welcome",
+            "Sequence": 1,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Bring Email & Teams Into Your Inbox",
+            "Body": "Your MemberJunction notifications already appear here automatically. Click **Connect Account** whenever you're ready to add Microsoft 365, Google, or Slack so conversations and notifications live in one calm workspace.",
+            "Configuration": {
+              "ShowProgress": true,
+              "NextButtonText": "Got it"
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "comm.inbox-connect-accounts"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "7D3E1F54-2C6A-4B9E-8F0D-1A4C6E9B2F73"
+          }
+        }
+      ]
+    }
+  }
+]

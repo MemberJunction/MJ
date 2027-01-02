@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Chief of Staff",
+      "SkillID": "@lookup:MJ: AI Skills.Name=Projects",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "14F5759E-AF45-4358-8637-4C7EBCC51399"
+    }
+  }
+]

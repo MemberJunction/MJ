@@ -99,6 +99,9 @@ export * from './custom/data/search-entity.action';
 export * from './custom/ai/base-find-actions.action';
 export * from './custom/code-execution/execute-code.action';
 
+// Cross-App Projects Actions
+export * from './custom/projects';
+
 // File Operation Actions
 export * from './custom/files/pdf-extractor.action';
 export * from './custom/files/excel-reader.action';

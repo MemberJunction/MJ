@@ -5289,6 +5289,9 @@ importers:
       '@memberjunction/ng-pages':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/pages
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/query-viewer
@@ -5337,6 +5340,9 @@ importers:
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/PredictiveStudio/Core
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/record-cloning-base':
         specifier: 6.3.0-edge.8
         version: link:../../../RecordCloning/base
@@ -5611,6 +5617,9 @@ importers:
       '@memberjunction/ng-pages':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/pages
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/query-viewer
@@ -5671,9 +5680,15 @@ importers:
       '@memberjunction/ng-workflow-studio':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/workflow-studio
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.8
         version: link:../../../AI/PredictiveStudio/Core
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/public-pages-core':
         specifier: 6.3.0-edge.8
         version: link:../../../PublicPagesCore
@@ -5926,6 +5941,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.8
         version: link:../workspace-initializer
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/record-preview-core
@@ -6110,6 +6128,9 @@ importers:
       '@memberjunction/ng-pagination':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/pagination
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../../Generic/projects
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/query-viewer
@@ -6152,6 +6173,12 @@ importers:
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.8
         version: link:../../Generic/word-cloud
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.8
         version: link:../../../Templates/base-types
@@ -7454,6 +7481,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.8
         version: link:../../../MJCoreEntities
+      '@memberjunction/entity-forms-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/entity-forms-core
       '@memberjunction/forms-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/forms-core
@@ -7463,6 +7493,9 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.8
         version: link:../../../GraphQLDataProvider
+      '@memberjunction/inline-links-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/inline-links-core
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.8
         version: link:../../../InteractiveComponents
@@ -8319,6 +8352,9 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.8
         version: link:../notifications
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../projects
       '@memberjunction/ng-react':
         specifier: 6.3.0-edge.8
         version: link:../react
@@ -8352,6 +8388,9 @@ importers:
       '@memberjunction/ng-whiteboard':
         specifier: 6.3.0-edge.8
         version: link:../whiteboard
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/realtime-runtime':
         specifier: 6.3.0-edge.8
         version: link:../../../RealtimeRuntime
@@ -9872,6 +9911,18 @@ importers:
       '@memberjunction/ng-inbox':
         specifier: 6.3.0-edge.8
         version: link:../inbox
+      '@memberjunction/ng-notifications':
+        specifier: 6.3.0-edge.8
+        version: link:../notifications
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../projects
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.8
         version: link:../../../UI/record-preview-core
@@ -10362,6 +10413,9 @@ importers:
       '@memberjunction/ng-media-player':
         specifier: 6.3.0-edge.8
         version: link:../media-player
+      '@memberjunction/ng-projects':
+        specifier: 6.3.0-edge.8
+        version: link:../projects
       '@memberjunction/ng-realtime-media':
         specifier: 6.3.0-edge.8
         version: link:../realtime-media
@@ -10469,6 +10523,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.8
         version: link:../base-types
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/notifications-core
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -10482,6 +10539,9 @@ importers:
       '@angular/compiler-cli':
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.8
+        version: link:../test-utils
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
@@ -10593,6 +10653,64 @@ importers:
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/Angular/Generic/projects:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJGlobal
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.8
+        version: link:../base-types
+      '@memberjunction/ng-notifications':
+        specifier: 6.3.0-edge.8
+        version: link:../notifications
+      '@memberjunction/ng-resource-permissions':
+        specifier: 6.3.0-edge.8
+        version: link:../resource-permissions
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.8
+        version: link:../shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.8
+        version: link:../ui-components
+      '@memberjunction/projects-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../UI/projects-core
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.8
+        version: link:../test-utils
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
@@ -13057,6 +13175,9 @@ importers:
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.8
         version: link:../notifications
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../../UI/notifications-core
       '@memberjunction/pii-protection':
         specifier: 6.3.0-edge.8
         version: link:../../PIIProtection/Core
@@ -13369,6 +13490,31 @@ importers:
       twilio:
         specifier: ^5.12.1
         version: 5.12.1
+    devDependencies:
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/Communication/providers/web-push:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.8
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJCore
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../../MJGlobal
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+      env-var:
+        specifier: ^7.4.1
+        version: 7.5.0
     devDependencies:
       rimraf:
         specifier: ^5.0.10
@@ -15991,6 +16137,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.8
         version: link:../Angular/Explorer/workspace-initializer
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/notifications-core
       '@memberjunction/record-digests-core':
         specifier: 6.3.0-edge.8
         version: link:../UI/record-digests-core
@@ -16550,6 +16699,9 @@ importers:
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.8
         version: link:../Communication/base-types
+      '@memberjunction/communication-web-push':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/web-push
       '@memberjunction/component-registry-client-sdk':
         specifier: 6.3.0-edge.8
         version: link:../ComponentRegistryClientSDK
@@ -17364,6 +17516,9 @@ importers:
       '@memberjunction/mj-livekit-core':
         specifier: 6.3.0-edge.8
         version: link:../MJLiveKitCore
+      '@memberjunction/notifications-core':
+        specifier: 6.3.0-edge.8
+        version: link:../UI/notifications-core
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.8
         version: link:../React/runtime
@@ -17424,6 +17579,9 @@ importers:
       expo-system-ui:
         specifier: ~6.0.0
         version: 6.0.9(expo@54.0.37)(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))
+      expo-task-manager:
+        specifier: ~14.0.9
+        version: 14.0.9(expo@54.0.37)(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))
       expo-updates:
         specifier: ^29.0.20
         version: 29.0.20(expo@54.0.37)(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0)
@@ -19272,6 +19430,9 @@ importers:
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.8
         version: link:../Communication/base-types
+      '@memberjunction/communication-web-push':
+        specifier: 6.3.0-edge.8
+        version: link:../Communication/providers/web-push
       '@memberjunction/computer-use-engine':
         specifier: 6.3.0-edge.8
         version: link:../AI/MJComputerUse
@@ -21598,6 +21759,46 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
 
+  packages/UI/inline-links-core:
+    dependencies:
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.8
+        version: link:../../MJGlobal
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/notifications-core:
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
   packages/UI/primitives-core:
     dependencies:
       ajv:
@@ -21670,6 +21871,24 @@ importers:
       react-test-renderer:
         specifier: 19.1.0
         version: 19.1.0(react@19.1.0)
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.9.1)
+
+  packages/UI/projects-core:
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10
@@ -32358,6 +32577,12 @@ packages:
       react-native-web:
         optional: true
 
+  expo-task-manager@14.0.9:
+    resolution: {integrity: sha512-GKWtXrkedr4XChHfTm5IyTcSfMtCPxzx89y4CMVqKfyfROATibrE/8UI5j7UC/pUOfFoYlQvulQEvECMreYuUA==}
+    peerDependencies:
+      expo: '*'
+      react-native: 0.81.5
+
   expo-updates-interface@2.0.0:
     resolution: {integrity: sha512-pTzAIufEZdVPKql6iMi5ylVSPqV1qbEopz9G6TSECQmnNde2nwq42PxdFBaUEd8IZJ/fdJLQnOT3m6+XJ5s7jg==}
     peerDependencies:
@@ -37957,6 +38182,9 @@ packages:
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
     engines: {node: '>=18'}
+
+  unimodules-app-loader@6.0.8:
+    resolution: {integrity: sha512-fqS8QwT/MC/HAmw1NKCHdzsPA6WaLm0dNmoC5Pz6lL+cDGYeYCNdHMO9fy08aL2ZD7cVkNM0pSR/AoNRe+rslA==}
 
   unique-filename@5.0.0:
     resolution: {integrity: sha512-2RaJTAvAb4owyjllTfXzFClJ7WsGxlykkPvCr9pA//LD9goVq+m4PPAeBgNodGZ7nSrntT/auWpJ6Y5IFXcfjg==}
@@ -52257,6 +52485,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  expo-task-manager@14.0.9(expo@54.0.37)(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0)):
+    dependencies:
+      expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(graphql@16.12.0)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)
+      react-native: 0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0)
+      unimodules-app-loader: 6.0.8
+
   expo-updates-interface@2.0.0(expo@54.0.37):
     dependencies:
       expo: 54.0.37(@babel/core@7.29.7)(@expo/metro-runtime@6.1.2)(expo-router@6.0.24)(graphql@16.12.0)(react-native-webview@13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0))(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)
@@ -58806,6 +59040,8 @@ snapshots:
   unicorn-magic@0.1.0: {}
 
   unicorn-magic@0.3.0: {}
+
+  unimodules-app-loader@6.0.8: {}
 
   unique-filename@5.0.0:
     dependencies:

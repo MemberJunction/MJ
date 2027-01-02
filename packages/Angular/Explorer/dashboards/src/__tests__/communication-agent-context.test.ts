@@ -60,6 +60,8 @@ describe('communicationTabLabel', () => {
         expect(CommunicationTabLabel('logs')).toBe('Logs');
         expect(CommunicationTabLabel('providers')).toBe('Providers');
         expect(CommunicationTabLabel('templates')).toBe('Templates');
+        expect(CommunicationTabLabel('notification-channels')).toBe('Notification Channels');
+        expect(CommunicationTabLabel('notification-preview')).toBe('Notification Preview');
         expect(CommunicationTabLabel('runs')).toBe('Runs');
         expect(CommunicationTabLabel('compliance')).toBe('Compliance & Admin');
         expect(CommunicationTabLabel('settings')).toBe('Settings');
@@ -278,13 +280,13 @@ describe('buildCommunicationAgentContext — providers surface', () => {
             CalendarCapableProviderNames: ['Microsoft Graph', 'Gmail'],
             FreeBusyCapableProviderNames: ['Microsoft Graph', 'Gmail'],
             EnterpriseScopeSummaries: [
-                'Microsoft Graph · SecurityGroupScoped · bluecypress.io, memberjunction.org',
+                'Microsoft Graph · SecurityGroupScoped · northstar.example, memberjunction.org',
                 'Gmail · UtilityMailboxesOnly · Any domain',
             ],
             AgentUtilityMailboxCount: 2,
             AgentUtilityMailboxSummaries: [
-                'cos-amith@bluecypress.io · Chief of Staff · Dedicated: Amith Nagarajan',
-                'sage@bluecypress.io · Sage · Shared',
+                'cos-alex@northstar.example · Chief of Staff · Dedicated: Alex Morgan',
+                'sage@northstar.example · Sage · Shared',
             ],
             SelectedItemId: null,
             SelectedItemName: null,
@@ -299,13 +301,13 @@ describe('buildCommunicationAgentContext — providers surface', () => {
         expect(ctx['CalendarCapableProviders']).toEqual(['Microsoft Graph', 'Gmail']);
         expect(ctx['FreeBusyCapableProviders']).toEqual(['Microsoft Graph', 'Gmail']);
         expect(ctx['EnterpriseScopeSummaries']).toEqual([
-            'Microsoft Graph · SecurityGroupScoped · bluecypress.io, memberjunction.org',
+            'Microsoft Graph · SecurityGroupScoped · northstar.example, memberjunction.org',
             'Gmail · UtilityMailboxesOnly · Any domain',
         ]);
         expect(ctx['AgentUtilityMailboxCount']).toBe(2);
         expect(ctx['AgentUtilityMailboxes']).toEqual([
-            'cos-amith@bluecypress.io · Chief of Staff · Dedicated: Amith Nagarajan',
-            'sage@bluecypress.io · Sage · Shared',
+            'cos-alex@northstar.example · Chief of Staff · Dedicated: Alex Morgan',
+            'sage@northstar.example · Sage · Shared',
         ]);
     });
 });

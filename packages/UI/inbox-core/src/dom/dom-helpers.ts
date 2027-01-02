@@ -23,14 +23,23 @@ import {
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
 } from '../engines/message-format.engine.js';
-import type {
-  InboxAccountModel,
-  InboxChannelTypeModel,
-  InboxParticipantModel,
-  InboxPromotionSinkModel,
-  InboxProviderActionDescriptorModel,
-  InboxSourceChannelKind,
-  InboxThreadModel,
+import {
+  IsFallbackSenderName,
+  ResolveFallbackThreadSender,
+  ResolveThreadDisplaySenderName,
+  type InboxFallbackSenderKind,
+} from '../engines/stream-state.engine.js';
+import {
+  INBOX_NOTIFICATIONS_DRIVER_CLASS,
+  IsNotificationThread,
+  type InboxAccountModel,
+  type InboxChannelTypeModel,
+  type InboxMessageModel,
+  type InboxParticipantModel,
+  type InboxPromotionSinkModel,
+  type InboxProviderActionDescriptorModel,
+  type InboxSourceChannelKind,
+  type InboxThreadModel,
 } from '../types/inbox-models.js';
 
 /** Minimal tracked DOM listener entry for deterministic `Destroy()` cleanup. */
@@ -127,13 +136,17 @@ export function FormatShortTime(iso: string): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-/** Extract two-letter uppercase avatar initials from a display name. */
+/** Extract two-letter uppercase avatar initials from a display name, ignoring leading/trailing punctuation. */
 export function ExtractInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return (parts[0] ?? '?').slice(0, 2).toUpperCase();
-  const first = parts[0]?.[0] ?? '';
-  const last = parts[parts.length - 1]?.[0] ?? '';
+  const cleanedParts = name
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter(Boolean);
+  if (cleanedParts.length === 0) return '?';
+  if (cleanedParts.length === 1) return (cleanedParts[0] ?? '?').slice(0, 2).toUpperCase();
+  const first = cleanedParts[0]?.[0] ?? '';
+  const last = cleanedParts[cleanedParts.length - 1]?.[0] ?? '';
   return `${first}${last}`.toUpperCase();
 }
 
@@ -921,8 +934,14 @@ export function NormalizeVendorChannelDisplayName(
 ): string {
   const withoutOpenAppTag = (displayName ?? '').trim().replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
   const lower = withoutOpenAppTag.toLowerCase();
+  if (driverClass === INBOX_NOTIFICATIONS_DRIVER_CLASS || sourceChannelKind === 'Notifications' || lower === 'notifications') {
+    return 'Notifications';
+  }
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook' || lower === 'outlook mail') {
     return 'Outlook';
+  }
+  if (driverClass === 'TeamsDelegatedChannels' || lower === 'teams channels' || lower === 'microsoft teams channels') {
+    return 'Teams Channels';
   }
   if (
     driverClass === 'TeamsDelegatedChat' ||
@@ -934,6 +953,9 @@ export function NormalizeVendorChannelDisplayName(
   }
   if (driverClass === 'MJCollaboration' || lower === 'mj collaboration') {
     return 'MJ Collaboration';
+  }
+  if (driverClass === 'GoogleChat' || lower === 'google chat') {
+    return 'Google Chat';
   }
   if (lower === 'slack' || sourceChannelKind === 'Slack') {
     return withoutOpenAppTag && lower !== 'local multi-source fixture' ? withoutOpenAppTag : 'Slack';
@@ -1013,12 +1035,25 @@ export function GetChannelDeclaredActions(
       },
     ];
   }
-  if (dc === 'TeamsDelegatedChat') {
+  if (dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels') {
     return [
       {
         ActionKey: 'teams.addReaction',
         DisplayName: 'Emoji Reactions',
         Description: 'Add or remove emoji reactions on Teams messages.',
+        SemanticAlias: 'React',
+        RiskLevel: 'LocalMutation',
+        SupportsUndo: true,
+        Params: [],
+      },
+    ];
+  }
+  if (dc === 'GoogleChat') {
+    return [
+      {
+        ActionKey: 'googlechat.addReaction',
+        DisplayName: 'Emoji Reactions',
+        Description: 'Add or remove Unicode emoji reactions on Google Chat messages.',
         SemanticAlias: 'React',
         RiskLevel: 'LocalMutation',
         SupportsUndo: true,
@@ -1071,9 +1106,11 @@ export function GetChannelDeclaredActions(
 
 /** Recognized vendor icon keys for crisp inline SVG channel badges. */
 export type InboxVendorIconKind =
+  | 'notifications'
   | 'outlook'
   | 'teams'
   | 'slack'
+  | 'google-chat'
   | 'calendar'
   | 'collab'
   | 'shared'
@@ -1091,7 +1128,9 @@ export function ResolveVendorIconKind(input: {
   const dc = (input.ChannelDriverClass ?? input.DriverClass ?? '').trim();
   const label = (input.ChannelDisplayName ?? input.DisplayName ?? '').trim().toLowerCase();
   const kind = input.SourceChannelKind;
-  if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || label.includes('teams')) return 'teams';
+  if (kind === 'Notifications' || dc === INBOX_NOTIFICATIONS_DRIVER_CLASS || label === 'notifications') return 'notifications';
+  if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || dc === 'TeamsDelegatedChannels' || label.includes('teams')) return 'teams';
+  if (dc === 'GoogleChat' || label.includes('google chat')) return 'google-chat';
   if (kind === 'Slack' || label.includes('slack')) return 'slack';
   if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
   if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';
@@ -1136,6 +1175,25 @@ export function CreateVendorChannelIcon(
   svg.dataset['vendor'] = kind;
 
   switch (kind) {
+    case 'notifications': {
+      svg.append(
+        svgNode(doc, 'path', {
+          d: 'M8 2.1C5.7 2.1 4.1 3.8 4.1 6.1V8.8L2.8 10.7C2.6 11 2.8 11.4 3.2 11.4H12.8C13.2 11.4 13.4 11 13.2 10.7L11.9 8.8V6.1C11.9 3.8 10.3 2.1 8 2.1Z',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linejoin': 'round',
+          fill: 'currentColor',
+          'fill-opacity': '0.16',
+        }),
+        svgNode(doc, 'path', {
+          d: 'M6.4 12.6C6.7 13.5 7.3 14 8 14C8.7 14 9.3 13.5 9.6 12.6',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linecap': 'round',
+        }),
+      );
+      break;
+    }
     case 'outlook': {
       svg.append(
         svgNode(doc, 'rect', { x: '4.5', y: '3', width: '10', height: '10', rx: '2', stroke: 'currentColor', 'stroke-width': '1.35', opacity: '0.78' }),
@@ -1157,6 +1215,25 @@ export function CreateVendorChannelIcon(
     case 'slack': {
       svg.append(
         svgNode(doc, 'path', { d: 'M6 2.5L4.8 13.5M11.2 2.5L10 13.5M2.6 6H13.4M2.2 10H13', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' }),
+      );
+      break;
+    }
+    case 'google-chat': {
+      svg.append(
+        svgNode(doc, 'path', {
+          d: 'M3.2 2.6H12.8C13.6 2.6 14.2 3.2 14.2 4V10C14.2 10.8 13.6 11.4 12.8 11.4H6.1L3.3 13.8C2.9 14.1 2.4 13.8 2.4 13.3V4C2.4 3.2 2.8 2.6 3.2 2.6Z',
+          fill: 'currentColor',
+          'fill-opacity': '0.18',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linejoin': 'round',
+        }),
+        svgNode(doc, 'path', {
+          d: 'M5.3 6.2H10.9M5.3 8.5H8.8',
+          stroke: 'currentColor',
+          'stroke-width': '1.35',
+          'stroke-linecap': 'round',
+        }),
       );
       break;
     }
@@ -1309,12 +1386,222 @@ export function ResolveParticipantAvatarLookupId(
     return addr;
   }
   const uid = (participant.ExternalUserID ?? '').trim();
-  return uid || null;
+  if (uid) return uid;
+  return addr && IsUuidIdentifier(addr) ? addr : null;
+}
+
+function findMatchingParticipantAvatarLookupId(
+  participants: ReadonlyArray<InboxParticipantModel> | null | undefined,
+  normalizedAddr: string,
+  normalizedNames: ReadonlyArray<string>,
+): string | null {
+  if (!participants || participants.length === 0) return null;
+  if (normalizedAddr) {
+    for (const pt of participants) {
+      if ((pt.Address ?? '').trim().toLowerCase() === normalizedAddr) {
+        const id = ResolveParticipantAvatarLookupId(pt);
+        if (id) return id;
+      }
+    }
+  }
+  if (normalizedNames.length > 0) {
+    let matchedId: string | null = null;
+    let matchedIdLower = '';
+    for (const pt of participants) {
+      const ptName = (pt.Name ?? '').trim().toLowerCase();
+      if (!ptName || !normalizedNames.includes(ptName)) continue;
+      const id = ResolveParticipantAvatarLookupId(pt);
+      // Ambiguous duplicate display name (either conflicting lookup IDs or an unidentifiable namesake):
+      // fail closed to initials rather than risking the wrong person's photo.
+      if (!id) {
+        return null;
+      }
+      const idLower = id.toLowerCase();
+      if (matchedIdLower && matchedIdLower !== idLower) {
+        return null;
+      }
+      matchedId = id;
+      matchedIdLower = idLower;
+    }
+    if (matchedId) return matchedId;
+  }
+  return null;
+}
+
+/**
+ * Resolve the best profile-photo lookup identifier (`email` or `ExternalUserID` / AAD user ID)
+ * for a single message's sender, with optional fallback to the parent thread's participant roster.
+ */
+export function ResolveMessageSenderAvatarLookupId(
+  message: Pick<InboxMessageModel, 'SenderName' | 'SenderAddress' | 'SenderExternalUserID'>,
+  thread?: Pick<InboxThreadModel, 'Participants' | 'AudienceRecipients'> | null,
+): string | null {
+  const rawAddr = (message.SenderAddress ?? '').trim();
+  if (rawAddr && !IsUuidIdentifier(rawAddr) && rawAddr.includes('@')) {
+    return rawAddr;
+  }
+  const extId = (message.SenderExternalUserID ?? '').trim();
+  if (extId) return extId;
+  if (rawAddr && IsUuidIdentifier(rawAddr)) {
+    return rawAddr;
+  }
+  if (thread) {
+    const normalizedName = (message.SenderName ?? '').trim().toLowerCase();
+    const names = normalizedName ? [normalizedName] : [];
+    const combinedParticipants = [
+      ...(thread.Participants ?? []),
+      ...(thread.AudienceRecipients ?? []),
+    ];
+    const fromParticipants = findMatchingParticipantAvatarLookupId(
+      combinedParticipants,
+      rawAddr.toLowerCase(),
+      names,
+    );
+    if (fromParticipants) return fromParticipants;
+  }
+  return null;
+}
+
+/**
+ * Resolve the best external profile-photo lookup identifier (`email` or `ExternalUserID` / AAD user ID)
+ * for a thread's primary sender using the exact same lookup pipeline as the right-pane message cards:
+ * 1. Non-UUID email `thread.SenderAddress` (contains `@`)
+ * 2. Explicit `thread.SenderExternalUserID` (or UUID `thread.SenderAddress`)
+ * 3. Unambiguous matching participant in `thread.Participants` / `thread.AudienceRecipients` via {@link ResolveParticipantAvatarLookupId}
+ * 4. Unambiguous matching hydrated message in `thread.Messages` via {@link ResolveMessageSenderAvatarLookupId}
+ */
+export function ResolveThreadSenderAvatarLookupId(
+  thread: Pick<
+    InboxThreadModel,
+    'SenderName' | 'SenderAddress' | 'SenderExternalUserID' | 'Participants' | 'AudienceRecipients' | 'Messages'
+  >,
+  displaySenderName?: string | null,
+): string | null {
+  const rawAddr = (thread.SenderAddress ?? '').trim();
+  if (rawAddr && !IsUuidIdentifier(rawAddr) && rawAddr.includes('@')) {
+    return rawAddr;
+  }
+  const extId = (thread.SenderExternalUserID ?? '').trim();
+  if (extId) return extId;
+  if (rawAddr && IsUuidIdentifier(rawAddr)) {
+    return rawAddr;
+  }
+
+  const normalizedAddr = rawAddr.toLowerCase();
+  const normalizedNames: string[] = [];
+  for (const candidate of [displaySenderName, thread.SenderName]) {
+    const cleaned = (candidate ?? '').trim().toLowerCase();
+    if (cleaned && !normalizedNames.includes(cleaned)) {
+      normalizedNames.push(cleaned);
+    }
+  }
+
+  const combinedParticipants = [
+    ...(thread.Participants ?? []),
+    ...(thread.AudienceRecipients ?? []),
+  ];
+  const fromParticipants = findMatchingParticipantAvatarLookupId(
+    combinedParticipants,
+    normalizedAddr,
+    normalizedNames,
+  );
+  if (fromParticipants) {
+    return fromParticipants;
+  }
+
+  const messages = thread.Messages ?? [];
+  let matchedByNameId: string | null = null;
+  let matchedByNameIdLower = '';
+  let nameMatchAmbiguous = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg || msg.IsDraft || msg.OutboxState === 'Cancelled') continue;
+    const msgAddr = (msg.SenderAddress ?? '').trim().toLowerCase();
+    const msgName = (msg.SenderName ?? '').trim().toLowerCase();
+    const matchesAddr = Boolean(normalizedAddr && msgAddr === normalizedAddr);
+    if (matchesAddr) {
+      const msgLookupId = ResolveMessageSenderAvatarLookupId(msg);
+      if (msgLookupId) return msgLookupId;
+      continue;
+    }
+    const matchesName = Boolean(msgName && normalizedNames.includes(msgName));
+    if (!matchesName) continue;
+    const msgLookupId = ResolveMessageSenderAvatarLookupId(msg);
+    if (!msgLookupId) {
+      nameMatchAmbiguous = true;
+      continue;
+    }
+    const idLower = msgLookupId.toLowerCase();
+    if (matchedByNameIdLower && matchedByNameIdLower !== idLower) {
+      nameMatchAmbiguous = true;
+      continue;
+    }
+    matchedByNameId = msgLookupId;
+    matchedByNameIdLower = idLower;
+  }
+
+  return !nameMatchAmbiguous ? matchedByNameId : null;
+}
+
+const SAFE_THREAD_ICON_DATA_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i;
+
+/**
+ * Validate and resolve a thread's custom channel/chat icon URL (`ChannelIconUrl` or `ThreadAvatarUrl`).
+ * Inspects each candidate independently so an empty or unsafe `ChannelIconUrl` still falls back
+ * cleanly to a valid `ThreadAvatarUrl`. Permits only `https://` URLs and safe raster base64 data URLs.
+ */
+export function ResolveSafeThreadIconUrl(
+  thread: Pick<InboxThreadModel, 'ChannelIconUrl' | 'ThreadAvatarUrl'>,
+): string | null {
+  for (const candidate of [thread.ChannelIconUrl, thread.ThreadAvatarUrl]) {
+    const trimmed = (candidate ?? '').trim();
+    if (!trimmed) continue;
+    if (/^https:\/\//i.test(trimmed) || SAFE_THREAD_ICON_DATA_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Render a crisp Teams-style rounded-square channel/team logo thumbnail with automatic
+ * `onerror` fallback to a caller-supplied fallback node (e.g. vendor icon).
+ */
+export function CreateChannelIconThumbnail(
+  doc: Document,
+  iconUrl: string,
+  altText: string,
+  sizePx: number,
+  fallbackFactory: () => Element,
+  testId = 'inbox-channel-eyebrow-icon',
+): HTMLElement {
+  const wrap = CreateEl(doc, 'span', 'mj-inbox-channel-eyebrow-icon');
+  wrap.dataset['testid'] = testId;
+  wrap.dataset['hasPhoto'] = 'true';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.style.width = `${sizePx}px`;
+  wrap.style.height = `${sizePx}px`;
+  const img = doc.createElement('img');
+  img.className = 'mj-inbox-avatar-img';
+  img.src = iconUrl;
+  img.alt = altText;
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.addEventListener(
+    'error',
+    () => {
+      if (!wrap.isConnected) return;
+      wrap.replaceWith(fallbackFactory());
+    },
+    { once: true },
+  );
+  wrap.appendChild(img);
+  return wrap;
 }
 
 /**
  * Build a rich thread avatar element for the thread list and chat header:
- * - Explicit `ChannelIconUrl` when provided by the channel
+ * - Explicit `ChannelIconUrl` / `ThreadAvatarUrl` when provided by the channel (Teams rounded-square framing + fallback)
  * - 1:1 chat DMs: the other participant's actual avatar photo (with crisp initials fallback)
  * - Multi-person chat groups (2, 3, or 4+ non-self peers): Teams-style 2-, 3-, or 4-quadrant composite avatar
  * - Standard email threads: sender's avatar photo (with initials fallback)
@@ -1330,11 +1617,46 @@ export function BuildThreadAvatarElement(
   },
 ): HTMLElement {
   const size = options?.Size ?? 'list';
-  const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
-  if (
-    rawIconUrl &&
-    (/^https:\/\//i.test(rawIconUrl) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIconUrl))
-  ) {
+  if (IsNotificationThread(thread)) {
+    const notifAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-notification-avatar');
+    notifAvatar.dataset['size'] = size;
+    notifAvatar.dataset['priority'] = (thread.NotificationPriority ?? 'Normal').toLowerCase();
+    notifAvatar.dataset['testid'] = 'inbox-notification-avatar';
+    notifAvatar.setAttribute('aria-hidden', 'true');
+    const rawColor = (thread.NotificationColor ?? '').trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawColor)) {
+      notifAvatar.style.setProperty('--mj-notif-type-color', rawColor);
+      notifAvatar.dataset['hasTypeColor'] = 'true';
+    }
+    // Mirrors NormalizeNotificationIconClass from @memberjunction/notifications-core
+    // (kept inline so inbox-core remains decoupled with zero dependency on notifications-core).
+    const rawIcon = (thread.NotificationIconClass ?? '').trim();
+    const rawTokens = rawIcon ? rawIcon.split(/\s+/).filter(Boolean) : [];
+    const safeTokens =
+      rawTokens.length > 0 && rawTokens.every((token) => /^[a-z0-9-]+$/i.test(token)) ? rawTokens : [];
+    const freeStylePrefixes = new Set(['fa-solid', 'fa-regular', 'fa-brands', 'fas', 'far', 'fab']);
+    const proStylePrefixes = new Set(['fa-light', 'fa-thin', 'fa-duotone', 'fa-sharp', 'fal', 'fat', 'fad']);
+    const compoundProStylePattern = /^fa-(?:sharp|duotone|light|thin)(?:-(?:solid|regular|light|thin|duotone))+$/i;
+    let styleToken: string | null = null;
+    const glyphTokens: string[] = [];
+    for (const token of safeTokens) {
+      const lower = token.toLowerCase();
+      if (freeStylePrefixes.has(lower)) {
+        styleToken = lower;
+      } else if (proStylePrefixes.has(lower) || compoundProStylePattern.test(lower) || lower === 'fa') {
+        styleToken = styleToken ?? 'fa-solid';
+      } else if (lower.startsWith('fa-')) {
+        glyphTokens.push(lower);
+      }
+    }
+    const iconClass = glyphTokens.length > 0 ? `${styleToken ?? 'fa-solid'} ${glyphTokens.join(' ')}` : 'fa-solid fa-bell';
+    const iconEl = CreateEl(doc, 'i', iconClass);
+    iconEl.setAttribute('aria-hidden', 'true');
+    notifAvatar.appendChild(iconEl);
+    return notifAvatar;
+  }
+  const rawIconUrl = ResolveSafeThreadIconUrl(thread);
+  if (rawIconUrl) {
     const iconAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
     iconAvatar.dataset['hasPhoto'] = 'true';
     iconAvatar.dataset['size'] = size;
@@ -1346,6 +1668,20 @@ export function BuildThreadAvatarElement(
     img.alt = thread.Subject || thread.SenderName;
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
+    img.addEventListener(
+      'error',
+      () => {
+        if (!iconAvatar.isConnected) return;
+        const fallback = BuildThreadAvatarElement(
+          doc,
+          { ...thread, ChannelIconUrl: null, ThreadAvatarUrl: null },
+          resolver,
+          options,
+        );
+        iconAvatar.replaceWith(fallback);
+      },
+      { once: true },
+    );
     iconAvatar.appendChild(img);
     return iconAvatar;
   }
@@ -1393,18 +1729,41 @@ export function BuildThreadAvatarElement(
   }
 
   // Standard email or single-sender fallback
-  const fallbackSenderLabel = thread.SenderName || thread.SenderAddress || thread.Subject || '';
+  const resolvedDisplaySender = ResolveThreadDisplaySenderName(
+    thread.SenderName,
+    thread.SenderAddress,
+    thread.Subject,
+  );
+  const hasRealSenderAddress = Boolean(
+    thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@'),
+  );
+  if (!hasRealSenderAddress && IsFallbackSenderName(resolvedDisplaySender)) {
+    const fallbackKind: InboxFallbackSenderKind = ResolveFallbackThreadSender(thread.Subject).Kind;
+    const iconClass =
+      fallbackKind === 'auto-reply'
+        ? 'fa-solid fa-reply'
+        : fallbackKind === 'system'
+          ? 'fa-solid fa-envelope'
+          : 'fa-solid fa-user';
+    const fallbackAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-fallback-sender-avatar');
+    fallbackAvatar.dataset['tone'] = String(ResolveAvatarToneIndex(resolvedDisplaySender));
+    fallbackAvatar.dataset['size'] = size;
+    fallbackAvatar.dataset['fallbackSender'] = fallbackKind;
+    fallbackAvatar.setAttribute('aria-hidden', 'true');
+    const iconEl = CreateEl(doc, 'i', iconClass);
+    iconEl.setAttribute('aria-hidden', 'true');
+    fallbackAvatar.appendChild(iconEl);
+    return fallbackAvatar;
+  }
+
+  const fallbackSenderLabel = resolvedDisplaySender || thread.SenderAddress || thread.Subject || '';
   const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(fallbackSenderLabel));
-  avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || fallbackSenderLabel));
+  avatar.dataset['tone'] = String(
+    ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || fallbackSenderLabel),
+  );
   avatar.dataset['size'] = size;
   avatar.setAttribute('aria-hidden', 'true');
-  const senderLookupId =
-    (thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@')
-      ? thread.SenderAddress
-      : null) ??
-    thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
-    thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
-    null;
+  const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, resolvedDisplaySender);
   AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, resolver, fallbackSenderLabel);
   return avatar;
 }

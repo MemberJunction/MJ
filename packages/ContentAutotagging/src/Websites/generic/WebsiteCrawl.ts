@@ -224,6 +224,8 @@ interface CrawlState {
     ExternalEntries?: Record<string, ExternalEntryMeta>;
     /** Distinct external origins already admitted during this crawl (enforces `MaxExternalHosts` across resume). */
     AdmittedExternalOrigins?: string[];
+    /** Distinct external tenant root URLs already admitted during this crawl (enforces `MaxExternalRoots` across resume). */
+    AdmittedExternalRoots?: string[];
     /** Per-entry maximum depth ceilings (from `SelectedPageTarget.MaxDepth`), keyed by `scope.Key(url)`. */
     EntryMaxDepths?: Record<string, number>;
     /** Effective deep `MaxDepth` persisted after Stage 2 selection. */
@@ -1036,6 +1038,7 @@ export class WebsiteCrawl {
             return { Allowed: false, Meta: null };
         }
         const admitted = state.AdmittedExternalOrigins ?? [];
+        const admittedRoots = state.AdmittedExternalRoots ?? [];
         const decision = await this.externalPolicy.EvaluateTransition(fromUrl, targetUrl, {
             SeedURL: this.options.SeedURL,
             RootURL: this.options.RootURL,
@@ -1043,12 +1046,18 @@ export class WebsiteCrawl {
             NextExternalHops: currentHops + 1,
             TransitionKind: transitionKind,
             AdmittedExternalOrigins: admitted,
+            AdmittedExternalRoots: admittedRoots,
         });
         if (!decision.Allowed || !decision.ExternalRootURL || decision.ExternalHops === undefined) {
             return { Allowed: false, Meta: null };
         }
-        if (decision.TargetOrigin && !admitted.includes(decision.TargetOrigin)) {
-            state.AdmittedExternalOrigins = [...admitted, decision.TargetOrigin];
+        if (!decision.AliasEquivalent) {
+            if (decision.TargetOrigin && !admitted.includes(decision.TargetOrigin)) {
+                state.AdmittedExternalOrigins = [...admitted, decision.TargetOrigin];
+            }
+            if (!admittedRoots.includes(decision.ExternalRootURL)) {
+                state.AdmittedExternalRoots = [...admittedRoots, decision.ExternalRootURL];
+            }
         }
         return { Allowed: true, Meta: { Hops: decision.ExternalHops, RootURL: decision.ExternalRootURL } };
     }

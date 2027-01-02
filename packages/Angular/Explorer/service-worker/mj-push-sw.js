@@ -226,6 +226,12 @@ importScripts('./ngsw-worker.js');
         const badgeUrl = sanitizeRelativeOrHttpUrl(readString(parsed, ['BadgeUrl', 'badge']) || readString(nested, ['badge']));
         const tag = readString(parsed, ['Tag', 'tag']) || readString(nested, ['tag']);
         const silent = readBoolean(parsed, ['Silent', 'silent']);
+        const action = readString(parsed, ['Action', 'action']);
+        const unreadCount = typeof parsed.UnreadCount === 'number' && Number.isFinite(parsed.UnreadCount) && parsed.UnreadCount >= 0
+            ? Math.floor(parsed.UnreadCount)
+            : (typeof parsed.unreadCount === 'number' && Number.isFinite(parsed.unreadCount) && parsed.unreadCount >= 0
+                ? Math.floor(parsed.unreadCount)
+                : undefined);
         const requireInteraction = readBoolean(parsed, ['RequireInteraction', 'requireInteraction']);
         const data = isPlainObject(parsed.Data) ? parsed.Data : (isPlainObject(parsed.data) ? parsed.data : undefined);
         const rawDeepLink = parsed.DeepLink !== undefined
@@ -247,6 +253,8 @@ importScripts('./ngsw-worker.js');
             BadgeUrl: badgeUrl,
             Tag: tag,
             Silent: silent,
+            Action: action,
+            UnreadCount: unreadCount,
             RequireInteraction: requireInteraction,
             TargetUrl: targetUrl,
             DeepLink: deepLink,
@@ -295,11 +303,47 @@ importScripts('./ngsw-worker.js');
         return matching[0];
     }
 
+    function syncAppBadge(unreadCount) {
+        if (typeof unreadCount !== 'number' || !swScope.navigator) {
+            return Promise.resolve();
+        }
+        try {
+            if (unreadCount <= 0 && typeof swScope.navigator.clearAppBadge === 'function') {
+                return Promise.resolve(swScope.navigator.clearAppBadge()).catch(function () { return undefined; });
+            }
+            if (typeof swScope.navigator.setAppBadge === 'function') {
+                return Promise.resolve(swScope.navigator.setAppBadge(unreadCount)).catch(function () { return undefined; });
+            }
+        } catch {
+            return Promise.resolve();
+        }
+        return Promise.resolve();
+    }
+
     swScope.addEventListener('push', function (event) {
         const payload = parsePayload(event);
         if (!payload) {
             return;
         }
+
+        // Silent cross-device dismissal (read/completed elsewhere): close matching OS notifications and sync badge.
+        if (payload.Silent === true && payload.Action === 'clear') {
+            const clearTag = payload.Tag || payload.Id;
+            event.waitUntil(
+                Promise.all([
+                    typeof swScope.registration.getNotifications === 'function'
+                        ? swScope.registration.getNotifications(clearTag ? { tag: clearTag } : undefined).then(function (list) {
+                            for (let i = 0; i < list.length; i++) {
+                                list[i].close();
+                            }
+                        })
+                        : Promise.resolve(),
+                    syncAppBadge(payload.UnreadCount),
+                ])
+            );
+            return;
+        }
+
         const serializedPayload = {
             Id: payload.Id,
             Title: payload.Title,
@@ -336,7 +380,26 @@ importScripts('./ngsw-worker.js');
             });
         }
 
-        event.waitUntil(swScope.registration.showNotification(payload.Title, options));
+        // Check active same-origin window clients: if any tab is focused, suppress duplicate OS
+        // banner (live WebSocket toast handles foreground display) and notify the tab instead.
+        event.waitUntil(
+            swScope.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (windowClients) {
+                const sameOrigin = selectBestWindowClient(windowClients);
+                if (sameOrigin && sameOrigin.focused) {
+                    if (typeof sameOrigin.postMessage === 'function') {
+                        sameOrigin.postMessage({
+                            type: 'mj:webpush-received-while-focused',
+                            notificationId: payload.Id,
+                        });
+                    }
+                    return syncAppBadge(payload.UnreadCount);
+                }
+                return Promise.all([
+                    swScope.registration.showNotification(payload.Title, options),
+                    syncAppBadge(payload.UnreadCount),
+                ]);
+            })
+        );
     });
 
     swScope.addEventListener('notificationclick', function (event) {

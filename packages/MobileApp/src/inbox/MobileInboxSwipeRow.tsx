@@ -8,11 +8,15 @@
  * Zero hardcoded hex colors.
  */
 
-import { useMemo, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import {
+    CanArchiveInboxThread,
+    CanDeleteInboxThread,
+    DeduplicateInboxLinkedEntities,
     INBOX_CHANNEL_LABELS,
+    ResolveSafeMobileThreadIconUrl,
     type InboxLinkedEntity,
     type InboxThreadItem,
 } from '@/inbox/inbox-triage-state';
@@ -36,6 +40,7 @@ export interface MobileInboxSwipeRowProps {
     readonly OnSnooze: (threadKey: string) => void;
     readonly OnToggleStar: (threadKey: string) => void;
     readonly OnArchive: (threadKey: string) => void;
+    readonly OnDelete?: (threadKey: string) => void;
     readonly OnOpenConnectedSheet: (thread: InboxThreadItem, link?: InboxLinkedEntity) => void;
     readonly OnOpenEntityRecord: (entityName: string, recordID: string) => void;
 }
@@ -59,6 +64,7 @@ export function MobileInboxSwipeRow({
     OnSnooze,
     OnToggleStar,
     OnArchive,
+    OnDelete,
     OnOpenConnectedSheet,
     OnOpenEntityRecord,
 }: MobileInboxSwipeRowProps) {
@@ -85,7 +91,16 @@ export function MobileInboxSwipeRow({
 
     const channelAccent = ResolveInboxChannelAccent(Thread.Channel, Colors);
     const priorityColors = Thread.Priority ? ResolveInboxPriorityColors(Thread.Priority, Colors) : null;
-    const activeLinks = Thread.LinkedEntities.filter((l) => !l.Dismissed);
+    const activeLinks = useMemo(
+        () => DeduplicateInboxLinkedEntities(Thread.LinkedEntities).filter((l) => !l.Dismissed),
+        [Thread.LinkedEntities],
+    );
+    const channelIconUrl = ResolveSafeMobileThreadIconUrl(Thread);
+    const [iconLoadFailed, setIconLoadFailed] = useState<boolean>(false);
+
+    useEffect(() => {
+        setIconLoadFailed(false);
+    }, [channelIconUrl]);
 
     const cycleSwipe = () => {
         setSwipeMode((prev) =>
@@ -149,11 +164,25 @@ export function MobileInboxSwipeRow({
                         <View style={styles.rowLayout}>
                             <View style={styles.avatarWrap}>
                                 {Thread.IsUnread ? <View style={styles.unreadDot} /> : null}
-                                <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
-                                    <Text style={styles.avatarText}>
-                                        {initialsForSender(Thread.SenderName)}
-                                    </Text>
-                                </View>
+                                {channelIconUrl && !iconLoadFailed ? (
+                                    <View
+                                        style={styles.channelIconAvatar}
+                                        testID={`inbox-thread-icon-${Thread.ThreadKey}`}
+                                    >
+                                        <Image
+                                            source={{ uri: channelIconUrl }}
+                                            style={styles.channelIconImage}
+                                            accessibilityLabel={Thread.ContainerName || Thread.Subject}
+                                            onError={() => setIconLoadFailed(true)}
+                                        />
+                                    </View>
+                                ) : (
+                                    <View style={[styles.avatar, { backgroundColor: channelAccent }]}>
+                                        <Text style={styles.avatarText}>
+                                            {initialsForSender(Thread.SenderName)}
+                                        </Text>
+                                    </View>
+                                )}
                             </View>
 
                             <View style={styles.contentCol}>
@@ -303,16 +332,31 @@ export function MobileInboxSwipeRow({
                             </Text>
                         </Pressable>
 
-                        <Pressable
-                            testID={`inbox-archive-${Thread.ThreadKey}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Archive ${Thread.Subject}`}
-                            onPress={() => OnArchive(Thread.ThreadKey)}
-                            style={styles.triageBtn}
-                        >
-                            <Icons.Archive size={13} color={Colors.ink2} />
-                            <Text style={styles.triageBtnText}>Archive</Text>
-                        </Pressable>
+                        {CanArchiveInboxThread(Thread) ? (
+                            <Pressable
+                                testID={`inbox-archive-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Archive ${Thread.Subject}`}
+                                onPress={() => OnArchive(Thread.ThreadKey)}
+                                style={styles.triageBtn}
+                            >
+                                <Icons.Archive size={13} color={Colors.ink2} />
+                                <Text style={styles.triageBtnText}>Archive</Text>
+                            </Pressable>
+                        ) : null}
+
+                        {CanDeleteInboxThread(Thread) && OnDelete ? (
+                            <Pressable
+                                testID={`inbox-delete-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Delete ${Thread.Subject}`}
+                                onPress={() => OnDelete(Thread.ThreadKey)}
+                                style={styles.triageBtn}
+                            >
+                                <Icons.Trash size={13} color={Colors.danger} />
+                                <Text style={[styles.triageBtnText, { color: Colors.danger }]}>Delete</Text>
+                            </Pressable>
+                        ) : null}
 
                         <Pressable
                             testID={`inbox-swipe-toggle-${Thread.ThreadKey}`}
@@ -353,17 +397,19 @@ export function MobileInboxSwipeRow({
                         >
                             <Text style={styles.swipeTileText}>Star</Text>
                         </Pressable>
-                        <Pressable
-                            testID={`inbox-swipe-archive-${Thread.ThreadKey}`}
-                            accessibilityRole="button"
-                            onPress={() => {
-                                setSwipeMode('closed');
-                                OnArchive(Thread.ThreadKey);
-                            }}
-                            style={[styles.swipeTile, { backgroundColor: Colors.positive }]}
-                        >
-                            <Text style={styles.swipeTileText}>Archive</Text>
-                        </Pressable>
+                        {CanArchiveInboxThread(Thread) ? (
+                            <Pressable
+                                testID={`inbox-swipe-archive-${Thread.ThreadKey}`}
+                                accessibilityRole="button"
+                                onPress={() => {
+                                    setSwipeMode('closed');
+                                    OnArchive(Thread.ThreadKey);
+                                }}
+                                style={[styles.swipeTile, { backgroundColor: Colors.positive }]}
+                            >
+                                <Text style={styles.swipeTileText}>Archive</Text>
+                            </Pressable>
+                        ) : null}
                     </View>
                 ) : null}
             </View>
@@ -402,6 +448,22 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderRadius: 17,
             alignItems: 'center',
             justifyContent: 'center',
+        },
+        channelIconAvatar: {
+            width: 34,
+            height: 34,
+            borderRadius: Radius.md,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            backgroundColor: Colors.surface2,
+            overflow: 'hidden',
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        channelIconImage: {
+            width: 34,
+            height: 34,
+            borderRadius: Radius.md,
         },
         avatarText: { color: Colors.inverse, fontSize: 12, fontWeight: Type.bold },
         contentCol: { flex: 1, gap: 2 },

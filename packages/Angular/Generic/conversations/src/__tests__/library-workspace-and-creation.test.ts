@@ -13,9 +13,11 @@ import {
   MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
   MJCollectionEntity,
+  ProjectHubEngine,
   SlideDeckSpec,
   WorkbookSpec,
 } from '@memberjunction/core-entities';
+import { UUIDMap } from '@memberjunction/global';
 import { LibraryCreationService, RemoteDriveFileExistsError } from '../lib/services/library-creation.service';
 import type {
   AttachmentBlobUploadInput as UploadBlobInput,
@@ -62,8 +64,8 @@ interface MockPersistableRecord {
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith Nagarajan',
-  Email: 'amith@example.com',
+  Name: 'Alex Morgan',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 const ARTIFACT_TYPES: MJArtifactTypeEntity[] = [
@@ -1539,6 +1541,8 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
 
     vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
     vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue(ARTIFACT_TYPES);
+    vi.spyOn(ProjectHubEngine.Instance, 'LoadAccessibleProjects').mockResolvedValue([]);
+    vi.spyOn(ProjectHubEngine.Instance, 'GetProjectsForRecords').mockResolvedValue(new UUIDMap());
 
     const loadCompleteSpy = vi.fn();
     const mockProvider: Partial<IMetadataProvider> = {
@@ -1731,6 +1735,8 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
 
     vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
     vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue(ARTIFACT_TYPES);
+    vi.spyOn(ProjectHubEngine.Instance, 'LoadAccessibleProjects').mockResolvedValue([]);
+    vi.spyOn(ProjectHubEngine.Instance, 'GetProjectsForRecords').mockResolvedValue(new UUIDMap());
 
     const mockProvider: Partial<IMetadataProvider> = {
       CurrentUser: TEST_USER,

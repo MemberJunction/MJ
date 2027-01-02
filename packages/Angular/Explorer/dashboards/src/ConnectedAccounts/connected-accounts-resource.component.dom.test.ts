@@ -216,7 +216,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
 
     it('renders non-Owner active & attention personal accounts without any admin org toggles', async () => {
         const provider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -229,7 +229,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             TypeID: M365_TYPE_ID,
                             Type: 'Microsoft 365',
                             Label: 'Work Mail',
-                            ExternalEmail: 'amith@bluecypress.io',
+                            ExternalEmail: 'alex.morgan@northstar.example',
                             Status: 'Connected',
                         },
                         {
@@ -296,7 +296,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
             currentUser: {
                 ID: 'dev-1',
                 Name: 'Delegated Admin',
-                Email: 'admin@bluecypress.io',
+                Email: 'admin@northstar.example',
                 Type: 'User',
                 UserRoles: [new UserRoleInfo({ UserID: 'dev-1', RoleID: devRoleId })],
             },
@@ -359,7 +359,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
 
     it('renders Owner-only Organization Connectors tab with readiness badges, <mj-switch>, and OAuth credential hints', async () => {
         const provider = CreateFakeProvider({
-            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@northstar.example', Type: 'Owner' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams) => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -439,7 +439,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         const openSpy = vi.spyOn(window, 'open').mockReturnValue({ closed: false } as Window);
 
         const baseProvider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -452,7 +452,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             TypeID: M365_TYPE_ID,
                             Type: 'Microsoft 365',
                             Label: 'Work M365',
-                            ExternalEmail: 'amith@bluecypress.io',
+                            ExternalEmail: 'alex.morgan@northstar.example',
                             GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite',
                             Status: 'Connected',
                         },
@@ -733,7 +733,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         ];
 
         const provider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -746,7 +746,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             TypeID: M365_TYPE_ID,
                             Type: 'Microsoft 365',
                             Label: 'Work M365',
-                            ExternalEmail: 'amith@bluecypress.io',
+                            ExternalEmail: 'alex.morgan@northstar.example',
                             GrantedScopes: 'openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite',
                             Status: 'Connected',
                         },
@@ -762,7 +762,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-slack-1',
                             TypeID: SLACK_TYPE_ID,
                             Type: 'Slack',
-                            DisplayName: 'BlueCypress Slack',
+                            DisplayName: 'Northstar Slack',
                             GrantedScopes: 'channels:read,channels:history,users:read',
                             Status: 'Connected',
                         },
@@ -770,7 +770,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             ID: 'acct-gh-1',
                             TypeID: GITHUB_TYPE_ID,
                             Type: 'GitHub',
-                            DisplayName: 'amith-gh',
+                            DisplayName: 'alex-gh',
                             Status: 'Connected',
                         },
                     ];
@@ -927,7 +927,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
 
     it('renders a primary Reconnect button directly on Disconnected cards when org-enabled and hides it when Disabled for Org', async () => {
         const provider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            currentUser: { ID: 'user-1', Name: 'Alex', Email: 'alex.morgan@northstar.example', Type: 'User' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -940,7 +940,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             TypeID: M365_TYPE_ID,
                             Type: 'Microsoft 365',
                             Label: 'Work M365',
-                            ExternalEmail: 'amith@bluecypress.io',
+                            ExternalEmail: 'alex.morgan@northstar.example',
                             Status: 'Disconnected',
                         },
                         {
@@ -948,7 +948,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
                             TypeID: SLACK_TYPE_ID,
                             Type: 'Slack',
                             Label: 'Team Slack',
-                            DisplayName: 'BlueCypress Slack',
+                            DisplayName: 'Northstar Slack',
                             Status: 'Disconnected',
                         },
                     ];
@@ -1047,7 +1047,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         vi.stubGlobal('fetch', fetchMock);
 
         const baseProvider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@northstar.example', Type: 'Owner' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -1136,7 +1136,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         vi.stubGlobal('fetch', fetchMock);
 
         const baseProvider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@northstar.example', Type: 'Owner' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
@@ -1189,7 +1189,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
 
         const baseProvider = CreateFakeProvider<Record<string, unknown>>({
-            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@bluecypress.io', Type: 'Owner' },
+            currentUser: { ID: 'owner-1', Name: 'Owner Admin', Email: 'owner@northstar.example', Type: 'Owner' },
             entityByName: fakeEntityByName,
             runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
                 if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {

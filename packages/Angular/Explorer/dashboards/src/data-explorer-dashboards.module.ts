@@ -34,6 +34,7 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { NgTreesModule } from '@memberjunction/ng-trees';
+import { ProjectsModule } from '@memberjunction/ng-projects';
 
 // Data Explorer Components
 import { DataExplorerDashboardComponent } from './DataExplorer/data-explorer-dashboard.component';
@@ -95,6 +96,7 @@ import {
     ExportServiceModule,
     ListManagementModule,
     NgTreesModule,
+    ProjectsModule,
     DataExplorerEntitiesWidgetComponent,
     AddViewToDashboardDialogComponent
   ],

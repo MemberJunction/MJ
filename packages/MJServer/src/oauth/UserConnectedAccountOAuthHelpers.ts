@@ -220,6 +220,7 @@ export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonl
         'profile',
         'https://www.googleapis.com/auth/gmail.readonly',
         'https://www.googleapis.com/auth/gmail.modify',
+        'https://mail.google.com/',
         'https://www.googleapis.com/auth/gmail.compose',
         'https://www.googleapis.com/auth/gmail.send',
         'https://www.googleapis.com/auth/calendar',
@@ -228,7 +229,10 @@ export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonl
         'https://www.googleapis.com/auth/calendar.events.readonly',
         'https://www.googleapis.com/auth/meetings.space.readonly',
         'https://www.googleapis.com/auth/chat.spaces.readonly',
+        'https://www.googleapis.com/auth/chat.messages',
         'https://www.googleapis.com/auth/chat.messages.readonly',
+        'https://www.googleapis.com/auth/chat.messages.create',
+        'https://www.googleapis.com/auth/chat.messages.reactions',
         'https://www.googleapis.com/auth/chat.memberships.readonly',
     ]),
     slack: Object.freeze([

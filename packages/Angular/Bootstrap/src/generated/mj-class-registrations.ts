@@ -97,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (691 classes)
+// @memberjunction/core-entities (698 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -191,6 +191,7 @@ import {
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -212,6 +213,7 @@ import {
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -226,6 +228,9 @@ import {
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
@@ -582,6 +587,8 @@ import {
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -810,10 +817,13 @@ import {
     MJEntityDocumentEntityExtended,
 } from '@memberjunction/ai-core-plus';
 
-// @memberjunction/ai-engine-base (8 classes)
+// @memberjunction/ai-engine-base (11 classes)
 import {
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -925,7 +935,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (105 classes)
+// @memberjunction/ng-core-entity-forms (107 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -981,6 +991,8 @@ import {
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
     MJListFormPolicy,
+    MJProjectFormComponentExtended,
+    MJProjectFormPolicy,
     MJQueryFormComponentExtended,
     MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
@@ -1089,11 +1101,23 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (179 classes)
+// @memberjunction/ng-dashboards (192 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
@@ -1168,6 +1192,7 @@ import {
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -1457,6 +1482,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyCommunicationChannelEntity,
     MJAIAgentUserPolicyEntity,
+    MJAIAgentUserPolicyProjectEntity,
     MJAIArchitectureEntity,
     MJAIBridgeAgentIdentityEntity,
     MJAIBridgeProviderChannelEntity,
@@ -1478,6 +1504,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIModelVendorEntity,
     MJAIPersonaEntity,
     MJAIPersonaVendorEntity,
+    MJAIPrivacyRequirementEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
@@ -1492,17 +1519,20 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
+    MJAIVendorAgreementCredentialEntity,
+    MJAIVendorAgreementEntity,
+    MJAIVendorAgreementTermEntity,
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAIVendorTypeEntity,
     MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
@@ -1698,15 +1728,15 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityPermissionEntity,
     MJEntityRecordDocumentEntity,
     MJEntityRelationshipDisplayComponentEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJEntityRelationshipEntity,
     MJEntitySettingEntity,
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
@@ -1856,6 +1886,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProcessScheduleStateEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJProjectLinkTypeEntity,
+    MJProjectRecordLinkEntity,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
@@ -1900,6 +1932,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRemoteOperationCategoryEntity,
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJResourcePermissionEntity,
     MJResourcePermissionEntityExtended,
     MJResourceTypeEntity,
@@ -1907,10 +1943,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRowLevelSecurityFilterEntity,
     MJRubricBandEntity,
     MJRubricCategoryEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricCriterionEntity,
     MJRubricCriterionExampleEntity,
     MJRubricCriterionLevelEntity,
@@ -2080,6 +2112,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityDocumentEntityExtended,
     LinearPriceUnitType,
     MJAICredentialBindingEntityExtended,
+    MJAIVendorAgreementCredentialEntityExtended,
+    MJAIVendorAgreementEntityExtended,
+    MJAIVendorAgreementTermEntityExtended,
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
@@ -2101,6 +2136,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GridViewType,
     HierarchyViewType,
     KanbanViewType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MapViewType,
     PivotViewType,
     TagCloudViewType,
@@ -2111,10 +2150,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     DataArtifactViewerComponent,
     DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
@@ -2203,6 +2238,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
     MJListFormPolicy,
+    MJProjectFormComponentExtended,
+    MJProjectFormPolicy,
     MJQueryFormComponentExtended,
     MJQueryFormPolicy,
     MJRubricBandFormComponentExtended,
@@ -2287,10 +2324,26 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TagEngineBase,
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
@@ -2315,10 +2368,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
@@ -2366,6 +2415,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -2498,7 +2548,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1163;
+export const CLASS_REGISTRATIONS_COUNT = 1188;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

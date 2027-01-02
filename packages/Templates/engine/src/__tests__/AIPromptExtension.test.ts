@@ -9,11 +9,15 @@ vi.mock('@memberjunction/core', () => ({
     UserInfo: class {},
 }));
 
+const { mockCreateInstance } = vi.hoisted(() => ({
+    mockCreateInstance: vi.fn(),
+}));
+
 vi.mock('@memberjunction/global', () => ({
     MJGlobal: {
         Instance: {
             ClassFactory: {
-                CreateInstance: vi.fn(),
+                CreateInstance: mockCreateInstance,
             },
         },
     },
@@ -29,6 +33,11 @@ vi.mock('@memberjunction/aiengine', () => {
                 Config: vi.fn().mockResolvedValue(undefined),
                 Models: mockModels,
                 GetHighestPowerModel: vi.fn().mockResolvedValue(null),
+                CreateGovernedAIDriver: vi.fn(async (req: { BaseClass?: unknown; DriverClass?: string }) => ({
+                    driver: mockCreateInstance(req.BaseClass, req.DriverClass ?? '', 'test-api-key'),
+                    credentialId: null,
+                    requirementIds: [],
+                })),
             },
         },
     };

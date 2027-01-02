@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
-    Image,
     KeyboardAvoidingView,
     Linking,
     Platform,
@@ -29,6 +28,7 @@ import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
+import { MobileBrandLogo } from '@/components/MobileBrandLogo';
 import { Env } from '@/config/env';
 import { BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
 import { useMJ } from '@/providers/mj-provider';
@@ -47,7 +47,7 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
  * - Supports configurable brand/remote tagline and optional Sign in with Apple capability hook.
  */
 export default function LoginScreen() {
-    const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
+    const { Colors, BrandDisplayName, BrandSlug, ActiveLogoUrl } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const {
         status,
@@ -69,7 +69,6 @@ export default function LoginScreen() {
     const [signingInKey, setSigningInKey] = useState<string | null>(null);
     const [localError, setLocalError] = useState<string | null>(null);
     const [devSheet, setDevSheet] = useState(false);
-    const [logoFailed, setLogoFailed] = useState(false);
     const [serverSwitcherOpen, setServerSwitcherOpen] = useState(false);
     const [serverUrlDraft, setServerUrlDraft] = useState(activeServerUrl);
     const [switchingServer, setSwitchingServer] = useState(false);
@@ -110,10 +109,6 @@ export default function LoginScreen() {
             hasSwitchedServer,
         ],
     );
-
-    useEffect(() => {
-        setLogoFailed(false);
-    }, [ActiveLogoUrl]);
 
     useEffect(() => {
         setServerUrlDraft(activeServerUrl);
@@ -213,20 +208,16 @@ export default function LoginScreen() {
                 showsVerticalScrollIndicator={false}
             >
                 <View style={styles.hero}>
-                    <View style={styles.logoMark}>
-                        {ActiveLogoUrl && !logoFailed ? (
-                            <Image
-                                source={{ uri: ActiveLogoUrl }}
-                                style={styles.logoImage}
-                                resizeMode="contain"
-                                onError={() => setLogoFailed(true)}
-                            />
-                        ) : (
-                            <Text style={styles.logoLetter}>
-                                {BrandDisplayName.trim().charAt(0).toUpperCase() || 'M'}
-                            </Text>
-                        )}
-                    </View>
+                    <MobileBrandLogo
+                        LogoUrl={ActiveLogoUrl}
+                        BrandDisplayName={BrandDisplayName}
+                        BrandSlug={BrandSlug}
+                        Size={80}
+                        BorderRadius={22}
+                        IconSize={54}
+                        Style={styles.brandLogo}
+                        TestId="login-brand-logo"
+                    />
                     <Text style={styles.wordmark}>{BrandDisplayName}</Text>
                     <Text style={styles.tagline} testID="login-tagline">
                         {tagline}
@@ -684,18 +675,7 @@ const createStyles = (Colors: MobileColorPalette) =>
         scrollContent: { flexGrow: 1, justifyContent: 'space-between', paddingBottom: 32 },
 
         hero: { paddingHorizontal: 36, paddingTop: 48, alignItems: 'center' },
-        logoMark: {
-            width: 80,
-            height: 80,
-            borderRadius: 22,
-            backgroundColor: Colors.brand,
-            alignItems: 'center',
-            justifyContent: 'center',
-            marginBottom: 20,
-            ...Shadow.cardLarge,
-        },
-        logoImage: { width: 52, height: 52 },
-        logoLetter: { color: Colors.inverse, fontSize: 38, fontWeight: '800', letterSpacing: -1.5 },
+        brandLogo: { marginBottom: 20 },
         wordmark: { fontSize: 32, fontWeight: '700', letterSpacing: -0.6, color: Colors.ink, textAlign: 'center' },
         tagline: { fontSize: 16, color: Colors.ink2, marginTop: 6, textAlign: 'center' },
 

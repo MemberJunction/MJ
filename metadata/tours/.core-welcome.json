@@ -247,8 +247,8 @@
             "StepKey": "track-automate-monitor",
             "Sequence": 7,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
-            "Title": "Track: Automate & Monitor",
-            "Body": "Track background jobs, scheduled list refreshes, workflow completions, and platform alerts right from **Notifications & Activity** in the top bar (or the navigation menu on mobile).",
+            "Title": "Track: Notifications in Unified Inbox",
+            "Body": "Click the **Notifications** bell in the top bar anytime to jump straight to your **Unified Inbox (Notifications)** view — where agent approvals, shared items, background jobs, and platform alerts live side-by-side.",
             "Configuration": {
               "ShowProgress": true
             },

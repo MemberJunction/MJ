@@ -21,6 +21,7 @@ export interface InboxRuleEvaluationResult {
   MarkNeedsReply: boolean | null;
   ShouldCollapse: boolean;
   SnoozeMinutes: number | null;
+  LinkToProjectID: string | null;
 }
 
 /** Human-readable catalog of supported deterministic rule condition fields. */
@@ -52,6 +53,7 @@ export const INBOX_RULE_ACTION_OPTIONS: ReadonlyArray<{
   { Type: 'MarkNeedsReply', Label: 'Set Needs Reply (true/false)', Placeholder: 'true or false', NeedsValue: true },
   { Type: 'SnoozeMinutes', Label: 'Snooze (minutes)', Placeholder: 'e.g. 240', NeedsValue: true },
   { Type: 'Collapse', Label: 'Collapse Thread', Placeholder: '', NeedsValue: false },
+  { Type: 'LinkToProjectID', Label: 'Link to Project', Placeholder: 'Project ID', NeedsValue: true },
 ];
 
 const SCOPE_ORDER: Readonly<Record<InboxRuleModel['Scope'], number>> = {
@@ -122,6 +124,7 @@ export function EvaluateInboxRules(
   let markNeedsReply: boolean | null = null;
   let shouldCollapse = false;
   let snoozeMinutes: number | null = null;
+  let linkToProjectId: string | null = null;
 
   for (const rule of sorted) {
     if (!DoesRuleMatchThread(rule, thread)) {
@@ -171,6 +174,13 @@ export function EvaluateInboxRules(
         }
         break;
       }
+      case 'LinkToProjectID': {
+        const cleaned = rule.ActionValue.trim();
+        if (cleaned && linkToProjectId === null) {
+          linkToProjectId = cleaned;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -186,5 +196,6 @@ export function EvaluateInboxRules(
     MarkNeedsReply: markNeedsReply,
     ShouldCollapse: shouldCollapse,
     SnoozeMinutes: snoozeMinutes,
+    LinkToProjectID: linkToProjectId,
   };
 }

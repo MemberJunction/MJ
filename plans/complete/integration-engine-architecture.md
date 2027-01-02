@@ -1775,7 +1775,7 @@ gantt
 
 ## 17. Open Questions
 
-1. **Blue Cypress CompanyIntegration code** — How much of the existing BC code can we pull in? Need to evaluate the separate repo. The entity model above is designed to be compatible.
+1. **Northstar Industrial CompanyIntegration code** — How much of the existing BC code can we pull in? Need to evaluate the separate repo. The entity model above is designed to be compatible.
    > **Status**: Still open. The existing `CompanyIntegration`/`CompanyIntegrationEntityMap` tables were reused from the existing MJ schema rather than creating new tables.
 
 2. **OAuth flow** — Should the "Create Connection" wizard handle OAuth redirects natively, or rely on pre-configured credentials in environment variables (as current BizApps actions do)?

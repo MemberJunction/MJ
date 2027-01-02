@@ -21,11 +21,11 @@ export async function ConfirmMoveIntoFolder(
     if (!projectId || inheriting === 0 || engine.GetProjectVisibilityTier(projectId) === 'Private') {
         return true;
     }
-    const folder = engine.Projects.find((p) => UUIDsEqual(p.ID, projectId));
+    const project = engine.Projects.find((p) => UUIDsEqual(p.ID, projectId));
     const what = inheriting === 1 ? 'this conversation' : `these ${inheriting} conversations`;
     return dialog.confirm({
-        title: 'Move into a shared folder?',
-        message: `People with access to "${folder?.Name ?? 'this folder'}" will see ${what}.`,
+        title: 'Move into a shared project?',
+        message: `People with access to "${project?.Name ?? 'this project'}" will see ${what}.`,
         okText: 'Move',
     });
 }
@@ -52,10 +52,10 @@ export async function ConfirmInheritFolderAccess(
     if (tier === 'Private') {
         return true;
     }
-    const folder = engine.Projects?.find((p) => UUIDsEqual(p.ID, projectId));
+    const project = engine.Projects?.find((p) => UUIDsEqual(p.ID, projectId));
     return dialog.confirm({
-        title: 'Inherit folder access?',
-        message: `People with access to "${folder?.Name ?? 'this folder'}" will see this conversation.`,
+        title: 'Inherit project access?',
+        message: `People with access to "${project?.Name ?? 'this project'}" will see this conversation.`,
         okText: 'Inherit',
     });
 }

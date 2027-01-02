@@ -264,3 +264,72 @@ export async function ExecuteSetTypeEnabledForOrgFlow(params: {
         IsEnabledForOrg: savedEnabled,
     };
 }
+
+/** Result returned by {@link ExecuteSetInboxChannelTypeEnabledForOrgFlow}. */
+export interface SetInboxChannelTypeEnabledForOrgResult {
+    readonly TypeId: string;
+    readonly TypeCode: string;
+    readonly ChannelTypeId: string;
+    readonly Name: string;
+    readonly DisplayName: string;
+    readonly DriverClass: string;
+    readonly IsActive: boolean;
+}
+
+/**
+ * Enables or disables a linked Unified Inbox channel type (e.g., Google Chat under Google Workspace)
+ * organization-wide when `User` is an organization `Owner` (or `System`) OR holds the active
+ * `Connected Accounts: Manage Organization Connectors` authorization.
+ */
+export async function ExecuteSetInboxChannelTypeEnabledForOrgFlow(params: {
+    Store: IUserConnectedAccountOAuthStore;
+    RawTypeCode: string;
+    ChannelTypeId: string;
+    User: UserInfo;
+    Enabled: boolean;
+    AuthorizationMetadata?: ConnectedAccountAuthorizationMetadata | null;
+}): Promise<SetInboxChannelTypeEnabledForOrgResult> {
+    const { Store, RawTypeCode, ChannelTypeId, User, Enabled } = params;
+    if (!User?.ID?.trim()) {
+        throw new ConnectedAccountOAuthError(401, 'unauthorized', 'Authentication required.');
+    }
+    const authMetadata =
+        params.AuthorizationMetadata !== undefined
+            ? params.AuthorizationMetadata
+            : Store.GetAuthorizationMetadata?.() ?? null;
+    if (!CanUserManageOrganizationConnectors(User, authMetadata)) {
+        throw new ConnectedAccountOAuthError(
+            403,
+            'forbidden',
+            `Only organization Owners or holders of the "${CONNECTED_ACCOUNTS_ORG_CONNECTORS_AUTHORIZATION}" authorization may enable or disable organization Inbox channels.`
+        );
+    }
+    const accountType = await Store.ResolveAccountType(RawTypeCode);
+    if (!accountType) {
+        throw new ConnectedAccountOAuthError(
+            404,
+            'unsupported_type',
+            `Unsupported connected account type '${RawTypeCode}'.`
+        );
+    }
+    if (typeof Store.SetInboxChannelTypeEnabledForOrg !== 'function') {
+        throw new ConnectedAccountOAuthError(
+            501,
+            'not_supported',
+            'Updating organization Inbox channel enablement is not supported by this OAuth store.'
+        );
+    }
+    const saved = await Store.SetInboxChannelTypeEnabledForOrg(accountType.ID, ChannelTypeId, Enabled, User.ID);
+    LogStatus(
+        `[UserConnectedAccountOAuth] User ${User.ID} ${Enabled ? 'enabled' : 'disabled'} opt-in Inbox channel '${saved.DisplayName}' (${saved.DriverClass}, ID=${saved.ChannelTypeId}) for organization.`
+    );
+    return {
+        TypeId: accountType.ID,
+        TypeCode: accountType.Code,
+        ChannelTypeId: saved.ChannelTypeId,
+        Name: saved.Name,
+        DisplayName: saved.DisplayName,
+        DriverClass: saved.DriverClass,
+        IsActive: saved.IsActive,
+    };
+}

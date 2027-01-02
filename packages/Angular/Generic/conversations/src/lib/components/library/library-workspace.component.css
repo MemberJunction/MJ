@@ -1832,3 +1832,110 @@
   padding-top: var(--mj-space-2);
   border-top: 1px solid var(--mj-border-subtle);
 }
+
+/* ============================================================================
+   CROSS-APP PROJECTS IN LIBRARY
+   ============================================================================ */
+
+.rail-sub-header {
+  padding: 8px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--mj-text-muted);
+}
+
+.rail-proj-icon {
+  color: var(--mj-proj-accent, var(--mj-brand-primary));
+}
+
+.library-inline-filter {
+  width: 220px;
+  padding: 6px 10px;
+  border-radius: var(--mj-radius-sm, 8px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+}
+
+.library-inline-filter:focus {
+  outline: none;
+  border-color: var(--mj-brand-primary);
+}
+
+.library-projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+  max-width: 1480px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.library-project-hub-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.card-project-pills {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.library-new-proj-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.library-new-proj-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.library-new-proj-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.library-new-proj-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--mj-radius-sm, 8px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.library-proj-swatch-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.library-proj-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: var(--mj-proj-accent, var(--mj-brand-primary));
+  cursor: pointer;
+}
+
+.library-proj-swatch.active {
+  border-color: var(--mj-text-primary);
+  transform: scale(1.1);
+}

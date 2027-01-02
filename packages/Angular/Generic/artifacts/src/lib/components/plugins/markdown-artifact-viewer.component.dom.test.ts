@@ -3143,7 +3143,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         Messages: [
           {
             DetailID: 'd-wave2c-1',
-            UserName: 'Amith Nagarajan',
+            UserName: 'Alex Morgan',
             Role: 'User',
             Message: '@{"type":"agent","id":"agent-sage","name":"Sage"} drop the year — cc @{"type":"user","id":"user-alice","name":"Alice"}',
             CreatedAt: new Date().toISOString(),
@@ -3394,7 +3394,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
             {
               ID: 'det-user-1',
               ConversationID: 'conv-hydrate-agent-1',
-              User: 'Amith Nagarajan',
+              User: 'Alex Morgan',
               Role: 'User',
               Message: '@{"type":"agent","id":"11111111-1111-1111-1111-111111111111","name":"Sage"} drop the year',
               __mj_CreatedAt: new Date().toISOString(),

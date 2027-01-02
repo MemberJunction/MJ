@@ -1,0 +1,106 @@
+[
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: AI Vendor Agreements.Configuration so CodeGen emits a typed ConfigurationObject accessor.",
+      "Source: metadata/entities/JSONType-interfaces/AIVendorAgreementConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: AI Vendor Agreements"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "AIVendorAgreementConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/AIVendorAgreementConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Vendor Agreements&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Vendor Agreements"
+    }
+  },
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: AI Vendor Agreement Terms.Configuration so CodeGen emits a typed ConfigurationObject accessor.",
+      "Source: metadata/entities/JSONType-interfaces/AIVendorAgreementTermConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: AI Vendor Agreement Terms"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "AIVendorAgreementTermConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/AIVendorAgreementTermConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Vendor Agreement Terms&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Vendor Agreement Terms"
+    }
+  },
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: AI Vendor Agreement Credentials.Configuration so CodeGen emits a typed ConfigurationObject accessor.",
+      "Source: metadata/entities/JSONType-interfaces/AIVendorAgreementCredentialConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: AI Vendor Agreement Credentials"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "AIVendorAgreementCredentialConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/AIVendorAgreementCredentialConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Vendor Agreement Credentials&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Vendor Agreement Credentials"
+    }
+  },
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: AI Privacy Requirements.Configuration so CodeGen emits a typed ConfigurationObject accessor.",
+      "Source: metadata/entities/JSONType-interfaces/AIPrivacyRequirementConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: AI Privacy Requirements"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "AIPrivacyRequirementConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/AIPrivacyRequirementConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Privacy Requirements&Name=Configuration"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Privacy Requirements"
+    }
+  }
+]

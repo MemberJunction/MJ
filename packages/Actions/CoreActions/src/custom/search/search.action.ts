@@ -2,6 +2,7 @@ import { ActionResultSimple, RunActionParams, ActionParam, ActionRunScopeIsBound
 import { BaseAction } from "@memberjunction/actions";
 import { RegisterClass } from "@memberjunction/global";
 import { LogError, LogStatus } from "@memberjunction/core";
+import { AgentUserPolicyEngine } from "@memberjunction/ai-core-plus";
 import {
     SearchEngine,
     SearchParams,
@@ -177,6 +178,11 @@ export class SearchAction extends BaseAction {
         // Everyone else who will see these results (normalized by the engine): keep only what all of them may read.
         if (params.Audience !== undefined) {
             searchParams.Audience = params.Audience;
+        }
+        // Thread active executing agent ID so SearchEngine enforces AIAgentUserPolicy.ProjectScopeMode.
+        const activeAgentId = AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+        if (activeAgentId && !searchParams.AIAgentID) {
+            searchParams.AIAgentID = activeAgentId;
         }
         return searchParams;
     }

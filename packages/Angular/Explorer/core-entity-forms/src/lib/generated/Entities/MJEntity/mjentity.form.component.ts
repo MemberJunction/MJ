@@ -161,7 +161,8 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJRecordDigests', sectionName: 'Record Digests', isExpanded: false },
             { sectionKey: 'mJProcessRunItems', sectionName: 'Process Run Items', isExpanded: false },
             { sectionKey: 'mJRecordDigestTypeSources', sectionName: 'Record Digest Type Sources', isExpanded: false },
-            { sectionKey: 'mJRecordDigestDocuments', sectionName: 'Record Digest Documents', isExpanded: false }
+            { sectionKey: 'mJRecordDigestDocuments', sectionName: 'Record Digest Documents', isExpanded: false },
+            { sectionKey: 'mJProjectRecordLinks', sectionName: 'Project Record Links', isExpanded: false }
         ]);
     }
 }

@@ -152,9 +152,14 @@ describe('ConversationListComponent (DOM) — the selection bar', () => {
     expect(query(f, '.selection-bar .selection-count')?.textContent).toContain('2 selected');
   });
 
-  it('keeps the sort row in place so the list does not jump', () => {
-    const { f } = render((c) => selectRows(c, ['U1']));
-    expect(query(f, '.sort-row')).not.toBeNull();
+  it('does not render standalone Date/Name sort pills and keeps an open quick-filter bar in place while selecting', () => {
+    const { f } = render((c) => {
+      c.IsQuickFilterOpen = true;
+      selectRows(c, ['U1']);
+    }, { showSearch: false });
+    expect(query(f, '.sort-row')).toBeNull();
+    expect(query(f, '.sort-btn')).toBeNull();
+    expect(query(f, '[data-testid="quick-filter-bar"]')).not.toBeNull();
   });
 
   it('shows the bar even when the host hides the search box and header menu', () => {
@@ -190,9 +195,9 @@ describe('ConversationListComponent (DOM) — the selection bar', () => {
     expect(engine['PinMultipleConversations']).toHaveBeenCalledWith(['U1', 'U2'], false, currentUser);
   });
 
-  it('moves the selection through the folder picker', async () => {
+  it('moves the selection through the project picker', async () => {
     const { f, engine } = render((c) => selectRows(c, ['U1', 'U2']));
-    barButton(f, 'Move to folder').click();
+    barButton(f, 'Move to project').click();
     f.detectChanges();
     const work = queryAll(f, '.list-context-menu .menu-item').find(b => b.textContent?.includes('Work')) as HTMLButtonElement;
     work.click();
@@ -225,7 +230,7 @@ describe('ConversationListComponent (DOM) — the selection bar', () => {
       Conversations: [conv('U1', 'Loose One', { UserID: 'someone-else' })]
     });
     expect(barButton(f, 'Pin').disabled).toBe(true);
-    expect(barButton(f, 'Move to folder').disabled).toBe(true);
+    expect(barButton(f, 'Move to project').disabled).toBe(true);
   });
 
   /** U1 belongs to someone else and reaches the current user through a grant at `level`. */

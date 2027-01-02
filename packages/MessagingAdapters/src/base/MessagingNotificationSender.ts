@@ -110,5 +110,26 @@ export class MessagingNotificationSender implements NotificationMessagingSender 
 function formatMarkdown(notification: MessagingNotification): string {
     const title = notification.Title?.trim();
     const message = notification.Message?.trim();
-    return [title ? `**${title}**` : '', message ?? ''].filter(Boolean).join('\n\n');
+    const inboxUrl = sanitizeMessagingUrl(notification.InboxUrl);
+    const linkLine = inboxUrl ? `[Open in Inbox](${inboxUrl})` : '';
+    return [title ? `**${title}**` : '', message ?? '', linkLine].filter(Boolean).join('\n\n');
+}
+
+function sanitizeMessagingUrl(raw: string | undefined): string | null {
+    if (!raw) {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return null;
+        }
+        return parsed.toString();
+    } catch {
+        return null;
+    }
 }

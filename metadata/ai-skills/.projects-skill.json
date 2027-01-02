@@ -1,0 +1,92 @@
+[
+  {
+    "fields": {
+      "Name": "Projects",
+      "Description": "Discover, inspect, create, and organize MemberJunction Cross-App Projects across Docs & Artifacts, Chats, Data Explorer Views & Queries, Unified Inbox threads, Meetings, and downstream BizApp records while honoring MJ: Resource Permissions and AI Agent User Policy project scoping.",
+      "Instructions": "@file:templates/projects.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Productivity",
+      "IconClass": "fa-solid fa-layer-group",
+      "Color": "#0076B6",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List Projects"
+          },
+          "primaryKey": {
+            "ID": "D35FF4B3-3DB3-4408-A9C2-07CF639E4118"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Project Contents"
+          },
+          "primaryKey": {
+            "ID": "3E7B1C82-139C-4024-8550-D766A2544708"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Project"
+          },
+          "primaryKey": {
+            "ID": "A7437DB1-569E-44E8-BA8E-52B9CE0234F0"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Link Record to Project"
+          },
+          "primaryKey": {
+            "ID": "AD28D116-7759-458A-85A8-7F5962057FD3"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Unlink Record from Project"
+          },
+          "primaryKey": {
+            "ID": "110975CA-6713-45D2-9403-47A6A844F791"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update Project Instructions"
+          },
+          "primaryKey": {
+            "ID": "E247C5BE-7DB1-43D0-ABFE-6166D3B39520"
+          }
+        }
+      ],
+      "MJ: AI Skill Permissions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "Type": "Everyone",
+            "CanView": true,
+            "CanRun": true,
+            "CanEdit": false,
+            "CanDelete": false,
+            "Comments": "Core cross-app Projects skill available to all authenticated users and auto-discoverable by Sage and other AcceptsSkills=All agents."
+          },
+          "primaryKey": {
+            "ID": "AFF21E20-A168-40E9-9E32-C53EB999BB0B"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "19D1BE3A-D6DA-4250-B1A0-02FF66AAECAB"
+    }
+  }
+]

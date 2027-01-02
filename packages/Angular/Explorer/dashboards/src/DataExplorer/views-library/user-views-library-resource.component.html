@@ -72,6 +72,19 @@
           </mj-dropdown>
 
           <mj-dropdown
+            class="views-filter-dropdown"
+            AriaLabel="Filter by project"
+            data-testid="views-project-filter"
+            [Data]="ProjectFilterOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="SelectedProjectId"
+            (ValueChange)="OnProjectFilterChanged($event)">
+          </mj-dropdown>
+
+          <mj-dropdown
             class="views-filter-dropdown views-filter-dropdown--compact"
             AriaLabel="Filter by view type"
             [Data]="ViewTypeOptions"
@@ -203,6 +216,15 @@
                         <i class="fa-solid fa-users" aria-hidden="true"></i> Shared
                       </mj-badge>
                     }
+                    @for (pLink of GetProjectsForView(view.ID).slice(0, 2); track pLink.ProjectID) {
+                      <span (click)="$event.stopPropagation()">
+                        <mj-project-pill
+                          [LinkSummary]="pLink"
+                          Size="xs"
+                          (OpenHub)="OpenProjectRecord($event.ID)">
+                        </mj-project-pill>
+                      </span>
+                    }
                   </div>
                 </div>
 
@@ -211,6 +233,17 @@
                   <div class="vlc-card-actions" (click)="$event.stopPropagation()">
                     <button mjButton type="button" variant="primary" size="sm" data-testid="view-open-explorer-btn" (click)="OpenInDataExplorer(view, $event)">
                       Open
+                    </button>
+                    <button
+                      mjButton
+                      type="button"
+                      variant="flat"
+                      size="sm"
+                      data-testid="view-link-project-btn"
+                      title="Link view to Project"
+                      aria-label="Link view to Project"
+                      (click)="OpenLinkViewToProject(view, $event)">
+                      <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
                     </button>
                     <button
                       mjButton
@@ -409,6 +442,10 @@
                 <i class="fa-solid fa-compass" aria-hidden="true"></i>
                 <span>Open in Data Explorer</span>
               </button>
+              <button mjButton type="button" variant="outline" size="sm" data-testid="view-drawer-link-project-btn" (click)="OpenLinkViewToProject(pv)">
+                <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
+                <span>Link to Project</span>
+              </button>
               <button mjButton type="button" variant="outline" size="sm" (click)="OpenInStandaloneTab(pv)">
                 <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
                 <span>Open Standalone Tab</span>
@@ -469,3 +506,15 @@
     </button>
   </mj-dialog-actions>
 </mj-dialog>
+
+<!-- Link Saved View to Cross-App Project Dialog -->
+<mj-link-to-project-dialog
+  [Visible]="ShowLinkToProjectDialog"
+  EntityName="MJ: User Views"
+  [RecordID]="LinkingView?.ID || ''"
+  [DisplayLabel]="LinkingView?.Name || null"
+  [Provider]="Provider"
+  (VisibleChange)="ShowLinkToProjectDialog = $event"
+  (Linked)="OnViewProjectLinkChanged()"
+  (Unlinked)="OnViewProjectLinkChanged()">
+</mj-link-to-project-dialog>

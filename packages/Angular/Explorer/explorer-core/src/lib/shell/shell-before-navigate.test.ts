@@ -286,7 +286,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
     expect(openTabForcedSpy).not.toHaveBeenCalled();
   });
 
-  it('guards desktop notification popover View All and region OpenNotifications', () => {
+  it('guards desktop notification bell click and region OpenNotifications', () => {
     const app1 = createApp('app-1', 'Portal');
     const { nav, manager, appManager } = createNavigationService([app1]);
     const shell = createShell(nav, manager, appManager);
@@ -296,8 +296,7 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
       e.Cancel = true;
     });
 
-    shell.OnNotificationPopoverViewAll();
-    expect(shell.CloseNotificationsPopover).not.toHaveBeenCalled();
+    shell.OnNotificationsBellClick();
     expect(shell.showNotifications).not.toHaveBeenCalled();
 
     const buildRegionContext = Reflect.get(shell, 'buildRegionContext') as (app: MockShellApp) => AppShellContext;
@@ -308,6 +307,33 @@ describe('ShellComponent — BeforeNavigate guard wiring', () => {
       'user-menu:notifications',
       'user-menu:notifications',
     ]);
+  });
+
+  it('switches Inbox to channel=notifications with ReplaceQueryParams and ForceQueryParamDelivery when the header bell is clicked', async () => {
+    const inboxApp = createApp('78B0C46C-2E66-4956-9FBF-71B204FEFB68', 'Inbox');
+    const { nav, manager, appManager } = createNavigationService([inboxApp]);
+    const switchToAppSpy = vi.spyOn(nav, 'SwitchToApp').mockResolvedValue(true);
+    const adoptSpy = vi.fn().mockReturnValue(true);
+    Object.assign(appManager, {
+      GetAppByPath: (path: string) => (path === 'inbox' ? inboxApp : undefined),
+      GetAppByName: (name: string) => (name === 'Inbox' ? inboxApp : undefined),
+      AdoptSessionApplication: adoptSpy,
+    });
+
+    const shell = createShell(nav, manager, appManager);
+    // Restore the real showNotifications method on this test harness instance
+    shell.showNotifications = ShellComponent.prototype.showNotifications;
+
+    shell.OnNotificationsBellClick();
+    await Promise.resolve();
+
+    expect(adoptSpy).toHaveBeenCalledWith('78B0C46C-2E66-4956-9FBF-71B204FEFB68');
+    expect(switchToAppSpy).toHaveBeenCalledWith(
+      '78B0C46C-2E66-4956-9FBF-71B204FEFB68',
+      'Inbox',
+      { channel: 'notifications' },
+      { ReplaceQueryParams: true, ForceQueryParamDelivery: true },
+    );
   });
 
   it('syncs NavigationService.ShiftClickOpensNewTab when invalidateChromeFlags clears cached flags', () => {

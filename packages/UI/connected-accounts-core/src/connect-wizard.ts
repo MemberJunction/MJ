@@ -95,6 +95,38 @@ const GOOGLE_TYPE_CODES: ReadonlySet<string> = new Set([
 
 const SLACK_TYPE_CODES: ReadonlySet<string> = new Set(['slack']);
 
+/**
+ * Driver classes that require explicit organization-level opt-in (stored outside `metadata/` sync
+ * files in `MJ: Application Settings`) before appearing to end users in Connected Accounts & Inbox.
+ */
+export const OPT_IN_ORG_INBOX_CHANNEL_DRIVERS: ReadonlySet<string> = new Set(['GoogleChat']);
+
+/** Return `true` when `driverClass` is an org-level opt-in Inbox channel toggleable in Admin Connectors. */
+export function IsOptInOrgInboxChannelDriver(driverClass: string | null | undefined): boolean {
+  return OPT_IN_ORG_INBOX_CHANNEL_DRIVERS.has((driverClass ?? '').trim());
+}
+
+/**
+ * Apply server-reported opt-in org enablement flags (`GET /oauth/connected-accounts/providers`
+ * `inboxChannelOrgEnabled`) to `MJ: Inbox Channel Types` projections. Fails closed (`IsActive: false`)
+ * for opt-in channels whenever the org flag is absent or `false`.
+ */
+export function ApplyOptInInboxChannelOrgSettings(
+  channelTypes: readonly InboxChannelTypeLite[],
+  orgEnabledByDriver: Readonly<Record<string, boolean>> | null | undefined,
+): InboxChannelTypeLite[] {
+  return channelTypes.map((ct) => {
+    if (!IsOptInOrgInboxChannelDriver(ct.DriverClass)) {
+      return ct;
+    }
+    const orgEnabled = orgEnabledByDriver?.[ct.DriverClass] === true;
+    return {
+      ...ct,
+      IsActive: Boolean(ct.IsActive) && orgEnabled,
+    };
+  });
+}
+
 /** Human-friendly display name for an Inbox channel in the post-connect binding dialog. */
 export function FormatInboxChannelFriendlyName(driverClass: string, displayName: string): string {
   switch (driverClass) {
@@ -102,8 +134,12 @@ export function FormatInboxChannelFriendlyName(driverClass: string, displayName:
       return 'Outlook Email';
     case 'TeamsDelegatedChat':
       return 'Microsoft Teams';
+    case 'TeamsDelegatedChannels':
+      return 'Microsoft Teams Channels';
     case 'GmailOAuth':
       return 'Gmail';
+    case 'GoogleChat':
+      return 'Google Chat';
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -122,9 +158,13 @@ export function FormatInboxChannelDescription(
     case 'OutlookGraph':
       return 'Read, triage, and reply to Microsoft Outlook email and calendar invites';
     case 'TeamsDelegatedChat':
-      return 'Follow and reply to Microsoft Teams chats and channels';
+      return 'Follow and reply to Microsoft Teams 1:1 and group chats';
+    case 'TeamsDelegatedChannels':
+      return 'Follow and reply to Microsoft Teams team channels (requires Teams channel permissions)';
     case 'GmailOAuth':
       return 'Read, triage, and reply to Gmail threads with label sync';
+    case 'GoogleChat':
+      return 'Follow and reply to Google Chat spaces, group chats, and direct messages (Google Workspace)';
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -146,7 +186,10 @@ export function ResolveInboxChannelIconClass(
     case 'OutlookGraph':
     case 'GmailOAuth':
       return 'fa-solid fa-envelope';
+    case 'TeamsDelegatedChannels':
+      return 'fa-solid fa-hashtag';
     case 'TeamsDelegatedChat':
+    case 'GoogleChat':
     case 'SlackOAuth':
     case 'SlackChannelProvider':
     case 'Slack':
@@ -156,11 +199,71 @@ export function ResolveInboxChannelIconClass(
   }
 }
 
+function matchLinkedInboxChannelTypes(params: {
+  AccountTypeId: string;
+  AccountTypeCode: string;
+  ChannelTypes: readonly InboxChannelTypeLite[];
+  ActiveOnly: boolean;
+  OptInOnly: boolean;
+}): InboxChannelTypeLite[] {
+  const cleanCode = params.AccountTypeCode.trim().toLowerCase();
+  const matched: InboxChannelTypeLite[] = [];
+  const seenIds: string[] = [];
+
+  const addIfUnique = (ct: InboxChannelTypeLite): void => {
+    if (params.ActiveOnly && !ct.IsActive) return;
+    if (params.OptInOnly && !IsOptInOrgInboxChannelDriver(ct.DriverClass)) return;
+    if (seenIds.some((id) => IdsEqual(id, ct.ID))) return;
+    seenIds.push(ct.ID);
+    matched.push(ct);
+  };
+
+  for (const ct of params.ChannelTypes) {
+    if (params.ActiveOnly && !ct.IsActive) continue;
+    if (params.OptInOnly && !IsOptInOrgInboxChannelDriver(ct.DriverClass)) continue;
+    if (ct.UserConnectedAccountTypeID && IdsEqual(ct.UserConnectedAccountTypeID, params.AccountTypeId)) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (
+      M365_TYPE_CODES.has(cleanCode) &&
+      (ct.DriverClass === 'OutlookGraph' ||
+        ct.DriverClass === 'TeamsDelegatedChat' ||
+        ct.DriverClass === 'TeamsDelegatedChannels')
+    ) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (GOOGLE_TYPE_CODES.has(cleanCode) && (ct.DriverClass === 'GmailOAuth' || ct.DriverClass === 'GoogleChat')) {
+      addIfUnique(ct);
+      continue;
+    }
+    if (SLACK_TYPE_CODES.has(cleanCode) && ct.DriverClass.toLowerCase().includes('slack')) {
+      addIfUnique(ct);
+    }
+  }
+
+  // Deterministic friendly ordering: Mail first (Outlook/Gmail), then Messaging (Teams/Google Chat/Slack), then alpha.
+  const driverOrder = (driver: string): number => {
+    if (driver === 'OutlookGraph' || driver === 'GmailOAuth') return 0;
+    if (driver === 'TeamsDelegatedChat') return 1;
+    if (driver === 'TeamsDelegatedChannels' || driver === 'GoogleChat') return 2;
+    if (driver.toLowerCase().includes('slack')) return 3;
+    return 10;
+  };
+  matched.sort((a, b) => {
+    const rankDiff = driverOrder(a.DriverClass) - driverOrder(b.DriverClass);
+    if (rankDiff !== 0) return rankDiff;
+    return a.DisplayName.localeCompare(b.DisplayName);
+  });
+  return matched;
+}
+
 /**
  * Determine which active `MJ: Inbox Channel Types` can be powered by a connected account
  * (mirroring `InboxService.DiscoverConnectedAccounts` so Microsoft 365 powers both
- * Outlook Email and Microsoft Teams, Google powers Gmail, Slack powers Slack, plus any
- * custom channel type linked via `UserConnectedAccountTypeID`).
+ * Outlook Email and Microsoft Teams, Google powers Gmail + org-enabled Google Chat, Slack powers
+ * Slack, plus any custom channel type linked via `UserConnectedAccountTypeID`).
  */
 export function ResolveEligibleInboxChannelsForAccount(params: {
   AccountId: string;
@@ -170,47 +273,12 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
   ExistingInboxAccounts: readonly InboxAccountLite[];
   DefaultEnableWhenNew: boolean;
 }): PostConnectInboxChannelOption[] {
-  const cleanCode = params.AccountTypeCode.trim().toLowerCase();
-  const matchedTypes: InboxChannelTypeLite[] = [];
-  const seenIds: string[] = [];
-
-  const addIfUnique = (ct: InboxChannelTypeLite): void => {
-    if (!ct.IsActive) return;
-    if (seenIds.some((id) => IdsEqual(id, ct.ID))) return;
-    seenIds.push(ct.ID);
-    matchedTypes.push(ct);
-  };
-
-  for (const ct of params.ChannelTypes) {
-    if (!ct.IsActive) continue;
-    if (ct.UserConnectedAccountTypeID && IdsEqual(ct.UserConnectedAccountTypeID, params.AccountTypeId)) {
-      addIfUnique(ct);
-      continue;
-    }
-    if (M365_TYPE_CODES.has(cleanCode) && (ct.DriverClass === 'OutlookGraph' || ct.DriverClass === 'TeamsDelegatedChat')) {
-      addIfUnique(ct);
-      continue;
-    }
-    if (GOOGLE_TYPE_CODES.has(cleanCode) && ct.DriverClass === 'GmailOAuth') {
-      addIfUnique(ct);
-      continue;
-    }
-    if (SLACK_TYPE_CODES.has(cleanCode) && ct.DriverClass.toLowerCase().includes('slack')) {
-      addIfUnique(ct);
-    }
-  }
-
-  // Deterministic friendly ordering: Mail first (Outlook/Gmail), then Messaging (Teams/Slack), then alpha.
-  const driverOrder = (driver: string): number => {
-    if (driver === 'OutlookGraph' || driver === 'GmailOAuth') return 0;
-    if (driver === 'TeamsDelegatedChat') return 1;
-    if (driver.toLowerCase().includes('slack')) return 2;
-    return 10;
-  };
-  matchedTypes.sort((a, b) => {
-    const rankDiff = driverOrder(a.DriverClass) - driverOrder(b.DriverClass);
-    if (rankDiff !== 0) return rankDiff;
-    return a.DisplayName.localeCompare(b.DisplayName);
+  const matchedTypes = matchLinkedInboxChannelTypes({
+    AccountTypeId: params.AccountTypeId,
+    AccountTypeCode: params.AccountTypeCode,
+    ChannelTypes: params.ChannelTypes,
+    ActiveOnly: true,
+    OptInOnly: false,
   });
 
   const accountInboxRows = params.ExistingInboxAccounts.filter(
@@ -229,6 +297,26 @@ export function ResolveEligibleInboxChannelsForAccount(params: {
       ExistingInboxAccountId: existing?.ID ?? null,
       InitiallyEnabled: existing ? Boolean(existing.IsActive) : params.DefaultEnableWhenNew,
     };
+  });
+}
+
+/**
+ * Resolve linked `MJ: Inbox Channel Types` associated with a Connected Account Type for the
+ * Owner-only **Organization Connectors** admin UI. Set `OptInOnly: true` (default) to expose
+ * toggles strictly for opt-in channels (e.g., Google Chat) and protect always-on channels like Gmail.
+ */
+export function ResolveLinkedInboxChannelsForAccountType(params: {
+  AccountTypeId: string;
+  AccountTypeCode: string;
+  ChannelTypes: readonly InboxChannelTypeLite[];
+  OptInOnly?: boolean;
+}): InboxChannelTypeLite[] {
+  return matchLinkedInboxChannelTypes({
+    AccountTypeId: params.AccountTypeId,
+    AccountTypeCode: params.AccountTypeCode,
+    ChannelTypes: params.ChannelTypes,
+    ActiveOnly: false,
+    OptInOnly: params.OptInOnly ?? true,
   });
 }
 

@@ -1,4 +1,6 @@
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
+import type { NotificationPrivacyMode } from './delivery-preferences';
 import type { NotificationScope } from './scoped-notification-config-resolver';
 
 /**
@@ -48,6 +50,10 @@ export interface MessagingNotification {
   Message: string;
   /** Name of the notification type, for example 'Agent Completion'. */
   TypeName: string;
+  /** Optional ID of the created in-app notification row when in-app also ran. */
+  InAppNotificationID?: string;
+  /** Optional canonical Unified Inbox deep-link URL (`${APP_BASE_URL}/app/inbox?notification=<id>`). */
+  InboxUrl?: string;
   /** Optional source entity name, for example 'MJ: Scheduled Jobs'. */
   ResourceEntityName?: string;
   /** Optional source record ID for linking replies or threads. */
@@ -55,6 +61,27 @@ export interface MessagingNotification {
   /** Optional structured navigation context. */
   ResourceConfiguration?: Record<string, unknown>;
 }
+
+/**
+ * Optional server-side email sender hook backed by an Agent Inbox account
+ * (`MJ: Inbox Accounts` with `AgentID IS NOT NULL`), registered by `@memberjunction/inbox-server`
+ * without introducing a circular dependency from `@memberjunction/notifications`.
+ */
+export interface AgentInboxEmailSenderParams {
+  readonly AccountID: string;
+  readonly ToEmail: string;
+  readonly Subject: string;
+  readonly HtmlBody: string;
+  readonly TextBody: string;
+  readonly Headers?: Record<string, string>;
+  /** Real requesting caller (used for RLS/ownership verification on the Agent Inbox account). */
+  readonly CallerUser: UserInfo;
+  /** Optional originating agent ID when the notification belongs to an AI agent workflow. */
+  readonly SourceAgentID?: string;
+  readonly Provider: IMetadataProvider;
+}
+
+export type AgentInboxEmailSender = (params: AgentInboxEmailSenderParams) => Promise<{ Success: boolean; ErrorMessage?: string }>;
 
 /** A channel or group chat destination matched from `MJ: Scoped Notification Targets`. */
 export interface ChannelNotificationTarget {
@@ -91,16 +118,28 @@ export interface NotificationMessagingSender {
  * (consumed by Slice 1B real-time OS notification bridge).
  */
 export interface DesktopOSNotification {
-  /** Short notification heading. */
+  /** Privacy-projected short notification heading for OS banner display. */
   Title: string;
-  /** Notification body text. */
+  /** Privacy-projected notification body text for OS banner display. */
   Message: string;
   /** Name of the notification type, for example 'Agent Completion'. */
   TypeName: string;
+  /** Optional notification type UUID. */
+  NotificationTypeID?: string;
   /** Optional ID of the created in-app notification row when in-app also ran. */
   InAppNotificationID?: string;
-  /** Optional deduplication tag. */
+  /** Optional canonical Unified Inbox deep-link URL (`/app/inbox?notification=<id>` or full URL). */
+  InboxUrl?: string;
+  /** Optional deduplication tag (`mj-notif:<normalizedId>`). */
   Tag?: string;
+  /** Effective semantic priority (`Low`, `Normal`, `High`). */
+  Priority?: MJUserNotificationEntity['Priority'];
+  /** Whether this notification requires explicit user action (`Needs you`). */
+  NeedsAction?: boolean;
+  /** Effective privacy mode applied to `Title` and `Message` (Decision A4). */
+  PrivacyMode?: NotificationPrivacyMode;
+  /** True when the recipient has an active DesktopApp session connected (Decision A5). */
+  DesktopActive?: boolean;
   /** Optional source entity name for deep linking. */
   ResourceEntityName?: string;
   /** Optional resource type ID for deep linking. */
@@ -109,6 +148,24 @@ export interface DesktopOSNotification {
   ResourceRecordID?: string;
   /** Optional structured navigation context. */
   ResourceConfiguration?: Record<string, unknown>;
+}
+
+/**
+ * Per-notification delivery metadata recorded by `NotificationEngine` so real-time WebSocket
+ * bridges (`UserNotificationPushBridge`) can attach authoritative server-resolved OS delivery
+ * hints (`desktopOSEnabled`, `desktopActive`, `privacyMode`, privacy-projected OS text) without
+ * emitting duplicate WebSocket events.
+ */
+export interface NotificationDeliveryHints {
+  DesktopOSEnabled: boolean;
+  DesktopActive: boolean;
+  EffectivePriority: MJUserNotificationEntity['Priority'];
+  NeedsAction: boolean;
+  PrivacyMode: NotificationPrivacyMode;
+  OSTitle: string;
+  OSMessage: string | null;
+  InboxUrl?: string;
+  QuietHoursSuppressed?: boolean;
 }
 
 /**
@@ -141,6 +198,10 @@ export interface PushDispatchResult {
   LegacyFallbackAttempted: number;
   /** Non-fatal error messages captured during push delivery. */
   Errors: string[];
+  /** Optional suppression reason when push was suppressed by quiet hours, pause, or active desktop/browser. */
+  SuppressedReason?: 'quiet_hours' | 'paused' | 'active_desktop_browser';
+  /** True when a High/NeedsAction mobile push was deferred for the smart-suppression grace window. */
+  Deferred?: boolean;
 }
 
 /**
@@ -215,6 +276,42 @@ export interface SendNotificationParams {
    * which is the property that makes it safe to expose.
    */
   allowedDeliveryChannels?: Partial<DeliveryChannels>;
+
+  /**
+   * Optional semantic priority override (`Low`, `Normal`, `High`). When omitted, inherits the user's
+   * `UserNotificationPreference.UserPriority`, then `UserNotificationType.DefaultPriority`, then `'Normal'`.
+   */
+  priority?: MJUserNotificationEntity['Priority'];
+
+  /**
+   * Whether this notification requires explicit user action (surfaces in the Unified Inbox `Needs you` group).
+   * When omitted, inherits `UserNotificationType.DefaultNeedsAction` (default `false`).
+   */
+  needsAction?: boolean;
+
+  /** Optional provenance link to the originating `MJ: Applications` record. */
+  sourceApplicationId?: string;
+
+  /** Optional provenance link to the originating `MJ: AI Agents` record. */
+  sourceAgentId?: string;
+
+  /** Optional provenance link to the originating `MJ: Conversation Details` record. */
+  sourceConversationDetailId?: string;
+
+  /** Optional provenance link to the originating `MJ: Inbox Messages` record. */
+  sourceInboxMessageId?: string;
+
+  /** Optional explicit `MJ: Brand Kits` ID override when wrapping email notifications. */
+  brandKitId?: string;
+
+  /** Optional `MJ: Inbox Accounts` ID for sending the email notification from an Agent Inbox account. */
+  agentInboxAccountId?: string;
+
+  /**
+   * Explicit per-send opt-in allowing branded fallback email rendering when the notification type
+   * has no `EmailTemplateID` configured (default `false` to preserve legacy no-template no-op behavior).
+   */
+  allowFallbackEmail?: boolean;
 
   /**
    * The scope the notice is sent in, for `MJ: Scoped Notification Configs`: the caller's primary record (its

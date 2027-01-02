@@ -398,6 +398,7 @@ export class AngularFormDetailContributionDriver extends BaseFormDetailContribut
       allowSectionReorder: false,
       collapsibleSections: false,
       enableRecordLinks: true,
+      enableAppLinks: false, // the panel host adapter only forwards record navigation
       EmbeddedInDetailRow: request.PanelConfig.showChrome !== true,
     };
 

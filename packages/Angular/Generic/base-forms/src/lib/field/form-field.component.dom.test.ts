@@ -10,6 +10,11 @@ import { MjFormFieldComponent } from './form-field.component';
 import { MjRecordLinkDirective } from '../links/record-link.directive';
 import { FORM_SECTION_FIELD_HOST, type FormSectionFieldHost } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator, type FormFieldEdit } from '../form-field-edit.coordinator';
+import { MjInlineLinkTextComponent } from '../inline-links/inline-link-text.component';
+import { MjInlineLinkEditorComponent } from '../inline-links/inline-link-editor.component';
+import type { FormNavigationEvent } from '../types/navigation-events';
+import { SerializeAppLinkToken, SerializeRecordLinkToken } from '@memberjunction/global';
+import type { IMetadataProvider } from '@memberjunction/core';
 
 /**
  * DOM-level spec for <mj-form-field> — the single most-used component in MJ forms.
@@ -151,7 +156,7 @@ function render(
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent, MjInlineLinkTextComponent, MjInlineLinkEditorComponent],
     inputs,
     setup,
   });
@@ -846,7 +851,7 @@ describe('date-only fields are a calendar day, not an instant', () => {
     });
 });
 
-describe('an unreadable stored date is announced, not hidden (bc-aidp-next-golive#185)', () => {
+describe('an unreadable stored date is announced, not hidden (mj-platform-golive#185)', () => {
     /**
      * THE FAILURE THIS PREVENTS IS DATA LOSS, not an ugly form.
      *
@@ -1455,3 +1460,200 @@ describe('MjFormFieldComponent — deprecated and disabled fields', () => {
   });
 });
 
+describe('MjFormFieldComponent — inline in-app link chips (DOM)', () => {
+  /** Metadata fake: an entity whose PK is NOT named `ID`, plus one application. */
+  function linkProvider(): IMetadataProvider {
+    const accounts = { Name: 'Accounts', DisplayNameOrName: 'Accounts', Icon: 'fa-solid fa-building', PrimaryKeys: [{ Name: 'AccountID' }] };
+    return {
+      EntityByName: (name: string) => (name === 'Accounts' ? accounts : undefined),
+      Entities: [],
+      Applications: [{ ID: 'app-1', Name: 'Inbox', Path: 'inbox', Icon: 'fa-solid fa-inbox' }],
+    } as unknown as IMetadataProvider;
+  }
+  const REC = SerializeRecordLinkToken('Accounts', 'Acme', { AccountID: 'a1' });
+  const APP = SerializeAppLinkToken({ AppNameOrID: 'Inbox', NavItemName: 'Calendar', Label: 'Calendar' })!;
+
+  function renderLinks(value: string, inputs: Record<string, unknown> = {}) {
+    const f = render({ Record: makeWidget({ Description: value }), FieldName: 'Description', Type: 'textarea', Provider: linkProvider(), ...inputs });
+    const nav: FormNavigationEvent[] = [];
+    f.componentInstance.Navigate.subscribe((e: FormNavigationEvent) => nav.push(e));
+    return { f, nav };
+  }
+
+  it('read mode renders tokens as chips and keeps the surrounding text', () => {
+    const { f } = renderLinks(`See ${REC} then ${APP}`);
+    expect(queryAll(f, '.mj-ilink-chip')).toHaveLength(2);
+    expect(text(f, '.mj-forms-field-value--inline-links')?.replace(/\s+/g, ' ').trim()).toBe('See Acme then Calendar');
+  });
+
+  it('record chip activation bubbles a router-free record Navigate event with the real PK', () => {
+    const { f, nav } = renderLinks(`See ${REC}`);
+    (query(f, '.mj-ilink-chip') as HTMLElement).click();
+    expect(nav).toHaveLength(1);
+    expect(nav[0].Kind).toBe('record');
+    if (nav[0].Kind === 'record') {
+      expect(nav[0].EntityName).toBe('Accounts');
+      expect(nav[0].PrimaryKey.KeyValuePairs).toEqual([{ FieldName: 'AccountID', Value: 'a1' }]);
+      expect(nav[0].OpenInNewTab).toBeUndefined();
+    }
+  });
+
+  it('dialog / slide-in forms (EnableRecordLinks off) render chips inert — no Navigate', () => {
+    const { f, nav } = renderLinks(`See ${REC}`, { FormContext: { enableRecordLinks: false } });
+    const chip = query(f, '.mj-ilink-chip') as HTMLElement;
+    expect(chip).toBeTruthy();
+    chip.click();
+    expect(nav).toHaveLength(0);
+    expect(chip.getAttribute('role')).toBeNull();
+  });
+
+  it('hosts that cannot route app navigation (enableAppLinks=false) render app chips inert', () => {
+    const { f, nav } = renderLinks(`${APP} ${REC}`, { FormContext: { enableAppLinks: false } });
+    const [appChip, recChip] = queryAll(f, '.mj-ilink-chip') as HTMLElement[];
+    appChip.click();
+    expect(nav).toHaveLength(0);
+    expect(appChip.getAttribute('role')).toBeNull();
+    recChip.click();
+    expect(nav.map(n => n.Kind)).toEqual(['record']);
+  });
+
+  it('a linked record label containing HTML / Markdown never flips the field into rich rendering', () => {
+    const hostile = SerializeRecordLinkToken('Accounts', '<b>Acme</b> <i>Corp</i> [docs](https://x.example)', { AccountID: 'a1' });
+    const { f } = renderLinks(`Note ${hostile}`);
+    expect(query(f, 'mj-inline-link-text')).not.toBeNull();
+    expect(query(f, '.mj-ilink-chip b')).toBeNull();
+    expect(text(f, '.mj-ilink-chip__label')).toContain('<b>Acme</b>');
+  });
+
+  it('an auto-detected field with Markdown around chips still renders the chips (not raw tokens)', () => {
+    const md = `## Notes\n\n- **bold** item\n\nSee ${REC} and [docs](https://x.example)`;
+    const f = render({ Record: makeWidget({ TemplateText: md }), FieldName: 'TemplateText', Type: 'textarea', Provider: linkProvider() });
+    expect(f.componentInstance.RichTextMode).toBe('plain');
+    expect(query(f, 'mj-markdown')).toBeNull();
+    expect(queryAll(f, '.mj-ilink-chip')).toHaveLength(1);
+  });
+
+  it('auto-detected HTML with a token keeps the sanitized HTML renderer', () => {
+    const html = `<div><p>Hello <b>team</b></p><p>See ${REC}</p></div>`;
+    const f = render({ Record: makeWidget({ TemplateText: html }), FieldName: 'TemplateText', Type: 'textarea', Provider: linkProvider() });
+    expect(f.componentInstance.RichTextMode).toBe('html');
+    expect(query(f, 'mj-inline-link-text')).toBeNull();
+  });
+
+  it('code fields never chipify tokens', () => {
+    const f = render({ Record: makeWidget({ Description: `x ${REC}` }), FieldName: 'Description', Type: 'code', Provider: linkProvider() });
+    expect(query(f, 'mj-inline-link-text')).toBeNull();
+  });
+
+  it('@ in a CRLF textarea hands the correct raw offset to the chip editor', () => {
+    const { f } = renderLinks('line1\r\nline2 ', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(12, 12); // textarea.value normalizes \r\n → \n (length 12)
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true }));
+    f.detectChanges();
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.OnPicked(REC);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`line1\r\nline2 ${REC} `);
+  });
+
+  it('app chip activation bubbles an app Navigate event (host routes via NavigationService)', () => {
+    const { f, nav } = renderLinks(APP);
+    (query(f, '.mj-ilink-chip') as HTMLElement).click();
+    expect(nav).toEqual([{ Kind: 'app', AppNameOrID: 'Inbox', NavItemName: 'Calendar', QueryParams: undefined }]);
+  });
+
+  it('InlineLinks="off" shows the raw stored text', () => {
+    const { f } = renderLinks(`See ${REC}`, { InlineLinks: 'off' });
+    expect(query(f, '.mj-ilink-chip')).toBeNull();
+    expect(text(f, '.mj-forms-field-value')).toContain('"type":"record"');
+  });
+
+  it('edit mode uses the chip editor when the value already holds tokens, and edits write through', () => {
+    const { f } = renderLinks(`See ${REC}`, { EditMode: true });
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
+    const surface = query(f, '[data-testid="form-field-Description"]') as HTMLElement;
+    expect(surface.getAttribute('role')).toBe('textbox');
+    expect(surface.querySelectorAll('.mj-ilink-chip')).toHaveLength(1);
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.ValueChange.emit(`Saw ${REC}`);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`Saw ${REC}`);
+  });
+
+  it('edit mode keeps the plain textarea clean when unfocused and reveals a focus-only corner @ trigger (zero bottom hint bar)', () => {
+    const { f } = renderLinks('plain notes', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    expect(area).not.toBeNull();
+    expect(query(f, 'mj-inline-link-editor')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__toolbar')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__hint')).toBeNull();
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    const trigger = query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('title')).toBe('Link a record or app (@)');
+    expect(trigger?.getAttribute('aria-label')).toBe('Link a record or app (@)');
+    expect(trigger?.textContent?.trim()).toBe('');
+
+    area.dispatchEvent(new FocusEvent('blur'));
+    f.detectChanges();
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(query(f, 'textarea.mj-forms-field-input--textarea')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__toolbar')).toBeNull();
+    expect(query(f, '.mj-ilink-editor__hint')).toBeNull();
+    expect(document.querySelector('mj-inline-link-picker')).not.toBeNull(); // portaled to <body>
+  });
+
+  it('the corner @ trigger appends the pick when the textarea is not activeElement (does not prepend at offset 0)', () => {
+    const { f } = renderLinks('plain notes', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    (query(f, '[data-testid="form-field-link-Description"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    const editor = f.debugElement.query((d) => d.name === 'mj-inline-link-editor').componentInstance as MjInlineLinkEditorComponent;
+    editor.OnPicked(REC);
+    expect(f.componentInstance.Record.Get('Description')).toBe(`plain notes ${REC} `);
+  });
+
+  it('typing @ at a word start in the textarea switches to the chip editor with the picker open', () => {
+    const { f } = renderLinks('hello ', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(6, 6);
+    const ev = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+    area.dispatchEvent(ev);
+    f.detectChanges();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.querySelector('mj-inline-link-picker')).not.toBeNull(); // portaled to <body>
+  });
+
+  it('@ inside a word (an email) leaves the textarea alone', () => {
+    const { f } = renderLinks('bob', { EditMode: true });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    area.setSelectionRange(3, 3);
+    const ev = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+    area.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(query(f, 'mj-inline-link-editor')).toBeNull();
+  });
+
+  it('InlineLinks="off" hides the corner @ trigger even on focus in edit mode', () => {
+    const { f } = renderLinks('plain', { EditMode: true, InlineLinks: 'off' });
+    const area = query(f, 'textarea.mj-forms-field-input--textarea') as HTMLTextAreaElement;
+    expect(area).not.toBeNull();
+    area.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    expect(query(f, '[data-testid="form-field-link-Description"]')).toBeNull();
+  });
+
+  it('InlineLinks="always" uses the chip editor even without tokens', () => {
+    const { f } = renderLinks('plain', { EditMode: true, InlineLinks: 'always' });
+    expect(query(f, 'mj-inline-link-editor')).not.toBeNull();
+  });
+});

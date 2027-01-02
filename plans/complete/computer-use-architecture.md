@@ -1,7 +1,7 @@
 # MemberJunction Computer Use: Architecture & Implementation Plan
 
 **Version:** 2.1
-**Authors:** Amith Nagarajan (Product/Architecture), Caleb (Implementation Lead)
+**Authors:** Alex Morgan (Product/Architecture), Caleb (Implementation Lead)
 **Last Updated:** 2026-02-06
 
 ---

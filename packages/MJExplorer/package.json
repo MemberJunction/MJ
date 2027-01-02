@@ -64,6 +64,7 @@
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.8",
     "@memberjunction/html-editor-core": "6.3.0-edge.8",
     "@memberjunction/inbox-core": "6.3.0-edge.8",
+    "@memberjunction/notifications-core": "6.3.0-edge.8",
     "@memberjunction/ng-auth-services": "6.3.0-edge.8",
     "@memberjunction/ng-base-application": "6.3.0-edge.8",
     "@memberjunction/ng-base-forms": "6.3.0-edge.8",

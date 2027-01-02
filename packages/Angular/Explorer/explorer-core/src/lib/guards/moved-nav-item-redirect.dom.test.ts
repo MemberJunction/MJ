@@ -40,7 +40,7 @@ const AI_APP = new BaseApplication({
   ID: '7ACD423E-F36B-1410-8DAC-00021F8B792E',
   Name: 'AI',
   Path: 'ai',
-  DefaultNavItems: JSON.stringify(['Overview', 'Feedback'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+  DefaultNavItems: JSON.stringify(['Operate', 'Govern', 'Infra', 'Build', 'Observe'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
 });
 const LIBRARY_APP = new BaseApplication({
   ID: 'DB6B9D62-CB8E-417D-8A04-4CBC5F65CD9A',
@@ -148,7 +148,12 @@ describe('DATA_EXPLORER_DASHBOARDS_ROUTE', () => {
   });
 
   it.each([
-    ['/app/agent-feedback?band=low', '/app/ai/Feedback?band=low'],
+    ['/app/agent-feedback?band=low', '/app/ai/Observe?section=feedback&band=low'],
+    ['/app/ai/Models?q=gpt', '/app/ai/Infra?section=models&q=gpt'],
+    ['/app/ai/Agents', '/app/ai/Build?section=agents'],
+    ['/app/ai/Prompts', '/app/ai/Build?section=prompts'],
+    ['/app/ai/MCP', '/app/ai/Build?section=mcp'],
+    ['/app/ai/Analytics', '/app/ai/Observe?section=executive-summary'],
     ['/app/file-browser/Browse%20Files?path=%2FDocs', '/app/library/File%20Browser?path=%2FDocs'],
     ['/app/realtime-recordings#player', '/app/notetaker/Recordings#player'],
     ['/app/theme-studio?mode=dark', '/app/appearance-studio/Theme%20Studio?mode=dark'],

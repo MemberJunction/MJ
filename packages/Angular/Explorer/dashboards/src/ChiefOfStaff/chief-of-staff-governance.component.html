@@ -1191,6 +1191,93 @@
                                         </section>
                                     }
 
+                                    <!-- Project Access Scoping (Generalized for ANY Agent via AIAgentUserPolicy) -->
+                                    <section class="cos-panel cos-policy-section" data-testid="agent-project-access-section">
+                                        <div class="cos-panel__header">
+                                            <div>
+                                                <h4 class="cos-panel__title">
+                                                    <i class="fa-solid fa-folder-tree cos-policy-section__icon" aria-hidden="true"></i>
+                                                    Project Access
+                                                </h4>
+                                                <p class="cos-panel__subtitle">
+                                                    Control which Cross-App Projects {{ SelectedAgentDisplayName }} can see in Scoped Search, the Projects skill, and project actions
+                                                </p>
+                                            </div>
+                                            @if (DraftPolicy.ProjectScopeMode !== 'All') {
+                                                <span class="cos-pill cos-pill--info">
+                                                    {{ DraftPolicy.ProjectScopeProjectIDs.length }} selected
+                                                </span>
+                                            }
+                                        </div>
+
+                                        <div class="cos-mode-cards" role="radiogroup" aria-label="Project Access Scope Mode">
+                                            @for (opt of ProjectScopeModeOptions; track opt.Value) {
+                                                <div class="cos-mode-card"
+                                                     role="radio"
+                                                     tabindex="0"
+                                                     [attr.data-testid]="'project-scope-mode-' + opt.Value.toLowerCase()"
+                                                     [attr.aria-checked]="DraftPolicy.ProjectScopeMode === opt.Value"
+                                                     [class.cos-mode-card--selected]="DraftPolicy.ProjectScopeMode === opt.Value"
+                                                     (click)="SetProjectScopeMode(opt.Value)"
+                                                     (keydown.enter)="SetProjectScopeMode(opt.Value)"
+                                                     (keydown.space)="SetProjectScopeMode(opt.Value); $event.preventDefault()">
+                                                    <div class="cos-mode-card__top">
+                                                        <span class="cos-mode-card__title">
+                                                            <i [class]="opt.Icon" aria-hidden="true"></i>
+                                                            {{ opt.Label }}
+                                                        </span>
+                                                        @if (DraftPolicy.ProjectScopeMode === opt.Value) {
+                                                            <i class="fa-solid fa-circle-check cos-mode-card__check" aria-hidden="true"></i>
+                                                        }
+                                                    </div>
+                                                    <p class="cos-mode-card__desc">{{ opt.Description }}</p>
+                                                </div>
+                                            }
+                                        </div>
+
+                                        @if (DraftPolicy.ProjectScopeMode !== 'All') {
+                                            <div class="cos-project-scope-picker">
+                                                <div class="cos-project-scope-picker__bar">
+                                                    <input
+                                                        type="search"
+                                                        class="cos-input"
+                                                        [value]="ProjectScopeFilterText"
+                                                        placeholder="Filter accessible projects..."
+                                                        aria-label="Filter accessible projects"
+                                                        (input)="OnProjectScopeFilterInput($event)" />
+                                                </div>
+                                                @if (DraftPolicy.ProjectScopeMode === 'Include' && DraftPolicy.ProjectScopeProjectIDs.length === 0) {
+                                                    <div class="cos-project-scope-picker__warn" role="note">
+                                                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                                        <span>Include mode with zero selected projects denies all project access (fail-closed). Select at least one project below.</span>
+                                                    </div>
+                                                }
+                                                @if (FilteredAccessibleProjects.length === 0) {
+                                                    <p class="cos-empty-text">No accessible projects found.</p>
+                                                } @else {
+                                                    <div class="cos-project-scope-list">
+                                                        @for (proj of FilteredAccessibleProjects; track proj.ID) {
+                                                            <label
+                                                                class="cos-project-scope-row"
+                                                                [class.cos-project-scope-row--checked]="IsProjectInScopeList(proj.ID)">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    [checked]="IsProjectInScopeList(proj.ID)"
+                                                                    (change)="ToggleProjectInScopeList(proj.ID)" />
+                                                                <span class="cos-project-scope-row__text">
+                                                                    <span class="cos-project-scope-row__name">{{ proj.Name }}</span>
+                                                                    @if (proj.Description) {
+                                                                        <span class="cos-project-scope-row__desc">{{ proj.Description }}</span>
+                                                                    }
+                                                                </span>
+                                                            </label>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </section>
+
                                     <!-- Communication Channels -->
                                     @if (ShowChannelsSection) {
                                         <section class="cos-panel cos-policy-section">

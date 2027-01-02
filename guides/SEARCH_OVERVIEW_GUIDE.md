@@ -205,6 +205,7 @@ Optional per-list `weights`. Omitting them gives canonical unweighted RRF (the p
 
 - [Entity Search Guide](ENTITY_SEARCH_GUIDE.md) — Typed `SearchEntity` / `SearchEntities` API
 - [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — Scoped retrieval and RAG+ pipelines for agents
+- [Cross-App Projects Guide](PROJECTS_GUIDE.md) — Project-scoped search (`SearchParams.ProjectID` / `ProjectScope`) and `AIAgentUserPolicy.ProjectScopeMode` (`All` | `Include` | `Exclude`) enforcement on `SearchEngine.Search`
 - [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) — Entity resolution and semantic graph retrieval
 - [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Searching across external systems and connectors
 - [`packages/SearchEngine/README.md`](../packages/SearchEngine/README.md) — Core search engine package

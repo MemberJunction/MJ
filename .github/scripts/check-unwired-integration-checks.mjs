@@ -121,6 +121,22 @@ export async function AuditUnwiredIntegrationChecks(repoRoot = DEFAULT_ROOT) {
         if (!fs.existsSync(path.join(checksDir, entry.file))) {
             missingFiles.push(`${checkName} -> ${entry.file}`);
         }
+        if (Array.isArray(entry.dependsOn)) {
+            for (const dep of entry.dependsOn) {
+                if (!registry[dep]) {
+                    errors.push(`Registry entry '${checkName}' depends on unknown check '${dep}'`);
+                } else if (registry[dep].tier !== entry.tier) {
+                    errors.push(`Registry entry '${checkName}' (tier=${entry.tier}) depends on cross-tier check '${dep}' (tier=${registry[dep].tier})`);
+                }
+            }
+        }
+    }
+    if (typeof mod.ResolveExecutionOrder === 'function') {
+        try {
+            mod.ResolveExecutionOrder(Object.keys(registry), registry);
+        } catch (err) {
+            errors.push(`CHECK_REGISTRY dependency graph invalid: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     const orphanedFiles = diskFiles.filter((f) => !registeredFiles.has(f));

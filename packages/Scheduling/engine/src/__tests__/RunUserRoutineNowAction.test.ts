@@ -46,7 +46,7 @@ interface Harness { action: { InternalRunAction(p: RunActionParams): Promise<{ S
 
 function makeHarness(exists = true): Harness {
     const routine: Record<string, unknown> = {
-        ID: 'R-1', Name: 'Chief of Staff — Wake (reminder-call-amith)', UserID: OWNER.ID.toLowerCase(),
+        ID: 'R-1', Name: 'Chief of Staff — Wake (reminder-call-alex)', UserID: OWNER.ID.toLowerCase(),
         ScheduleMode: 'OneShot', Status: 'Active', NextRunAt: TOMORROW,
         Load: vi.fn(async () => exists),
     };

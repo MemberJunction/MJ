@@ -22,6 +22,10 @@ import {
   type InboxMeetingResponseStatus,
 } from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import {
+  ExtractGoogleChatSpaceId,
+  ExtractGoogleChatThreadId,
+} from './google-chat-helpers.js';
 import type { InboxChannelCapabilities, InboxComposeTarget, PersistedInboxAttachmentMetadata } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
@@ -158,6 +162,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: false,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Teams':
       return {
@@ -185,6 +194,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: false,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Calendar':
       return {
@@ -212,6 +226,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         ExternalAudienceAware: true,
         SupportsProviderSearch: true,
         SupportsSnoozeFolderMirror: false,
+        SupportsArchive: true,
+        SupportsDelete: false,
+        SupportsTrash: false,
+        SupportsRestoreFromTrash: false,
+        SupportsEmptyTrash: false,
       };
     case 'Email':
     default:
@@ -244,6 +263,11 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
         SupportsSourceTags: true,
         SupportsSourceCorrelationMetadata: true,
         SupportsSnoozeFolderMirror: true,
+        SupportsArchive: true,
+        SupportsDelete: true,
+        SupportsTrash: true,
+        SupportsRestoreFromTrash: true,
+        SupportsEmptyTrash: true,
       };
   }
 }
@@ -793,6 +817,22 @@ export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | 
     if (!channelId) return null;
     const threadTs = target.ThreadTs?.trim();
     return threadTs ? `slack-${channelId}::${threadTs}` : `slack-${channelId}`;
+  }
+  if (target.Source === 'TeamsChannel') {
+    const teamId = target.TeamID.trim();
+    const channelId = target.ChannelID.trim();
+    return teamId && channelId ? `teams-channel-${teamId}::${channelId}` : null;
+  }
+  if (target.Source === 'GoogleChat') {
+    const bareSpace = ExtractGoogleChatSpaceId(target.SpaceID);
+    if (!bareSpace) return null;
+    const rawThread = target.ThreadID?.trim() || '';
+    if (rawThread) {
+      const bareThread = ExtractGoogleChatThreadId(rawThread, bareSpace);
+      if (!bareThread) return null;
+      return `gchat-${bareSpace}::${bareThread}`;
+    }
+    return `gchat-${bareSpace}`;
   }
   const chatId = target.ChatID.trim();
   return chatId ? `teams-${chatId}` : null;

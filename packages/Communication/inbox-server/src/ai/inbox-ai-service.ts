@@ -1,6 +1,7 @@
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type {
+  MJInboxAccountEntity,
   MJInboxCategoryEntity,
   MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
@@ -15,7 +16,11 @@ import {
   type MJAIPromptEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import type { ResolvedInboxPolicyResult } from '../governance/governance-policy-engine.js';
-import type { ProviderActionDescriptor } from '../registries/base-channel-provider.js';
+import {
+  GENERIC_ACCOUNT_LABELS,
+  StripTrailingAccountDecorations,
+  type ProviderActionDescriptor,
+} from '../registries/base-channel-provider.js';
 import {
   ExecuteInboxFastDecision,
   type InboxDecisionEscalationReason,
@@ -507,6 +512,36 @@ ${sanitized}
 `;
 }
 
+/** Maximum number of active projects injected into triage prompt context for project assignment. */
+export const MAX_ACTIVE_PROJECTS_CONTEXT_ITEMS = 25; // bounds prompt context while covering the user's active projects
+
+/**
+ * Build the safe `<active_projects>` block listing the caller's active accessible Cross-App Projects
+ * so AI triage can optionally return a validated `suggestedProjectId` (never arbitrary/unowned IDs).
+ */
+export function BuildActiveProjectsPromptBlock(
+  projects: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }> | null | undefined,
+): string {
+  if (!Array.isArray(projects) || projects.length === 0) return '';
+  const lines: string[] = [];
+  for (const proj of projects) {
+    if (lines.length >= MAX_ACTIVE_PROJECTS_CONTEXT_ITEMS) break;
+    const id = typeof proj.ID === 'string' ? proj.ID.trim() : '';
+    const safeName = SanitizeUntrustedMessageField(proj.Name, 80).replace(/[\r\n]+/g, ' ').trim();
+    if (!id || !safeName) continue;
+    const safeDesc = SanitizeUntrustedMessageField(proj.Description, 120).replace(/[\r\n]+/g, ' ').trim();
+    lines.push(`- ${id} | ${safeName}${safeDesc ? `: ${safeDesc}` : ''}`);
+  }
+  if (lines.length === 0) return '';
+  return `
+## Active Projects (Optional Assignment)
+If this message clearly belongs to one of these active projects, set \`suggestedProjectId\` to its exact ID; otherwise set \`suggestedProjectId\` to \`null\`:
+<active_projects>
+${lines.join('\n')}
+</active_projects>
+`;
+}
+
 /**
  * Build the safe `<resolved_entities>` business-context block from T0 resolved display labels
  * (`EntityName: DisplayName` strings ONLY — never raw sensitive field values).
@@ -577,6 +612,8 @@ export interface InboxTriageOutput {
   /** Alternative tag array field accepted if a prompt or model returns `tags` instead of `suggestedTags`. */
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
   tags?: string[];
+  // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
+  suggestedProjectId?: string | null;
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
   disposition?: InboxTriageDisposition;
   // case-violation-ok-legacy-back-compat: LLM JSON output contract uses camelCase keys matching existing prompt templates
@@ -651,6 +688,8 @@ export interface InboxTriageMessageInput {
   UserTriagePreferences?: string | null;
   /** Safe T0 resolved business entity labels (`EntityName: DisplayName`) — zero sensitive field values. */
   ResolvedEntityContext?: ReadonlyArray<string>;
+  /** Active accessible Cross-App Projects offered for validated `suggestedProjectId` assignment. */
+  ActiveProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>;
   /** Optional declared provider actions for the thread's channel (used to validate LLM `recommendedActions`). */
   DeclaredProviderActions?: ReadonlyArray<ProviderActionDescriptor>;
   /** Optional Smart-Model Final Override configuration (gated by `GovernancePolicy.AllowSmartModelOverride`). */
@@ -688,6 +727,8 @@ export interface InboxTriageResult {
   Summary?: string | null;
   NeedsReply?: boolean;
   SuggestedTags: string[];
+  /** Validated `MJ: Projects.ID` suggested by AI triage (strictly matched against `input.ActiveProjects`). */
+  SuggestedProjectID?: string | null;
   Disposition?: InboxTriageDisposition;
   SnoozeUntilIso?: string | null;
   FollowUp?: InboxTriageFollowUp | null;
@@ -708,6 +749,405 @@ export interface InboxDraftGenerationResult {
   BodyPlainText?: string;
   Cautions: string[];
   ErrorMessage?: string;
+}
+
+/** Resolved sender identity injected into the Inbox Draft Reply prompt and post-processing safeguard. */
+export interface InboxDraftSenderIdentity {
+  SenderName: string;
+  SenderFirstName: string;
+  SenderEmail: string;
+  SenderTitle: string;
+}
+
+/** Input accepted by {@link ResolveDraftSenderIdentity}. */
+export interface ResolveDraftSenderIdentityInput {
+  User?: Pick<UserInfo, 'FirstName' | 'LastName' | 'Name' | 'Email' | 'Title'> | null;
+  AccountDisplayName?: string | null;
+  AccountEmail?: string | null;
+  AccountScope?: MJInboxAccountEntity['AccountScope'] | null;
+  SenderName?: string | null;
+  SenderFirstName?: string | null;
+  SenderEmail?: string | null;
+  SenderTitle?: string | null;
+}
+
+const GENERIC_USER_SENDER_NAMES = new Set<string>(['me', 'user', 'system']);
+const HONORIFIC_PREFIXES = new Set<string>(['dr', 'mr', 'mrs', 'ms', 'mx', 'prof']);
+
+function cleanSingleLineSenderField(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/`+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_TRIAGE_SENDER_CHARS);
+}
+
+function looksLikeEmailAddress(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function looksLikeUuidValue(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function isUsableHumanDisplayName(value: string): boolean {
+  if (!value) return false;
+  if (looksLikeEmailAddress(value) || looksLikeUuidValue(value)) return false;
+  const lower = value.toLowerCase();
+  return !GENERIC_ACCOUNT_LABELS.has(lower) && !GENERIC_USER_SENDER_NAMES.has(lower);
+}
+
+function cleanAccountDisplayNameFallback(rawLabel: string | null | undefined): string {
+  const sanitized = cleanSingleLineSenderField(rawLabel);
+  if (!sanitized) return '';
+  const cleaned = StripTrailingAccountDecorations(sanitized);
+  return isUsableHumanDisplayName(cleaned) ? cleaned : '';
+}
+
+function extractFirstNameFromDisplayName(fullName: string): string {
+  if (!isUsableHumanDisplayName(fullName)) return '';
+  const commaIdx = fullName.indexOf(',');
+  let source = fullName;
+  if (commaIdx > 0) {
+    const afterFirstComma = fullName.slice(commaIdx + 1).trim();
+    const secondCommaIdx = afterFirstComma.indexOf(',');
+    const givenSegment =
+      secondCommaIdx >= 0 ? afterFirstComma.slice(0, secondCommaIdx).trim() : afterFirstComma;
+    if (givenSegment.length > 0) {
+      source = givenSegment;
+    }
+  }
+  const tokens = source.split(/\s+/).filter((t) => t.length > 0);
+  let idx = 0;
+  while (idx < tokens.length - 1) {
+    const normalized = tokens[idx]!.replace(/[.,;:!?]+$/g, '').toLowerCase();
+    if (!HONORIFIC_PREFIXES.has(normalized)) break;
+    idx++;
+  }
+  return (tokens[idx] ?? '').replace(/[.,;:!?]+$/g, '');
+}
+
+/**
+ * Derive the sender's real identity (`SenderName`, `SenderFirstName`, `SenderEmail`, `SenderTitle`)
+ * aligned with `ResolveOutboundSenderDisplayName`:
+ * - For `Org Shared` mailboxes, uses the shared mailbox's display name and address so an agent's
+ *   personal email or title never leaks onto external replies.
+ * - For distinct connected accounts with a non-generic display name (e.g., QA or delegated mailbox
+ *   whose address differs from `user.Email`), aligns sign-off with the outbound From account identity.
+ * - For personal accounts matching `contextUser` (or when no distinct account name exists), derives
+ *   directly from `contextUser` (`FirstName`, `LastName`, `Name`, `Email`, `Title`) and falls back
+ *   cleanly to the connected account's display name and email when needed.
+ */
+export function ResolveDraftSenderIdentity(
+  input: ResolveDraftSenderIdentityInput,
+): InboxDraftSenderIdentity {
+  const userFirst = cleanSingleLineSenderField(input.User?.FirstName);
+  const userLast = cleanSingleLineSenderField(input.User?.LastName);
+  const userRawName = cleanSingleLineSenderField(input.User?.Name);
+  const userEmail = cleanSingleLineSenderField(input.User?.Email);
+  const userTitle = cleanSingleLineSenderField(input.User?.Title);
+  const accountEmail = cleanSingleLineSenderField(input.AccountEmail);
+  const accountValidEmail = looksLikeEmailAddress(accountEmail) ? accountEmail : '';
+  const accountFallbackName = cleanAccountDisplayNameFallback(input.AccountDisplayName);
+  const isOrgShared = input.AccountScope === 'Org Shared';
+
+  const explicitName = cleanSingleLineSenderField(input.SenderName);
+  const explicitFirst = cleanSingleLineSenderField(input.SenderFirstName);
+  const explicitEmail = cleanSingleLineSenderField(input.SenderEmail);
+  const explicitTitle = cleanSingleLineSenderField(input.SenderTitle);
+
+  if (isOrgShared) {
+    const sharedName = explicitName || accountFallbackName;
+    return {
+      SenderName: sharedName,
+      SenderFirstName: explicitFirst || sharedName,
+      SenderEmail: explicitEmail || accountValidEmail,
+      SenderTitle: explicitTitle,
+    };
+  }
+
+  const isDistinctAccountIdentity = Boolean(
+    accountValidEmail &&
+      userEmail &&
+      accountValidEmail.toLowerCase() !== userEmail.toLowerCase() &&
+      accountFallbackName,
+  );
+  if (isDistinctAccountIdentity) {
+    const distinctName = explicitName || accountFallbackName;
+    return {
+      SenderName: distinctName,
+      SenderFirstName: explicitFirst || extractFirstNameFromDisplayName(distinctName),
+      SenderEmail: explicitEmail || accountValidEmail,
+      SenderTitle: explicitTitle,
+    };
+  }
+
+  const userFullName =
+    userFirst && userLast
+      ? `${userFirst} ${userLast}`
+      : isUsableHumanDisplayName(userRawName)
+        ? userRawName
+        : isUsableHumanDisplayName(userFirst)
+          ? userFirst
+          : '';
+  const senderName = explicitName || userFullName || accountFallbackName;
+  const senderFirstName =
+    explicitFirst ||
+    (isUsableHumanDisplayName(userFirst) ? userFirst : '') ||
+    extractFirstNameFromDisplayName(senderName);
+  const senderEmail = explicitEmail || accountValidEmail || userEmail;
+  const senderTitle = explicitTitle || userTitle;
+
+  return {
+    SenderName: senderName,
+    SenderFirstName: senderFirstName,
+    SenderEmail: senderEmail,
+    SenderTitle: senderTitle,
+  };
+}
+
+// Explicit sender-scoped placeholders (safe anywhere outside code/links, requires boundary before `[` and not followed by `(` or `[`).
+const EXPLICIT_FULL_NAME_PLACEHOLDER_RE =
+  /(^|[\s(>])\[\s*(?:your|my|sender(?:'s)?)\s+full\s+name\s*\](?!\s*[\(\[])/gi;
+const EXPLICIT_NAME_PLACEHOLDER_RE =
+  /(^|[\s(>])\[\s*(?:(?:your|my|sender(?:'s)?)\s+(?:first\s+)?name|sender(?:'s)?|(?:your|my)\s+signature)\s*\](?!\s*[\(\[])/gi;
+const EXPLICIT_TITLE_PLACEHOLDER_RE =
+  /(^|[\s(>])\[\s*(?:your|my|sender(?:'s)?)\s+(?:job\s+)?title\s*\](?!\s*[\(\[])/gi;
+const EXPLICIT_EMAIL_PLACEHOLDER_RE =
+  /(^|[\s(>])\[\s*(?:your|my|sender(?:'s)?)\s+email(?:\s+address)?\s*\](?!\s*[\(\[])/gi;
+
+// Bare ambiguous placeholders (`[Name]`, `[First Name]`, `[Full Name]`, `[Signature]`): ONLY eligible on non-greeting sign-off lines!
+const BARE_FULL_NAME_PLACEHOLDER_RE = /(^|[\s(>])\[\s*full\s+name\s*\](?!\s*[\(\[])/gi;
+const BARE_NAME_PLACEHOLDER_RE =
+  /(^|[\s(>])\[\s*(?:first\s+name|name|signature)\s*\](?!\s*[\(\[])/gi;
+
+const GREETING_LINE_RE =
+  /^\s*(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening)|greetings|to:)\b/i;
+const CLOSING_PHRASE_LINE_RE =
+  /^\s*(?:best(?:\s+regards|\s+wishes)?|kind\s+regards|warm(?:est)?\s+regards|regards|sincerely|thanks(?:\s+again)?|thank\s+you|cheers|cordially|respectfully|all\s+the\s+best|talk\s+soon|take\s+care|--+|—+)\s*[,!.]?\s*$/i;
+const INLINE_CLOSING_PREFIX_RE =
+  /^\s*(?:best(?:\s+regards|\s+wishes)?|kind\s+regards|warm(?:est)?\s+regards|regards|sincerely|thanks|thank\s+you|cheers|cordially|respectfully|all\s+the\s+best)\s*,\s*/i;
+const CODE_FENCE_RE = /^\s*(?:`{3,}|~{3,})/;
+const REMAINING_PLACEHOLDER_SCAN_RE =
+  /(^|[\s(>])(\[\s*(?:(?:your|my|sender(?:'s)?)\s+[a-z][a-z\s'-]{1,30}|company\s+name|organization\s+name|phone\s+number|recipient(?:'s)?\s+name)\s*\])(?!\s*[\(\[])/gi;
+const SIGN_OFF_LOOKBACK_NON_EMPTY_LINES = 5; // inspect trailing sign-off window (up to 5 non-empty lines) for bare [Name] disambiguation
+
+interface PlaceholderRule {
+  Regex: RegExp;
+  Value: string;
+}
+
+function replaceOutsideInlineCode(
+  line: string,
+  rules: ReadonlyArray<PlaceholderRule>,
+): { Line: string; Matched: boolean; Stripped: boolean } {
+  const segments = line.split(/(`[^`]*`)/g);
+  let matched = false;
+  let stripped = false;
+  for (let i = 0; i < segments.length; i += 2) {
+    let seg = segments[i] ?? '';
+    for (const rule of rules) {
+      rule.Regex.lastIndex = 0;
+      if (!rule.Regex.test(seg)) continue;
+      matched = true;
+      if (!rule.Value) stripped = true;
+      rule.Regex.lastIndex = 0;
+      seg = seg.replace(rule.Regex, (_full, prefix: string) => `${prefix}${rule.Value}`);
+    }
+    segments[i] = seg;
+  }
+  return { Line: segments.join(''), Matched: matched, Stripped: stripped };
+}
+
+function tidyStrippedLine(line: string): string {
+  const cleaned = line
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^[ \t]*[,|·—–-]+[ \t]*/, '')
+    .replace(/[ \t]*[,|·—–-]+[ \t]*$/, '')
+    .replace(/[ \t]+([.,!?;:])/g, '$1')
+    .trimEnd();
+  return /[a-z0-9]/i.test(cleaned) ? cleaned : '';
+}
+
+function computeBareSignOffEligibleLineIndices(lines: ReadonlyArray<string>): Set<number> {
+  const eligible = new Set<number>();
+  const nonEmptyIndices: number[] = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (CODE_FENCE_RE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && line.trim().length > 0) {
+      nonEmptyIndices.push(i);
+    }
+  }
+  if (nonEmptyIndices.length === 0) return eligible;
+
+  const tailStartPos = Math.max(0, nonEmptyIndices.length - SIGN_OFF_LOOKBACK_NON_EMPTY_LINES);
+  let closingSeenInTail = false;
+  for (let pos = tailStartPos; pos < nonEmptyIndices.length; pos++) {
+    const lineIdx = nonEmptyIndices[pos]!;
+    const line = lines[lineIdx]!;
+    if (GREETING_LINE_RE.test(line)) continue;
+    if (CLOSING_PHRASE_LINE_RE.test(line)) {
+      closingSeenInTail = true;
+      continue;
+    }
+    if (closingSeenInTail || INLINE_CLOSING_PREFIX_RE.test(line)) {
+      eligible.add(lineIdx);
+    }
+  }
+
+  // Also allow a standalone bare `[Name]` / `[Full Name]` / `[Signature]` on the very last non-empty line.
+  const lastIdx = nonEmptyIndices[nonEmptyIndices.length - 1]!;
+  const lastLine = lines[lastIdx]!;
+  if (
+    !GREETING_LINE_RE.test(lastLine) &&
+    /^\s*\[\s*(?:(?:first|full)\s+)?(?:name|signature)\s*\]\s*$/i.test(lastLine)
+  ) {
+    eligible.add(lastIdx);
+  }
+  return eligible;
+}
+
+function trimDanglingClosingAtTail(entries: Array<{ Line: string; Dropped: boolean }>): void {
+  // Remove trailing dropped placeholders and any trailing blank lines revealed by dropping the signature.
+  let removedTrailingDrop = false;
+  while (entries.length > 0 && entries[entries.length - 1]!.Dropped) {
+    entries.pop();
+    removedTrailingDrop = true;
+  }
+  if (!removedTrailingDrop) return;
+
+  while (entries.length > 0 && entries[entries.length - 1]!.Line.trim().length === 0) {
+    entries.pop();
+  }
+  if (entries.length > 1 && CLOSING_PHRASE_LINE_RE.test(entries[entries.length - 1]!.Line)) {
+    entries.pop();
+    while (entries.length > 0 && entries[entries.length - 1]!.Line.trim().length === 0) {
+      entries.pop();
+    }
+  }
+}
+
+/**
+ * Deterministic post-processing safeguard for AI-generated reply drafts.
+ * - Replaces explicit sender placeholders (`[Your Name]`, `[My Name]`, `[Sender]`, `[Your Full Name]`,
+ *   `[Your Title]`, `[Your Email]`, etc.) with the sender's real identity, or strips them cleanly when
+ *   unavailable.
+ * - Only replaces bare `[Name]` / `[First Name]` / `[Full Name]` on trailing sign-off lines so
+ *   recipient greetings like `"Hi [Name],"` are never filled with the sender's own name.
+ * - Strictly skips fenced code blocks, inline backticked code, code indexing (`row[name]`),
+ *   JSON arrays, inline Markdown links (`[Name](url)`), and reference links (`[Name][1]`).
+ */
+export function SanitizeDraftSenderPlaceholders(
+  text: string,
+  sender: InboxDraftSenderIdentity,
+): string {
+  if (!text || !text.includes('[')) {
+    return text;
+  }
+  const explicitRules: PlaceholderRule[] = [
+    { Regex: EXPLICIT_FULL_NAME_PLACEHOLDER_RE, Value: sender.SenderName || sender.SenderFirstName },
+    { Regex: EXPLICIT_NAME_PLACEHOLDER_RE, Value: sender.SenderFirstName || sender.SenderName },
+    { Regex: EXPLICIT_TITLE_PLACEHOLDER_RE, Value: sender.SenderTitle },
+    { Regex: EXPLICIT_EMAIL_PLACEHOLDER_RE, Value: sender.SenderEmail },
+  ];
+  const bareRules: PlaceholderRule[] = [
+    { Regex: BARE_FULL_NAME_PLACEHOLDER_RE, Value: sender.SenderName || sender.SenderFirstName },
+    { Regex: BARE_NAME_PLACEHOLDER_RE, Value: sender.SenderFirstName || sender.SenderName },
+  ];
+
+  const lines = text.split(/\r?\n/);
+  const bareEligible = computeBareSignOffEligibleLineIndices(lines);
+  const entries: Array<{ Line: string; Dropped: boolean }> = [];
+  let inFence = false;
+  let anyMatched = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i]!;
+    if (CODE_FENCE_RE.test(rawLine)) {
+      inFence = !inFence;
+      entries.push({ Line: rawLine, Dropped: false });
+      continue;
+    }
+    if (inFence) {
+      entries.push({ Line: rawLine, Dropped: false });
+      continue;
+    }
+    const rules = bareEligible.has(i) ? [...explicitRules, ...bareRules] : explicitRules;
+    const res = replaceOutsideInlineCode(rawLine, rules);
+    if (!res.Matched) {
+      entries.push({ Line: rawLine, Dropped: false });
+      continue;
+    }
+    anyMatched = true;
+    if (res.Stripped) {
+      const tidied = tidyStrippedLine(res.Line);
+      if (tidied.length === 0) {
+        entries.push({ Line: '', Dropped: true });
+        continue;
+      }
+      entries.push({ Line: tidied, Dropped: false });
+      continue;
+    }
+    entries.push({ Line: res.Line, Dropped: false });
+  }
+
+  if (!anyMatched) {
+    return text;
+  }
+
+  trimDanglingClosingAtTail(entries);
+
+  // Materialize remaining lines, collapsing duplicate blank lines ONLY around dropped entries.
+  const out: string[] = [];
+  let prevDropped = false;
+  for (const entry of entries) {
+    if (entry.Dropped) {
+      prevDropped = true;
+      continue;
+    }
+    if (prevDropped && entry.Line.trim().length === 0 && out.length > 0 && out[out.length - 1]!.trim().length === 0) {
+      continue;
+    }
+    prevDropped = false;
+    out.push(entry.Line);
+  }
+  return out.join('\n');
+}
+
+/**
+ * Scan a sanitized draft outside fenced and inline code for any remaining unreplaced bracketed
+ * placeholders (such as `[Your Company]`, `[Your Phone Number]`, `[Recipient Name]`) so the
+ * human reviewer receives an explicit caution before sending.
+ */
+export function FindRemainingDraftPlaceholders(text: string): string[] {
+  if (!text || !text.includes('[')) return [];
+  const found = new Set<string>();
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  for (const line of lines) {
+    if (CODE_FENCE_RE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const segments = line.split(/(`[^`]*`)/g);
+    for (let i = 0; i < segments.length; i += 2) {
+      const seg = segments[i] ?? '';
+      REMAINING_PLACEHOLDER_SCAN_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = REMAINING_PLACEHOLDER_SCAN_RE.exec(seg)) !== null) {
+        if (match[2]) found.add(match[2].trim());
+      }
+    }
+  }
+  return [...found];
 }
 
 /**
@@ -898,6 +1338,7 @@ export class InboxAIService {
         resolvedPolicy,
         input.DeclaredProviderActions,
         false,
+        input.ActiveProjects,
       ),
       TriageTier: 'GeneralLLM',
       ...(input.FastDecisionBaseline
@@ -1037,6 +1478,7 @@ export class InboxAIService {
       resolvedPolicy,
       input.DeclaredProviderActions,
       true,
+      input.ActiveProjects,
     );
     if (overrideRes.ErrorMessage) {
       // Fail-soft to fast triage baseline if secondary override pass returned an unparseable response.
@@ -1054,6 +1496,10 @@ export class InboxAIService {
       NeedsReply: overrideRes.NeedsReply !== undefined ? overrideRes.NeedsReply : baseline.NeedsReply,
       SuggestedTags:
         overrideRes.SuggestedTags.length > 0 ? overrideRes.SuggestedTags : baseline.SuggestedTags,
+      SuggestedProjectID:
+        overrideRes.SuggestedProjectID !== undefined
+          ? overrideRes.SuggestedProjectID
+          : baseline.SuggestedProjectID,
       Disposition: overrideRes.Disposition ?? baseline.Disposition,
       SnoozeUntilIso:
         overrideRes.SnoozeUntilIso !== undefined ? overrideRes.SnoozeUntilIso : baseline.SnoozeUntilIso,
@@ -1092,6 +1538,16 @@ export class InboxAIService {
       InternalOnlyDoNotDisclose?: ReadonlyArray<string>;
       Discrepancies?: ReadonlyArray<string>;
       UserStylePreferences?: string;
+      /** Connected account display label used as a clean fallback when `user` lacks a human name. */
+      AccountDisplayName?: string | null;
+      /** Connected account email/handle used as the sending address or fallback email. */
+      AccountEmail?: string | null;
+      /** Connected account scope (`Personal` vs `Org Shared`) so shared mailboxes never leak personal identity. */
+      AccountScope?: MJInboxAccountEntity['AccountScope'] | null;
+      SenderName?: string | null;
+      SenderFirstName?: string | null;
+      SenderEmail?: string | null;
+      SenderTitle?: string | null;
     },
   ): Promise<InboxDraftGenerationResult> {
     if (!resolvedPolicy.EffectivePolicy.AllowAgentDrafting) {
@@ -1115,6 +1571,17 @@ export class InboxAIService {
         ErrorMessage: `Draft prompt '${DEFAULT_DRAFT_PROMPT_NAME}' not found.`,
       };
     }
+
+    const senderIdentity = ResolveDraftSenderIdentity({
+      User: user,
+      AccountDisplayName: input.AccountDisplayName,
+      AccountEmail: input.AccountEmail,
+      AccountScope: input.AccountScope,
+      SenderName: input.SenderName,
+      SenderFirstName: input.SenderFirstName,
+      SenderEmail: input.SenderEmail,
+      SenderTitle: input.SenderTitle,
+    });
 
     const params = new AIPromptParams();
     params.prompt = prompt;
@@ -1147,6 +1614,14 @@ export class InboxAIService {
       internalOnlyDoNotDisclose: internalOnlyText,
       discrepancies: discrepanciesText,
       userStylePreferences: input.UserStylePreferences?.trim() ?? '',
+      SenderName: senderIdentity.SenderName,
+      SenderFirstName: senderIdentity.SenderFirstName,
+      SenderEmail: senderIdentity.SenderEmail,
+      SenderTitle: senderIdentity.SenderTitle,
+      senderName: senderIdentity.SenderName,
+      senderFirstName: senderIdentity.SenderFirstName,
+      senderEmail: senderIdentity.SenderEmail,
+      senderTitle: senderIdentity.SenderTitle,
     };
 
     const draftRunner = this.runnerFactory();
@@ -1230,15 +1705,35 @@ export class InboxAIService {
     }
 
     const parsed = parsePromptResult<InboxDraftOutput>(runResult.result, runResult.rawResult);
+    const sanitizedSubject = SanitizeDraftSenderPlaceholders(
+      parsed?.subject ?? `Re: ${input.Subject}`,
+      senderIdentity,
+    );
+    const sanitizedBody = SanitizeDraftSenderPlaceholders(
+      parsed?.bodyPlainText ?? runResult.rawResult ?? '',
+      senderIdentity,
+    );
+    const cautions = Array.isArray(parsed?.cautions)
+      ? parsed.cautions.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      : [];
+    const remainingPlaceholders = [
+      ...new Set([
+        ...FindRemainingDraftPlaceholders(sanitizedSubject),
+        ...FindRemainingDraftPlaceholders(sanitizedBody),
+      ]),
+    ];
+    if (remainingPlaceholders.length > 0) {
+      cautions.push(
+        `Draft still contains bracketed placeholder(s) (${remainingPlaceholders.join(', ')}); review and fill in before sending.`,
+      );
+    }
     return {
       Success: true,
       PromptID: prompt.ID,
       PromptRunID: runResult.promptRun?.ID,
-      Subject: parsed?.subject ?? `Re: ${input.Subject}`,
-      BodyPlainText: parsed?.bodyPlainText ?? runResult.rawResult ?? '',
-      Cautions: Array.isArray(parsed?.cautions)
-        ? parsed.cautions.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
-        : [],
+      Subject: sanitizedSubject,
+      BodyPlainText: sanitizedBody,
+      Cautions: cautions,
     };
   }
 
@@ -1278,10 +1773,12 @@ export class InboxAIService {
       input.OrgOnly === true,
     );
     const resolvedEntityContextBlock = BuildResolvedEntityContextBlock(input.ResolvedEntityContext);
+    const activeProjectsBlock = BuildActiveProjectsPromptBlock(input.ActiveProjects);
     return {
       categoriesList: categoriesList || '- FYI / Updates: General informational messages',
       userTriagePreferencesBlock,
       resolvedEntityContextBlock,
+      activeProjectsBlock,
       smartOverrideBlock: '',
       channelKind: input.ChannelKind,
       isExternalAudience: String(input.IsExternalAudience),
@@ -1299,11 +1796,13 @@ export class InboxAIService {
     resolvedPolicy: ResolvedInboxPolicyResult,
     declaredProviderActions: ReadonlyArray<ProviderActionDescriptor> | undefined,
     smartOverrideApplied: boolean,
+    activeProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>,
   ): InboxTriageResult {
     const parsed = parsePromptResult<InboxTriageOutput>(runResult.result, runResult.rawResult);
     const normalizedPriority = parsed ? normalizePriority(parsed.priority) : undefined;
     const matchedCategory = parsed ? findCategoryByName(categories, parsed.categoryName) : undefined;
     const mergedTags = extractNormalizedTriageTags(parsed);
+    const suggestedProjectId = validateSuggestedProjectId(parsed?.suggestedProjectId, activeProjects);
     const disposition = parsed ? NormalizeTriageDisposition(parsed.disposition) : undefined;
     const snoozeUntilIso = parsed ? normalizeValidIsoDate(parsed.snoozeUntilIso) : undefined;
     const followUp = parsed ? sanitizeFollowUp(parsed.followUp) : undefined;
@@ -1361,6 +1860,7 @@ export class InboxAIService {
       Summary: parsed.summary ?? null,
       ...(normalizedNeedsReply !== undefined ? { NeedsReply: normalizedNeedsReply } : {}),
       SuggestedTags: mergedTags,
+      ...(suggestedProjectId ? { SuggestedProjectID: suggestedProjectId } : {}),
       ...(disposition ? { Disposition: disposition } : {}),
       ...(snoozeUntilIso ? { SnoozeUntilIso: snoozeUntilIso } : {}),
       ...(followUp ? { FollowUp: followUp } : {}),
@@ -1489,6 +1989,18 @@ function normalizePriority(raw: string | undefined): MJInboxThreadEntity['Triage
     default:
       return undefined;
   }
+}
+
+function validateSuggestedProjectId(
+  rawId: unknown,
+  activeProjects?: ReadonlyArray<{ ID: string; Name: string; Description?: string | null }>,
+): string | null {
+  if (typeof rawId !== 'string' || !rawId.trim() || !Array.isArray(activeProjects) || activeProjects.length === 0) {
+    return null;
+  }
+  const candidate = rawId.trim();
+  const matched = activeProjects.find((p) => UUIDsEqual(p.ID, candidate));
+  return matched ? matched.ID : null;
 }
 
 function extractNormalizedTriageTags(parsed: InboxTriageOutput | null): string[] {

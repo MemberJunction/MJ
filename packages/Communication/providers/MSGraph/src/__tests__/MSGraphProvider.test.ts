@@ -183,6 +183,29 @@ describe('MSGraphProvider', () => {
       expect(message.ToRecipients).toEqual([]);
       expect(message.CCRecipients).toEqual([]);
     });
+
+    it('falls back From from missing/empty from to sender and replyTo for Exchange Online automatic replies', async () => {
+      const fromSender = (await getMessageFor({
+        id: 'msg-oof-1',
+        conversationId: 'conv-oof-1',
+        subject: 'Automatic reply: Out of office',
+        from: null,
+        sender: { emailAddress: { name: 'Jordan Lee', address: 'jordan@partner.org' } },
+        body: { content: 'OOO' },
+      })) as NormalizedMessage & { From: string };
+      expect(fromSender.From).toBe('jordan@partner.org');
+
+      const fromReplyTo = (await getMessageFor({
+        id: 'msg-oof-2',
+        conversationId: 'conv-oof-2',
+        subject: 'Automatic reply: Vacation',
+        from: { emailAddress: { address: '' } },
+        sender: { emailAddress: {} },
+        replyTo: [{ emailAddress: { name: 'Priya Patel', address: 'priya@client.io' } }],
+        body: { content: 'OOO' },
+      })) as NormalizedMessage & { From: string };
+      expect(fromReplyTo.From).toBe('priya@client.io');
+    });
   });
 
   describe('GetMessages narrowing — what actually reaches Graph', () => {
@@ -573,9 +596,9 @@ describe('MSGraphProvider', () => {
           Identifier: 'rep@example.com',
           NumMessages: 5,
           ReceivedAfter: new Date('2026-11-01T00:00:00.000Z'),
-          ContextData: { Filter: "categories/any(c:c eq 'AIDP')", Expand: EXPAND },
+          ContextData: { Filter: "categories/any(c:c eq 'Platform')", Expand: EXPAND },
         });
-        expect(chain.filter).toHaveBeenCalledWith("(receivedDateTime ge 2026-11-01T00:00:00.000Z) and categories/any(c:c eq 'AIDP')");
+        expect(chain.filter).toHaveBeenCalledWith("(receivedDateTime ge 2026-11-01T00:00:00.000Z) and categories/any(c:c eq 'Platform')");
         expect(chain.top).toHaveBeenCalledWith(5);
         expect(chain.expand).toHaveBeenCalledWith(EXPAND);
       });

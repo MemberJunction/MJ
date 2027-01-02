@@ -41,6 +41,7 @@ import {
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
+  type InboxAccountModel,
   type InboxEntityLinkModel,
   type InboxStreamFilterState,
   type InboxViewKey,
@@ -50,6 +51,7 @@ import {
 import {
   MJInboxWorkspaceController,
   type InboxAttachmentPreviewItem,
+  type InboxProviderRendererRegistry,
   type InboxWorkspaceControllerCallbacks,
 } from '@memberjunction/inbox-core/dom';
 
@@ -120,10 +122,12 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   private schedulingActive = false;
   private requestedSchedulingActive = false;
   private hasBoundSchedulingActive = false;
+  private providerRendererRegistry: InboxProviderRendererRegistry | null = null;
   private dirtyCallbacks = false;
   private dirtyUser = false;
   private dirtyLayoutPrefs = false;
   private dirtyScheduling = false;
+  private dirtyProviderRegistry = false;
   private dirtyData = false;
 
   @Input()
@@ -184,6 +188,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   }
   public get LayoutPrefs(): Partial<InboxWorkspaceLayoutPrefs> | null {
     return this.layoutPrefs;
+  }
+
+  @Input()
+  public set ProviderRendererRegistry(value: InboxProviderRendererRegistry | null | undefined) {
+    this.providerRendererRegistry = value ?? null;
+    this.dirtyProviderRegistry = true;
+    this.cdr.markForCheck();
+  }
+  public get ProviderRendererRegistry(): InboxProviderRendererRegistry | null {
+    return this.providerRendererRegistry;
   }
 
   @Input()
@@ -264,6 +278,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ConnectAccountRequested = new EventEmitter<void>();
+  @Output() public readonly ReconnectAccountRequested = new EventEmitter<{
+    Account: InboxAccountModel;
+    MissingScopes: string[];
+  }>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
 
   public ngAfterViewInit(): void {
@@ -273,6 +291,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
     this.dirtyUser = false;
     this.dirtyLayoutPrefs = false;
     this.dirtyScheduling = false;
+    this.dirtyProviderRegistry = false;
     this.dirtyData = false;
     this.controller = new MJInboxWorkspaceController({
       Data: this.data,
@@ -285,6 +304,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
       ShowSchedulingTab: this.showSchedulingTab,
       SchedulingActive: this.schedulingActive,
       ControlledScheduling: this.hasBoundSchedulingActive,
+      ProviderRendererRegistry: this.providerRendererRegistry,
     });
     this.controller.Mount(host);
   }
@@ -324,8 +344,8 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
   }
 
   /** Force a fresh foreground reload of the active calendar window and re-warm adjacent windows. */
-  public async RefreshCalendar(): Promise<void> {
-    await this.controller?.RefreshCalendar();
+  public async RefreshCalendar(options?: { BypassStaleWhileRevalidate?: boolean }): Promise<void> {
+    await this.controller?.RefreshCalendar(options);
   }
 
   /** Open the Advanced custom `MJ: User Views` manager modal. */
@@ -381,6 +401,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
 
   public IsDraggingSplitter(): boolean {
     return this.controller?.IsDraggingSplitter() ?? false;
+  }
+
+  /** Synchronize a host-driven manual read-state toggle (e.g. Notification detail header/card) into sticky-unread state. */
+  public NotifyManualReadStateChange(threadID: string, isRead: boolean): void {
+    this.controller?.NotifyManualReadStateChange(threadID, isRead);
   }
 
   private buildMergedCallbacks(): InboxWorkspaceControllerCallbacks {
@@ -503,6 +528,16 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
               this.ConnectAccountRequested.emit();
             }
           : undefined,
+      OnReconnectAccountRequested:
+        cb.OnReconnectAccountRequested || this.ReconnectAccountRequested.observed
+          ? (account, missingScopes) => {
+              cb.OnReconnectAccountRequested?.(account, missingScopes);
+              this.ReconnectAccountRequested.emit({
+                Account: account,
+                MissingScopes: missingScopes ? [...missingScopes] : [],
+              });
+            }
+          : undefined,
       OnViewStateChanged: (e) => {
         cb.OnViewStateChanged?.(e);
         this.ViewStateChanged.emit(e);
@@ -556,6 +591,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnChanges, DoCh
       if (this.layoutPrefs) {
         ctrl.UpdateLayoutPrefs(this.layoutPrefs);
       }
+    }
+    if (this.dirtyProviderRegistry) {
+      this.dirtyProviderRegistry = false;
+      ctrl.UpdateProviderRendererRegistry(this.providerRendererRegistry);
     }
     if (this.dirtyData) {
       this.dirtyData = false;

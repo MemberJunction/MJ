@@ -664,6 +664,7 @@ jobs:
           EXP_SHA: ${{ github.event.inputs.expected_release_sha }}
           EXP_VER: ${{ github.event.inputs.expected_target_version }}
           EXPECTED_NEXT_VERSION: ${{ github.event.inputs.targetVersion || steps.commit_override.outputs.VERSION_OVERRIDE || steps.version_check.outputs.EXPECTED_NEXT_VERSION }}
+          PREMODE: ${{ steps.premode.outputs.MODE }}
         run: |
           set -euo pipefail
           # Strictly verify checkpoint JSON, SHA-256 hash, optional recovery bindings,
@@ -683,7 +684,7 @@ jobs:
 
           NEXT_VERSION=$(jq -r .version packages/MJServer/package.json)
           echo "::notice::Version to be published: $NEXT_VERSION"
-          if [ "${{ steps.premode.outputs.MODE }}" = "pre" ]; then
+          if [ "$PREMODE" = "pre" ]; then
             if [[ "$NEXT_VERSION" != *-edge.* ]]; then
               echo "::error::Repo is in Edge prerelease mode but changeset version produced unsuffixed $NEXT_VERSION"
               exit 1
@@ -1264,6 +1265,7 @@ jobs:
     env:
       LINE: ${{ github.event.inputs.line_branch }}
       CONFIRM: ${{ github.event.inputs.confirm_branch }}
+      REF_NAME: ${{ github.ref_name }}
     steps:
       # Runs BEFORE checkout, so nothing reaches actions/checkout (nor any later
       # shell) until the input is known to be a well-formed line branch name.
@@ -1278,7 +1280,7 @@ jobs:
             echo "::error::Confirmation mismatch: line_branch='$LINE' but confirm_branch='$CONFIRM'. Re-dispatch with both fields identical."
             exit 1
           fi
-          echo "::notice::Releasing line $LINE (workflow file from ${{ github.ref_name }})"
+          echo "::notice::Releasing line $LINE (workflow file from $REF_NAME)"
 
       # A line branch that does not exist fails here, loudly, before anything
       # else runs: "couldn't find remote ref refs/heads/<line>".
@@ -2115,6 +2117,8 @@ jobs:
     env:
       CUT: ${{ github.event.inputs.cut_line }}
       CONFIRM: ${{ github.event.inputs.confirm_branch }}
+      LINE_BRANCH: ${{ github.event.inputs.line_branch }}
+      REF_NAME: ${{ github.ref_name }}
     steps:
       - name: Guard - cut_line must be X.Y, confirmed as lts/X.Y, dispatched from next, alone
         run: |
@@ -2127,15 +2131,15 @@ jobs:
             echo "::error::Confirmation mismatch: cut_line='$CUT' needs confirm_branch='lts/$CUT', got '$CONFIRM'. Re-dispatch."
             exit 1
           fi
-          if [ "${{ github.ref_name }}" != 'next' ]; then
-            echo "::error::A candidate cut is dispatched from next (this run's ref is '${{ github.ref_name }}')."
+          if [ "$REF_NAME" != 'next' ]; then
+            echo "::error::A candidate cut is dispatched from next (this run's ref is '$REF_NAME')."
             exit 1
           fi
-          if [ -n "${{ github.event.inputs.line_branch }}" ]; then
+          if [ -n "$LINE_BRANCH" ]; then
             echo "::error::cut_line and line_branch are mutually exclusive."
             exit 1
           fi
-          echo "::notice::Cutting candidate line $CUT from next (workflow file from ${{ github.ref_name }})"
+          echo "::notice::Cutting candidate line $CUT from next (workflow file from $REF_NAME)"
 
       - name: Checkout next
         uses: actions/checkout@v7

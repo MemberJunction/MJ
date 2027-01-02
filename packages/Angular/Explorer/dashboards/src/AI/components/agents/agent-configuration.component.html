@@ -110,6 +110,18 @@
                                   {{ agent.Status }}
                                 </mj-badge>
                               }
+                              @if (GetPrivacyRequirementName(agent); as privacyName) {
+                                <mj-badge
+                                  class="meta-item"
+                                  Tone="info"
+                                  Variant="subtle"
+                                  Size="xs"
+                                  Pill
+                                  [title]="'Privacy Requirement: ' + privacyName">
+                                  <i class="fa-solid fa-shield-halved"></i>
+                                  {{ privacyName }}
+                                </mj-badge>
+                              }
                             </div>
                           </div>
                         </div>
@@ -214,6 +226,7 @@
                           </span>
                         </th>
                         <th>Type</th>
+                        <th>Privacy</th>
                         <th (click)="sortBy('Status')"
                             [class.sorted]="sortColumn === 'Status'"
                             [class.desc]="sortColumn === 'Status' && sortDirection === 'desc'">
@@ -249,6 +262,16 @@
                             <span class="type-badge">
                               {{ getAgentTypeName(agent) }}
                             </span>
+                          </td>
+                          <td>
+                            @if (GetPrivacyRequirementName(agent); as privacyName) {
+                              <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
+                                <i class="fa-solid fa-shield-halved"></i>
+                                {{ privacyName }}
+                              </mj-badge>
+                            } @else {
+                              <span class="text-muted">Inherits default</span>
+                            }
                           </td>
                           <td>
                             <span class="status-badge" [class]="'status-' + (agent.Status || 'unknown').toLowerCase()">
@@ -294,7 +317,7 @@
        utility and punched through the records region's hidden main area. -->
   <mj-slide-panel
     [Visible]="detailPanelVisible"
-    [WidthPx]="480"
+    [WidthPx]="DetailTab === 'editor' ? 760 : 480"
     [MinWidthPx]="400"
     (Closed)="closeDetailPanel()">
     <div class="detail-panel-flow">
@@ -319,7 +342,28 @@
         </button>
       </div>
 
+      <!-- Panel Sub-View Switcher -->
+      <div class="detail-panel-tabs" role="tablist">
+        <button
+          type="button"
+          class="detail-tab-btn"
+          [class.active]="DetailTab === 'details'"
+          (click)="SetDetailTab('details')">
+          <i class="fa-solid fa-circle-info"></i>
+          Details
+        </button>
+        <button
+          type="button"
+          class="detail-tab-btn"
+          [class.active]="DetailTab === 'editor'"
+          (click)="SetDetailTab('editor')">
+          <i class="fa-solid fa-diagram-project"></i>
+          Hierarchy &amp; Editor
+        </button>
+      </div>
+
       <!-- Panel Content -->
+      @if (DetailTab === 'details') {
       <div class="detail-panel-content">
         <!-- Status and Type Section -->
         <div class="detail-section">
@@ -333,6 +377,12 @@
                 <i class="fa-solid fa-bolt"></i>
                 Exposed as Action
               </span>
+            }
+            @if (GetPrivacyRequirementName(selectedAgent); as privacyName) {
+              <mj-badge Tone="info" Variant="subtle" Size="sm" Pill>
+                <i class="fa-solid fa-shield-halved"></i>
+                {{ privacyName }}
+              </mj-badge>
             }
           </div>
         </div>
@@ -392,6 +442,12 @@
               <span class="detail-label">Model Selection</span>
               <span class="detail-value">{{ selectedAgent.ModelSelectionMode }}</span>
             </div>
+            <div class="detail-item">
+              <span class="detail-label">Privacy Requirement</span>
+              <span class="detail-value">
+                {{ GetPrivacyRequirementName(selectedAgent) || 'Inherits Default' }}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -413,9 +469,27 @@
           </div>
         </div>
       </div>
+      } @else {
+        <div class="detail-panel-embedded">
+          <mj-agent-editor
+            [AgentId]="selectedAgent.ID"
+            [Provider]="ProviderToUse"
+            (OpenAgent)="openAgentRecord($event)"
+            (OpenEntityRecord)="onOpenRecord($event.entityName, $event.recordId)">
+          </mj-agent-editor>
+        </div>
+      }
 
       <!-- Panel Actions -->
       <div class="detail-panel-actions">
+        <button
+          type="button"
+          class="detail-action-btn secondary"
+          (click)="OpenAgentInSimulator(selectedAgent, $event)"
+          title="Evaluate effective privacy policy for this agent">
+          <i class="fa-solid fa-flask"></i>
+          Simulate Policy
+        </button>
         @if (selectedAgent.Status === 'Active') {
           <button
             type="button"

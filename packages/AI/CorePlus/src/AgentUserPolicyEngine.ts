@@ -20,6 +20,8 @@ import {
     MJAIAgentUserPolicyEntity,
     MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule,
     MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule,
+    ProjectHubEngine,
+    ProjectPolicyScope,
 } from '@memberjunction/core-entities';
 import {
     BaseSingleton,
@@ -401,6 +403,7 @@ export interface DefaultAgentUserPolicyPosture {
     readonly AutoApplyAllowedChangeTypes: MJAIAgentUserPolicyEntity['AutoApplyAllowedChangeTypes'];
     readonly MonitorOwnMailbox: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
     readonly MonitorAgentMailbox: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
+    readonly ProjectScopeMode: MJAIAgentUserPolicyEntity['ProjectScopeMode'];
 }
 
 /**
@@ -425,6 +428,7 @@ export const DEFAULT_AGENT_USER_POLICY_POSTURE: DefaultAgentUserPolicyPosture = 
     AutoApplyAllowedChangeTypes: null,
     MonitorOwnMailbox: false,
     MonitorAgentMailbox: false,
+    ProjectScopeMode: 'All',
 };
 
 /**
@@ -582,6 +586,7 @@ export interface AgentPolicyBaselineSnapshot {
     AutoApplyAllowedChangeTypes?: AgentUserAutoApplyChangeTypeRule[];
     MonitorOwnMailbox?: MJAIAgentUserPolicyEntity['MonitorOwnMailbox'];
     MonitorAgentMailbox?: MJAIAgentUserPolicyEntity['MonitorAgentMailbox'];
+    ProjectScopeMode?: MJAIAgentUserPolicyEntity['ProjectScopeMode'];
     EntityAccessRules: MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[];
     ActionPolicyRules: MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[];
     Settings?: string | null;
@@ -1521,6 +1526,18 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
 
         let effectiveDisplayName: string | null = null;
         let effectivePreferredPersonaId: string | null = null;
+        const projectScopeRank: Record<MJAIAgentUserPolicyEntity['ProjectScopeMode'], number> = {
+            Include: 0,
+            Exclude: 1,
+            All: 2,
+        };
+        let effectiveProjectScopeMode: MJAIAgentUserPolicyEntity['ProjectScopeMode'] = 'All';
+        for (const p of present) {
+            const mode = SafeReadPolicyField(p, 'ProjectScopeMode', 'All');
+            if (projectScopeRank[mode] < projectScopeRank[effectiveProjectScopeMode]) {
+                effectiveProjectScopeMode = mode;
+            }
+        }
         for (let i = present.length - 1; i >= 0; i--) {
             if (!effectiveDisplayName && present[i].DisplayNameOverride?.trim()) {
                 effectiveDisplayName = present[i].DisplayNameOverride;
@@ -1549,6 +1566,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             AutoApplyAllowedChangeTypesObject: { get: () => effectiveAutoApplyChangeTypes, enumerable: true, configurable: true },
             MonitorOwnMailbox: { get: () => effectiveMonitorOwnMailbox, enumerable: true, configurable: true },
             MonitorAgentMailbox: { get: () => effectiveMonitorAgentMailbox, enumerable: true, configurable: true },
+            ProjectScopeMode: { get: () => effectiveProjectScopeMode, enumerable: true, configurable: true },
             EntityAccessRules: { get: () => serializedEntityRules, enumerable: true, configurable: true },
             EntityAccessRulesObject: { get: () => combinedEntityRules, enumerable: true, configurable: true },
             ActionPolicyRules: { get: () => serializedActionRules, enumerable: true, configurable: true },
@@ -1559,6 +1577,21 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             Settings: { get: () => serializedSettings, enumerable: true, configurable: true },
             SettingsObject: { get: () => effectiveSettingsObject, enumerable: true, configurable: true },
         }) as MJAIAgentUserPolicyEntity;
+    }
+
+    /**
+     * Resolve the effective `ProjectPolicyScope` (`All` | `Include` | `Exclude`) for a
+     * user + agent ceiling chain by delegating to `ProjectHubEngine`.
+     */
+    public async GetEffectiveProjectScope(
+        userId: string,
+        agentIds: readonly string[],
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ProjectPolicyScope> {
+        const md = provider ?? Metadata.Provider;
+        const effectiveAgents = this.deduplicateOrderedAgentIds(agentIds);
+        return ProjectHubEngine.Instance.ResolveEffectiveAgentProjectScope(userId, effectiveAgents, contextUser, md);
     }
 
     private deduplicateOrderedAgentIds(agentIds: readonly string[]): string[] {
@@ -1606,6 +1639,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             ) as AgentUserAutoApplyChangeTypeRule[],
             MonitorOwnMailbox: SafeReadPolicyField(policy, 'MonitorOwnMailbox', false) === true,
             MonitorAgentMailbox: SafeReadPolicyField(policy, 'MonitorAgentMailbox', false) === true,
+            ProjectScopeMode: SafeReadPolicyField(policy, 'ProjectScopeMode', 'All'),
             EntityAccessRules: JSON.parse(JSON.stringify(this.resolveEntityRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
             ActionPolicyRules: JSON.parse(JSON.stringify(this.resolveActionRules(policy))) as MJAIAgentUserPolicyEntity_IAgentUserActionPolicyRule[],
             Settings: SafeReadPolicyField(policy, 'Settings', null),
@@ -1666,6 +1700,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             AutoApplyAllowedChangeTypes: ParseAutoApplyAllowedChangeTypesJson(readOld('AutoApplyAllowedChangeTypes')),
             MonitorOwnMailbox: readOld('MonitorOwnMailbox') === true,
             MonitorAgentMailbox: readOld('MonitorAgentMailbox') === true,
+            ProjectScopeMode: readOld('ProjectScopeMode') ?? DEFAULT_AGENT_USER_POLICY_POSTURE.ProjectScopeMode,
             EntityAccessRules: JSON.parse(
                 JSON.stringify(parsedEntityRules)
             ) as MJAIAgentUserPolicyEntity_IAgentUserEntityAccessRule[],
@@ -1708,6 +1743,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             AutoApplyAllowedChangeTypes: [],
             MonitorOwnMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorOwnMailbox,
             MonitorAgentMailbox: DEFAULT_AGENT_USER_POLICY_POSTURE.MonitorAgentMailbox,
+            ProjectScopeMode: DEFAULT_AGENT_USER_POLICY_POSTURE.ProjectScopeMode,
             EntityAccessRules: [],
             ActionPolicyRules: [],
         };
@@ -1752,6 +1788,21 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         if (dataModeRank[nextDataMode] > dataModeRank[effectiveBaseline.DefaultDataAccessMode]) {
             violations.push(
                 `Cannot widen DefaultDataAccessMode from '${effectiveBaseline.DefaultDataAccessMode}' to '${nextDataMode}'.`
+            );
+        }
+
+        const projectScopeRank: Record<MJAIAgentUserPolicyEntity['ProjectScopeMode'], number> = {
+            Include: 0,
+            Exclude: 1,
+            All: 2,
+        };
+        const baselineProjectScopeMode =
+            effectiveBaseline.ProjectScopeMode ?? DEFAULT_AGENT_USER_POLICY_POSTURE.ProjectScopeMode;
+        const nextProjectScopeMode =
+            SafeReadPolicyField(proposed, 'ProjectScopeMode', DEFAULT_AGENT_USER_POLICY_POSTURE.ProjectScopeMode);
+        if (projectScopeRank[nextProjectScopeMode] > projectScopeRank[baselineProjectScopeMode]) {
+            violations.push(
+                `Cannot widen ProjectScopeMode from '${baselineProjectScopeMode}' to '${nextProjectScopeMode}'.`
             );
         }
 
