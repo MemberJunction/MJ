@@ -13,6 +13,7 @@ import {
   DetectEventConflicts,
   FormatCalendarDateKey,
   LayoutTimedEventsForDay,
+  NormalizeCalendarSubjectForSelfMatch,
   RecordItemToCalendarEventModel,
   ResolveCalendarEventCardDensity,
   ResolveCalendarFeatureVisibility,
@@ -139,5 +140,125 @@ describe('@memberjunction/calendar-core L0 engines', () => {
     expect(byId.get('ev-45')?.CardDensity).toBe('compact');
     expect(byId.get('ev-60')?.CardDensity).toBe('standard');
     expect(byId.get('ev-clamped')?.CardDensity).toBe('short');
+  });
+
+  it('deduplicates self-conflict by iCalUId (including rescheduled non-recurring update), ExternalEventID, and normalized subject + start/end', () => {
+    const base = CreateIcfCalendarFixtureEvents('2026-10-15')[0]!;
+    const setupCall: CalendarEventModel = {
+      ...base,
+      ID: 'acct-outlook::primary::evt-setup-1',
+      AccountID: 'acct-outlook',
+      SourceID: 'acct-outlook::primary',
+      ExternalEventID: 'evt-setup-1',
+      SeriesID: null,
+      ICalUID: 'uid-setup-call@company.example',
+      Subject: 'Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+      StartIso: '2026-10-15T14:00:00.000Z',
+      EndIso: '2026-10-15T15:00:00.000Z',
+      IsAllDay: false,
+      IsPrivate: false,
+      ShowAs: 'busy',
+      ResponseStatus: 'Accepted',
+    };
+    const otherMeeting: CalendarEventModel = {
+      ...setupCall,
+      ID: 'acct-outlook::primary::evt-other-2',
+      ExternalEventID: 'evt-other-2',
+      ICalUID: 'uid-other@company.example',
+      Subject: 'Customer Advisory Sync',
+      StartIso: '2026-10-15T14:30:00.000Z',
+      EndIso: '2026-10-15T15:30:00.000Z',
+    };
+    const privateMasked: CalendarEventModel = {
+      ...setupCall,
+      ID: 'acct-outlook::primary::evt-priv-3',
+      ExternalEventID: 'evt-priv-3',
+      ICalUID: null,
+      Subject: 'Private',
+      IsPrivate: true,
+    };
+
+    // 1. Subject normalization strips prefixes cleanly and ignores masked placeholders
+    expect(
+      NormalizeCalendarSubjectForSelfMatch('Updated invitation: Accepted:  Chief of Staff  Setup Call '),
+    ).toBe('chief of staff setup call');
+    expect(NormalizeCalendarSubjectForSelfMatch('Busy')).toBe('');
+    expect(NormalizeCalendarSubjectForSelfMatch('Private')).toBe('');
+    expect(NormalizeCalendarSubjectForSelfMatch('(No Subject)')).toBe('');
+
+    // 2. Rescheduled non-recurring invite update with same ICalUID (14:00-15:00 -> 14:30-15:30) does NOT self-conflict
+    const updateEval = DetectEventConflicts(
+      {
+        StartIso: '2026-10-15T14:30:00.000Z',
+        EndIso: '2026-10-15T15:30:00.000Z',
+        ExcludeICalUID: 'UID-SETUP-CALL@company.example',
+      },
+      [setupCall, otherMeeting],
+    );
+    expect(updateEval.Conflicts.map((c) => c.Subject)).toEqual(['Customer Advisory Sync']);
+
+    // 3. Distinct occurrences of a recurring series (SeriesID set) sharing ICalUID do NOT suppress each other when start differs
+    const seriesOccurrence: CalendarEventModel = {
+      ...setupCall,
+      SeriesID: 'series-master-1',
+    };
+    const seriesEval = DetectEventConflicts(
+      {
+        StartIso: '2026-10-15T14:30:00.000Z',
+        EndIso: '2026-10-15T15:30:00.000Z',
+        ExcludeICalUID: 'uid-setup-call@company.example',
+        ExcludeOccurrenceStartIso: '2026-10-15T14:30:00.000Z',
+      },
+      [seriesOccurrence],
+    );
+    expect(seriesEval.HasBlockingConflict).toBe(true);
+
+    // 4. Fallback subject + exact start/end exclusion when provider IDs and ICalUID are absent or mismatched across calendars
+    const subjectFallbackEval = DetectEventConflicts(
+      {
+        StartIso: '2026-10-15T14:00:00.000Z',
+        EndIso: '2026-10-15T15:00:00.000Z',
+        ExcludeSubject: 'Updated invitation: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+      },
+      [setupCall, otherMeeting, privateMasked],
+    );
+    expect(subjectFallbackEval.Conflicts.map((c) => c.EventID)).toEqual([
+      'acct-outlook::primary::evt-other-2',
+      'acct-outlook::primary::evt-priv-3',
+    ]);
+
+    // 5. Same subject at a DIFFERENT window (partial overlap) is NOT falsely excluded by subject fallback
+    const shiftedWindowEval = DetectEventConflicts(
+      {
+        StartIso: '2026-10-15T14:30:00.000Z',
+        EndIso: '2026-10-15T15:30:00.000Z',
+        ExcludeSubject: 'Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+      },
+      [setupCall],
+    );
+    expect(shiftedWindowEval.HasBlockingConflict).toBe(true);
+
+    // 6. Two provably distinct meetings on the same account with identical subject+time but different non-empty ICalUIDs DO conflict
+    const existingInterview: CalendarEventModel = {
+      ...setupCall,
+      ID: 'acct-outlook::primary::evt-interview-a',
+      ExternalEventID: 'evt-interview-a',
+      ICalUID: 'uid-interview-candidate-a@company.example',
+      Subject: 'Interview',
+      StartIso: '2026-10-15T10:00:00.000Z',
+      EndIso: '2026-10-15T10:30:00.000Z',
+    };
+    const distinctInterviewEval = DetectEventConflicts(
+      {
+        StartIso: '2026-10-15T10:00:00.000Z',
+        EndIso: '2026-10-15T10:30:00.000Z',
+        ExcludeAccountID: 'acct-outlook',
+        ExcludeICalUID: 'uid-interview-candidate-b@company.example',
+        ExcludeSubject: 'Interview',
+      },
+      [existingInterview],
+    );
+    expect(distinctInterviewEval.HasBlockingConflict).toBe(true);
+    expect(distinctInterviewEval.Conflicts.map((c) => c.Subject)).toEqual(['Interview']);
   });
 });

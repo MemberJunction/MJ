@@ -15,6 +15,7 @@ import type {
   InboxMeetingMessageType,
   InboxMeetingOrganizerModel,
   InboxMeetingResponseStatus,
+  InboxMeetingResponseVerb,
   InboxMeetingRsvpAction,
 } from '../types/inbox-models.js';
 
@@ -53,6 +54,176 @@ export interface InboxMeetingAttendeeSummary {
 export interface FormatMeetingScheduleOptions {
   TimeZone?: string;
   Locale?: string;
+}
+
+/** Optional message envelope context used to infer response metadata on legacy Meeting Response rows. */
+export interface InboxMeetingMessageContext {
+  Subject?: string | null;
+  SenderName?: string | null;
+  SenderAddress?: string | null;
+}
+
+/**
+ * Resolve the effective semantic meeting message type, healing legacy persisted rows where
+ * Microsoft Graph's `meetingTenativelyAccepted` enum typo (or missing `@odata.type` check)
+ * caused a non-respondable response notice (`Accepted:` / `Tentative:` / `Declined:`) to be
+ * stored as `MeetingMessageType: 'Request'` with `CanRespond: false`.
+ */
+export function ResolveEffectiveMeetingMessageType(
+  invite: {
+    MeetingMessageType?: InboxMeetingMessageType | null;
+    CanRespond?: boolean;
+    Title?: string;
+    ResponseVerb?: InboxMeetingResponseVerb;
+  } | null | undefined,
+  context?: InboxMeetingMessageContext,
+): InboxMeetingMessageType {
+  if (!invite) return 'Request';
+  const raw = invite.MeetingMessageType ?? 'Request';
+  if (raw === 'Cancellation' || raw === 'Response' || raw === 'Update') {
+    return raw;
+  }
+  if (
+    raw === 'Request' &&
+    invite.CanRespond === false &&
+    (Boolean(invite.ResponseVerb) ||
+      InferMeetingResponseVerbFromSubject(context?.Subject ?? invite.Title) !== undefined)
+  ) {
+    return 'Response';
+  }
+  return raw;
+}
+
+/**
+ * Returns `true` ONLY for actual meeting invitations (`Request`) or invite updates (`Update`).
+ * Meeting Responses (`Accepted`/`Tentative`/`Declined`, including legacy misclassified rows)
+ * and Cancellations must NEVER run calendar conflict checks, show conflict banners, or render
+ * RSVP / "Propose New Time" actions.
+ */
+export function ShouldCheckMeetingInviteConflicts(
+  invite: {
+    MeetingMessageType?: InboxMeetingMessageType | null;
+    CanRespond?: boolean;
+    Title?: string;
+    ResponseVerb?: InboxMeetingResponseVerb;
+  } | null | undefined,
+  context?: InboxMeetingMessageContext,
+): boolean {
+  if (!invite) return false;
+  const kind = ResolveEffectiveMeetingMessageType(invite, context);
+  return kind === 'Request' || kind === 'Update';
+}
+
+/**
+ * Infer a Meeting Response verb (`Accepted`, `Tentative`, or `Declined`) from a standard
+ * Outlook/Google response subject prefix (e.g. `"Accepted: Setup Call"`). Linear, ReDoS-safe.
+ */
+export function InferMeetingResponseVerbFromSubject(
+  subject: string | null | undefined,
+): InboxMeetingResponseVerb | undefined {
+  const trimmed = (subject ?? '').trim().toLowerCase();
+  if (!trimmed) return undefined;
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx <= 0) return undefined;
+  const prefix = trimmed.slice(0, colonIdx).trim().replace(/\s+/g, ' ');
+  if (prefix === 'accepted') return 'Accepted';
+  if (prefix === 'tentative' || prefix === 'tentatively accepted') return 'Tentative';
+  if (prefix === 'declined') return 'Declined';
+  return undefined;
+}
+
+function normalizeResponseVerb(raw: unknown): InboxMeetingResponseVerb | undefined {
+  switch (raw) {
+    case 'Accepted':
+    case 'Tentative':
+    case 'Declined':
+      return raw;
+    default:
+      return undefined;
+  }
+}
+
+function meetingPeopleMatch(
+  a: InboxMeetingOrganizerModel | undefined,
+  b: InboxMeetingOrganizerModel | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const emailA = a.Email.trim().toLowerCase();
+  const emailB = b.Email.trim().toLowerCase();
+  if (emailA && emailB && emailA.includes('@') && emailB.includes('@')) {
+    return emailA === emailB;
+  }
+  const nameA = (a.Name?.trim() || emailA).toLowerCase();
+  const nameB = (b.Name?.trim() || emailB).toLowerCase();
+  return Boolean(nameA && nameB && nameA === nameB);
+}
+
+/**
+ * Resolve the responder (`Name` + `Email`) on a `MeetingMessageType === 'Response'` notice,
+ * falling back cleanly to the message sender envelope when `invite.Responder` is absent.
+ */
+export function ResolveMeetingResponder(
+  invite: InboxMeetingInviteModel,
+  context?: InboxMeetingMessageContext,
+): InboxMeetingOrganizerModel | undefined {
+  if (ResolveEffectiveMeetingMessageType(invite, context) !== 'Response') return undefined;
+  if (invite.Responder && (invite.Responder.Email.trim() || invite.Responder.Name?.trim())) {
+    return invite.Responder;
+  }
+  const senderAddr = context?.SenderAddress?.trim() ?? '';
+  const senderName = context?.SenderName?.trim() ?? '';
+  if (!senderAddr && !senderName) return undefined;
+  return {
+    ...(senderName ? { Name: senderName } : {}),
+    Email: senderAddr || senderName,
+  };
+}
+
+/**
+ * Resolve the specific RSVP decision (`Accepted` / `Tentative` / `Declined`) on a Meeting Response.
+ * Prefers the explicit parser-extracted `ResponseVerb`, then matches the responder in `Attendees`,
+ * and finally falls back to the subject prefix for legacy persisted rows.
+ */
+export function ResolveMeetingResponseVerb(
+  invite: InboxMeetingInviteModel,
+  context?: InboxMeetingMessageContext,
+): InboxMeetingResponseVerb | undefined {
+  if (ResolveEffectiveMeetingMessageType(invite, context) !== 'Response') return undefined;
+  if (invite.ResponseVerb) return invite.ResponseVerb;
+
+  const responder = ResolveMeetingResponder(invite, context);
+  const responderEmail = responder?.Email.trim().toLowerCase() ?? '';
+  if (responderEmail) {
+    const matched = invite.Attendees.find(
+      (a) => a.Email.trim().toLowerCase() === responderEmail,
+    );
+    const attVerb = normalizeResponseVerb(matched?.ResponseStatus);
+    if (attVerb) return attVerb;
+  }
+  return InferMeetingResponseVerbFromSubject(context?.Subject ?? invite.Title);
+}
+
+/**
+ * Resolve the true meeting Organizer for display.
+ * On `MeetingMessageType === 'Response'` (including legacy misclassified rows), rejects any
+ * polluted `Organizer` that matches the responder (e.g. legacy rows where `msg.from` was copied
+ * into `Organizer`) so the UI never misattributes a responder as the meeting's organizer.
+ */
+export function ResolveMeetingOrganizer(
+  invite: InboxMeetingInviteModel,
+  context?: InboxMeetingMessageContext,
+): InboxMeetingOrganizerModel | undefined {
+  if (!invite.Organizer || (!invite.Organizer.Email.trim() && !invite.Organizer.Name?.trim())) {
+    return undefined;
+  }
+  if (ResolveEffectiveMeetingMessageType(invite, context) !== 'Response') {
+    return invite.Organizer;
+  }
+  const responder = ResolveMeetingResponder(invite, context);
+  if (responder && meetingPeopleMatch(invite.Organizer, responder)) {
+    return undefined;
+  }
+  return invite.Organizer;
 }
 
 function normalizeIntlSpaces(value: string): string {
@@ -264,10 +435,17 @@ export function NormalizeMeetingInvite(raw: unknown): InboxMeetingInviteModel | 
   const location = typeof rec['Location'] === 'string' && rec['Location'].trim() ? rec['Location'].trim() : undefined;
   const joinUrl = ValidateSafeMeetingJoinUrl(rec['JoinUrl']);
   const joinProvider = normalizeJoinProvider(rec['JoinProvider'], joinUrl);
-  const organizer = normalizeOrganizer(rec['Organizer']);
+  const rawOrganizer = normalizeOrganizer(rec['Organizer']);
+  const responder = normalizeOrganizer(rec['Responder']);
+  const responseVerb = normalizeResponseVerb(rec['ResponseVerb']);
   const attendees = normalizeAttendees(rec['Attendees']);
   const myResponseStatus = normalizeResponseStatus(rec['MyResponseStatus']);
   const meetingMessageType = normalizeMessageType(rec['MeetingMessageType']);
+  // Guard against responder-as-organizer pollution on Meeting Response payloads
+  const organizer =
+    meetingMessageType === 'Response' && rawOrganizer && responder && meetingPeopleMatch(rawOrganizer, responder)
+      ? undefined
+      : rawOrganizer;
   const canRespond =
     Boolean(rec['CanRespond']) &&
     meetingMessageType !== 'Cancellation' &&
@@ -287,6 +465,8 @@ export function NormalizeMeetingInvite(raw: unknown): InboxMeetingInviteModel | 
     ...(joinUrl ? { JoinUrl: joinUrl } : {}),
     ...(joinProvider ? { JoinProvider: joinProvider } : {}),
     ...(organizer ? { Organizer: organizer } : {}),
+    ...(responder ? { Responder: responder } : {}),
+    ...(responseVerb ? { ResponseVerb: responseVerb } : {}),
     Attendees: attendees,
     MyResponseStatus: myResponseStatus,
     MeetingMessageType: meetingMessageType,
@@ -346,10 +526,45 @@ export function FormatMeetingJoinButtonLabel(provider?: InboxMeetingJoinProvider
   }
 }
 
-/** Derive the Meeting Status Pill label and semantic tone from the invite state. */
-export function FormatMeetingStatusPill(invite: InboxMeetingInviteModel): InboxMeetingStatusPillInfo {
-  if (invite.MeetingMessageType === 'Cancellation') {
+/** Derive the Meeting Status Pill label and semantic tone from the invite or response state. */
+export function FormatMeetingStatusPill(
+  invite: InboxMeetingInviteModel,
+  context?: InboxMeetingMessageContext,
+): InboxMeetingStatusPillInfo {
+  const effectiveType = ResolveEffectiveMeetingMessageType(invite, context);
+  if (effectiveType === 'Cancellation') {
     return { Label: 'Cancelled', CompactLabel: 'Cancelled', Tone: 'cancelled' };
+  }
+  if (effectiveType === 'Response') {
+    const verb = ResolveMeetingResponseVerb(invite, context);
+    const responder = ResolveMeetingResponder(invite, context);
+    const responderName = responder?.Name?.trim() || responder?.Email?.trim() || '';
+    if (verb === 'Accepted') {
+      return {
+        Label: responderName ? `Accepted by ${responderName}` : 'Accepted',
+        CompactLabel: 'Accepted',
+        Tone: 'accepted',
+      };
+    }
+    if (verb === 'Tentative') {
+      return {
+        Label: responderName ? `Tentative by ${responderName}` : 'Tentative',
+        CompactLabel: 'Tentative',
+        Tone: 'tentative',
+      };
+    }
+    if (verb === 'Declined') {
+      return {
+        Label: responderName ? `Declined by ${responderName}` : 'Declined',
+        CompactLabel: 'Declined',
+        Tone: 'declined',
+      };
+    }
+    return {
+      Label: responderName ? `Response from ${responderName}` : 'Meeting Response',
+      CompactLabel: 'Response',
+      Tone: 'invite',
+    };
   }
   if (invite.MyResponseStatus === 'Accepted') {
     return { Label: 'Accepted', CompactLabel: 'Accepted', Tone: 'accepted' };
@@ -360,11 +575,8 @@ export function FormatMeetingStatusPill(invite: InboxMeetingInviteModel): InboxM
   if (invite.MyResponseStatus === 'Declined') {
     return { Label: 'Declined', CompactLabel: 'Declined', Tone: 'declined' };
   }
-  if (invite.MeetingMessageType === 'Update') {
+  if (effectiveType === 'Update') {
     return { Label: 'Updated Invite', CompactLabel: 'Updated', Tone: 'update' };
-  }
-  if (invite.MeetingMessageType === 'Response') {
-    return { Label: 'Meeting Response', CompactLabel: 'Response', Tone: 'invite' };
   }
   return { Label: 'Meeting Invite', CompactLabel: 'Invite', Tone: 'invite' };
 }

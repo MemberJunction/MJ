@@ -144,6 +144,8 @@ function projectMeetingInvite(
     invite.JoinUrl ?? '',
     invite.JoinProvider ?? '',
     invite.Organizer ? [invite.Organizer.Name ?? '', invite.Organizer.Email] : null,
+    invite.Responder ? [invite.Responder.Name ?? '', invite.Responder.Email] : null,
+    invite.ResponseVerb ?? '',
     (invite.Attendees ?? []).map((a) => [
       a.Name ?? '',
       a.Email,

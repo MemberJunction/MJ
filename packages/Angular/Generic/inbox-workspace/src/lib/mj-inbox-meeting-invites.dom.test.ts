@@ -11,7 +11,10 @@ import {
   InboxGetEffectiveGovernancePolicyOperation,
   InboxGetAgentSlotContributionsOperation,
 } from '@memberjunction/core-entities';
-import type { InboxMeetingInviteModel } from '@memberjunction/inbox-core';
+import {
+  CreateFailClosedGovernancePolicy,
+  type InboxMeetingInviteModel,
+} from '@memberjunction/inbox-core';
 import { MJInboxWorkspaceController } from '@memberjunction/inbox-core/dom';
 import { InboxRemoteDataAdapter, ScrubRevokedThreadState } from './inbox-remote-adapter.js';
 
@@ -220,6 +223,142 @@ describe('InboxRemoteDataAdapter MeetingInvite hydration, RSVP & revocation scru
       // Revocation scrubbing clears MeetingInvite cleanly
       const scrubbed = ScrubRevokedThreadState(hydrated);
       expect(scrubbed.MeetingInvite).toBeNull();
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
+
+  it('renders Meeting Response card without conflict check, Propose New Time, RSVP bar, or bogus responder-as-organizer', async () => {
+    const responseInvite: InboxMeetingInviteModel = {
+      EventID: 'AAMk-evt-setup-call',
+      UID: 'uid-setup-call@example.com',
+      Title: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+      StartISO: '2026-12-29T20:00:00.000Z',
+      EndISO: '2026-12-29T20:30:00.000Z',
+      Organizer: { Name: 'Shankar Sundarajan', Email: 'shankar@example.com' }, // legacy polluted row
+      Attendees: [],
+      MyResponseStatus: 'Organizer',
+      MeetingMessageType: 'Response',
+      CanRespond: false,
+    };
+
+    const onCheckInviteConflicts = vi.fn(async () => ({
+      CheckedSourceCount: 1,
+      Result: {
+        CheckedAtIso: '2026-12-28T16:00:00.000Z',
+        IsComplete: true,
+        UncheckedSources: [],
+        Conflicts: [
+          {
+            SourceID: 'acct-1::primary',
+            SourceLabel: 'Outlook',
+            StartIso: responseInvite.StartISO,
+            EndIso: responseInvite.EndISO,
+            Status: 'busy' as const,
+            Subject: 'Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+          },
+        ],
+        TentativeWarnings: [],
+        TimelineBlocks: [],
+        SuggestedSlots: [
+          {
+            StartIso: '2026-12-29T21:00:00.000Z',
+            EndIso: '2026-12-29T21:30:00.000Z',
+            DurationMinutes: 30,
+            Label: 'Tue, Dec 29, 3:00 – 3:30 PM',
+            AllSourcesFree: true,
+          },
+        ],
+      },
+    }));
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ChannelTypes: [],
+        Accounts: [],
+        Threads: [
+          {
+            ID: THR_INVITE_ID,
+            AccountID: ACCT_OUTLOOK_ID,
+            ChannelTypeID: CT_OUTLOOK_ID,
+            ChannelDisplayName: 'Outlook',
+            ChannelDriverClass: 'OutlookGraph',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Mail',
+            SourceChannelKind: 'Email',
+            Subject: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+            Snippet: 'Shankar Sundarajan has accepted this invitation.',
+            SenderName: 'Shankar Sundarajan',
+            SenderAddress: 'shankar@example.com',
+            Participants: [],
+            LastActivityAt: '2026-12-28T16:00:00.000Z',
+            Status: 'Open',
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 1,
+            MessagesPerHour: 1,
+            MentionsCurrentUser: false,
+            Tags: [],
+            EntityLinks: [],
+            MeetingInvite: responseInvite,
+            IsHydrated: true,
+            Messages: [
+              {
+                ID: MSG_INVITE_ID,
+                ThreadID: THR_INVITE_ID,
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SourceChannelKind: 'Email',
+                SenderName: 'Shankar Sundarajan',
+                SenderAddress: 'shankar@example.com',
+                Recipients: [],
+                Subject: 'Accepted: Chief of Staff and MJ Inbox - First Testing Group - Setup Call',
+                BodyPlainText: 'Shankar Sundarajan has accepted this invitation.',
+                SentOrReceivedAt: '2026-12-28T16:00:00.000Z',
+                IsExternalAudience: false,
+                MeetingInvite: responseInvite,
+              },
+            ],
+          },
+        ],
+        MessagesByThread: {},
+        EntityLinksByThread: {},
+        Rules: [],
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+        Governance: { EffectivePolicy: CreateFailClosedGovernancePolicy(), LockedByTier: {}, AppliedPolicyIDs: [] },
+      },
+      Callbacks: {
+        OnCheckInviteConflicts: onCheckInviteConflicts,
+      },
+      CurrentUserAddress: 'amith@example.com',
+    });
+    ws.Mount(host);
+    await new Promise((r) => setTimeout(r, 0));
+
+    try {
+      expect(onCheckInviteConflicts).not.toHaveBeenCalled();
+      expect(host.querySelector(`[data-testid="inbox-meeting-conflict-${MSG_INVITE_ID}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="inbox-meeting-propose-${MSG_INVITE_ID}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="inbox-meeting-rsvp-bar-${MSG_INVITE_ID}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="inbox-meeting-status-${MSG_INVITE_ID}"]`)?.textContent).toBe(
+        'Accepted by Shankar Sundarajan',
+      );
+      expect(host.querySelector(`[data-testid="inbox-meeting-organizer-${MSG_INVITE_ID}"]`)).toBeNull();
+      expect(host.querySelector(`[data-testid="inbox-meeting-responder-${MSG_INVITE_ID}"]`)?.textContent).toContain(
+        'Response from Shankar Sundarajan',
+      );
+      expect(host.textContent).not.toContain('Organizer: Shankar Sundarajan');
     } finally {
       ws.Destroy();
       host.remove();

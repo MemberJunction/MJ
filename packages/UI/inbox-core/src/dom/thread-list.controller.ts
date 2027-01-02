@@ -2374,20 +2374,43 @@ export class MJInboxThreadListController {
     return snippetEl;
   }
 
-  private resolveThreadMeetingInvite(thread: InboxThreadModel): InboxMeetingInviteModel | null {
-    if (thread.MeetingInvite) return thread.MeetingInvite;
+  private resolveThreadMeetingInviteWithContext(thread: InboxThreadModel): {
+    Invite: InboxMeetingInviteModel;
+    Subject?: string | null;
+    SenderName?: string | null;
+    SenderAddress?: string | null;
+  } | null {
     for (let i = thread.Messages.length - 1; i >= 0; i--) {
-      if (thread.Messages[i]?.MeetingInvite) {
-        return thread.Messages[i]!.MeetingInvite ?? null;
+      const msg = thread.Messages[i];
+      if (msg?.MeetingInvite) {
+        return {
+          Invite: msg.MeetingInvite,
+          Subject: msg.Subject,
+          SenderName: msg.SenderName,
+          SenderAddress: msg.SenderAddress,
+        };
       }
+    }
+    if (thread.MeetingInvite) {
+      return {
+        Invite: thread.MeetingInvite,
+        Subject: thread.Subject,
+        SenderName: thread.SenderName,
+        SenderAddress: thread.SenderAddress,
+      };
     }
     return null;
   }
 
   private buildThreadMeetingPreview(doc: Document, thread: InboxThreadModel): HTMLElement | null {
-    const invite = this.resolveThreadMeetingInvite(thread);
-    if (!invite) return null;
-    const pillInfo = FormatMeetingStatusPill(invite);
+    const resolved = this.resolveThreadMeetingInviteWithContext(thread);
+    if (!resolved) return null;
+    const { Invite: invite } = resolved;
+    const pillInfo = FormatMeetingStatusPill(invite, {
+      Subject: resolved.Subject,
+      SenderName: resolved.SenderName,
+      SenderAddress: resolved.SenderAddress,
+    });
     const preview = CreateEl(doc, 'div', 'mj-inbox-thread-meeting-preview');
     preview.dataset['testid'] = `inbox-thread-meeting-preview-${thread.ID}`;
     preview.dataset['tone'] = pillInfo.Tone;
@@ -2395,7 +2418,7 @@ export class MJInboxThreadListController {
     const icon = CreateEl(
       doc,
       'i',
-      invite.MeetingMessageType === 'Cancellation'
+      pillInfo.Tone === 'cancelled' || pillInfo.Tone === 'declined'
         ? 'fa-regular fa-calendar-xmark'
         : 'fa-regular fa-calendar',
     );

@@ -1521,7 +1521,10 @@ export type InboxMeetingMessageType = 'Request' | 'Response' | 'Cancellation' | 
 /** Action verb sent when responding to a meeting invite. */
 export type InboxMeetingRsvpAction = 'Accept' | 'TentativelyAccept' | 'Decline';
 
-/** Organizer descriptor on a normalized meeting invite. */
+/** Specific RSVP decision carried on a Meeting Response notice (`Accepted` / `Tentative` / `Declined`). */
+export type InboxMeetingResponseVerb = 'Accepted' | 'Tentative' | 'Declined';
+
+/** Organizer or responder descriptor on a normalized meeting invite/response. */
 export interface InboxMeetingOrganizerModel {
   Name?: string;
   Email: string;
@@ -1562,8 +1565,12 @@ export interface InboxMeetingInviteModel {
   JoinUrl?: string;
   /** Recognized conferencing provider for {@link JoinUrl}. */
   JoinProvider?: InboxMeetingJoinProvider;
-  /** Meeting organizer (name + email). */
+  /** Meeting organizer (name + email). Never populated with the responder on `Response` messages. */
   Organizer?: InboxMeetingOrganizerModel;
+  /** Attendee who sent a `MeetingMessageType === 'Response'` notice (strictly separate from `Organizer`). */
+  Responder?: InboxMeetingOrganizerModel;
+  /** Specific decision sent by {@link Responder} on a `Response` message (`Accepted` / `Tentative` / `Declined`). */
+  ResponseVerb?: InboxMeetingResponseVerb;
   /** Attendee list with role and current RSVP status. */
   Attendees: InboxMeetingAttendeeModel[];
   /** Current user's RSVP status. */
