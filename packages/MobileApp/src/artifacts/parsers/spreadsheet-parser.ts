@@ -490,7 +490,10 @@ function parseMatrixSheet(
 export function FormatWorksheetAsTsv(sheet: ParsedWorksheet): string {
     if (sheet.Rows.length === 0) return '';
     const maxCol = sheet.TotalColumnCount || sheet.Columns.length;
-    if (maxCol > SPARSE_COLUMN_THRESHOLD) {
+    // Switch to explicit coordinate pairs ONLY when columns have sparse gaps (e.g., A1 + XFD1 where
+    // Columns.length === 2 << TotalColumnCount === 16384), keeping dense wide rows as standard TSV.
+    const hasSparseColumnGaps = sheet.Columns.length > 0 && sheet.Columns.length < maxCol;
+    if (hasSparseColumnGaps) {
         const lines: string[] = ['Cell\tValue'];
         for (const row of sheet.Rows) {
             for (const cell of row.Cells) {
@@ -600,7 +603,7 @@ export function ParseWorkbookArtifact(parsed: unknown): ParsedWorkbook | null {
         const sheets: ParsedWorksheet[] = [];
         let idx = 0;
         for (const [sheetName, sheetVal] of Object.entries(parsed.sheets)) {
-            if (Array.isArray(sheetVal) && sheetVal.some(Array.isArray)) {
+            if (Array.isArray(sheetVal) && (sheetVal.length === 0 || sheetVal.some(Array.isArray))) {
                 sheets.push(parseMatrixSheet(sheetName, `sheet-${idx + 1}`, sheetVal.filter(Array.isArray) as unknown[][]));
             } else if (Array.isArray(sheetVal) && sheetVal.some(isRecord)) {
                 const parsedSheet = parseGenericSheetObject({ name: sheetName, rows: sheetVal }, idx);

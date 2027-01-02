@@ -2155,11 +2155,25 @@ describe('Adversarial Review Regression Tests (P0 & P1)', () => {
         expect(xfdCopy).toContain('XFD1\tRight');
         expect(xfdCopy).not.toBe('Left\tRight');
 
-        // 3. Object-map sheets with null matrix rows `{ sheets: { A: [["Name"], null, ["John"]] } }` parse cleanly
-        const mapSheetWb = ParseWorkbookArtifact({ sheets: { A: [['Name'], null, ['John']] } });
+        // 3. Object-map sheets with null matrix rows AND empty array tabs `{ sheets: { A: [], B: [["Name"], null, ["John"]] } }` parse cleanly
+        const mapSheetWb = ParseWorkbookArtifact({ sheets: { A: [], B: [['Name'], null, ['John']] } });
         expect(mapSheetWb).not.toBeNull();
-        expect(mapSheetWb?.Sheets[0]?.Name).toBe('A');
-        expect(mapSheetWb?.Sheets[0]?.PopulatedCellCount).toBe(2);
+        expect(mapSheetWb?.Sheets.map((s) => s.Name)).toEqual(['A', 'B']);
+        expect(mapSheetWb?.Sheets[0]?.Rows).toHaveLength(0);
+        expect(mapSheetWb?.Sheets[1]?.PopulatedCellCount).toBe(2);
+
+        // 3b. Dense 513-column row copies as ONE tab-separated row (not 514 Cell/Value rows)
+        const dense513Json = JSON.stringify({
+            sheets: [{ name: 'Dense513', rows: [Array.from({ length: 513 }, (_, c) => `C${c + 1}`)] }],
+        });
+        const dense513Copy = ExtractCopyableArtifactText({
+            Name: 'Dense513',
+            TypeName: 'Excel Spreadsheet',
+            Kind: 'spreadsheet',
+            Content: dense513Json,
+        });
+        expect(dense513Copy.split('\n')).toHaveLength(1);
+        expect(dense513Copy.split('\t')).toHaveLength(513);
 
         // 4. Indented :::mj-block directives inside slides render cleanly AND sanitize in Copy/Share
         const indentedSlideJson = JSON.stringify({
