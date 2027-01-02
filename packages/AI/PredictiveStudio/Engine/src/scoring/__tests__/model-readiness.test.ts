@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
@@ -22,6 +22,8 @@ import type { AutoTrainRequest, IMLModelLoader, IModelAutoTrainer, ISidecarPredi
 import { FeatureAssemblyExecutor } from '../../feature-assembly';
 import type { IFeatureDataAccess, FetchRowsParams, FetchRowsResult } from '../../feature-assembly';
 import { GateTestStore, GateWorld, type Row } from '../../__tests__/fakes/gate-test-store';
+import { MEMBERSHIPS, MEMBERSHIPS_ID, ScoringServiceWorld, VIEW_AUTH_ID } from '../../__tests__/fakes/scoring-service-world';
+import { StoredRowReads } from '../../registry/stored-row-reads';
 import { SnapshotHash } from '../../snapshot/snapshot-hash';
 
 /** The models in these tests are legacy models: their pipelines point at no Prediction Unit. */
@@ -57,6 +59,10 @@ class FakeModel {
     featureSteps: { Steps: [{ Id: 's1', Kind: 'select', Columns: ['tenure'] }] },
     asOfStrategy: { Mode: 'none' },
   });
+  public PipelineID: string | null = null;
+  public Version = 1;
+  public FeatureSchemaHash: string | null = null;
+  public OutputSemantics: string | null = null;
   public ArtifactStatus: MJMLModelEntity['ArtifactStatus'] = 'verified';
   public ArtifactCheckedAt: Date | null = null;
   public ArtifactSha256: string | null;
@@ -66,8 +72,10 @@ class FakeModel {
   /** The row the store holds for this model. */
   public ToRow(): Row {
     return {
-      ID: this.ID, Status: this.Status, FittedPreprocessing: this.FittedPreprocessing, FeatureSchema: this.FeatureSchema, ProblemType: this.ProblemType,
-      TargetVariable: this.TargetVariable, Lineage: this.Lineage, ArtifactStatus: this.ArtifactStatus, ArtifactCheckedAt: this.ArtifactCheckedAt,
+      ID: this.ID, PipelineID: this.PipelineID, Version: this.Version, Status: this.Status, FittedPreprocessing: this.FittedPreprocessing,
+      FeatureSchema: this.FeatureSchema, FeatureSchemaHash: this.FeatureSchemaHash, ProblemType: this.ProblemType,
+      TargetVariable: this.TargetVariable, OutputSemantics: this.OutputSemantics, Lineage: this.Lineage,
+      ArtifactStatus: this.ArtifactStatus, ArtifactCheckedAt: this.ArtifactCheckedAt,
       ArtifactSha256: this.ArtifactSha256, ArtifactFileID: this.ArtifactFileID,
     };
   }
@@ -105,14 +113,49 @@ class TestAssembler extends FeatureAssemblyExecutor {
   }
 }
 
+interface FakeAutoTrainerOptions {
+  readonly insertBinding?: boolean;
+  readonly targetEntityId?: string;
+  readonly targetEntity?: string;
+  readonly featureSchema?: readonly FeatureSchemaEntry[];
+  readonly outputSemantics?: string;
+}
+
 /** Auto-trainer fake: records the request and "trains" by storing a new model. */
 class FakeAutoTrainer implements IModelAutoTrainer {
   public Requests: AutoTrainRequest[] = [];
-  constructor(private readonly models: GateTestStore, private readonly artifacts: InMemoryArtifactLoader) {}
+  private readonly insertBinding: boolean;
+  constructor(
+    private readonly models: GateTestStore,
+    private readonly artifacts: InMemoryArtifactLoader,
+    private readonly options: FakeAutoTrainerOptions = {},
+  ) {
+    this.insertBinding = options.insertBinding === true;
+  }
   async EnsureTrainedModel(request: AutoTrainRequest): Promise<string> {
     this.Requests.push(request);
-    this.models.Insert('MJ: ML Models', new FakeModel('trained-1', 'file-trained').ToRow());
+    const trained = new FakeModel('trained-1', 'file-trained');
+    trained.PipelineID = request.pipelineId;
+    trained.Version = 2;
+    if (this.options.featureSchema) trained.FeatureSchema = JSON.stringify(this.options.featureSchema);
+    if (this.options.outputSemantics) trained.OutputSemantics = this.options.outputSemantics;
+    this.models.Insert('MJ: ML Models', trained.ToRow());
     this.artifacts.Set('file-trained', new TextEncoder().encode('trained-bytes'));
+    if (this.insertBinding) {
+      this.models.Insert('MJ: ML Model Scoring Bindings', {
+        ID: 'binding-trained-1',
+        MLTrainingPipelineID: request.pipelineId,
+        FeatureName: request.binding?.featureName || 'Renewal',
+        TargetEntityID: this.options.targetEntityId || MEMBERSHIPS_ID,
+        TargetEntity: this.options.targetEntity || MEMBERSHIPS,
+        TargetColumn: request.binding?.targetColumn || null,
+        TargetColumnSource: request.binding?.targetColumnSource || null,
+        Status: 'Active',
+        Mode: request.binding?.mode || 'OnDemand',
+        ViewAuthorizationID: request.binding?.viewAuthorizationId || VIEW_AUTH_ID,
+        RecordProcessID: request.recordProcessId,
+      });
+    }
     return 'trained-1';
   }
 }
@@ -321,5 +364,111 @@ describe('MLModelInferenceProcessor.Preflight — auto-train reacts to model-not
     expect(trainer.Requests).toEqual([
       { pipelineId: 'pipe-1', currentModelId: 'model-1', recordProcessId: 'rp-1', binding: undefined, processRunId: 'process-run-1', retryAfterHours: 6, notifyOnWithheld: false },
     ]);
+  });
+});
+
+describe('MLModelInferenceProcessor.Preflight — binding created by first-run auto-train', () => {
+  const boundSchema: FeatureSchemaEntry[] = [
+    { Name: 'Tenure', Kind: 'numeric' },
+    { Name: 'Visits', Kind: 'numeric' },
+  ];
+  const boundSemantics = JSON.stringify({ task: { kind: 'binary', classOrder: ['lapsed', 'renewed'], adverseIndex: 0 } });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function setupBound(trained: boolean): {
+    world: ScoringServiceWorld;
+    modelId: string;
+    pipelineId: string;
+    trainer: FakeAutoTrainer;
+    processor: MLModelInferenceProcessor;
+    context: RecordProcessorContext;
+    batch: RecordRef[];
+  } {
+    const world = new ScoringServiceWorld();
+    const model = trained
+      ? world.Model({ Status: 'Published' })
+      : world.Model({ Status: 'Draft', NoArtifactFile: true });
+    const trainer = new FakeAutoTrainer(world.Store, world.Artifacts, {
+      insertBinding: true,
+      targetEntityId: MEMBERSHIPS_ID,
+      targetEntity: MEMBERSHIPS,
+      featureSchema: boundSchema,
+      outputSemantics: boundSemantics,
+    });
+    const deps: MLInferenceDeps = {
+      modelLoader: new StoreModelLoader(),
+      artifactLoader: world.Artifacts,
+      sidecar: world.Sidecar,
+      pipelineUnits: NO_PIPELINE_UNITS,
+      trainingRows: NO_TRAINING_ROWS,
+    };
+    const recordProcessId = 'rp-bound-1';
+    const processor = new MLModelInferenceProcessor(
+      {
+        modelId: model.ID,
+        deps,
+        autoTrain: {
+          pipelineId: model.PipelineID,
+          binding: {
+            featureName: 'Renewal',
+            viewAuthorizationId: VIEW_AUTH_ID,
+            targetColumn: 'Score',
+            targetColumnSource: '$.AdverseProbability',
+          },
+        },
+        autoTrainer: trainer,
+        recordProcessId,
+        scoringSeams: world.Ctx().Seams,
+      },
+      new TestAssembler(),
+    );
+    const context: RecordProcessorContext = {
+      ContextUser: ScoringServiceWorld.User,
+      Provider: world.Provider,
+      RecordProcessID: recordProcessId,
+    };
+    const batch: RecordRef[] = [
+      { EntityID: MEMBERSHIPS_ID, RecordID: 'r1', Record: { ID: 'r1', tenure: 3 } },
+      { EntityID: MEMBERSHIPS_ID, RecordID: 'r2', Record: { ID: 'r2', tenure: 5 } },
+    ];
+    return { world, modelId: model.ID, pipelineId: model.PipelineID, trainer, processor, context, batch };
+  }
+
+  it('scores through the binding auto-train created on the first run', async () => {
+    const { world, processor, context, batch } = setupBound(false);
+    await processor.Preflight(context);
+    const results = await processor.ProcessBatch(batch, context);
+    expect((world.Store.Tables['MJ: Feature Values'] || []).length).toBe(batch.length);
+    expect(results.map((r) => r.Status)).toEqual(['Succeeded', 'Succeeded']);
+  });
+
+  it('reads the binding once when it already exists', async () => {
+    const { world, pipelineId, trainer, processor, context } = setupBound(true);
+    await world.Binding({ PipelineID: pipelineId }, { RecordProcessID: context.RecordProcessID });
+    const ensureSpy = vi.spyOn(trainer, 'EnsureTrainedModel');
+    const readSpy = vi.spyOn(StoredRowReads, 'Run');
+
+    await processor.Preflight(context);
+
+    const bindingReads = readSpy.mock.calls.filter(
+      ([p]) => p.EntityName === 'MJ: ML Model Scoring Bindings' && String(p.ExtraFilter).startsWith('RecordProcessID='),
+    );
+    expect(bindingReads).toHaveLength(1);
+    expect(ensureSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not re-read the binding on a dry run', async () => {
+    const { processor, context } = setupBound(true);
+    const readSpy = vi.spyOn(StoredRowReads, 'Run');
+
+    await processor.Preflight({ ...context, DryRun: true });
+
+    const bindingReads = readSpy.mock.calls.filter(
+      ([p]) => p.EntityName === 'MJ: ML Model Scoring Bindings' && String(p.ExtraFilter).startsWith('RecordProcessID='),
+    );
+    expect(bindingReads).toHaveLength(1);
   });
 });

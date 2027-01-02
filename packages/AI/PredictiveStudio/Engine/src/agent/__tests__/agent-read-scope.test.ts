@@ -74,4 +74,18 @@ describe('A3 attack 6: AgentReadScope.DevelopmentRows reads development rows onl
     expect(scope.Reason).toContain('Years');
     expect(scope.Reason).not.toContain('YearCutoff');
   });
+
+  // MoreCheese M6 rebuild (agent run 77956B7C): a fixed-date unit with a 60-day window, every row censored, was refused
+  // "seeded-random-side-empty ... Target the entity that holds the rows", and the session declined.
+  it('a fixed-date unit whose rows are all censored is refused naming the censored rows, not the seeded carve', async () => {
+    const draft: UnitDraft = {
+      ...YearsDraft(), UnitRows: { kind: 'grain', grainEntity: 'Years', decisionDate: { kind: 'fixed', date: '2026-11-20' }, filter: [] },
+      LabelWindowDays: 60, Censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'now' } },
+    };
+    const scope = await AgentReadScope.DevelopmentRowsWith(draft, deps());
+    expect(scope.Status).toBe('refused');
+    if (scope.Status !== 'refused') return;
+    expect(scope.Reason).toMatch(/all \d+ rows read were excluded — \d+ censored/);
+    expect(scope.Reason).not.toContain('seeded-random');
+  });
 });

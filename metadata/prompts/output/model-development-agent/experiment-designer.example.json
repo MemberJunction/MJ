@@ -7,7 +7,7 @@
       "ProposedExperiments": [
         {
           "Label": "Logistic regression baseline",
-          "AlgorithmName": "LogisticRegression",
+          "AlgorithmName": "Logistic Regression",
           "FeatureSet": [
             "LoginCountLast30Days",
             "TenureMonths",

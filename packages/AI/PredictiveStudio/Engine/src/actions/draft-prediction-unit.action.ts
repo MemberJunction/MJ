@@ -21,7 +21,10 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { AgentReadScope, type AgentRowSet } from '../agent/agent-read-scope';
+import type { UnitRow } from '../prediction-unit/unit-row-reader';
+import { ProtocolDefaults } from '../protocol/protocol-defaults';
 import { PredictiveStudioPipelineBuilder } from '../agent/pipeline-builder';
+import { FeatureResolver } from '../feature-assembly/as-of/feature-resolution';
 import { BasePredictiveStudioAction } from './base-predictive-studio.action';
 export { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
 import { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
@@ -41,6 +44,17 @@ export interface DraftUnitDeps {
    * cannot be counted. Absent: never consulted.
    */
   readonly CountDatedRows?: (entityName: string, column: string) => Promise<number | null>;
+  /**
+   * The earliest and latest value (`yyyy-mm-dd`, UTC) `column` holds on the rows of `entityName` (production: read as
+   * the run's user); null when it holds none or cannot be read. Absent: never consulted.
+   */
+  readonly ReadDateRange?: (entityName: string, column: string) => Promise<DecisionDateRange | null>;
+}
+
+/** The earliest and latest day a decision-date column holds (`yyyy-mm-dd`, UTC). */
+export interface DecisionDateRange {
+  readonly Earliest: string;
+  readonly Latest: string;
 }
 
 /** A drafted unit, or why there is none; never a row. */
@@ -55,13 +69,19 @@ interface ResolvedUnitNames {
   readonly DecisionColumn: string | null;
 }
 
+/** A grain-entity field as {@link DraftPredictionUnitAction.HasPastReadableField} reads it. */
+interface UntrackedGrainField { readonly Name: string; readonly AllowUpdateAPI: boolean; readonly IsVirtual: boolean; readonly IsPrimaryKey: boolean }
+
+/** The grain entity as {@link DraftPredictionUnitAction.UntrackedPastDecisionProblem} reads it. */
+export interface UntrackedGrain { readonly Name: string; readonly TrackRecordChanges?: boolean; readonly Fields?: readonly UntrackedGrainField[] }
+
 /** The task a draft is drafted with, or why it has none (worded as the fix). */
 type TaskOutcome = { readonly Ok: true; readonly Task: TaskType } | { readonly Ok: false; readonly Problem: string };
 
 /** The defaults a proposal leaves to the Action. */
 const DEFAULT_LABEL_WINDOW_DAYS = 1; // the legacy mapping's window: the outcome is the row's stored value
 /** The refusal text of {@link DraftPredictionUnitAction.WindowWithoutDecisionDate}, worded as the fix. */
-const WINDOW_NEEDS_DATE = 'LabelWindowDays is set but DecisionDateColumn is not: with no decision-date column every row is decided today, so no outcome window has closed and every row is censored. Set TargetDefinition.Unit.DecisionDateColumn to a date column of the grain entity (when each row\'s prediction is made), or omit LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
+const WINDOW_NEEDS_DATE = 'LabelWindowDays is set but DecisionDateColumn is not: with no decision-date column every row is decided today, so no outcome window has closed and every row is censored. Set TargetDefinition.Unit.DecisionDateColumn to a date column of the grain entity (when each row\'s prediction is made), or ' + ProtocolDefaults.SNAPSHOT_REPAIR + '.';
 const DEFAULT_DECISION: UnitDraft['DecisionSpec'] = { action: 'review', actorRole: 'analyst', capacityPerPeriod: null, period: 'month' };
 
 /** Draft-only Prediction Unit tool. */
@@ -86,7 +106,28 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
       Provider: provider,
       ReadDevelopmentRows: (unit) => AgentReadScope.DevelopmentRows(unit, provider, params.ContextUser),
       CountDatedRows: (entityName, column) => DraftPredictionUnitAction.CountDatedRows(provider, params, entityName, column),
+      ReadDateRange: (entityName, column) => DraftPredictionUnitAction.ReadDateRange(provider, params, entityName, column),
     };
+  }
+
+  /**
+   * The earliest and latest value of `column` on the rows of `entityName`, read as the run's user (one row each, ordered
+   * by the column); null when the column is not a field of the entity, holds no value, or a read fails. The column name
+   * comes from the entity's metadata, never from the proposal's text.
+   */
+  public static async ReadDateRange(provider: IMetadataProvider, params: RunActionParams, entityName: string, column: string): Promise<DecisionDateRange | null> {
+    const field = provider.EntityByName(entityName)?.Fields.find((f) => f.Name.toLowerCase() === column.trim().toLowerCase());
+    if (!field) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const end = async (direction: 'ASC' | 'DESC'): Promise<string | null> => {
+      const result = await rv.RunView<Record<string, Date | string | null>>({
+        EntityName: entityName, ExtraFilter: `${field.Name} IS NOT NULL`, OrderBy: `${field.Name} ${direction}`, Fields: [field.Name], MaxRows: 1, ResultType: 'simple',
+      }, params.ContextUser);
+      const day = result.Success && result.Results.length > 0 ? UtcDay.ToUtcDay(result.Results[0][field.Name] ?? null) : null;
+      return day === null ? null : UtcDay.UtcDayIso(day);
+    };
+    const [earliest, latest] = await Promise.all([end('ASC'), end('DESC')]);
+    return earliest === null || latest === null ? null : { Earliest: earliest, Latest: latest };
   }
 
   /**
@@ -118,7 +159,8 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     const dateLabel = DraftPredictionUnitAction.DateLabelProblem(target, rule, names);
     if (dateLabel !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [dateLabel] });
     const today = UtcDay.UtcDayIso(deps.Today || new Date());
-    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule);
+    const oneDay = await DraftPredictionUnitAction.OneDecisionDay(proposal, names, deps);
+    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule, oneDay);
     const problems = DraftPredictionUnitAction.ParseProblems(provisional);
     if (problems.length > 0) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems });
     const task = await DraftPredictionUnitAction.TaskOf(target, proposal, provisional, deps);
@@ -128,7 +170,71 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (finalProblems.length > 0) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: finalProblems });
     const preview = await deps.ReadDevelopmentRows(draft);
     if (preview.Status !== 'read') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [preview.Reason] });
+    const late = await DraftPredictionUnitAction.CreatedAfterEveryDecisionProblem(names.Grain.Name, preview.Rows, deps);
+    if (late !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [late] });
+    const untracked = DraftPredictionUnitAction.UntrackedPastDecisionProblem(names.Grain, preview.Rows, deps.Today || new Date(), [names.LabelColumn, names.DecisionColumn]);
+    if (untracked !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [untracked] });
     return { Kind: 'draft', Draft: draft, DevelopmentRows: preview.Rows.length, HoldoutRowsExcluded: preview.HoldoutRowsExcluded, HoldoutRowsRead: 0 };
+  }
+
+  /**
+   * Why a draft cannot train when even the earliest-created record of its grain entity was created after the latest
+   * decision date of its development rows, or null. Training reads every feature as of each row's decision date, and a
+   * record created after that date reads as nothing recorded, so every feature column would be empty on every row and
+   * training would refuse only after the plan was approved (the MoreCheese M6 rebuild: Order Headers back-loaded at
+   * install, decided on their OrderDate). Refusing at the draft lets the Goal Analyst re-plan the unit while it still
+   * can. The creation day is read from `__mj_CreatedAt`; an entity without it, or a range that cannot be read, passes.
+   */
+  public static async CreatedAfterEveryDecisionProblem(grainEntity: string, rows: readonly UnitRow[], deps: DraftUnitDeps): Promise<string | null> {
+    if (!deps.ReadDateRange || rows.length === 0) return null;
+    const latestDecision = UtcDay.UtcDayIso(new Date(DraftPredictionUnitAction.LatestDecisionTime(rows)));
+    const created = await deps.ReadDateRange(grainEntity, '__mj_CreatedAt');
+    if (created === null || created.Earliest <= latestDecision) return null;
+    return `every ${grainEntity} record was created on or after ${created.Earliest}, after the latest decision date of the unit's ` +
+      `${rows.length} development rows (${latestDecision}), so as of each row's decision date nothing about it was recorded and every ` +
+      `feature would be empty. Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}, or name a decision date on or after ${created.Earliest}.`;
+  }
+
+  /**
+   * Why a draft cannot train when its grain entity declares that it does not track Record Changes, every development
+   * row is decided before today, and no field of the entity can be read as of a past day, or null. Training reads each
+   * updatable field of such an entity as of the row's decision day, and with no change history what the field held on a
+   * past day cannot be known, so every row reading it is left out and training refuses only after the plan was approved
+   * (the MoreCheese M1 rebuild: Member Renewal Signals, a virtual entity whose every field is updatable, dated on a
+   * one-day ReferenceDate with a 30-day window). A field that is immutable after creation
+   * ({@link FeatureResolver.IsImmutableAfterCreate}) reads its stored value on any day, and so does a one-hop feature
+   * reached through it, so an entity with one (other than its key, the label and the decision-date column, named in
+   * `notFeatures`) passes: the plan may read only those, and training refuses `decision-date-before-change-history` if
+   * it does not. Only an explicit `false` counts: metadata that does not say passes, as a range that cannot be read does above.
+   */
+  public static UntrackedPastDecisionProblem(grain: UntrackedGrain, rows: readonly UnitRow[], today: Date, notFeatures: readonly (string | null)[] = []): string | null {
+    if (grain.TrackRecordChanges !== false || rows.length === 0) return null;
+    if (DraftPredictionUnitAction.HasPastReadableField(grain, notFeatures)) return null;
+    const latestDecision = UtcDay.UtcDayIso(new Date(DraftPredictionUnitAction.LatestDecisionTime(rows)));
+    const day = UtcDay.UtcDayIso(today);
+    if (latestDecision >= day) return null;
+    return `${grain.Name} does not track Record Changes and every field of it can change, so what its fields held on the unit's decision dates (the latest ${latestDecision}, ` +
+      `before today ${day}) cannot be known: every feature read from it would leave all ${rows.length} development rows out at training. ` +
+      `Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
+  }
+
+  /**
+   * Whether the grain entity has a field, other than its primary key, a system column and the names in `notFeatures`
+   * (compared case-insensitively), whose stored value is its value since creation ({@link FeatureResolver.IsImmutableAfterCreate}).
+   */
+  public static HasPastReadableField(grain: UntrackedGrain, notFeatures: readonly (string | null)[]): boolean {
+    const skip = new Set(notFeatures.filter((n): n is string => typeof n === 'string').map((n) => n.trim().toLowerCase()));
+    return (grain.Fields || []).some((f) => !f.IsPrimaryKey && !skip.has(f.Name.trim().toLowerCase()) && FeatureResolver.IsImmutableAfterCreate(f));
+  }
+
+  /**
+   * The latest decision instant of `rows` (epoch ms), read in one pass: spreading every row into `Math.max` throws a
+   * RangeError once the development read passes the engine's argument limit (about 125k rows in V8). Rows must be non-empty.
+   */
+  public static LatestDecisionTime(rows: readonly UnitRow[]): number {
+    let latest = -Infinity;
+    for (const r of rows) latest = Math.max(latest, r.DecisionDate.getTime());
+    return latest;
   }
 
   /**
@@ -150,20 +256,47 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /**
-   * The proposal as a snapshot of the stored outcome when its decision-date column holds no value on any row of the
-   * grain entity and it sets no label window (Task 14c, A7b N1c Pure Noise 5: "T" is empty on every N1c row, so every
-   * read refused missing-decision-date): a column empty everywhere dates nothing, so every row is decided today, as in
-   * a proposal with no date ({@link NormalizedProposal}). A window needs the date, so a windowed proposal is unchanged
-   * and refused as before; so is one whose column cannot be counted or holds a value somewhere.
+   * The proposal as a snapshot of the stored outcome when its decision-date column dates nothing on the grain entity
+   * ({@link DatesNothing}: no value on any row, or one day on every row) and it sets no label window (Task 14c, A7b N1c
+   * Pure Noise 5: "T" is empty on every N1c row, so every read refused missing-decision-date): such a column orders no
+   * row before another, so every row is decided today, as in a proposal with no date ({@link NormalizedProposal}). A
+   * window needs the date, so a windowed proposal is unchanged ({@link OneDecisionDay} fixes one dated on one day); so
+   * is one whose column cannot be read or holds dates that vary.
    */
   public static async WithoutEmptyDecisionDate(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<UnitProposal> {
-    if (!names.DecisionColumn || proposal.LabelWindowDays || !deps.CountDatedRows) return proposal;
-    const dated = await deps.CountDatedRows(names.Grain.Name, names.DecisionColumn);
-    if (dated !== 0) return proposal;
+    if (!names.DecisionColumn || proposal.LabelWindowDays) return proposal;
+    if (!(await DraftPredictionUnitAction.DatesNothing(names.Grain.Name, names.DecisionColumn, deps))) return proposal;
     const snapshot: UnitProposal = { ...proposal };
     delete snapshot.DecisionDateColumn;
     delete snapshot.DecisionDateOffsetDays;
     return DraftPredictionUnitAction.NormalizedProposal(snapshot);
+  }
+
+  /**
+   * True when `column` dates no row apart from another: it holds no value on any row (counted), or one day on every row
+   * (its earliest and latest values are the same day; the MoreCheese renewal signals' ReferenceDate is 2026-06-20 on all
+   * 2,392 rows, and a draft dated on it carved no holdout: "The cutoff would leave no training rows"). False when it
+   * cannot be read.
+   */
+  public static async DatesNothing(entity: string, column: string, deps: DraftUnitDeps): Promise<boolean> {
+    if (deps.CountDatedRows && (await deps.CountDatedRows(entity, column)) === 0) return true;
+    if (!deps.ReadDateRange) return false;
+    const range = await deps.ReadDateRange(entity, column);
+    return range !== null && range.Earliest === range.Latest;
+  }
+
+  /**
+   * The one day a windowed proposal's decision-date column holds on every row of the grain entity, or null (no window —
+   * {@link WithoutEmptyDecisionDate} drafts that as a snapshot — no column, a range it cannot read, or dates that vary).
+   * Such a column decides every row on that day, so the draft dates its rows with that fixed day (plus the offset)
+   * rather than the column: the label window is kept, and the default holdout is the seeded row hash a fixed decision
+   * date takes, since a date-carved holdout has no earlier day to train on (the MoreCheese renewal signals' ReferenceDate
+   * drafted on the column refused "The cutoff would leave no training rows").
+   */
+  public static async OneDecisionDay(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<string | null> {
+    if (!names.DecisionColumn || !proposal.LabelWindowDays || !deps.ReadDateRange) return null;
+    const range = await deps.ReadDateRange(names.Grain.Name, names.DecisionColumn);
+    return range !== null && range.Earliest === range.Latest ? range.Earliest : null;
   }
 
   /**
@@ -278,8 +411,12 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /** The draft from the resolved names, the proposal's choices and the defaults, with `task` as its task and `rule` as its label. */
-  public static BuildDraft(target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string, rule: LabelRule = { kind: 'column', column: names.LabelColumn }): UnitDraft {
-    const decisionDate = DraftPredictionUnitAction.decisionDate(names.DecisionColumn, proposal.DecisionDateOffsetDays || 0, today);
+  public static BuildDraft(
+    target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string,
+    rule: LabelRule = { kind: 'column', column: names.LabelColumn }, oneDay: string | null = null,
+  ): UnitDraft {
+    const offset = proposal.DecisionDateOffsetDays || 0;
+    const decisionDate = oneDay === null ? DraftPredictionUnitAction.decisionDate(names.DecisionColumn, offset, today) : DraftPredictionUnitAction.fixedDay(oneDay, offset);
     return {
       Name: `${names.Grain.Name} — ${target.TargetVariable} unit`,
       Description: `Drafted by the Model Development Agent from the plan's target (${target.EntityName}.${target.TargetVariable}).`,
@@ -340,6 +477,12 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   private static decisionDate(column: string | null, offsetDays: number, today: string): DecisionDateRule {
     if (column === null) return { kind: 'fixed', date: today, advance: 'each-run' };
     return offsetDays === 0 ? { kind: 'column', column } : { kind: 'column-offset', column, offsetDays };
+  }
+
+  /** A fixed decision date that never moves: `day` (`yyyy-mm-dd`) plus `offsetDays`. */
+  private static fixedDay(day: string, offsetDays: number): DecisionDateRule {
+    const start = UtcDay.ToUtcDay(day);
+    return { kind: 'fixed', date: start === null ? day : UtcDay.UtcDayIso(UtcDay.AddUtcDays(start, offsetDays)) };
   }
 
   /** The censoring a proposal without a window gets (the legacy mapping's): now for a dated unit, the next day for a fixed one. */

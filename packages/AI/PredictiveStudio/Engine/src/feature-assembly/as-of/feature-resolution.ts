@@ -90,7 +90,7 @@ export class FeatureResolver {
    * (`AllowUpdateAPI = 0`), and neither a virtual field (its value is the joined record's value today) nor a `__mj_`
    * system column, both of which MJ also declares not updatable (`__mj_UpdatedAt` changes on every save).
    */
-  public static IsImmutableAfterCreate(field: AssemblyFieldInfo): boolean {
+  public static IsImmutableAfterCreate(field: Pick<AssemblyFieldInfo, 'Name' | 'AllowUpdateAPI' | 'IsVirtual'>): boolean {
     return !field.AllowUpdateAPI && !field.IsVirtual && !field.Name.toLowerCase().startsWith('__mj_');
   }
 

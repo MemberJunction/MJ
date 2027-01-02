@@ -752,3 +752,91 @@ describe('Task 14c: a chat that asks the person nothing while the plan is incomp
     expect(AgentControlPath.Gate('gather', chat('Done.'), PLAN).step).toBe('Chat');
   });
 });
+
+describe('Defect 2: all-empty feature exclusion', () => {
+  const slices = {
+    CandidateFeatures: [
+      { Name: 'SeverityZ', SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'severity' },
+      { Name: 'IPCountry', SourceRef: 'Scn_C4', Kind: 'categorical' as const, Why: 'country' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'LogisticRegression', FeatureSet: ['SeverityZ', 'IPCountry'], Rationale: 'baseline', Priority: 1 }],
+    LeakageNotes: [{ Field: 'ipcountry', Risk: 'none', Action: 'allow' as const }, { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' as const }],
+  };
+
+  it('drops empty features from CandidateFeatures and every FeatureSet and writes the exclude note', () => {
+    const out = AgentControlPath.ExcludeEmptyFeatures(slices, ['IPCountry']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['SeverityZ']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['SeverityZ']);
+    expect(out.LeakageNotes).toEqual([
+      { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' },
+      { Field: 'IPCountry', Risk: 'all values empty in development rows', Action: 'exclude' },
+    ]);
+  });
+
+  it('with no empty features returns the same payload', () => {
+    expect(AgentControlPath.ExcludeEmptyFeatures(slices, [])).toBe(slices);
+  });
+});
+
+describe('MoreCheese M6 rebuild: features training cannot read', () => {
+  const plan = {
+    CandidateSources: [{ Kind: 'Entity' as const, Ref: 'People', Why: 'bill-to' }, { Kind: 'FeaturePipeline' as const, Ref: 'Bio Summaries', Why: 'persisted' }],
+    CandidateFeatures: [
+      { Name: 'OrderType', SourceRef: 'Order Headers', Kind: 'categorical' as const, Why: 'type' },
+      { Name: 'Title', SourceRef: 'People', Kind: 'llm-derived' as const, Why: 'job title' },
+      { Name: 'BioTone', SourceRef: 'Bio Summaries', Kind: 'llm-derived' as const, Why: 'persisted by its pipeline' },
+      { Name: 'NotesVector', SourceRef: 'Order Headers', Kind: 'embedding' as const, Why: 'notes' },
+    ],
+    ProposedExperiments: [{ Label: 'rf', AlgorithmName: 'RandomForest', FeatureSet: ['OrderType', 'Title', 'BioTone', 'NotesVector'], Rationale: 'r', Priority: 1 }],
+    LeakageNotes: [],
+  };
+
+  it('names an llm-derived feature with no Feature Pipeline source and an embedding, never one its pipeline persists', () => {
+    expect(AgentControlPath.UnbuildableFeatures(plan)).toEqual(['Title', 'NotesVector']);
+  });
+
+  it('drops them from every FeatureSet with a note saying what would let training read each', () => {
+    const out = AgentControlPath.ExcludeUnbuildableFeatures(plan, ['Title', 'NotesVector']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['OrderType', 'BioTone']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['OrderType', 'BioTone']);
+    expect(out.LeakageNotes.map((n) => n.Field)).toEqual(['Title', 'NotesVector']);
+    expect(out.LeakageNotes[0].Risk).toContain('list it as numeric or categorical');
+    expect(out.LeakageNotes[1].Risk).toContain('vector embedding step');
+  });
+});
+
+describe('MoreCheese M6 rebuild: the label is never a feature', () => {
+  const plan = {
+    TargetDefinition: { EntityName: 'MJ_BizApps_Orders: Order Headers', TargetVariable: 'TotalGross', ProblemType: 'regression' as const, SuccessMetric: 'RMSE' },
+    CandidateFeatures: [
+      { Name: 'TotalGross', SourceRef: 'MJ_BizApps_Orders: Order Headers', Kind: 'numeric' as const, Why: 'value' },
+      { Name: 'OrderType', SourceRef: 'MJ_BizApps_Orders: Order Headers', Kind: 'categorical' as const, Why: 'type' },
+      { Name: 'totalgross', SourceRef: 'MJ_BizApps_Common: Organizations', Kind: 'numeric' as const, Why: 'org total' },
+    ],
+    ProposedExperiments: [{ Label: 'rf', AlgorithmName: 'Random Forest', FeatureSet: ['TotalGross', 'OrderType'], Rationale: 'trees', Priority: 1 }],
+    LeakageNotes: [],
+  };
+
+  it("finds the label column on the label's own entity, not a same-named column of another entity", () => {
+    expect(AgentControlPath.LabelFeatures(plan)).toEqual(['TotalGross']);
+  });
+
+  it("uses the drafted unit's label column over the target variable", () => {
+    const drafted = { ...plan, TargetDefinition: { ...plan.TargetDefinition, TargetVariable: 'LifetimeValue' }, UnitDraft: { UnitRows: { kind: 'grain' as const, grainEntity: 'MJ_BizApps_Orders: Order Headers', decisionDate: { kind: 'column' as const, column: 'OrderDate' }, filter: [] }, LabelRule: { kind: 'column' as const, column: 'TotalGross' } } };
+    expect(AgentControlPath.LabelFeatures(drafted as Parameters<typeof AgentControlPath.LabelFeatures>[0])).toEqual(['TotalGross']);
+  });
+
+  it('drops the label from CandidateFeatures and every FeatureSet with an exclude note', () => {
+    // Exclusion is by name, as for every other excluded feature (a leakage note names a field, not a source).
+    const out = AgentControlPath.ExcludeLabelFeatures({ ...plan, CandidateFeatures: plan.CandidateFeatures.slice(0, 2) }, ['TotalGross']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['OrderType']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['OrderType']);
+    expect(out.LeakageNotes).toEqual([{ Field: 'TotalGross', Action: 'exclude', Risk: expect.stringContaining('is the label the model predicts') }]);
+  });
+
+  it('a plan whose only feature was the label is no longer complete, so the Data Scout is asked again', () => {
+    const only = { ...plan, Goal: 'CLV', CandidateFeatures: [plan.CandidateFeatures[0]], ProposedExperiments: [{ ...plan.ProposedExperiments[0], FeatureSet: ['TotalGross'] }] };
+    expect(AgentControlPath.IsPlanComplete(only)).toBe(true);
+    expect(AgentControlPath.IsPlanComplete(AgentControlPath.ExcludeLabelFeatures(only, ['TotalGross']))).toBe(false);
+  });
+});

@@ -6,6 +6,7 @@
  */
 import type { BaseEntity, UserInfo } from '@memberjunction/core';
 import type { MJMLPredictionUnitEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { PredictionUnitColumns } from '@memberjunction/predictive-studio-core';
 import type { IPredictionUnitStore } from '../unit-store';
 import type { IEntityFactory } from '../../training/types';
@@ -40,6 +41,10 @@ export class FakeUnitRow implements PredictionUnitColumns {
       this.LatestResult = { CompleteMessage: 'unit save refused' };
       return false;
     }
+    if (this.store.Rows.some((r) => UUIDsEqual(r.LineageRootID, this.LineageRootID) && r.Version === this.Version)) {
+      this.LatestResult = { CompleteMessage: 'duplicate version' };
+      return false;
+    }
     if (!this.ID) this.ID = `U-${this.store.Rows.length + 1}`;
     this.store.Rows.push(this);
     if (this.afterSave !== null) this.afterSave(this);
@@ -72,6 +77,12 @@ export class InMemoryUnitVersions implements IPredictionUnitStore {
   public async LatestVersion(lineageRootId: string): Promise<MJMLPredictionUnitEntity | null> {
     const lineage = this.Rows.filter((r) => r.LineageRootID === lineageRootId).sort((a, b) => b.Version - a.Version);
     return lineage.length === 0 ? null : (lineage[0] as unknown as MJMLPredictionUnitEntity);
+  }
+
+  public async VersionsAfter(lineageRootId: string, version: number): Promise<MJMLPredictionUnitEntity[]> {
+    return this.Rows
+      .filter((r) => UUIDsEqual(r.LineageRootID, lineageRootId) && r.Version > version)
+      .sort((a, b) => a.Version - b.Version) as unknown as MJMLPredictionUnitEntity[];
   }
 }
 

@@ -73,7 +73,13 @@ export type AssemblyRefusal =
   | { readonly kind: 'unsupported-step-kind'; readonly stepId: string; readonly stepKind: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   | { readonly kind: 'invalid-date-in-history'; readonly entity: string; readonly field: string; readonly value: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
   /** A Temporal Spec lag or rolling window asked of a unit whose rows carry no series key (each `grain` row is its own entity), so every series would hold one point and the feature would be empty on every row (D4-181). */
-  | { readonly kind: 'series-without-key'; readonly entity: string; readonly feature: string };  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+  | { readonly kind: 'series-without-key'; readonly entity: string; readonly feature: string }  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
+  /**
+   * A feature column holds no value on any training row. `createdAfterDecision` lists those of `columns` whose every
+   * row was read as missing because its record was created after the row's decision day (records entered, or
+   * back-loaded, after the dates the unit decides on); absent on refusals stored before it was recorded.
+   */
+  | { readonly kind: 'empty-feature-column'; readonly columns: readonly string[]; readonly createdAfterDecision?: readonly string[] };  // case-violation-ok-legacy-back-compat: stored assembly JSON field name
 
 /** Why a scoring call wrote nothing, decided before any assembly. */
 export type ScoringRefusal =

@@ -30,11 +30,13 @@ import {
   EvaluationProtocolRules,
   GUARD_FIELDS,
   InnerScoreSelection,
+  JsonParse,
   UtcDay,
   PredictionUnit,
   TrainingRunResultsParser,
   TrustVerdicts,
   type CandidateSpec,
+  type FeatureStep,
   type FeatureStepWarning,
   type GateOutcome,
   type HyperparameterValue,
@@ -49,6 +51,7 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { ModelingPlanToPipelineConfig, type PipelineConfig } from './modeling-plan-to-pipeline';
+import { PlanMetadataValidator } from './plan-metadata-validator';
 import { TrainingDelegation } from '../operations/delegation';
 import { LifecycleGate } from '../registry/lifecycle-gate';
 import { AutomatedPublisher } from '../registry/automated-publisher';
@@ -94,7 +97,7 @@ const ALGORITHM_ALIASES: Readonly<Record<string, string>> = {
 /** An `MJ: ML Algorithms` row an experiment's algorithm name resolved to. */
 export type ResolvedAlgorithm = Pick<MJMLAlgorithmEntity, 'ID' | 'DriverClass'>;
 /** The `MJ: ML Algorithms` columns an algorithm name is matched on. */
-export type AlgorithmRow = Pick<MJMLAlgorithmEntity, 'ID' | 'Name' | 'DriverClass'>;
+export type AlgorithmRow = Pick<MJMLAlgorithmEntity, 'ID' | 'Name' | 'DriverClass' | 'ProblemTypes'>;
 
 /** Inputs for {@link PredictiveStudioPipelineBuilder.Build}. */
 export interface BuildPredictionInput {
@@ -207,7 +210,7 @@ export interface BuildPredictionResult {
 }
 
 /** One training of the build's pipeline: the engine's result, the leaderboard it produced and its stored gate decision. */
-interface BuildTraining {
+export interface BuildTraining {
   readonly Train: TrainModelResult;
   readonly Leaderboard: MLLeaderboardEntryPayload[];
   /** Null when the completed run stores no gate record. */
@@ -273,6 +276,10 @@ export class PredictiveStudioPipelineBuilder {
     warnings.push(...PredictiveStudioPipelineBuilder.DistinctWarnings(config.warnings));
     const { Pipeline: pipeline, Candidates: candidates } = await this.createBoundPipeline(spec, config, provider, user);
     const training = await this.trainSearch(pipeline, candidates, sidecarVersion, { Draft: spec.ProtocolDraft, Promotion: protocolPromotion }, provider, user);
+    const winnerWarning = await this.RecordSearchWinner(pipeline.ID, training, candidates, provider, user);
+    if (winnerWarning !== null) {
+      warnings.push({ FeatureName: 'Pipeline', Kind: 'search-winner', Reason: winnerWarning });
+    }
     const model = training.Train.model;
     if (model === null) {
       const runOutcome = autoPublish ? await this.publishRun(training.Train.run.ID, initiator, provider, user) : null;
@@ -308,7 +315,7 @@ export class PredictiveStudioPipelineBuilder {
   ): Promise<{ readonly Pipeline: MJMLTrainingPipelineEntity; readonly Candidates: readonly CandidateSpec[] }> {
     const entity = this.preparePipelineConfig(config, provider);
     const approved = PredictiveStudioPipelineBuilder.ApprovedExperiments(spec);
-    const algorithms = await this.resolveAlgorithms([config.algorithmName, ...approved.map((e) => e.AlgorithmName)], provider, user);
+    const algorithms = await this.resolveAlgorithms([config.algorithmName, ...approved.map((e) => e.AlgorithmName)], config.problemType, provider, user);
     const candidates = PredictiveStudioPipelineBuilder.BuildCandidateSpecs(approved, algorithms);
     if (approved.some((e) => (e.FeatureSet || []).length > 0)) {
       LogStatus('PredictiveStudioPipelineBuilder: per-experiment feature sets are not candidates of one search; every candidate uses the pipeline feature schema.');
@@ -379,24 +386,51 @@ export class PredictiveStudioPipelineBuilder {
 
   /**
    * The `MJ: ML Algorithms` row an algorithm name means. Tolerant of LLM naming variation: the display `Name` or the
-   * `DriverClass` matches case- and separator-insensitively, and common short names (`rf`, `xgb`, `linear`, …) are
-   * read as the algorithm they name. Two different rows that both match are refused rather than one being picked.
+   * `DriverClass` matches case- and separator-insensitively, common short names (`rf`, `xgb`, `linear`, …) are read as
+   * the algorithm they name, and sklearn-style suffixes (`Regressor`, `Classifier`) are stripped only when the full
+   * normalized name has no match. When `problemType` is provided, rows whose comma-separated `ProblemTypes` lacks it
+   * are excluded before matching. Two different rows that both match are refused rather than one being picked.
    *
    * @throws Error listing the available algorithms when nothing matches, or naming both rows when two match
    */
-  public static MatchAlgorithm(algorithmName: string, rows: readonly AlgorithmRow[]): ResolvedAlgorithm {
+  public static MatchAlgorithm(algorithmName: string, rows: readonly AlgorithmRow[], problemType?: string): ResolvedAlgorithm {
+    const normalizedProblemType = problemType?.trim().toLowerCase();
+    const eligible = normalizedProblemType
+      ? rows.filter((a) =>
+          (a.ProblemTypes || '')
+            .split(',')
+            .map((p) => p.trim().toLowerCase())
+            .includes(normalizedProblemType),
+        )
+      : rows;
     const normalized = PredictiveStudioPipelineBuilder.normalizeName(algorithmName);
     const want = ALGORITHM_ALIASES[normalized] || normalized;
-    const matches = rows.filter((a) => PredictiveStudioPipelineBuilder.normalizeName(a.Name) === want || PredictiveStudioPipelineBuilder.normalizeName(a.DriverClass) === want);
+    let matches = PredictiveStudioPipelineBuilder.findMatchingAlgorithms(want, eligible);
     if (matches.length === 0) {
-      const available = rows.map((a) => a.Name).join(', ');
-      throw new Error(`Algorithm '${algorithmName}' was not found in MJ: ML Algorithms. Available: ${available || '(none)'}.`);
+      const stripped = normalized.replace(/(regressor|classifier)$/, '');
+      if (stripped.length > 0 && stripped !== normalized) {
+        matches = PredictiveStudioPipelineBuilder.findMatchingAlgorithms(ALGORITHM_ALIASES[stripped] || stripped, eligible);
+      }
+    }
+    if (matches.length === 0) {
+      const available = eligible.map((a) => a.Name).join(', ');
+      const scope = normalizedProblemType ? ` for problem type '${problemType}'` : '';
+      throw new Error(`Algorithm '${algorithmName}' was not found in MJ: ML Algorithms${scope}. Available: ${available || '(none)'}.`);
     }
     if (matches.length > 1) {
       const named = matches.map((a) => `'${a.Name}' (${a.DriverClass}, ${NormalizeUUID(a.ID)})`).join(' and ');
       throw new Error(`Algorithm '${algorithmName}' matches more than one MJ: ML Algorithms row: ${named}; name the algorithm by one of them.`);
     }
     return { ID: matches[0].ID, DriverClass: matches[0].DriverClass };
+  }
+
+  /** Rows whose normalized `Name` or `DriverClass` equals `want`. */
+  private static findMatchingAlgorithms(want: string, rows: readonly AlgorithmRow[]): AlgorithmRow[] {
+    return rows.filter(
+      (a) =>
+        PredictiveStudioPipelineBuilder.normalizeName(a.Name) === want ||
+        PredictiveStudioPipelineBuilder.normalizeName(a.DriverClass) === want,
+    );
   }
 
   /** The resolved algorithm of a name, which {@link resolveAlgorithms} resolved before any row was written. */
@@ -505,14 +539,66 @@ export class PredictiveStudioPipelineBuilder {
   }
 
   /**
-   * Resolve each distinct algorithm name once over one read of `MJ: ML Algorithms` (keys are the names as written in
-   * the plan), so a bad name fails before any row is written.
+   * Records the search winner (`AlgorithmID` and `Hyperparameters`) onto a freshly loaded pipeline row so future
+   * retrains run the winning candidate rather than the plan's primary algorithm. Writes only when the gate decision
+   * outcome is `model` and the finalist matches a candidate by `name`; skips `Save()` when both already match.
+   *
+   * @returns a warning message if the pipeline could not be loaded or saved, otherwise `null`
    */
-  private async resolveAlgorithms(names: readonly string[], provider: IMetadataProvider, user: UserInfo): Promise<ReadonlyMap<string, ResolvedAlgorithm>> {
+  protected async RecordSearchWinner(
+    pipelineId: string,
+    training: BuildTraining,
+    candidates: readonly CandidateSpec[],
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<string | null> {
+    const results = TrainingRunResultsParser.ParseTrainingRunResults(training.Train.run.ValidationResults);
+    if (!results.Ok || results.Value.status !== 'completed' || results.Value.trainer === null || results.Value.gate === null) {
+      return null;
+    }
+    if (results.Value.gate.decision.outcome !== 'model') {
+      return null;
+    }
+    const finalist = results.Value.trainer.finalist;
+    const winner = candidates.find((c) => c.name === finalist);
+    if (!winner) {
+      return null;
+    }
+    const pipeline = await provider.GetEntityObject<MJMLTrainingPipelineEntity>('MJ: ML Training Pipelines', user);
+    if (!(await pipeline.Load(pipelineId))) {
+      return pipeline.LatestResult?.CompleteMessage || `Failed to load pipeline ${pipelineId} to record search winner.`;
+    }
+    if (UUIDsEqual(pipeline.AlgorithmID, winner.algorithmId) && PredictiveStudioPipelineBuilder.hyperparametersEqual(pipeline.Hyperparameters, winner.hyperparameters)) {
+      return null;
+    }
+    pipeline.AlgorithmID = winner.algorithmId;
+    pipeline.Hyperparameters = JSON.stringify(winner.hyperparameters);
+    if (await pipeline.Save()) {
+      return null;
+    }
+    return pipeline.LatestResult?.CompleteMessage || `Failed to save search winner on pipeline ${pipelineId}.`;
+  }
+
+  /** True when the pipeline's stored Hyperparameters JSON represents the exact same key-value entries as `target`. */
+  private static hyperparametersEqual(storedJson: string | null, target: Readonly<Record<string, HyperparameterValue>>): boolean {
+    const raw = storedJson && storedJson.trim().length > 0 ? storedJson : '{}';
+    const parsed = JsonParse.ParseJsonText(raw, 'Hyperparameters');
+    if (!parsed.Ok || !JsonParse.IsJsonObject(parsed.Value)) return false;
+    const stored = parsed.Value;
+    const targetKeys = Object.keys(target);
+    if (Object.keys(stored).length !== targetKeys.length) return false;
+    return targetKeys.every((key) => Object.prototype.hasOwnProperty.call(stored, key) && stored[key] === target[key]);
+  }
+
+  /**
+   * Resolve each distinct algorithm name once over one read of `MJ: ML Algorithms` (keys are the names as written in
+   * the plan), filtered to `problemType`, so a bad or incompatible name fails before any row is written.
+   */
+  private async resolveAlgorithms(names: readonly string[], problemType: string, provider: IMetadataProvider, user: UserInfo): Promise<ReadonlyMap<string, ResolvedAlgorithm>> {
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<AlgorithmRow>({ EntityName: 'MJ: ML Algorithms', Fields: ['ID', 'Name', 'DriverClass'], ResultType: 'simple' }, user);
+    const res = await rv.RunView<AlgorithmRow>({ EntityName: 'MJ: ML Algorithms', Fields: ['ID', 'Name', 'DriverClass', 'ProblemTypes'], ResultType: 'simple' }, user);
     if (!res.Success) throw new Error(`Loading MJ: ML Algorithms failed: ${res.ErrorMessage}`);
-    return new Map([...new Set(names)].map((name) => [name, PredictiveStudioPipelineBuilder.MatchAlgorithm(name, res.Results)] as const));
+    return new Map([...new Set(names)].map((name) => [name, PredictiveStudioPipelineBuilder.MatchAlgorithm(name, res.Results, problemType)] as const));
   }
 
   /**
@@ -563,9 +649,9 @@ export class PredictiveStudioPipelineBuilder {
   /**
    * Validate the whole plan against real metadata BEFORE any row is written or anything trains — so an invalid plan
    * (bad entity / target / feature) fails fast with an actionable message and leaves no orphan pipeline or run rows
-   * behind — and canonicalize its names. Returns the target entity.
+   * behind — and canonicalize its names (and fill `KeyField` on one-hop selects). Returns the target entity.
    */
-  private preparePipelineConfig(config: PipelineConfig, provider: IMetadataProvider): EntityInfo {
+  protected preparePipelineConfig(config: PipelineConfig, provider: IMetadataProvider): EntityInfo {
     const entity = PredictiveStudioPipelineBuilder.ResolveEntity(config.targetEntityName, provider);
     if (!entity) {
       throw new Error(`Target entity '${config.targetEntityName}' was not found in metadata. The plan must reference a real entity.`);
@@ -580,9 +666,26 @@ export class PredictiveStudioPipelineBuilder {
       }
     }
 
+    // Resolve off-target select steps: drop Entity/KeyField on target aliases, or fill canonical Entity and KeyField for one-hop selects.
+    for (const s of config.featureSteps?.Steps || []) {
+      if (s.Kind !== 'select' || !s.Entity) continue;
+      const related = PredictiveStudioPipelineBuilder.ResolveEntity(s.Entity, provider);
+      if (!related) continue;
+      if (UUIDsEqual(related.ID, entity.ID)) {
+        delete s.Entity;
+        delete s.KeyField;
+      } else {
+        s.Entity = related.Name;
+        if (!s.KeyField) {
+          const keyField = PlanMetadataValidator.OneHopKeyField(entity, related);
+          if (keyField) s.KeyField = keyField;
+        }
+      }
+    }
+
     // Sanitize leakage guard deny fields against real entity schema
     this.sanitizeLeakageGuard(config, entity, provider);
-    this.validatePlanFields(config, entity);
+    this.validatePlanFields(config, entity, provider);
     return entity;
   }
 
@@ -653,14 +756,11 @@ export class PredictiveStudioPipelineBuilder {
   }
 
   /**
-   * Validate that the plan's target variable and its `select` feature columns actually exist as fields on
-   * the target entity — throwing a single actionable error (with a sample of the real field names) when
-   * they don't. This turns a would-be mid-train failure (or a garbage model trained on missing columns)
-   * into a fast, correctable "the plan references fields that don't exist" message.
-   *
-   * Also canonicalizes casing to match the real field names on the entity.
+   * Validate that the plan's target variable, `select` steps (target and one-hop keyed), and `onehot` columns
+   * actually exist against real metadata — throwing a single actionable error (with a sample of the real field names)
+   * when they don't. Also canonicalizes casing to match the real field names on each entity.
    */
-  private validatePlanFields(config: PipelineConfig, entity: EntityInfo): void {
+  protected validatePlanFields(config: PipelineConfig, entity: EntityInfo, provider: IMetadataProvider): void {
     const fieldMap = new Map(entity.Fields.map((f) => [f.Name.toLowerCase(), f.Name]));
     const missing: string[] = [];
     if (config.targetVariable) {
@@ -671,18 +771,18 @@ export class PredictiveStudioPipelineBuilder {
         missing.push(`target field '${config.targetVariable}'`);
       }
     }
-    // The plan's steps came from an LLM-written plan, so the column shapes are checked at runtime too.
-    for (const s of config.featureSteps?.Steps || []) {
-      if (s.Kind === 'select' && Array.isArray(s.Columns)) {
-        s.Columns = s.Columns.map((c) => {
-          const canonical = fieldMap.get(c.toLowerCase());
-          if (canonical) return canonical;
-          missing.push(`feature '${c}'`);
-          return c;
-        });
+    const selectedColumns = new Map<string, string>();
+    const selectedBy = new Map<string, string>();
+    const steps = config.featureSteps?.Steps || [];
+    for (const s of steps) {
+      if (s.Kind !== 'select') continue;
+      for (const col of PredictiveStudioPipelineBuilder.validateSelectStep(s, entity, fieldMap, provider, missing)) {
+        PredictiveStudioPipelineBuilder.recordSelectedColumn(col, s, selectedColumns, selectedBy, missing);
       }
+    }
+    for (const s of steps) {
       if (s.Kind === 'onehot' && typeof s.Column === 'string') {
-        const canonical = fieldMap.get(s.Column.toLowerCase());
+        const canonical = selectedColumns.get(s.Column.toLowerCase());
         if (canonical) {
           s.Column = canonical;
         } else {
@@ -696,6 +796,86 @@ export class PredictiveStudioPipelineBuilder {
         `The plan references field(s) that don't exist on '${entity.Name}': ${missing.join(', ')}. Available fields include: ${available}.`,
       );
     }
+  }
+
+  /**
+   * Records one selected column. Feature columns are named by column alone, so the same name selected through two
+   * different selects (two keys to one entity, or a related column named like a target column) would collapse into one
+   * feature column; that is refused, naming both, rather than silently reading one of them (F-026).
+   */
+  private static recordSelectedColumn(
+    col: string,
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    selectedColumns: Map<string, string>,
+    selectedBy: Map<string, string>,
+    missing: string[],
+  ): void {
+    const key = col.toLowerCase();
+    const origin = step.Entity && step.KeyField ? `${step.Entity} through ${step.KeyField}` : 'the target';
+    const earlier = selectedBy.get(key);
+    if (earlier !== undefined && earlier.toLowerCase() !== origin.toLowerCase()) {
+      missing.push(`a distinct name for '${col}' (selected from ${earlier} and from ${origin})`);
+      return;
+    }
+    selectedColumns.set(key, col);
+    selectedBy.set(key, origin);
+  }
+
+  /** Validate one `select` step against the target (or its one-hop related entity and `KeyField`), returning canonicalized valid columns. */
+  private static validateSelectStep(
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    target: EntityInfo,
+    targetFieldMap: ReadonlyMap<string, string>,
+    provider: IMetadataProvider,
+    missing: string[],
+  ): string[] {
+    if (!step.Entity) {
+      return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, targetFieldMap, null, missing);
+    }
+    const related = PredictiveStudioPipelineBuilder.ResolveEntity(step.Entity, provider);
+    if (!related) {
+      missing.push(`entity '${step.Entity}'`);
+      return [];
+    }
+    if (UUIDsEqual(related.ID, target.ID)) {
+      return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, targetFieldMap, null, missing);
+    }
+    if (!step.KeyField) {
+      missing.push(`key field for '${related.Name}'`);
+    } else {
+      // The key must be a target foreign key to this entity, or the join reads another entity's rows (F-026).
+      const canonicalKey = PlanMetadataValidator.NamedKeyField(target, related, step.KeyField);
+      if (canonicalKey) {
+        step.KeyField = canonicalKey;
+      } else {
+        missing.push(targetFieldMap.has(step.KeyField.toLowerCase())
+          ? `key field '${step.KeyField}' (not a foreign key to '${related.Name}')`
+          : `key field '${step.KeyField}'`);
+      }
+    }
+    const relatedFieldMap = new Map(related.Fields.map((f) => [f.Name.toLowerCase(), f.Name]));
+    return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, relatedFieldMap, related.Name, missing);
+  }
+
+  /** Canonicalize `step.Columns` against `fieldMap`, recording missing columns and returning valid canonical names. */
+  private static resolveSelectColumns(
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    fieldMap: ReadonlyMap<string, string>,
+    entityLabel: string | null,
+    missing: string[],
+  ): string[] {
+    if (!Array.isArray(step.Columns)) return [];
+    const valid: string[] = [];
+    step.Columns = step.Columns.map((c) => {
+      const canonical = fieldMap.get(c.toLowerCase());
+      if (canonical) {
+        valid.push(canonical);
+        return canonical;
+      }
+      missing.push(entityLabel ? `feature '${c}' on '${entityLabel}'` : `feature '${c}'`);
+      return c;
+    });
+    return valid;
   }
 
   /**

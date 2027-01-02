@@ -87,4 +87,33 @@ describe('TrainingRefusedError.DescribeTrainingRefusal — the gate stage', () =
     expect(TrainingRefusedError.DescribeTrainingRefusal({ stage: 'gate', reason: { kind: 'missing-comparison', comparison: 'glmVsDummy' } }))
       .toBe('Refused (missing-comparison): the trainer returned no "glmVsDummy" comparison, so the gate cannot be decided.');
   });
+
+  it('states a decision-date-before-change-history refusal with no history as the snapshot repair', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'decision-date-before-change-history', entity: 'MoreCheese: Member Renewal Signals', field: 'TenureDays', historyStart: null, rowsAffected: 2021 } });
+    expect(text).toContain("Refused (decision-date-before-change-history): MoreCheese: Member Renewal Signals.TenureDays cannot be read as of 2021 row(s)' decision dates; it has no change history");
+    expect(text).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+  });
+
+  it('states a decision-date-before-change-history refusal with a late history as a later decision date or the snapshot repair', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'decision-date-before-change-history', entity: 'People', field: 'Status', historyStart: '2026-10-01', rowsAffected: 2 } });
+    expect(text).toContain('its change history starts 2026-10-01. Keep the entity; name a decision date on or after 2026-10-01, or set TargetDefinition.Unit.DecisionDateColumn to ""');
+  });
+
+  it('states an empty-feature-column assembly refusal naming the empty column', () => {
+    expect(TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } }))
+      .toBe('Refused (empty-feature-column): IPCountry has no value on any training row; drop it from the plan.');
+  });
+
+  it('names records created after the decision date, and the repair, when every row of a column was entered after it', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['OrderType', 'Origin'], createdAfterDecision: ['OrderType', 'Origin'] } });
+    expect(text).toContain("Refused (empty-feature-column): OrderType, Origin has no value on any training row because every row's record was created after the row's decision date");
+    expect(text).toContain('set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+    expect(text).toContain('or date decisions on or after the records\' creation.');
+    expect(text).not.toContain('drop it from the plan');
+  });
+
+  it('keeps the drop-it sentence for the empty columns whose records were not created after the decision date', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry', 'OrderType'], createdAfterDecision: ['OrderType'] } });
+    expect(text.startsWith('Refused (empty-feature-column): IPCountry has no value on any training row; drop it from the plan. OrderType has no value')).toBe(true);
+  });
 });

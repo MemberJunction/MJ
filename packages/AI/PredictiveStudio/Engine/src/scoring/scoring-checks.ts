@@ -115,7 +115,7 @@ export class ScoringChecks {
   public static NoEmptyColumn(assembled: ScoringAssembled): ScoringRefusal | null {
     const columns = assembled.Matrix.columns;
     if (assembled.Matrix.rows.length === 0) return columns.length === 0 ? null : { kind: 'nan-or-empty-feature-column', columns: [...columns] };
-    const empty = columns.filter((_, i) => assembled.Matrix.rows.every((row) => ScoringChecks.isEmptyCell(row[i])));
+    const empty = columns.filter((_, i) => assembled.Matrix.rows.every((row) => ScoringChecks.IsEmptyCell(row[i])));
     return empty.length === 0 ? null : { kind: 'nan-or-empty-feature-column', columns: empty };
   }
 
@@ -176,7 +176,7 @@ export class ScoringChecks {
   }
 
   /** A null, missing, empty-text or non-finite number cell. */
-  private static isEmptyCell(cell: string | number | boolean | null | undefined): boolean {
+  public static IsEmptyCell(cell: string | number | boolean | null | undefined): boolean {
     if (cell === null || cell === undefined) return true;
     if (typeof cell === 'number') return !Number.isFinite(cell);
     return typeof cell === 'string' && cell.trim().length === 0;

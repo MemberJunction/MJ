@@ -5,15 +5,15 @@
  * plan's three cases are verbatim; the cases after them are this task's additions.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UserInfo, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
-import { DatabaseProviderStub } from '@memberjunction/unit-testing';
+import { EntityInfo, UserInfo, WellKnownUserSource, type IMetadataProvider } from '@memberjunction/core';
+import { DatabaseProviderStub, EntitiesOnlyProvider } from '@memberjunction/unit-testing';
 import {
   ResourceTypeEngine, type MJMLModelEntity, type MJMLTrainingPipelineEntity, type MJMLTrainingRunEntity, type MJResourceTypeEntity,
 } from '@memberjunction/core-entities';
 import { TrainingRunResultsParser, type Actor, type CandidateSpec, type LeakageFlag, type ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
 
 import { PredictiveStudioPipelineBuilder } from '../pipeline-builder';
-import type { PipelineConfig } from '../modeling-plan-to-pipeline';
+import { ModelingPlanToPipelineConfig, type PipelineConfig } from '../modeling-plan-to-pipeline';
 import { ConsoleCapture } from '../../__tests__/fakes/console-capture';
 import { FakeClock, GateTestStore, GateWorld } from '../../__tests__/fakes/gate-test-store';
 import { RecordingScoringActions } from '../../__tests__/fakes/scoring-action-fakes';
@@ -405,5 +405,121 @@ describe('PredictiveStudioPipelineBuilder publishes through the automated publis
     trainer.NextRun({ outcome: 'model', leakageFlags: [{ kind: 'single-feature-auc', sourceColumn: 'cancelled_flag', heldOutAuc: 0.97 }] });
     const r = await builder.Build({ spec, provider, user, autoPublish: false });
     expect([r.published, r.readyToPublish, r.heldReason, store.Status(r.modelId || '')]).toEqual([false, true, PredictiveStudioPipelineBuilder.KeptInDraftReason, 'Validated']);
+  });
+});
+
+describe('Task 1: one-hop related-entity features in preparePipelineConfig and validatePlanFields', () => {
+  const PEOPLE_ID = '6A1D2E3F-0000-4000-8000-0000000A3501';
+  const YEARS_ID = '6A1D2E3F-0000-4000-8000-0000000A3502';
+  const people = new EntityInfo({
+    ID: PEOPLE_ID, Name: 'People', SchemaName: 'app', BaseTable: 'Person', BaseView: 'vwPeople',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3510', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3511', Name: 'Status', Type: 'nvarchar', Length: 50, Sequence: 2 },
+    ],
+  });
+  const years = new EntityInfo({
+    ID: YEARS_ID, Name: 'App: Years', SchemaName: 'app', BaseTable: 'Years', BaseView: 'vwYears',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3520', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3521', Name: 'PersonID', Type: 'uniqueidentifier', Sequence: 2, RelatedEntityID: PEOPLE_ID },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3522', Name: 'ParentID', Type: 'uniqueidentifier', Sequence: 3, RelatedEntityID: YEARS_ID },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3523', Name: 'EventsAttended', Type: 'int', Sequence: 4 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3524', Name: 'Renewed', Type: 'bit', Sequence: 5 },
+    ],
+  });
+  const oneHopProvider = (): EntitiesOnlyProvider => new EntitiesOnlyProvider([years, people], failingUser);
+
+  class ExposedBuilder extends PredictiveStudioPipelineBuilder {
+    public PrepareConfig(config: PipelineConfig, p: IMetadataProvider): EntityInfo {
+      return this.preparePipelineConfig(config, p);
+    }
+    public ValidateFields(config: PipelineConfig, entity: EntityInfo, p: IMetadataProvider): void {
+      this.validatePlanFields(config, entity, p);
+    }
+  }
+
+  const oneHopSpec = (sourceRef: string): ModelingPlanSpec => ({
+    Goal: 'Predict renewal',
+    TargetDefinition: { EntityName: 'Years', TargetVariable: 'Renewed', ProblemType: 'classification', SuccessMetric: 'AUC' },
+    CandidateSources: [
+      { Kind: 'Entity', Ref: 'Years', Why: 'target' },
+      { Kind: 'Entity', Ref: sourceRef, Why: 'related' },
+    ],
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'events' },
+      { Name: 'Status', SourceRef: sourceRef, Kind: 'categorical', Why: 'status' },
+    ],
+    LeakageNotes: [],
+    ProposedExperiments: [{ Label: 'LR', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Status'], Rationale: 'r', Priority: 1 }],
+    ValidationStrategy: { Strategy: 'holdout', LockedHoldoutFraction: 0.2 },
+    ProposedBudget: {},
+  });
+
+  it('fills KeyField and the canonical Entity for a one-hop select', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('vwPeople'));
+    new ExposedBuilder().PrepareConfig(config, oneHopProvider());
+    expect(config.featureSteps.Steps).toContainEqual(expect.objectContaining({ Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['Status'] }));
+  });
+
+  it('accepts a one-hot step on a one-hop categorical column', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    expect(() => new ExposedBuilder().PrepareConfig(config, oneHopProvider())).not.toThrow();
+  });
+
+  it('rejects a keyed select whose KeyField is not on the target', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [{ Id: 'select-People', Kind: 'select', Entity: 'People', KeyField: 'MissingKeyID', Columns: ['Status'] }],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/MissingKeyID/);
+  });
+
+  it('rejects a keyed select whose KeyField is a target field but not a foreign key to the selected entity (F-026)', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [{ Id: 'select-People', Kind: 'select', Entity: 'People', KeyField: 'ParentID', Columns: ['Status'] }],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/key field 'ParentID' \(not a foreign key to 'People'\)/);
+  });
+
+  it('refuses one column name selected from the target and through a key, rather than collapsing them (F-026)', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [
+        { Id: 'select-raw', Kind: 'select', Columns: ['ID'] },
+        { Id: 'select-People-PersonID', Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['ID'] },
+      ],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/a distinct name for 'ID' \(selected from the target and from People through PersonID\)/);
+  });
+
+  it('accepts the same column selected twice from one source', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [
+        { Id: 'select-People-a', Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['Status'] },
+        { Id: 'select-People-b', Kind: 'select', Entity: 'people', KeyField: 'personid', Columns: ['Status'] },
+      ],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).not.toThrow();
+  });
+
+  it('reads an aliased target select from the target row, not through a self-referencing key', () => {
+    const config = ModelingPlanToPipelineConfig({
+      Goal: 'Predict renewal',
+      TargetDefinition: { EntityName: 'App: Years', TargetVariable: 'Renewed', ProblemType: 'classification', SuccessMetric: 'AUC' },
+      CandidateSources: [{ Kind: 'Entity', Ref: 'App: Years', Why: 'target' }],
+      CandidateFeatures: [{ Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'events' }],
+      LeakageNotes: [],
+      ProposedExperiments: [{ Label: 'LR', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended'], Rationale: 'r', Priority: 1 }],
+      ValidationStrategy: { Strategy: 'holdout', LockedHoldoutFraction: 0.2 },
+      ProposedBudget: {},
+    });
+    new ExposedBuilder().PrepareConfig(config, oneHopProvider());
+    const selectStep = config.featureSteps.Steps.find((s) => s.Kind === 'select');
+    expect(selectStep).toEqual(expect.objectContaining({ Kind: 'select', Columns: ['EventsAttended'] }));
+    expect(selectStep).not.toHaveProperty('Entity');
+    expect(selectStep).not.toHaveProperty('KeyField');
   });
 });

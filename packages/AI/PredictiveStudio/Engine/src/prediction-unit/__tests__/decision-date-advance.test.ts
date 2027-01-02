@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import type { MJMLTrainingPipelineEntity } from '@memberjunction/core-entities';
+import type { BaseEntity, UserInfo } from '@memberjunction/core';
+import type { MJMLPredictionUnitEntity, MJMLTrainingPipelineEntity } from '@memberjunction/core-entities';
 import type { DecisionDateRule, PredictionUnitColumns, PredictionUnitSpec } from '@memberjunction/predictive-studio-core';
-import { DecisionDateAdvance } from '../decision-date-advance';
+import { DECISION_DATE_ADVANCE_ACTOR, DecisionDateAdvance } from '../decision-date-advance';
 import { InMemoryUnitVersions, UnitVersionFactory } from './unit-version-fakes';
 import { UnitYearsWorld } from '../../__tests__/fakes/unit-years-world';
 import type { IAssemblyMetadata } from '../../feature-assembly/assembly-metadata';
+import type { IEntityFactory } from '../../training/types';
 
 const unit = (decisionDate: DecisionDateRule, windowDays = 1, gapDays = 0): PredictionUnitSpec => ({
   id: 'U1', lineageRootId: 'U1', version: 1, name: 'migrated',
@@ -108,7 +110,7 @@ describe('AdvanceFixedDecisionDate', () => {
   it('keeps a pipeline bound to an older version of the lineage, and a date that does not advance', async () => {
     const units = new InMemoryUnitVersions();
     units.Seed(v1Columns('2026-10-20', true));
-    units.Seed({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2 });
+    units.Seed({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify({ kind: 'human', userId: 'U' }) });
     const pipeline = new AdvancePipeline();
     const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: new UnitVersionFactory(units) };
     expect(await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps)).toBe('V1');
@@ -116,5 +118,114 @@ describe('AdvanceFixedDecisionDate', () => {
     still.Seed(v1Columns('2026-10-20', false));
     expect(await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, { ...deps, Store: still, EntityFactory: new UnitVersionFactory(still) })).toBe('V1');
     expect([units.Rows.length, still.Rows.length, pipeline.Saves]).toEqual([2, 1, 0]);
+  });
+  it('advances from the latest version when every later version is automatic', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    units.Seed({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2, LabelWindowDays: 14, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: new UnitVersionFactory(units) };
+    const id = await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps);
+    const v3 = units.Rows.find((r) => r.Version === 3);
+    expect(v3).toBeDefined();
+    expect([id, v3?.LineageRootID, v3?.LabelWindowDays, JSON.parse(v3!.UnitRows).decisionDate.date, JSON.parse(v3!.AuthoredBy).component]).toEqual([v3?.ID, 'V1', 14, '2026-11-02', 'decision-date-advance']);
+    expect([pipeline.PredictionUnitID, pipeline.Saves]).toEqual([id, 1]);
+  });
+  it('rebinds to the latest version when it is already on the run day', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    const v2 = units.Seed({ ...v1Columns('2026-11-02', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: new UnitVersionFactory(units) };
+    const id = await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps);
+    expect([id, pipeline.PredictionUnitID, pipeline.Saves, units.Rows.length, v2.Deleted]).toEqual(['V2', 'V2', 1, 2, false]);
+  });
+  it('keeps a pipeline pinned when a later version was authored by a person', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    units.Seed({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify({ kind: 'human', userId: 'u1' }) });
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: new UnitVersionFactory(units) };
+    expect(await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps)).toBe('V1');
+    expect([units.Rows.length, pipeline.PredictionUnitID, pipeline.Saves]).toEqual([2, 'V1', 0]);
+  });
+  it('rebinds to the winner when a concurrent advance created the next version first', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    units.Seed({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const innerFactory = new UnitVersionFactory(units);
+    const raceFactory: IEntityFactory = {
+      getEntityObject: async <T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T> => {
+        if (entityName === 'MJ: ML Prediction Units') {
+          units.Seed({ ...v1Columns('2026-11-02', true), ID: 'V3', Version: 3, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+        }
+        return innerFactory.getEntityObject<T>(entityName, contextUser);
+      },
+    };
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: raceFactory };
+    const id = await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps);
+    expect([id, pipeline.PredictionUnitID, pipeline.Saves, units.Rows.map((r) => r.ID)]).toEqual(['V3', 'V3', 1, ['V1', 'V2', 'V3']]);
+  });
+  it('rebinds to the winner when a concurrent advance creates V2 from V1 first', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    const innerFactory = new UnitVersionFactory(units);
+    const raceFactory: IEntityFactory = {
+      getEntityObject: async <T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T> => {
+        if (entityName === 'MJ: ML Prediction Units') {
+          units.Seed({ ...v1Columns('2026-11-02', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+        }
+        return innerFactory.getEntityObject<T>(entityName, contextUser);
+      },
+    };
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: raceFactory };
+    const id = await DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps);
+    expect([id, pipeline.PredictionUnitID, pipeline.Saves, units.Rows.map((r) => r.ID)]).toEqual(['V2', 'V2', 1, ['V1', 'V2']]);
+  });
+  it('rethrows creation failure when no concurrent advance on the run day exists', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    const innerFactory = new UnitVersionFactory(units);
+    const raceHumanFactory: IEntityFactory = {
+      getEntityObject: async <T extends BaseEntity>(entityName: string, contextUser?: UserInfo): Promise<T> => {
+        if (entityName === 'MJ: ML Prediction Units') {
+          units.Seed({ ...v1Columns('2026-11-02', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify({ kind: 'human', userId: 'u1' }) });
+        }
+        return innerFactory.getEntityObject<T>(entityName, contextUser);
+      },
+    };
+    const pipeline = new AdvancePipeline();
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: raceHumanFactory };
+    await expect(DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps)).rejects.toThrow(/duplicate version/);
+    expect([pipeline.PredictionUnitID, pipeline.Saves]).toEqual(['V1', 0]);
+  });
+  it('restores the pipeline and never deletes the existing latest version when rebinding to it fails', async () => {
+    const units = new InMemoryUnitVersions();
+    units.Seed(v1Columns('2026-10-20', true));
+    const v2 = units.Seed({ ...v1Columns('2026-11-02', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const pipeline = new AdvancePipeline();
+    pipeline.SaveOk = false;
+    pipeline.TargetVariable = 'Renewed';
+    const deps = { Store: units, RunDay: '2026-11-02', Metadata: UnitYearsWorld.Metadata(), EntityFactory: new UnitVersionFactory(units) };
+    await expect(DecisionDateAdvance.AdvanceFixedDecisionDate(pipeline.Entity, deps)).rejects.toThrow(/Binding pipeline P-1 to unit V2 failed: pipeline save refused/);
+    expect([units.Rows.map((r) => r.ID), v2.Deleted, pipeline.PredictionUnitID, pipeline.TargetVariable]).toEqual([['V1', 'V2'], false, 'V1', 'Renewed']);
+  });
+});
+
+describe('OnlyAdvancedSince', () => {
+  const asEntity = (cols: PredictionUnitColumns): MJMLPredictionUnitEntity => cols as unknown as MJMLPredictionUnitEntity;
+  it('returns true only when non-empty and every version was authored by decision-date-advance', () => {
+    const auto = asEntity({ ...v1Columns('2026-10-25', true), ID: 'V2', Version: 2, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const auto2 = asEntity({ ...v1Columns('2026-10-26', true), ID: 'V3', Version: 3, AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    const human = asEntity({ ...v1Columns('2026-10-26', true), ID: 'V3', Version: 3, AuthoredBy: JSON.stringify({ kind: 'human', userId: 'u1' }) });
+    const otherSystem = asEntity({ ...v1Columns('2026-10-26', true), ID: 'V3', Version: 3, AuthoredBy: JSON.stringify({ kind: 'system', component: 'pipeline-migration' }) });
+    const unparsable = asEntity({ ...v1Columns('2026-10-26', true), ID: 'V3', Version: 3, UnitRows: '{bad', AuthoredBy: JSON.stringify(DECISION_DATE_ADVANCE_ACTOR) });
+    expect(DecisionDateAdvance.OnlyAdvancedSince([])).toBe(false);
+    expect(DecisionDateAdvance.OnlyAdvancedSince([auto, auto2])).toBe(true);
+    expect(DecisionDateAdvance.OnlyAdvancedSince([auto, human])).toBe(false);
+    expect(DecisionDateAdvance.OnlyAdvancedSince([auto, otherSystem])).toBe(false);
+    expect(DecisionDateAdvance.OnlyAdvancedSince([auto, unparsable])).toBe(false);
   });
 });

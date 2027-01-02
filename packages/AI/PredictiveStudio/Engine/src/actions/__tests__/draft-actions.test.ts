@@ -177,6 +177,126 @@ describe('Task 14c: a decision-date column empty on every row dates nothing: a w
   });
 });
 
+describe('M1 rebuild: a decision-date column holding one day on every row dates nothing', () => {
+  // MoreCheese M1 fix verification (conversation 198E09FF): ReferenceDate is 2026-06-20 on all 2,392 Member Renewal
+  // Signals rows; a windowed draft dated on it refused "The cutoff would leave no training rows", which names no repair.
+  const SNAPSHOT_WITH_DATE = { TaskType: VALID_PROPOSAL.TaskType, DecisionDateColumn: 'StartDate', Censoring: { rule: 'exclude-unresolved' as const, cutoff: { kind: 'now' as const } } };
+  const oneDay = vi.fn(async () => ({ Earliest: '2026-06-20', Latest: '2026-06-20' }));
+
+  it('windowless: drafted as a snapshot of the stored outcome', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(SNAPSHOT_WITH_DATE), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: oneDay });
+    expect(oneDay).toHaveBeenCalledWith('Years', 'StartDate');
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    expect(out.Kind === 'draft' ? out.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
+  });
+
+  it('windowed: drafted on that fixed day plus the offset, keeping the window (the date never advances)', async () => {
+    const day = vi.fn(async () => ({ Earliest: '2024-01-01', Latest: '2024-01-01' }));
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: day });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    const draft = out.Kind === 'draft' ? out.Draft : null;
+    expect(draft?.UnitRows).toEqual({ kind: 'grain', grainEntity: 'Years', decisionDate: { kind: 'fixed', date: '2024-11-30' }, filter: [] });
+    expect(draft?.LabelWindowDays).toBe(31);
+    expect(draft?.Censoring).toEqual(VALID_PROPOSAL.Censoring);
+  });
+
+  it('dates that vary keep the decision date, windowed or not', async () => {
+    const varied = async () => ({ Earliest: '2024-01-01', Latest: '2026-01-01' });
+    const windowed = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: varied });
+    expect(windowed.Kind === 'refused' ? windowed.Refusal : windowed.Kind).toBe('draft');
+    const snapshot = await DraftPredictionUnitAction.Draft(target({ ...SNAPSHOT_WITH_DATE, Censoring: VALID_PROPOSAL.Censoring }), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: varied });
+    expect(snapshot.Kind === 'draft' ? snapshot.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'column', column: 'StartDate' } });
+  });
+});
+
+describe('M6 rebuild: a unit whose records were all created after its decision dates cannot train', () => {
+  // MoreCheese M6 fix verification: 15,420 of 15,429 Order Headers rows were back-loaded at install (2026-12-15),
+  // after their OrderDate-based decision days, so the as-of assembly read every feature as created-after-decision and
+  // training refused empty-feature-column only after the plan was approved. The draft refuses first, naming the repair.
+  const datesBy = (created: { Earliest: string; Latest: string }) => vi.fn(async (_entity: string, column: string) =>
+    column === '__mj_CreatedAt' ? created : { Earliest: '2024-01-01', Latest: '2026-01-01' });
+
+  it('refuses a dated draft when the earliest record was created after the latest decision date, naming the snapshot repair', async () => {
+    const dates = datesBy({ Earliest: '2026-12-15', Latest: '2026-12-15' });
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: dates });
+    expect(dates).toHaveBeenCalledWith('Years', '__mj_CreatedAt');
+    expect(out.Kind).toBe('refused');
+    const problem = out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : '';
+    expect(problem).toContain('every Years record was created on or after 2026-12-15, after the latest decision date');
+    expect(problem).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+    expect(problem).toContain('or name a decision date on or after 2026-12-15.');
+  });
+
+  it('the repair the refusal names, applied as a merging payload update, drafts a snapshot', async () => {
+    // A merging update keeps every key it leaves out (MoreCheese M4/M6: "omit" left the old date in place), so the
+    // repair is worded as values: an empty column name and a zero window, which the draft reads as absent.
+    const repaired = { ...VALID_PROPOSAL, DecisionDateColumn: '', LabelWindowDays: 0 };
+    // Every record entered today (NOW, 2026-11-27): after every dated decision, but not after a snapshot decided today.
+    const dates = datesBy({ Earliest: '2026-11-27', Latest: '2026-11-27' });
+    const out = await DraftPredictionUnitAction.Draft(target(repaired), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: dates });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    const draft = out.Kind === 'draft' ? out.Draft : null;
+    expect(draft?.UnitRows).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
+  });
+
+  it('drafts when some record was created on or before the latest decision date', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: datesBy({ Earliest: '2020-01-01', Latest: '2026-12-15' }) });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+
+  it('passes when the creation range cannot be read', async () => {
+    const dates = vi.fn(async (_entity: string, column: string) => (column === '__mj_CreatedAt' ? null : { Earliest: '2024-01-01', Latest: '2026-01-01' }));
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: dates });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+});
+
+describe('M1 rebuild: a unit on an untracked entity decided in the past cannot train', () => {
+  // MoreCheese M1 fix verification: Member Renewal Signals is a virtual entity with no Record Changes, and the plan
+  // dated it on ReferenceDate (2026-06-20 on every row) with a 30-day window. Training read each feature as of that day,
+  // left all 2,021 rows out as uncovered and refused only after approval. The draft refuses first, naming the repair.
+  const decidedRow = (d: string, i: number) => ({ RowID: `r${i}`, EntityKey: `r${i}`, DecisionDate: new Date(`${d}T00:00:00.000Z`), Period: null, WindowEnd: new Date(`${d}T00:00:00.000Z`), GroupKey: `r${i}`, Label: '1', Source: {} });
+  const decided = (...days: string[]) => days.map(decidedRow);
+  const signals = { Name: 'MoreCheese: Member Renewal Signals', TrackRecordChanges: false };
+
+  it('refuses when the entity declares no change tracking and every row is decided before today, naming the snapshot repair', () => {
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-06-20', '2026-06-20'), NOW);
+    expect(problem).toContain('MoreCheese: Member Renewal Signals does not track Record Changes and every field of it can change, so what its fields held on the unit\'s decision dates (the latest 2026-06-20, before today 2026-11-27) cannot be known');
+    expect(problem).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+  });
+
+  it('passes a snapshot decided today, a tracked entity, and metadata that does not say', () => {
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-11-27'), NOW)).toBeNull();
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ ...signals, TrackRecordChanges: true }, decided('2026-06-20'), NOW)).toBeNull();
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ Name: signals.Name }, decided('2026-06-20'), NOW)).toBeNull();
+  });
+
+  // Council ruinnn F-024: the check runs before features are known, so it refuses only an entity none of whose fields
+  // can be read as of a past day. An immutable-after-create field (and a one-hop feature reached through one) can be.
+  const field = (Name: string, AllowUpdateAPI: boolean, extra: { IsVirtual?: boolean; IsPrimaryKey?: boolean } = {}) =>
+    ({ Name, AllowUpdateAPI, IsVirtual: extra.IsVirtual === true, IsPrimaryKey: extra.IsPrimaryKey === true });
+
+  it('passes an untracked entity with an immutable-after-create field the plan can read on a past day', () => {
+    const years = { Name: 'Unit Years', TrackRecordChanges: false, Fields: [field('ID', false, { IsPrimaryKey: true }), field('Region', false), field('Score', true)] };
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem(years, decided('2026-06-20'), NOW)).toBeNull();
+  });
+
+  it('still refuses when the only immutable fields are the key, a system column, a virtual field, the label or the decision-date column', () => {
+    const fields = [field('ID', false, { IsPrimaryKey: true }), field('__mj_CreatedAt', false), field('PersonName', false, { IsVirtual: true }),
+      field('Renewed', false), field('ReferenceDate', false), field('DuesAmount', true)];
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem({ ...signals, Fields: fields }, decided('2026-06-20'), NOW, ['renewed', 'ReferenceDate']);
+    expect(problem).toContain('does not track Record Changes and every field of it can change');
+  });
+
+  it('reads the latest decision date of a development read too large to spread into one call (F-021)', () => {
+    const day = (i: number) => new Date(Date.UTC(2026, 0, 1) + (i % 150) * 86_400_000).toISOString().slice(0, 10);
+    const rows = Array.from({ length: 200_000 }, (_, i) => decidedRow(i === 123_456 ? '2026-06-20' : day(i), i));
+    expect(DraftPredictionUnitAction.LatestDecisionTime(rows)).toBe(Date.UTC(2026, 5, 20));
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, rows, NOW);
+    expect(problem).toContain('all 200000 development rows out at training');
+  });
+});
+
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
   it('returns the validated UnitDraft carrying the named censoring rule, with HoldoutRowsRead = 0', async () => {
     const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());

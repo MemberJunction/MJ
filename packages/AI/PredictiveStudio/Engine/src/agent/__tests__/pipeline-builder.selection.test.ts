@@ -41,8 +41,12 @@ import { ConsoleCapture } from '../../__tests__/fakes/console-capture';
 const source = (file: string): string => readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8');
 
 const ALGORITHMS: readonly AlgorithmRow[] = [
-  { ID: 'A1B2C3D4-0000-4000-8000-000000000001', Name: 'XGBoost', DriverClass: 'xgboost' },
-  { ID: 'A1B2C3D4-0000-4000-8000-000000000002', Name: 'Logistic Regression', DriverClass: 'logistic_regression' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000001', Name: 'XGBoost', DriverClass: 'xgboost', ProblemTypes: 'classification,regression' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000002', Name: 'Logistic Regression', DriverClass: 'logistic_regression', ProblemTypes: 'classification' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000003', Name: 'Random Forest', DriverClass: 'random_forest', ProblemTypes: 'classification,regression' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000004', Name: 'LightGBM', DriverClass: 'lightgbm', ProblemTypes: 'classification,regression' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000005', Name: 'Multilayer Perceptron', DriverClass: 'mlp', ProblemTypes: 'classification,regression' },
+  { ID: 'A1B2C3D4-0000-4000-8000-000000000006', Name: 'Ridge Regression', DriverClass: 'ridge', ProblemTypes: 'regression' },
 ];
 
 describe('PredictiveStudioPipelineBuilder.BuildCandidateSpecs', () => {
@@ -98,14 +102,38 @@ describe('PredictiveStudioPipelineBuilder.MatchAlgorithm', () => {
     expect(PredictiveStudioPipelineBuilder.MatchAlgorithm('xgb', ALGORITHMS)).toEqual({ ID: ALGORITHMS[0].ID, DriverClass: 'xgboost' });
   });
   it('refuses a name two different rows match, naming both, rather than picking one', () => {
-    const rows: readonly AlgorithmRow[] = [...ALGORITHMS, { ID: 'A1B2C3D4-0000-4000-8000-000000000009', Name: 'logistic_regression', DriverClass: 'logistic_regression' }];
+    const rows: readonly AlgorithmRow[] = [...ALGORITHMS, { ID: 'A1B2C3D4-0000-4000-8000-000000000009', Name: 'logistic_regression', DriverClass: 'logistic_regression', ProblemTypes: 'classification' }];
     expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('logistic_regression', rows)).toThrow(
       "Algorithm 'logistic_regression' matches more than one MJ: ML Algorithms row: 'Logistic Regression' (logistic_regression, a1b2c3d4-0000-4000-8000-000000000002) and 'logistic_regression' (logistic_regression, a1b2c3d4-0000-4000-8000-000000000009); name the algorithm by one of them.",
     );
   });
   it('resolves a row that matches on both its name and its driver class, and lists the algorithms when nothing matches', () => {
     expect(PredictiveStudioPipelineBuilder.MatchAlgorithm('xgboost', ALGORITHMS).ID).toBe(ALGORITHMS[0].ID);
-    expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('svm', ALGORITHMS)).toThrow("Algorithm 'svm' was not found in MJ: ML Algorithms. Available: XGBoost, Logistic Regression.");
+    expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('svm', ALGORITHMS)).toThrow(
+      "Algorithm 'svm' was not found in MJ: ML Algorithms. Available: XGBoost, Logistic Regression, Random Forest, LightGBM, Multilayer Perceptron, Ridge Regression.",
+    );
+  });
+  it.each([
+    ['RandomForestRegressor', 'Random Forest'], ['RandomForestClassifier', 'Random Forest'],
+    ['XGBRegressor', 'XGBoost'], ['LGBMClassifier', 'LightGBM'], ['MLPRegressor', 'Multilayer Perceptron'],
+    ['Logistic Regression', 'Logistic Regression'], ['LogisticRegression', 'Logistic Regression'], ['Ridge Regression', 'Ridge Regression'],
+  ])('resolves %s to %s', (name, row) => {
+    const expected = ALGORITHMS.find((a) => a.Name === row);
+    expect(expected).toBeDefined();
+    expect(PredictiveStudioPipelineBuilder.MatchAlgorithm(name, ALGORITHMS)).toMatchObject({ ID: expected?.ID, DriverClass: expected?.DriverClass });
+  });
+  it('refuses a classification-only algorithm for a regression plan and lists only remaining algorithms', () => {
+    expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('Logistic Regression', ALGORITHMS, 'regression')).toThrow(/regression/);
+    expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('Logistic Regression', ALGORITHMS, 'regression')).toThrow(
+      'Available: XGBoost, Random Forest, LightGBM, Multilayer Perceptron, Ridge Regression.',
+    );
+  });
+  it('resolves full normalized aliases before stripping and never strips regression', () => {
+    const ridge = ALGORITHMS.find((a) => a.Name === 'Ridge Regression');
+    const logistic = ALGORITHMS.find((a) => a.Name === 'Logistic Regression');
+    expect(PredictiveStudioPipelineBuilder.MatchAlgorithm('LinearRegression', ALGORITHMS)).toMatchObject({ ID: ridge?.ID, DriverClass: 'ridge' });
+    expect(() => PredictiveStudioPipelineBuilder.MatchAlgorithm('Logistic Regression', ALGORITHMS, 'regression')).toThrow(/not found/);
+    expect(PredictiveStudioPipelineBuilder.MatchAlgorithm('Logistic Regression', ALGORITHMS, 'classification')).toMatchObject({ ID: logistic?.ID, DriverClass: 'logistic_regression' });
   });
 });
 
@@ -130,7 +158,14 @@ interface Saved { readonly Entity: string; readonly ID: string }
 class BuildWorld {
   public readonly Saves: Saved[] = [];
   public readonly Order: string[] = [];
-  public readonly Pipeline = { ID: 'P-1', Name: '', PredictionUnitID: null as string | null, EvaluationProtocolID: null as string | null, LatestResult: null, NewRecord: () => true, Save: async () => this.save('pipeline', 'P-1'), Delete: async () => this.save('delete:pipeline', 'P-1') };
+  public readonly RunViewCalls: RunViewParams[] = [];
+  public readonly Pipeline = {
+    ID: 'P-1', Name: '', AlgorithmID: '', Hyperparameters: null as string | null,
+    PredictionUnitID: null as string | null, EvaluationProtocolID: null as string | null,
+    LatestResult: null as { CompleteMessage?: string } | null,
+    NewRecord: () => true, Load: async () => true,
+    Save: async () => this.save('pipeline', 'P-1'), Delete: async () => this.save('delete:pipeline', 'P-1'),
+  };
   public readonly Protocol = { ID: '', LatestResult: null, Save: async () => this.save('protocol', this.Protocol.ID) };
   public Unit: PredictionUnitColumns & { Load: (id: string) => Promise<boolean> } = { ...UnitYearsWorld.UnitColumns(), Load: async () => true };
   private readonly target = { ID: 'E-1', Name: 'Members', BaseView: 'vwMembers', BaseTable: 'Member', SchemaName: 'dbo', Fields: [{ Name: 'Renewed' }, { Name: 'Age' }] };
@@ -153,7 +188,8 @@ class BuildWorld {
         if (name === 'MJ: ML Prediction Units') return world.Unit;
         throw new Error(`unexpected entity ${name}`);
       },
-      async RunView<T>(_params: RunViewParams): Promise<RunViewResult<T>> {
+      async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+        world.RunViewCalls.push(params);
         return { Success: true, Results: ALGORITHMS as unknown as T[], RowCount: ALGORITHMS.length, TotalRowCount: ALGORITHMS.length, ExecutionTime: 0, ErrorMessage: '' };
       },
     };
@@ -311,7 +347,7 @@ describe('PredictiveStudioPipelineBuilder.Build — one pipeline, one training',
     const calls = spyTraining(world, completedRun([inner('A', 0.42), inner('B', 0.40), inner('C', 0.41)], 'B'));
     const result = await unevaluatedBuilder().Build({ spec: plan(['A', 'B', 'C']), provider: world.Provider(), user, autoPublish: false });
     expect([result.success, bind.mock.calls.length]).toEqual([true, 1]);
-    expect(world.Order).toEqual(['save:pipeline', 'bind:unit', 'save:protocol', 'save:pipeline', 'train']);
+    expect(world.Order).toEqual(['save:pipeline', 'bind:unit', 'save:protocol', 'save:pipeline', 'train', 'save:pipeline']);
     expect(calls[0].candidates?.map((c) => c.name)).toEqual(['A', 'B', 'C']);
   });
 
@@ -453,6 +489,24 @@ describe('PredictiveStudioPipelineBuilder.Build — one pipeline, one training',
     expect(ConsoleCapture.Lines(errors)).toEqual(["PredictiveStudioPipelineBuilder.build failed: Experiment label 'glm' is reserved for a baseline member; rename the experiment."]);
   });
 
+  it('refuses a classification-only algorithm on a regression plan before saving any pipeline and requests ProblemTypes', async () => {
+    const errors = ConsoleCapture.Errors();
+    const world = new BuildWorld();
+    const calls = spyTraining(world, { ID: RUN_ID } as unknown as MJMLTrainingRunEntity);
+    const base = plan(['A']);
+    const spec: ModelingPlanSpec = {
+      ...base,
+      TargetDefinition: { ...base.TargetDefinition, ProblemType: 'regression' },
+      ProposedExperiments: [{ Label: 'A', AlgorithmName: 'LogisticRegression', FeatureSet: [], Rationale: 'r', Priority: 1 }],
+    };
+    const result = await new PredictiveStudioPipelineBuilder().Build({ spec, provider: world.Provider(), user, autoPublish: false });
+    expect(result.success).toBe(false);
+    expect(result.errorMessage).toMatch(/regression/);
+    expect([world.Saves.length, calls.length]).toEqual([0, 0]);
+    expect(world.RunViewCalls[0]?.Fields).toContain('ProblemTypes');
+    expect(ConsoleCapture.Lines(errors)).toHaveLength(1);
+  });
+
   it('runs one search over every approved experiment on a unit pipeline and ranks on the stored inner-fold means, the finalist the winner', async () => {
     const world = new BuildWorld();
     world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
@@ -521,13 +575,127 @@ describe('PredictiveStudioPipelineBuilder.Build — one pipeline, one training',
     spyTraining(world, completedRun([inner('A', 0.42), inner('B', 0.40), inner('C', 0.41)], 'B'));
     const result = await unevaluatedBuilder().Build({ spec: plan(['A', 'B', 'C']), provider: world.Provider(), user, autoPublish: false });
     expect(result.success).toBe(true);
-    expect(world.Order).toEqual(['save:pipeline', 'save:protocol', 'save:pipeline', 'train']);
+    expect(world.Order).toEqual(['save:pipeline', 'save:protocol', 'save:pipeline', 'train', 'save:pipeline']);
     const protocol = world.Protocol as unknown as MJMLEvaluationProtocolEntity;
     expect(world.Pipeline.EvaluationProtocolID).toBe(protocol.ID);
     expect(jsonOf(protocol.Holdout, 'Holdout')).toEqual({ kind: 'seeded-random', fraction: 0.25 });
     expect(jsonOf(protocol.Budgets, 'Budgets')).toMatchObject({ maxCandidates: 3 });
     expect(protocol.Seed).toBe(0);
     expect(jsonOf(protocol.AuthoredBy, 'AuthoredBy')).toEqual({ kind: 'system', component: 'pipeline-builder' });
+  });
+});
+
+describe('PredictiveStudioPipelineBuilder.RecordSearchWinner', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const XGBOOST_ID = ALGORITHMS[0].ID;
+  const LOGISTIC_REGRESSION_ID = ALGORITHMS[1].ID;
+  const WINNER_HP = { learning_rate: 0.05, max_depth: 4, n_estimators: 200 };
+
+  const winnerPlan = (): ModelingPlanSpec => ({
+    Goal: 'Predict renewal',
+    TargetDefinition: { EntityName: 'Members', TargetVariable: 'Renewed', ProblemType: 'classification', SuccessMetric: 'AUC' },
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Members', Why: 'the members' }],
+    CandidateFeatures: [{ Name: 'Age', SourceRef: 'Members', Kind: 'numeric', Why: 'raw' }],
+    LeakageNotes: [],
+    ProposedExperiments: [
+      { Label: 'Logistic Regression', AlgorithmName: 'Logistic Regression', FeatureSet: [], Rationale: 'primary', Priority: 1 },
+      { Label: 'XGBoost', AlgorithmName: 'XGBoost', FeatureSet: [], Rationale: 'winner', Priority: 2, Hyperparameters: WINNER_HP },
+    ],
+    ValidationStrategy: { Strategy: 'holdout', LockedHoldoutFraction: 0.2 },
+    ProposedBudget: {},
+  });
+
+  function spySearch(world: BuildWorld, finalist: string, outcome: 'model' | 'keep-simple-baseline' = 'model'): void {
+    const run = completedRun([inner('Logistic Regression', 0.44), inner('XGBoost', 0.39)], finalist, outcome);
+    vi.spyOn(TrainingDelegation, 'TrainModelViaEngine').mockImplementation(async (): Promise<TrainModelResult> => {
+      world.Order.push('train');
+      return { model: measuredModel(), run };
+    });
+  }
+
+  it('writes the winning candidate onto a freshly loaded pipeline row', async () => {
+    const world = new BuildWorld();
+    world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
+    world.Pipeline.EvaluationProtocolID = 'EP-1';
+    const loadSpy = vi.spyOn(world.Pipeline, 'Load');
+    spySearch(world, 'XGBoost', 'model');
+
+    const result = await unevaluatedBuilder().Build({ spec: winnerPlan(), provider: world.Provider(), user, autoPublish: false });
+
+    expect(result.success).toBe(true);
+    expect(loadSpy).toHaveBeenCalledWith('P-1');
+    expect(world.Pipeline.AlgorithmID).toBe(XGBOOST_ID);
+    expect(JSON.parse(world.Pipeline.Hyperparameters ?? '')).toEqual(WINNER_HP);
+    expect(world.Order).toEqual(['save:pipeline', 'train', 'save:pipeline']);
+  });
+
+  it('leaves the pipeline row alone when the gate keeps the baseline', async () => {
+    const world = new BuildWorld();
+    world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
+    world.Pipeline.EvaluationProtocolID = 'EP-1';
+    spySearch(world, 'XGBoost', 'keep-simple-baseline');
+
+    const result = await unevaluatedBuilder().Build({ spec: winnerPlan(), provider: world.Provider(), user, autoPublish: false });
+
+    expect(result.success).toBe(true);
+    expect(world.Pipeline.AlgorithmID).toBe(LOGISTIC_REGRESSION_ID);
+    expect(world.Pipeline.Hyperparameters).toBeNull();
+    expect(world.Order).toEqual(['save:pipeline', 'train']);
+  });
+
+  it('skips the save when the winner is already the pipeline algorithm', async () => {
+    const world = new BuildWorld();
+    world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
+    world.Pipeline.EvaluationProtocolID = 'EP-1';
+    spySearch(world, 'Logistic Regression', 'model');
+
+    const result = await unevaluatedBuilder().Build({ spec: winnerPlan(), provider: world.Provider(), user, autoPublish: false });
+
+    expect(result.success).toBe(true);
+    expect(world.Pipeline.AlgorithmID).toBe(LOGISTIC_REGRESSION_ID);
+    expect(world.Order).toEqual(['save:pipeline', 'train']);
+  });
+
+  it('skips the save when the loaded pipeline already has the winner algorithm and equal hyperparameters', async () => {
+    const world = new BuildWorld();
+    world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
+    world.Pipeline.EvaluationProtocolID = 'EP-1';
+    world.Pipeline.Load = async () => {
+      world.Pipeline.AlgorithmID = XGBOOST_ID.toLowerCase();
+      world.Pipeline.Hyperparameters = JSON.stringify({ n_estimators: 200, max_depth: 4, learning_rate: 0.05 });
+      return true;
+    };
+    spySearch(world, 'XGBoost', 'model');
+
+    const result = await unevaluatedBuilder().Build({ spec: winnerPlan(), provider: world.Provider(), user, autoPublish: false });
+
+    expect(result.success).toBe(true);
+    expect(world.Order).toEqual(['save:pipeline', 'train']);
+  });
+
+  it('publishes and reports a warning when saving the winner fails', async () => {
+    const world = new BuildWorld();
+    world.Pipeline.PredictionUnitID = UnitYearsWorld.UnitID;
+    world.Pipeline.EvaluationProtocolID = 'EP-1';
+    const run = completedRun([inner('Logistic Regression', 0.44), inner('XGBoost', 0.39)], 'XGBoost', 'model');
+    const model = publishableModel();
+    const promotions = new RecordingGate((status) => { model.Stored = status; });
+    vi.spyOn(TrainingDelegation, 'TrainModelViaEngine').mockImplementation(async (): Promise<TrainModelResult> => {
+      world.Order.push('train');
+      world.Pipeline.Save = async () => {
+        world.Pipeline.LatestResult = { CompleteMessage: 'pipeline save denied' };
+        return false;
+      };
+      return { model: model.Entity, run };
+    });
+
+    const result = await new GatedBuilder(promotions).Build({ spec: winnerPlan(), provider: world.Provider(), user });
+
+    expect(result.success).toBe(true);
+    expect(result.published).toBe(true);
+    expect(model.Entity.Status).toBe('Published');
+    expect(result.warnings?.some((w) => w.Reason.includes('pipeline save denied'))).toBe(true);
   });
 });
 

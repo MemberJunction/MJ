@@ -99,6 +99,9 @@ import { AssemblyRefused } from './refusal';
 import { WindowedAggregates, type ChildRow, type ChildRowIndex } from './windowed-aggregate';
 import { SeriesFeatures, type SeriesHistory } from './series-features';
 
+/** The provenance version of a value read as missing because its record was created after the row's decision day. */
+export const CREATED_AFTER_DECISION = 'created-after-decision';
+
 /** One unit row to assemble: its id, its entity key, the day it is decided on and (for period units) its period. */
 export interface AssemblyRowRef { readonly RowID: string; readonly EntityKey: string; readonly DecisionDate: Date; readonly Period: Date | null }
 /** One raw matrix value; preprocessing (imputation, one-hot) is fitted by the sidecar, never here. */
@@ -668,7 +671,7 @@ export class AsOfFeatureAssembler {
         if (hv.Reason === 'deleted') return { Uncovered: true, Entity: entity.Name, Field: source.field, HistoryStart: history.Coverage.historyStart };
         const unreached = hv.Reason === 'no-history' || hv.Reason === 'before-history-start';
         if (unreached && AsOfFeatureAssembler.onAssemblyDayOrLater(row, input)) return AsOfFeatureAssembler.storedOnDecisionDay(spec, source, entity, key, row, reads.Stored, history, input);
-        if (AsOfFeatureAssembler.createdAfter(history, key, asOf, reads.CreatedAt.get(key.toLowerCase()) ?? null)) return AsOfFeatureAssembler.missingValue(spec, AsOfFeatureAssembler.fieldRef(entity, key, source.field), 'created-after-decision', input);
+        if (AsOfFeatureAssembler.createdAfter(history, key, asOf, reads.CreatedAt.get(key.toLowerCase()) ?? null)) return AsOfFeatureAssembler.missingValue(spec, AsOfFeatureAssembler.fieldRef(entity, key, source.field), CREATED_AFTER_DECISION, input);
         return { Uncovered: true, Entity: entity.Name, Field: source.field, HistoryStart: history.Coverage.historyStart };
       }
       return {
@@ -734,7 +737,7 @@ export class AsOfFeatureAssembler {
       const created = key === null ? null : AsOfFeatureAssembler.creationInstant(stable.History, key, storedCreatedAt(key));
       const createdAfter = !AsOfFeatureAssembler.existedBefore(created, asOf);
       const fromDeleteRow = deleted !== null && !createdAfter;
-      const version = createdAfter ? 'created-after-decision' : fromDeleteRow ? deleted.ChangeID : created !== null ? `created:${created.toISOString()}` : 'immutable-after-create';
+      const version = createdAfter ? CREATED_AFTER_DECISION : fromDeleteRow ? deleted.ChangeID : created !== null ? `created:${created.toISOString()}` : 'immutable-after-create';
       const value = createdAfter ? null : rec ? rec[source.field] : deleted ? deleted.Row.get(source.field) ?? null : null;
       return {
         Value: value,
@@ -1356,7 +1359,7 @@ export class AsOfFeatureAssembler {
     return (row) => {
       const uncovered = join.UncoveredFor(row);
       if (uncovered !== null) return uncovered;
-      return join.CreatedAfter(row) ? AsOfFeatureAssembler.missingValue(spec, 'none', 'created-after-decision', input) : read(row);
+      return join.CreatedAfter(row) ? AsOfFeatureAssembler.missingValue(spec, 'none', CREATED_AFTER_DECISION, input) : read(row);
     };
   }
 
