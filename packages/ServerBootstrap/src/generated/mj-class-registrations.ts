@@ -2201,15 +2201,24 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (11 classes)
+// @memberjunction/testing-engine (20 classes)
 import {
     AgentEvalDriver,
+    BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
+    GraphQLWsAndLimitsProbe,
     HarborTaskDriver,
+    HttpSurfaceAndAnonAuthProbe,
+    LocalSSRFAndSandboxProbe,
+    McpA2ASecurityProbe,
+    MultiPrincipalRlsFlsProbe,
+    PagesPasscodeGateProbe,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
+    RemoteOpsSurfaceProbe,
     RubricCalibrationTestDriver,
+    SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
@@ -4562,12 +4571,21 @@ const CLASS_REGISTRATIONS_8: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
+    BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
+    GraphQLWsAndLimitsProbe,
     HarborTaskDriver,
+    HttpSurfaceAndAnonAuthProbe,
+    LocalSSRFAndSandboxProbe,
+    McpA2ASecurityProbe,
+    MultiPrincipalRlsFlsProbe,
+    PagesPasscodeGateProbe,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
+    RemoteOpsSurfaceProbe,
     RubricCalibrationTestDriver,
+    SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
@@ -4698,6 +4716,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateProjectAction,
     CreateRecordAction,
     CreateRuntimeActionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     CreateSVGChartAction,
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
@@ -4707,10 +4729,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CreateSavedQueryAction,
     CreateUserAction_core_actions,
     CreateUserViewAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     Create_Conversation_Record_Action,
     DataGovernanceAutoMergeHighConfidenceAction,
     DataGovernanceEvaluateDuplicateMatchesAction,
@@ -4902,6 +4920,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SummarizeContentAction,
     SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     TavilySearchAction,
     TeamsWebhookAction,
     TestMCPConnectionAction,
@@ -4911,10 +4933,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnlinkRecordFromProjectAction,
@@ -5106,6 +5124,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CapturePageArtifactSnapshotsServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_11: any[] = [
     CommsBlockEndpointServerOperation,
     CommsCreateSendingDomainServerOperation,
     CommsDeleteSendingDomainServerOperation,
@@ -5115,10 +5137,6 @@ const CLASS_REGISTRATIONS_10: any[] = [
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
     CommsReinstateSendingDomainServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_11: any[] = [
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
@@ -5196,7 +5214,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2255;
+export const CLASS_REGISTRATIONS_COUNT = 2264;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

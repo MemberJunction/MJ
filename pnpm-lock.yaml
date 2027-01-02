@@ -20441,6 +20441,12 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.8
         version: link:../../InteractiveComponents
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.8
+        version: link:../../NetworkUtils
+      '@memberjunction/nunjucks-sandbox':
+        specifier: 6.3.0-edge.8
+        version: link:../../Templates/sandbox
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.8
         version: link:../../Rubrics/Engine
@@ -20456,6 +20462,9 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
+      nunjucks:
+        specifier: 3.2.4
+        version: 3.2.4(chokidar@3.6.0)
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -20469,6 +20478,9 @@ importers:
       '@types/debug':
         specifier: ^4.1.12
         version: 4.1.12
+      '@types/nunjucks':
+        specifier: ^3.2.6
+        version: 3.2.6
       ts-node-dev:
         specifier: ^2.0.0
         version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)

@@ -30,6 +30,7 @@
   "devDependencies": {
     "@memberjunction/ai-engine-base": "6.3.0-edge.8",
     "@types/debug": "^4.1.12",
+    "@types/nunjucks": "^3.2.6",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
@@ -48,11 +49,14 @@
     "@memberjunction/diagnostics": "6.3.0-edge.8",
     "@memberjunction/global": "6.3.0-edge.8",
     "@memberjunction/interactive-component-types": "6.3.0-edge.8",
+    "@memberjunction/network-utils": "6.3.0-edge.8",
+    "@memberjunction/nunjucks-sandbox": "6.3.0-edge.8",
     "@memberjunction/rubrics": "6.3.0-edge.8",
     "@memberjunction/rubrics-base": "6.3.0-edge.8",
     "@memberjunction/testing-engine-base": "6.3.0-edge.8",
     "@memberjunction/testing-harbor": "6.3.0-edge.8",
     "debug": "^4.4.3",
+    "nunjucks": "3.2.4",
     "rxjs": "^7.8.2",
     "zod": "^3.25.0"
   },

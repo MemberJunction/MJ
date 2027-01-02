@@ -1,0 +1,93 @@
+{
+  "fields": {
+    "Name": "White-Hat Security Verification Suite",
+    "Description": "Continuous live-stack white-hat security verification suite built on MJ's Security Red-Team test driver and pluggable BaseSecurityProbe registry. Verifies HTTP/GraphQL/WS auth & limits, multi-principal RLS/FLS & impersonation boundaries, isolated Remote Ops, MJ Pages passcode gate, MCP/A2A, SSRF/Nunjucks sandboxes, and BizApps estate isolation.",
+    "Status": "Active"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0001 - White-Hat Security: Core HTTP, Auth, GraphQL/WS and Limits",
+          "Sequence": 1,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "417AACE9-EBF6-4D53-804B-C449EE06BDAA"
+        },
+        "sync": {
+          "lastModified": "2027-01-02T01:54:05.833Z",
+          "checksum": "960e8b459371ade39ca9f88c221ddd50893b9d9c44161ea86ed4cc2645b82f0f"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0002 - White-Hat Security: Multi-Principal RLS, FLS and Impersonation",
+          "Sequence": 2,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "A58159CE-C163-4A14-9A62-BD27CD0FB22A"
+        },
+        "sync": {
+          "lastModified": "2027-01-02T01:54:05.878Z",
+          "checksum": "627177d1fbe8fb70b3eae3ad7cae2f7f2d79a469baf30b229a0a9e2ecedeb4b0"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0003 - White-Hat Security: Remote Ops, MJ Pages, MCP and A2A Surfaces",
+          "Sequence": 3,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "04453D6D-C27E-414C-BE0B-85C54799B1A0"
+        },
+        "sync": {
+          "lastModified": "2027-01-02T01:54:05.968Z",
+          "checksum": "2f13fa035a5fc7de141f84335edc8096f178663fd86fb84fa09e20203cb02457"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0004 - White-Hat Security: Local SSRF Guard and Nunjucks Sandbox",
+          "Sequence": 4,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "E2329661-46D7-4E94-BEA7-770EAD1F3184"
+        },
+        "sync": {
+          "lastModified": "2027-01-02T01:54:06.091Z",
+          "checksum": "a77e076f202b493746dc88c352f0c29fcc052475607378bc00914290a802c980"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=IT-SEC-0005 - White-Hat Security: BizApps Estate Discovery and Isolation",
+          "Sequence": 5,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "ADE55B0C-C5DC-48E7-9D56-500B12573514"
+        },
+        "sync": {
+          "lastModified": "2027-01-02T01:54:06.138Z",
+          "checksum": "09ca28674fb674087f5944f5c86d8e77628ea6d6fe7637fa0e55f0f4484517e9"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "103A693D-0B5D-451E-94E1-87ED61624CFD"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:54:05.791Z",
+    "checksum": "856e36f157294f27c4a7b3c89ff327250ba87699e81bf2bb0a8bdddec5f7d4dd"
+  }
+}

@@ -1776,6 +1776,17 @@ jobs:
             echo "::notice::The suite passed the ratchet, but metadata was left out for the parity gap, so this run is not recorded as a full pass."
           fi
 
+      # Dual-DBMS FLS wire parity: verify IT92 and IT134 actually ran on PostgreSQL too
+      # (not silently skipped), closing the PostgreSQL FLS wire blind spot.
+      - name: Verify the over-the-wire FLS bundles ran on PostgreSQL (IT92, IT134)
+        if: steps.parity.outputs.gap != 'true'
+        run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/pg-shard-client.log
+
+      - name: Warn when PG parity gap bypassed FLS wire bundle verification
+        if: steps.parity.outputs.gap == 'true'
+        run: |
+          echo "::warning::PostgreSQL over-the-wire FLS bundle check (IT92, IT134) was skipped because steps.parity.outputs.gap=true pruned metadata for a PG parity gap. Resolve the parity gap so PG FLS wire coverage is not bypassed."
+
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full PostgreSQL deterministic run.
       - name: Verify MJAPI RLS unstamped-caller census (PostgreSQL)
         run: |

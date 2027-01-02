@@ -2290,15 +2290,24 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (11 classes)
+// @memberjunction/testing-engine (20 classes)
 import {
     AgentEvalDriver,
+    BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
+    GraphQLWsAndLimitsProbe,
     HarborTaskDriver,
+    HttpSurfaceAndAnonAuthProbe,
+    LocalSSRFAndSandboxProbe,
+    McpA2ASecurityProbe,
+    MultiPrincipalRlsFlsProbe,
+    PagesPasscodeGateProbe,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
+    RemoteOpsSurfaceProbe,
     RubricCalibrationTestDriver,
+    SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
@@ -4376,12 +4385,21 @@ const CLASS_REGISTRATIONS_9: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
+    BizAppsEstateDiscoveryProbe,
     DecisionEvalDriver,
+    GraphQLWsAndLimitsProbe,
     HarborTaskDriver,
+    HttpSurfaceAndAnonAuthProbe,
+    LocalSSRFAndSandboxProbe,
+    McpA2ASecurityProbe,
+    MultiPrincipalRlsFlsProbe,
+    PagesPasscodeGateProbe,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
+    RemoteOpsSurfaceProbe,
     RubricCalibrationTestDriver,
+    SecurityRedTeamTestDriver,
     TestingApplyProposalServerOperation,
     TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
@@ -4443,6 +4461,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_10: any[] = [
     VideoStudioArtDirectorAgent,
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
@@ -4452,10 +4474,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
     MJWorkQueueMessageEntityServer,
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
@@ -4489,7 +4507,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2012;
+export const CLASS_REGISTRATIONS_COUNT = 2021;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

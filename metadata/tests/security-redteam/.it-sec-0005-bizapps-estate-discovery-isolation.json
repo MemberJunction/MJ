@@ -1,0 +1,36 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Security Red-Team",
+    "Name": "IT-SEC-0005 - White-Hat Security: BizApps Estate Discovery and Isolation",
+    "Description": "Dynamically discovers installed BizApps OpenApp entities and remote operations (explicitly excluding demo schemas such as more-cheese) and verifies anonymous refusal, cross-org RLS isolation, FLS masking, low-privilege write refusal, and remote-operation scope boundaries.",
+    "InputDefinition": {
+      "description": "Run against a live MJ + BizApps stack with profile=full-bizapps and multi-principal credentials."
+    },
+    "ExpectedOutcomes": {
+      "gatePassed": true,
+      "severityGate": "High",
+      "maxBlockingFailures": 0
+    },
+    "Configuration": {
+      "profile": "full-bizapps",
+      "categories": [
+        "bizapps-estate"
+      ],
+      "excludedSchemas": [
+        "more_cheese",
+        "more-cheese",
+        "morecheese"
+      ],
+      "severityGate": "High",
+      "timeoutMs": 20000
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F499C116-ABD7-4C81-A4D3-F01D689FD762"
+  },
+  "sync": {
+    "lastModified": "2027-01-02T01:53:38.263Z",
+    "checksum": "2e6bb7f68ed68fcc75c7090882e1c0205a38a34ae9e82ab66d5e379d367a0fcf"
+  }
+}
