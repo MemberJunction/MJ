@@ -25,9 +25,21 @@ export class ComponentPropsValidationRule extends BaseLintRule {
   get Name() { return 'component-props-validation'; }
   get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
 
-  Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec, _options?: LinterOptions): Violation[] {
+  Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec, options?: LinterOptions): Violation[] {
     const violations: Violation[] = [];
-    const standardProps = new Set(['utilities', 'styles', 'components', 'callbacks', 'savedUserSettings', 'onSaveUserSettings']);
+    const isLegacyTarget = options?.Target === 'legacy';
+    const standardProps = new Set([
+      'utilities',
+      'styles',
+      'components',
+      'callbacks',
+      'savedUserSettings',
+      'onSaveUserSettings',
+      ...(isLegacyTarget ? [] : ['primitives', 'displays']),
+    ]);
+    // Under Target: 'legacy', `primitives` and `displays` are reported with the exact target
+    // contract error by `legacy-target-contract`; avoid duplicate generic undeclared-prop errors.
+    const deferredToLegacyContract = new Set(['primitives', 'displays']);
 
     // React special props that are automatically provided by React
     const reactSpecialProps = new Set(['children']);
@@ -88,7 +100,7 @@ export class ComponentPropsValidationRule extends BaseLintRule {
         if (t.isObjectProperty(prop) && t.isIdentifier(prop.key)) {
           const propName = prop.key.name;
           allProps.push(propName);
-          if (!allowedProps.has(propName)) {
+          if (!allowedProps.has(propName) && !(isLegacyTarget && deferredToLegacyContract.has(propName))) {
             invalidProps.push(propName);
           }
         }

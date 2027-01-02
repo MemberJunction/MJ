@@ -7,6 +7,16 @@ import type {
 import type { EntityMetadataResolver, TsxTypeCheckExtensions } from './tsx/types';
 
 /**
+ * Target MemberJunction component contract version:
+ * - `'displays'` (default): MJ 6.3+ contract (TSX/TS + JSX, React 19, `props.primitives`,
+ *   `props.displays`, `utilities.views`, `utilities.queries`).
+ * - `'legacy'`: MJ 6.2 contract (JSX only, React 18.2, exact 6.2 root props & `utilities`;
+ *   rejects `language: 'tsx'`/`'ts'` and any read of `displays`, `primitives`,
+ *   `utilities.queries`, `utilities.views`).
+ */
+export type ComponentTarget = 'legacy' | 'displays';
+
+/**
  * Options accepted by the linter and individual lint rules at runtime.
  *
  * This is a strict subset of the fields the linter actually reads — the
@@ -79,4 +89,11 @@ export interface LinterOptions {
    * extra ambient sources, a diagnostic filter and severity overrides.
    */
   tsxTypeCheck?: TsxTypeCheckExtensions;
+
+  /**
+   * Target MJ component contract version (`'legacy'` for MJ 6.2 JSX-only hosts; `'displays'`
+   * for MJ 6.3+ hosts with `primitives`, `displays`, `utilities.views`, `utilities.queries`, and TSX).
+   * Defaults to `'displays'`.
+   */
+  Target?: ComponentTarget;
 }

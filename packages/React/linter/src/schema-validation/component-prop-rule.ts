@@ -35,6 +35,7 @@ const traverse = (((_traverse as TraverseModule).default) ?? _traverse) as typeo
 import * as t from '@babel/types';
 import { ComponentSpec, PropertyConstraint } from '@memberjunction/interactive-component-types';
 import { PropValueExtractor, ExtractedValue } from '../prop-value-extractor';
+import type { ComponentTarget } from '../linter-options';
 import { SemanticValidator } from './semantic-validators/semantic-validator';
 import { SemanticValidatorRegistry } from './semantic-validators/semantic-validator-registry';
 import { ValidationContext } from './semantic-validators/validation-context';
@@ -80,6 +81,8 @@ export interface LintContext {
   componentResolver?: (name: string, namespace?: string, registry?: string) => ComponentSpec | undefined;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
   /** When true (TSX mode), TypeScript enforces prop existence/types; only semantic constraints run here. */
   skipPropTypeChecks?: boolean;  // case-violation-ok-legacy-back-compat: matches adjacent LintContext interface casing
+  /** Target MJ contract version ('legacy' vs 'displays'). */
+  target?: ComponentTarget;  // case-violation-ok-legacy-back-compat: matches adjacent LintContext interface casing
 }
 
 /**
@@ -139,12 +142,20 @@ export class ComponentPropRule {
 
   /** SQL dialect for semantic validators, set from LintContext during validate() */
   private _sqlDialect?: import('@memberjunction/sql-dialect').SQLParserDialect;
+  /** Target contract for current validation pass ('legacy' vs 'displays'). */
+  private _target: ComponentTarget = 'displays';
+
+  private isStandardProp(propName: string): boolean {
+    if (this.standardProps.has(propName)) return true;
+    return this._target !== 'legacy' && (propName === 'primitives' || propName === 'displays');
+  }
 
   /**
    * Validate component props
    */
   Validate(ast: t.File, context: LintContext): Violation[] {
     this._sqlDialect = context.sqlDialect;
+    this._target = context.target ?? 'displays';
     const violations: Violation[] = [];
 
     // Skip if no dependencies
@@ -410,7 +421,7 @@ export class ComponentPropRule {
           jsxElement.children.some((child) => !t.isJSXText(child) || (t.isJSXText(child) && child.value.trim() !== ''));
         return !providedProps.has(prop) && !hasChildren;
       }
-      return !providedProps.has(prop) && !this.standardProps.has(prop);
+      return !providedProps.has(prop) && !this.isStandardProp(prop);
     });
 
     // Separate children warnings from other critical props
@@ -605,7 +616,7 @@ export class ComponentPropRule {
     // Check unknown props
     for (const passedProp of providedProps) {
       // Skip standard props and React special props
-      if (this.standardProps.has(passedProp) || this.reactSpecialProps.has(passedProp)) {
+      if (this.isStandardProp(passedProp) || this.reactSpecialProps.has(passedProp)) {
         continue;
       }
 

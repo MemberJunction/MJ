@@ -16,7 +16,7 @@ import type { EntityFieldInfo } from '@memberjunction/core';
 import { Metadata } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import { CompiledValidator, LibraryLintCache } from './library-lint-cache';
-import type { LinterOptions } from './linter-options';
+import type { ComponentTarget, LinterOptions } from './linter-options';
 import { TypeContext } from './type-context';
 import { TypeInferenceEngine } from './type-inference-engine';
 import { ControlFlowAnalyzer } from './control-flow-analyzer';
@@ -88,6 +88,15 @@ export const TS_UTILITY_SKIPPED_RULES: ReadonlySet<string> = new Set([
   'search-call-validation',
   'required-queries-not-called',
   'server-reload-on-client-operation',
+]);
+
+/**
+ * Post-6.2 lint rules skipped when `options.Target === 'legacy'` so that 6.2-era
+ * components match MJ 6.2 lint rules. (Note: `noisy-settings-updates` and
+ * `no-window-access` remain enabled with their current stricter checks.)
+ */
+export const LEGACY_SKIPPED_RULES: ReadonlySet<string> = new Set([
+  'no-unsafe-eval-or-dom',
 ]);
 
 function resolveComponentSpecLanguage(componentSpec?: ComponentSpec): ComponentLanguage {
@@ -274,10 +283,46 @@ export class ComponentLinter {
 
       // Continue with existing linting logic
       const ast = parseResult;
+      const target: ComponentTarget = options?.Target ?? 'displays';
+      const isLegacyTarget = target === 'legacy';
       const specLanguage = resolveComponentSpecLanguage(componentSpec);
       const isTsx = specLanguage === 'tsx';
       const isTsUtility = specLanguage === 'ts';
-      const usesTsTypeCheck = isTsx || isTsUtility;
+      const usesTsTypeCheck = !isLegacyTarget && (isTsx || isTsUtility);
+
+      // Under Target: 'legacy', TSX/TS specs are immediately rejected by legacy-target-contract
+      // without running Gate G8 or JS type inference over TypeScript syntax.
+      if (isLegacyTarget && (isTsx || isTsUtility)) {
+        const legacyRule = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLintRule>(
+          BaseLintRule,
+          'legacy-target-contract',
+        );
+        const legacyViolations = legacyRule
+          ? legacyRule.Test(ast, componentName, componentSpec, options)
+          : [
+              {
+                rule: 'legacy-target-contract',
+                severity: 'critical' as const,
+                line: 1,
+                column: 0,
+                message: `Component "${componentName}" uses language "${specLanguage}", which is not supported under Target "legacy" (MJ 6.2 supports JSX only).`,
+                code: `language: "${specLanguage}"`,
+              },
+            ];
+        const criticalCount = legacyViolations.filter(v => v.severity === 'critical').length;
+        const highCount = legacyViolations.filter(v => v.severity === 'high').length;
+        const mediumCount = legacyViolations.filter(v => v.severity === 'medium').length;
+        const lowCount = legacyViolations.filter(v => v.severity === 'low').length;
+        return {
+          success: false,
+          violations: legacyViolations,
+          criticalCount,
+          highCount,
+          mediumCount,
+          lowCount,
+          hasErrors: true,
+        };
+      }
 
       // ═══════════════════════════════════════════════════════════════════════════
       // PHASE 1 REFACTOR: Run Type Inference ONCE before all rules (JSX mode only).
@@ -303,16 +348,18 @@ export class ComponentLinter {
         if (instance) allRules.push(instance);
       }
 
-      // Filter rules based on component type and JSX/TSX/TS mode
+      // Filter rules based on component type, target contract, and JSX/TSX/TS mode
       const scopeFilteredRules = isRootComponent
         ? allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'root')
         : allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'child');
 
-      const skippedRuleSet = isTsUtility
-        ? TS_UTILITY_SKIPPED_RULES
-        : isTsx
-          ? TSX_SKIPPED_TYPE_RULES
-          : undefined;
+      const skippedRuleSet = isLegacyTarget
+        ? LEGACY_SKIPPED_RULES
+        : isTsUtility
+          ? TS_UTILITY_SKIPPED_RULES
+          : isTsx
+            ? TSX_SKIPPED_TYPE_RULES
+            : undefined;
       const applicableRules = skippedRuleSet
         ? scopeFilteredRules.filter(rule => !skippedRuleSet.has(rule.Name))
         : scopeFilteredRules;
@@ -385,6 +432,7 @@ export class ComponentLinter {
             sqlDialect: ComponentLinter._sqlDialect,
             componentResolver: options?.componentResolver,
             skipPropTypeChecks: isTsx,
+            target,
           };
           const propViolations = componentPropRule.validate(ast, lintContext);
           violations.push(...propViolations);

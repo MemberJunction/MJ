@@ -30,11 +30,17 @@ program
   .option('--headless', 'Run in headless mode (default)', true)
   .option('--headed', 'Run in headed mode (visible browser)')
   .option('--screenshot <path>', 'Save screenshot to path')
+  .option('--target <target>', 'Target MJ contract version (legacy | displays)', 'displays')
   .option('--debug', 'Enable debug output')
   .action(async (componentFile, options) => {
     const spinner = ora('Initializing test harness...').start();
     
     try {
+      if (options.target !== 'legacy' && options.target !== 'displays') {
+        spinner.fail(chalk.red(`Invalid --target value "${String(options.target)}". Expected "legacy" or "displays".`));
+        process.exit(1);
+      }
+      const target: 'legacy' | 'displays' = options.target;
       // Parse props if provided
       let props = {};
       if (options.props) {
@@ -50,7 +56,8 @@ program
       const harness = new ReactTestHarness({
         headless: !options.headed,
         debug: options.debug,
-        screenshotPath: options.screenshot
+        screenshotPath: options.screenshot,
+        Target: target,
       });
 
       spinner.text = 'Starting browser...';

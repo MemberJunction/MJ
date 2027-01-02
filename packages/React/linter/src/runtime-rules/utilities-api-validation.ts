@@ -3,6 +3,8 @@ import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import type { LinterOptions } from '../linter-options';
 
 /**
  * Rule: utilities-api-validation
@@ -24,18 +26,53 @@ export class UtilitiesApiValidationRule extends BaseLintRule {
   get Name() { return 'utilities-api-validation'; }
   get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
 
-  Test(ast: t.File): Violation[] {
+  Test(ast: t.File, _componentName?: string, _componentSpec?: ComponentSpec, options?: LinterOptions): Violation[] {
     const violations: Violation[] = [];
+    const isLegacyTarget = options?.Target === 'legacy';
 
-    // Define the complete utilities API surface
+    // Define the utilities API surface for the target contract
     const utilitiesAPI: Record<string, { methods: Set<string>; properties: Set<string> }> = {
       rv: { methods: new Set(['RunView', 'RunViews']), properties: new Set() },
       rq: { methods: new Set(['RunQuery']), properties: new Set() },
       md: { methods: new Set(['GetEntityObject']), properties: new Set(['Entities']) },
-      ai: { methods: new Set(['ExecutePrompt', 'EmbedText', 'Decide']), properties: new Set(['VectorService']) },
+      ai: {
+        methods: isLegacyTarget ? new Set(['ExecutePrompt', 'EmbedText']) : new Set(['ExecutePrompt', 'EmbedText', 'Decide']),
+        properties: new Set(['VectorService']),
+      },
+      ...(isLegacyTarget
+        ? {}
+        : {
+            views: {
+              methods: new Set([
+                'GetView',
+                'ListViewsForEntity',
+                'SearchViews',
+                'ExecuteView',
+                'BuildFilterPills',
+                'RemoveFilterPill',
+                'GroupForKanban',
+                'ResolveKanbanFields',
+                'AggregateForPivot',
+                'GenerateCardTemplate',
+                'FormatFieldValue',
+              ]),
+              properties: new Set(),
+            },
+            queries: {
+              methods: new Set(['GetQuery', 'ListQueries', 'SearchQueries', 'ExecuteQuery']),
+              properties: new Set(),
+            },
+            ops: {
+              methods: new Set(['Execute']),
+              properties: new Set(),
+            },
+          }),
     };
 
     const validUtilityProps = new Set(Object.keys(utilitiesAPI));
+    // In legacy mode, utilities.views and utilities.queries are reported with explicit target cause
+    // by `legacy-target-contract`; skip emitting a duplicate generic error here.
+    const deferredToLegacyContract = new Set(['views', 'queries']);
 
     Traverse(ast, {
       // Check for utilities.* property access
@@ -45,13 +82,16 @@ export class UtilitiesApiValidationRule extends BaseLintRule {
           if (t.isIdentifier(path.node.property)) {
             const propName = path.node.property.name;
 
-            if (!validUtilityProps.has(propName)) {
+            if (!validUtilityProps.has(propName) && !(isLegacyTarget && deferredToLegacyContract.has(propName))) {
+              const validList = isLegacyTarget
+                ? 'rv (RunView), rq (RunQuery), md (Metadata), ai (AI Tools)'
+                : 'rv (RunView), rq (RunQuery), md (Metadata), ai (AI Tools), views (Viewing), queries (Querying), ops (Operations)';
               violations.push({
                 rule: 'utilities-api-validation',
                 severity: 'critical',
                 line: path.node.loc?.start.line || 0,
                 column: path.node.loc?.start.column || 0,
-                message: `Invalid utilities property '${propName}'. Valid properties are: rv (RunView), rq (RunQuery), md (Metadata), ai (AI Tools)`,
+                message: `Invalid utilities property '${propName}'. Valid properties are: ${validList}`,
                 code: `utilities.${propName}`,
               });
             }
