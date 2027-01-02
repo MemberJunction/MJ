@@ -65,3 +65,8 @@ vi.mock('expo-clipboard', () => ({
     setStringAsync: vi.fn(async () => true),
     getStringAsync: vi.fn(async () => ''),
 }));
+
+vi.mock('react-native-webview', () => ({
+    default: 'WebView',
+    WebView: 'WebView',
+}));

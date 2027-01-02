@@ -414,12 +414,16 @@ export function MapUnifiedInboxMessageRow(
             ? rawPlain
             : SanitizeInboxMessageBody(row.BodyPlainText, row.BodyHTML);
 
+    const trimmedHtml = row.BodyHTML?.trim() || null;
+    const rawSourceKind = row.SourceChannelKind?.trim() || null;
+
     return {
         ID: row.ID,
         ThreadID: row.ThreadID,
         Direction: direction,
         MessageKind: row.MessageKind?.trim() || 'Original',
         SourceChannelKind: NormalizeInboxChannel(row.SourceChannelKind),
+        ...(rawSourceKind ? { RawSourceChannelKind: rawSourceKind } : {}),
         SenderName:
             row.SenderName?.trim() ||
             row.SenderAddress?.trim() ||
@@ -427,6 +431,7 @@ export function MapUnifiedInboxMessageRow(
         SenderAddress: row.SenderAddress?.trim() || null,
         Subject: row.Subject?.trim() || '',
         BodyText: plainBody || '(Empty message)',
+        ...(trimmedHtml ? { BodyHTML: trimmedHtml } : {}),
         ReceivedAtIso: toIsoTimestamp(rawTime),
         ReceivedLabel: formatRelativeAge(rawTime, nowMs),
         IsRead: row.IsRead === true,
