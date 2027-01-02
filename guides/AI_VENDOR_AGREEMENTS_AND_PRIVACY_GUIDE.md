@@ -199,7 +199,32 @@ Every AI invocation path outside `BaseModelRunner` is also protected:
 
 ---
 
-## 7. Audit Trail Queries
+## 7. Governance Hub UI & 5-Group AI App (MJ Explorer)
+
+Operators manage agreements, privacy requirements, credential bindings, redaction modes, and live dry-run simulations directly inside the **AI** application in MJ Explorer (`metadata/applications/.ai-application.json`), organized into five top-level workspace groups:
+
+| Top-Level Group | DriverClass | Left-Rail Subsections |
+|---|---|---|
+| **Operate** *(default)* | `AIOperateResource` | **Command Center** (`AIMonitorResource` with ZDR posture strip & alerts), **Agent Requests** (`AIAgentRequestsResource`), **Live Executions & Traces** (`AIExecutionMonitoringResource`) |
+| **Govern** | `AIGovernanceResource` | **Vendor Agreements & Terms** (`AIGovernanceAgreementsResource`), **Privacy Requirements** (`AIGovernanceRequirementsResource`), **Credential Bindings** (`AIGovernanceCredentialsResource`), **Policy Simulator** (`AIGovernanceSimulatorResource`), **Redaction Modes** (`AIGovernanceRedactionResource`), **Compliance Audit** (`AIGovernanceAuditResource`) |
+| **Infra** | `AIInfraResource` | **Models & Vendors** (`AIModelsResource` — Grid / List / Vendor Matrix + Vendors Directory with `HostingType` & ZDR badges), **Configurations & Routing** (`AIConfigResource` — `ParentID` & `DefaultPrivacyRequirementID` badges), **Realtime Bridges** (`AIRealtimeBridgesResource`), **Credentials** (`CredentialsListResource`) |
+| **Build** | `AIBuildResource` | **Agents** (`AIAgentsResource` — Grid / List / Category Tree + Privacy policy filter/badge + embedded Hierarchy & Editor tab), **Prompts** (`AIPromptsResource` — Grid / List / Model Priority Matrix + Privacy policy filter/badge + embedded Version History tab), **MCP** (`MCPResource`) |
+| **Observe** | `AIObserveResource` | Unified single-rail **AI Analytics** (`AIAnalyticsResource`: Executive Summary, Prompt Runs, Agent Runs, Model Performance, Cost & Token Usage, Error Analysis, Usage Patterns, Usage Explorer, Realtime Overview/Sessions/Transcripts) + **Testing & Feedback** (`ConversationFeedbackResource`) |
+
+### Key Governance Hub Capabilities
+
+1. **Vendor Agreements & Terms (`?section=agreements`)**: Master-detail vendor directory with freshness badges (`Verified` / `Stale` / `Expired` / `Unverified`), renewal alerts (`ConfigurationObject.RenewalReminderDays`), Draft/Active/Ended agreement CRUD, one-click **Verify Terms** (`LastVerifiedAt`), and an **Append New Term Version** rollover dialog that atomically closes the prior open-ended term (`EffectiveTo = new EffectiveFrom`) and inserts the new immutable row inside a `TransactionGroup`.
+2. **Privacy Requirements (`?section=requirements`)**: Reusable policy CRUD with usage counts across Configurations, Agents, and Prompts, plus an interactive **Monotonic Inheritance (`⊔`) Visualizer** demonstrating strictest-wins joining across Instance → Configuration → Agent → Prompt.
+3. **Credential Bindings (`?section=credentials`)**: Links `MJ: Credentials` to governing `MJ: AI Vendor Agreements` (with `ProviderOrganizationId` / `RegionBinding` JSONType fields) and surfaces an explicit **Agreements & Credentials Are Optional** banner explaining `Standard` agreement fallback for environment-variable keys.
+4. **Live 6-Step Policy Simulator (`?section=simulator`)**: Runs the real `AIPrivacyPolicyEvaluator` client-side across any `(Model, Endpoint, Configuration, Agent, Prompt, Run Policy, Credential Mode, As-Of Timestamp, Vendor Add-On Toggle)` combination — displaying the 6-step resolution trace, exact Allow / Warn / Refused verdict, actionable remediation deep-links, and failover candidate posture.
+5. **Redaction Modes (`?section=redaction`)**: Read/toggle catalog of `MJ: Redaction Modes` (`PIIEgressInterceptor` plugins), cross-linked from Knowledge Hub → Configuration.
+6. **Compliance Audit (`?section=audit`)**: Queryable log of governed `MJ: AI Prompt Runs` with side-by-side `PrivacyEvaluationJSON` inspector.
+
+> **Backwards-Compatible URLs & Home Pins:** All 9 legacy flat AI navigation items (`Overview`, `Agents`, `Agent Requests`, `Prompts`, `Models`, `MCP`, `Feedback`, `Analytics`, `Configuration`) and the retired `Agent Feedback` app redirect cleanly via `MOVED_NAV_ITEMS` (`packages/Angular/Explorer/shared/src/lib/moved-nav-items.ts`) to their new group + `?section=` destination.
+
+---
+
+## 8. Audit Trail Queries
 
 ### 7.1 Prompt Runs (`MJ: AI Prompt Runs`)
 
@@ -258,7 +283,7 @@ Governed calls that do not create an `AIPromptRun` (such as `AIEngine.EmbedText`
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Error / Warning | Likely Cause | Fix |
 |---|---|---|

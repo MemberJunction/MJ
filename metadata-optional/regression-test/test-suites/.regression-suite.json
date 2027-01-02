@@ -3523,6 +3523,28 @@
         "primaryKey": {
           "ID": "1908D93A-0B27-4637-A843-C0828DADD02B"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T207 - AI Governance Hub and Policy Simulator",
+          "Sequence": 238,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "3AA738EA-EBC4-49AC-A71D-6698BBB2AA94"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T208 - AI Build Subsections and Infra Vendor Matrix",
+          "Sequence": 239,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "31D3E343-EC13-44C0-8DD6-4A44559314A1"
+        }
       }
     ]
   },

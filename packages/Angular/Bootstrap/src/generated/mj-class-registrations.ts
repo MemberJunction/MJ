@@ -1101,11 +1101,23 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (179 classes)
+// @memberjunction/ng-dashboards (192 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
@@ -1180,6 +1192,7 @@ import {
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -2311,10 +2324,26 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TagEngineBase,
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
+    AIBuildContainerComponent,
+    AIGovernanceAgreementsComponent,
+    AIGovernanceAuditComponent,
+    AIGovernanceContainerComponent,
+    AIGovernanceCredentialsComponent,
+    AIGovernanceRedactionComponent,
+    AIGovernanceRequirementsComponent,
+    AIGovernanceSimulatorComponent,
+    AIInfraContainerComponent,
+    AIObserveContainerComponent,
+    AIOperateContainerComponent,
     AIOverviewHubComponent,
+    AIRealtimeBridgesResourceComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
@@ -2327,10 +2356,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
@@ -2390,6 +2415,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
+    ExecutionMonitoringComponent,
     FeaturePipelinesResourceComponent,
     FormBuilderResourceComponent,
     GraphQLConsoleComponent,
@@ -2522,7 +2548,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1175;
+export const CLASS_REGISTRATIONS_COUNT = 1188;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

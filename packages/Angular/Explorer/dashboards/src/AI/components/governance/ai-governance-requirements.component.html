@@ -1,0 +1,401 @@
+<mj-page-header-interior
+    data-mj-tour-anchor="ai.govern.requirements.header"
+    Title="Privacy Requirements"
+    Subtitle="Reusable tenant, configuration, agent, and prompt privacy policies combined via monotonic strictest-wins lattice join (⊔).">
+    <div meta>
+        <mj-stat-badge
+            Icon="fa-solid fa-scale-balanced"
+            [Count]="ActiveRequirements.length"
+            [Total]="Requirements.length"
+            Label="active policies">
+        </mj-stat-badge>
+    </div>
+    <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData(true)"></mj-refresh-button>
+        <button mjButton variant="primary" size="sm" (click)="OpenCreateDrawer()">
+            <i class="fa-solid fa-plus"></i> New Requirement
+        </button>
+    </div>
+    <div toolbar>
+        <mj-view-toggle
+            [Options]="ViewOptions"
+            [ActiveKey]="ViewMode"
+            (KeyChange)="SetViewMode($event)">
+        </mj-view-toggle>
+    </div>
+</mj-page-header-interior>
+
+<mj-page-body-interior>
+    <div class="gov-body">
+            @if (LoadError) {
+                <mj-alert Variant="error" Title="Failed to load privacy requirements" [Message]="LoadError"></mj-alert>
+            }
+
+            @if (IsLoading) {
+                <div class="gov-loading">
+                    <mj-loading text="Loading privacy requirements..." size="large"></mj-loading>
+                </div>
+            } @else {
+                @if (Requirements.length === 0) {
+                    <mj-empty-state
+                        Icon="fa-solid fa-shield-halved"
+                        Title="No privacy requirements configured"
+                        Message="Create a policy such as True ZDR or No Training to enforce data-handling guarantees across AI configurations, agents, and prompts."
+                        ActionText="New Requirement"
+                        ActionIcon="fa-solid fa-plus"
+                        (Action)="OpenCreateDrawer()">
+                    </mj-empty-state>
+                } @else {
+                    @if (ViewMode === 'cards') {
+                        <div class="gov-policy-grid">
+                            @for (req of Requirements; track req.ID) {
+                                <div class="gov-panel">
+                                    <div class="gov-panel-head">
+                                        <div>
+                                            <h3 class="gov-panel-title">{{ req.Name }}</h3>
+                                            <div class="gov-muted">{{ GetUsageSummary(req.ID) }}</div>
+                                        </div>
+                                        <mj-badge
+                                            [Tone]="req.Status === 'Active' ? 'success' : 'neutral'"
+                                            Variant="subtle"
+                                            Size="xs"
+                                            Pill
+                                            Dot>
+                                            {{ req.Status }}
+                                        </mj-badge>
+                                    </div>
+                                    <div class="gov-panel-body">
+                                        @if (req.Description) {
+                                            <p class="gov-muted" style="margin: 0 0 12px;">{{ req.Description }}</p>
+                                        }
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Max Retention</span>
+                                            <mj-badge [Tone]="req.MaxRetentionDays === 0 ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                                                {{ req.MaxRetentionDays == null ? 'Any' : (req.MaxRetentionDays === 0 ? '0 days (ZDR)' : req.MaxRetentionDays + ' days') }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Max Cache Storage</span>
+                                            <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ req.MaxCacheStorage || 'Any' }}</mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Model Training</span>
+                                            <mj-badge [Tone]="req.AllowTraining ? 'warning' : 'success'" Variant="subtle" Size="xs" Pill>
+                                                {{ req.AllowTraining ? 'Allowed' : 'Prohibited' }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Max Human Review</span>
+                                            <mj-badge [Tone]="req.MaxHumanReview === 'Never' ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                                                {{ req.MaxHumanReview || 'Any' }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Hosting Topology</span>
+                                            <mj-badge [Tone]="!req.AllowPartnerHosted && !req.AllowProxied ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                                                {{ !req.AllowPartnerHosted && !req.AllowProxied ? 'Self-Hosted Only' : 'Partner / Proxied OK' }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Provider Add-Ons</span>
+                                            <mj-badge [Tone]="req.AllowVendorAddOnFeatures ? 'neutral' : 'warning'" Variant="subtle" Size="xs" Pill>
+                                                {{ req.AllowVendorAddOnFeatures ? 'Allowed' : 'Blocked' }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Credential Agreement</span>
+                                            <mj-badge [Tone]="req.RequireCredentialAgreement ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill>
+                                                {{ req.RequireCredentialAgreement ? 'Required (No Env Fallback)' : 'Standard Fallback OK' }}
+                                            </mj-badge>
+                                        </div>
+                                        <div class="gov-policy-row">
+                                            <span class="gov-policy-label">Freshness &amp; Audit Tag</span>
+                                            <span class="gov-mono gov-muted">
+                                                {{ req.MaxTermAgeDays != null ? ('Hard ' + req.MaxTermAgeDays + 'd · ') : '' }}{{ GetConfigSummary(req) }}
+                                            </span>
+                                        </div>
+
+                                        <div class="gov-flex-between" style="margin-top: 14px;">
+                                            <button mjButton variant="secondary" size="sm" (click)="SimulateRequirement(req.ID)">
+                                                <i class="fa-solid fa-play"></i> Simulate
+                                            </button>
+                                            <div class="gov-flex-gap">
+                                                <button mjButton variant="flat" size="sm" (click)="OpenRequirementRecord(req.ID)">Record</button>
+                                                <button mjButton variant="primary" size="sm" (click)="OpenEditDrawer(req)">Edit</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    } @else {
+                        <div class="gov-table-wrap">
+                            <table class="gov-table">
+                                <thead>
+                                    <tr>
+                                        <th>Constraint Field</th>
+                                        @for (req of Requirements; track req.ID) {
+                                            <th>{{ req.Name }}</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td class="gov-vendor-name">MaxRetentionDays</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.MaxRetentionDays == null ? 'Any' : req.MaxRetentionDays + 'd' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">MaxCacheStorage</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.MaxCacheStorage || 'Any' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">AllowTraining</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.AllowTraining ? 'Allowed' : 'Prohibited' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">MaxHumanReview</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.MaxHumanReview || 'Any' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">Hosting Topology</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ !req.AllowPartnerHosted && !req.AllowProxied ? 'Self-Hosted Only' : 'Any' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">RequireCredentialAgreement</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.RequireCredentialAgreement ? 'Required' : 'Standard Fallback' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">MaxTermAgeDays</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td>{{ req.MaxTermAgeDays != null ? req.MaxTermAgeDays + 'd' : 'Warn Only' }}</td>
+                                        }
+                                    </tr>
+                                    <tr>
+                                        <td class="gov-vendor-name">Configuration (JSONType)</td>
+                                        @for (req of Requirements; track req.ID) {
+                                            <td class="gov-mono">{{ GetConfigSummary(req) }}</td>
+                                        }
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+
+                <!-- Interactive Monotonic Inheritance Visualizer -->
+                <div class="gov-panel">
+                    <div class="gov-panel-head">
+                        <div>
+                            <h3 class="gov-panel-title">
+                                <i class="fa-solid fa-diagram-project"></i>
+                                Monotonic Inheritance Visualizer (Strictest-Wins Lattice Join ⊔)
+                            </h3>
+                            <p class="gov-panel-subtitle">
+                                Powered live by AIPrivacyPolicyEvaluator. Lower tiers can tighten a policy, never loosen an upstream requirement.
+                            </p>
+                        </div>
+                    </div>
+                    <div class="gov-panel-body">
+                        <div class="gov-chain-strip">
+                            <div class="gov-chain-node">
+                                <div class="gov-chain-tier">1. Instance Default</div>
+                                <select class="gov-select" [(ngModel)]="DemoInstanceReqId" (ngModelChange)="RecomputeInheritanceDemo()">
+                                    <option value="">None</option>
+                                    @for (req of ActiveRequirements; track req.ID) {
+                                        <option [value]="req.ID">{{ req.Name }}</option>
+                                    }
+                                </select>
+                            </div>
+                            <span class="gov-chain-arrow">&rarr;</span>
+                            <div class="gov-chain-node">
+                                <div class="gov-chain-tier">2. AI Configuration</div>
+                                <select class="gov-select" [(ngModel)]="DemoConfigReqId" (ngModelChange)="RecomputeInheritanceDemo()">
+                                    <option value="">None</option>
+                                    @for (req of ActiveRequirements; track req.ID) {
+                                        <option [value]="req.ID">{{ req.Name }}</option>
+                                    }
+                                </select>
+                            </div>
+                            <span class="gov-chain-arrow">&rarr;</span>
+                            <div class="gov-chain-node">
+                                <div class="gov-chain-tier">3. Agent / BaseAgent</div>
+                                <select class="gov-select" [(ngModel)]="DemoAgentReqId" (ngModelChange)="RecomputeInheritanceDemo()">
+                                    <option value="">None</option>
+                                    @for (req of ActiveRequirements; track req.ID) {
+                                        <option [value]="req.ID">{{ req.Name }}</option>
+                                    }
+                                </select>
+                            </div>
+                            <span class="gov-chain-arrow">&rarr;</span>
+                            <div class="gov-chain-node">
+                                <div class="gov-chain-tier">4. Prompt / Run</div>
+                                <select class="gov-select" [(ngModel)]="DemoPromptReqId" (ngModelChange)="RecomputeInheritanceDemo()">
+                                    <option value="">None</option>
+                                    @for (req of ActiveRequirements; track req.ID) {
+                                        <option [value]="req.ID">{{ req.Name }}</option>
+                                    }
+                                </select>
+                            </div>
+                            <span class="gov-chain-arrow">=</span>
+                            <div class="gov-chain-node gov-chain-node--effective">
+                                <div class="gov-chain-tier">Effective Enforced Policy</div>
+                                @if (DemoError) {
+                                    <mj-badge Tone="danger" Variant="subtle" Size="xs" Pill>Fail-Closed Error</mj-badge>
+                                    <div class="gov-muted" style="margin-top: 4px;">{{ DemoError }}</div>
+                                } @else if (DemoEffective) {
+                                    <div class="gov-vendor-name">{{ DemoEffective.DisplayName }}</div>
+                                    <div class="gov-muted" style="margin-top: 4px;">
+                                        Retention: {{ DemoEffective.MaxRetentionDays ?? 'Any' }}d ·
+                                        Cache: {{ DemoEffective.MaxCacheStorage ?? 'Any' }} ·
+                                        Human: {{ DemoEffective.MaxHumanReview ?? 'Any' }}
+                                    </div>
+                                } @else {
+                                    <div class="gov-vendor-name">Unconstrained (Fast Path)</div>
+                                    <div class="gov-muted" style="margin-top: 4px;">Zero overhead when no policy is attached.</div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+    </div>
+</mj-page-body-interior>
+
+<!-- Slide-Over Editor (Confirm LEFT, Cancel RIGHT) -->
+    <mj-slide-panel
+        [Visible]="EditorVisible"
+        [WidthPx]="520"
+        [MinWidthPx]="420"
+        (Closed)="CloseEditor()">
+        <div class="gov-drawer-flow">
+            <div class="gov-drawer-head">
+                <div>
+                    <h3 class="gov-panel-title">{{ Draft.Id ? 'Edit Privacy Requirement' : 'Create Privacy Requirement' }}</h3>
+                    <div class="gov-muted">MJ: AI Privacy Requirements</div>
+                </div>
+                <button mjButton variant="icon" size="sm" (click)="CloseEditor()" title="Close">
+                    <i class="fa-solid fa-times"></i>
+                </button>
+            </div>
+            <div class="gov-drawer-body">
+                <div class="gov-field">
+                    <label class="gov-field-label">Policy Name</label>
+                    <input type="text" class="gov-input" [(ngModel)]="Draft.Name" placeholder="e.g., HIPAA Enterprise" />
+                </div>
+                <div class="gov-field">
+                    <label class="gov-field-label">Description</label>
+                    <textarea rows="2" class="gov-textarea" [(ngModel)]="Draft.Description"></textarea>
+                </div>
+                <div class="gov-form-row-2">
+                    <div class="gov-field">
+                        <label class="gov-field-label">Status</label>
+                        <select class="gov-select" [(ngModel)]="Draft.Status">
+                            <option value="Active">Active</option>
+                            <option value="Disabled">Disabled (Fails Closed)</option>
+                        </select>
+                    </div>
+                    <div class="gov-field">
+                        <label class="gov-field-label">Max Retention Days (Blank = Any)</label>
+                        <input type="number" min="0" class="gov-input" [(ngModel)]="Draft.MaxRetentionDays" />
+                    </div>
+                </div>
+                <div class="gov-form-row-2">
+                    <div class="gov-field">
+                        <label class="gov-field-label">Max Cache Storage</label>
+                        <select class="gov-select" [(ngModel)]="Draft.MaxCacheStorage">
+                            <option value="">Any</option>
+                            <option value="None">None</option>
+                            <option value="Memory Only">Memory Only</option>
+                            <option value="Persisted">Persisted</option>
+                        </select>
+                    </div>
+                    <div class="gov-field">
+                        <label class="gov-field-label">Max Human Review</label>
+                        <select class="gov-select" [(ngModel)]="Draft.MaxHumanReview">
+                            <option value="">Any</option>
+                            <option value="Never">Never</option>
+                            <option value="When Flagged">When Flagged</option>
+                            <option value="Allowed">Allowed</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="gov-form-row-3">
+                    <div class="gov-field">
+                        <label class="gov-field-label">Hard Expiry Days (MaxTermAgeDays)</label>
+                        <input type="number" min="1" class="gov-input" [(ngModel)]="Draft.MaxTermAgeDays" placeholder="Blank = Warn Only" />
+                    </div>
+                    <div class="gov-field">
+                        <label class="gov-field-label">Stale Warn Days (Config)</label>
+                        <input type="number" min="1" class="gov-input" [(ngModel)]="Draft.StaleTermWarningDays" placeholder="90" />
+                    </div>
+                    <div class="gov-field">
+                        <label class="gov-field-label">Audit Tag (Config)</label>
+                        <input type="text" class="gov-input" [(ngModel)]="Draft.AuditTag" placeholder="true-zdr" />
+                    </div>
+                </div>
+
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Allow Vendor Training</div>
+                        <div class="gov-toggle-sub">Keep off for ZDR and No Training postures.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.AllowTraining" AriaLabel="Allow vendor training on customer data"></mj-switch>
+                </div>
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Allow Content Rights Claims</div>
+                        <div class="gov-toggle-sub">Permit vendors to claim reuse rights over prompts/outputs.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.AllowContentRights" AriaLabel="Allow vendor content rights"></mj-switch>
+                </div>
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Allow Partner-Hosted Endpoints</div>
+                        <div class="gov-toggle-sub">Permit AIModelVendor.HostingType = Partner-Hosted.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.AllowPartnerHosted" AriaLabel="Allow partner-hosted inference"></mj-switch>
+                </div>
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Allow Proxied / Aggregator Endpoints</div>
+                        <div class="gov-toggle-sub">Permit AIModelVendor.HostingType = Proxied.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.AllowProxied" AriaLabel="Allow proxied inference"></mj-switch>
+                </div>
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Allow Provider-Hosted Add-On Features</div>
+                        <div class="gov-toggle-sub">Permit web_search, file_search, code_interpreter add-ons.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.AllowVendorAddOnFeatures" AriaLabel="Allow vendor add-on features"></mj-switch>
+                </div>
+                <div class="gov-toggle-row">
+                    <div>
+                        <div class="gov-toggle-title">Require Explicit Credential Agreement</div>
+                        <div class="gov-toggle-sub">Blocks env-var fallback; requires an MJ: Credentials agreement link.</div>
+                    </div>
+                    <mj-switch [(ngModel)]="Draft.RequireCredentialAgreement" AriaLabel="Require credential-linked vendor agreement"></mj-switch>
+                </div>
+            </div>
+            <div class="gov-drawer-foot">
+                <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveRequirement()">
+                    <i class="fa-solid fa-floppy-disk"></i> Save Requirement
+                </button>
+                <button mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="CloseEditor()">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    </mj-slide-panel>
