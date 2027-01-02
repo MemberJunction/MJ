@@ -1,8 +1,13 @@
-import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { EntityList } from '@/explorer/ExplorerLists';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -17,10 +22,18 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function EntitiesScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <Text style={styles.title}>Entities</Text>

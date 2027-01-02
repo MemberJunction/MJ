@@ -13,6 +13,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { LoadRecentArtifacts, type RecentArtifactRow } from '@/data/services/artifacts';
 import { useMJ } from '@/providers/mj-provider';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -29,10 +34,13 @@ export interface MobileArtifactsListScreenProps {
 export function MobileArtifactsListScreen({ ShowHeader = true }: MobileArtifactsListScreenProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { status } = useMJ();
     const [items, setItems] = useState<readonly RecentArtifactRow[]>([]);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 20);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     const refresh = useCallback(async () => {
         if (status !== 'ready') {
@@ -58,13 +66,23 @@ export function MobileArtifactsListScreen({ ShowHeader = true }: MobileArtifacts
     const body = (
         <>
             {ShowHeader ? (
-                <View style={styles.header}>
-                    <Text style={styles.title}>Artifacts</Text>
+                <View
+                    style={[
+                        styles.header,
+                        viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                        headerHorizPad,
+                    ]}
+                >
+                    <Text style={[styles.title, viewport.IsLandscape && { fontSize: 17 }]}>Artifacts</Text>
                 </View>
             ) : null}
 
             <ScrollView
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[
+                    styles.list,
+                    listHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 16, 32) },
+                ]}
                 refreshControl={
                     <RefreshControl refreshing={loading} onRefresh={() => void refresh()} tintColor={Colors.brand} />
                 }

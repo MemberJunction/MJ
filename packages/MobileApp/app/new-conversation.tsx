@@ -14,6 +14,12 @@ import { SetPendingChatHandoff } from '@/data/pending-chat-handoff';
 import type { CapturedAttachment } from '@/data/services/attachments';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 
 /**
  * New conversation composer — the "start a chat" launcher.
@@ -48,8 +54,11 @@ const STARTER_PROMPTS = [
 export default function NewConversationScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 0);
 
     /**
      * Creates the conversation and hands the first message to the thread.
@@ -92,7 +101,7 @@ export default function NewConversationScreen() {
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-                <View style={styles.header}>
+                <View style={[styles.header, viewport.IsLandscape && styles.headerLandscape, headerHorizPad]}>
                     <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
                         <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                     </Pressable>
@@ -101,10 +110,11 @@ export default function NewConversationScreen() {
                 </View>
 
                 <ScrollView
-                    contentContainerStyle={styles.content}
+                    contentContainerStyle={[styles.content, bodyHorizPad]}
                     showsVerticalScrollIndicator={false}
                     keyboardShouldPersistTaps="handled"
                 >
+                    <View style={viewport.IsLandscape ? styles.landscapeInner : undefined}>
                     {/*
                       * The SAME empty state the chat thread renders, so starting a conversation
                       * looks identical wherever you start it — and so a host that replaces the
@@ -117,6 +127,7 @@ export default function NewConversationScreen() {
                         OnPromptSelected={(p) => void submit(p)}
                     />
                     {error ? <Text style={styles.errorText}>{error}</Text> : null}
+                    </View>
                 </ScrollView>
 
                 {/*
@@ -136,9 +147,11 @@ export default function NewConversationScreen() {
 
 const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
-    header: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
+    header: { height: 56, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
+    headerLandscape: { height: COMPACT_HEADER_HEIGHT_PX },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
     title: { flex: 1, textAlign: 'center', fontSize: Type.body, fontWeight: Type.semibold, color: Colors.ink },
     content: { paddingBottom: 24 },
+    landscapeInner: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center' },
     errorText: { color: Colors.danger, fontSize: 13, paddingHorizontal: 22, paddingTop: 10 },
 });

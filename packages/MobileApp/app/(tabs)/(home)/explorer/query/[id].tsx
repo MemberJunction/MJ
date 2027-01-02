@@ -3,6 +3,12 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useQueryRun } from '@/hooks/useExplorer';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -24,13 +30,23 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 export default function QueryRunScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
     const { id } = useLocalSearchParams<{ id: string }>();
     const { result, loading, run } = useQueryRun(id);
+    const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
+    const barHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={styles.header}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+            <View
+                style={[
+                    styles.header,
+                    viewport.IsLandscape && { height: COMPACT_HEADER_HEIGHT_PX },
+                    headerHorizPad,
+                ]}
+            >
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <View style={styles.headerCenter}>
@@ -52,7 +68,13 @@ export default function QueryRunScreen() {
             ) : result && result.Rows.length === 0 ? (
                 <View style={styles.loadingBlock}><Text style={styles.empty}>No rows returned.</Text></View>
             ) : result ? (
-                <ScrollView contentContainerStyle={styles.list}>
+                <ScrollView
+                    contentContainerStyle={[
+                        styles.list,
+                        listHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom + 84, 100) },
+                    ]}
+                >
                     {result.Rows.map((row, idx) => (
                         <View key={idx} style={styles.card}>
                             {result.Columns.slice(0, 6).map((col) => (
@@ -69,7 +91,13 @@ export default function QueryRunScreen() {
             ) : null}
 
             {result?.success ? (
-                <View style={styles.askBar}>
+                <View
+                    style={[
+                        styles.askBar,
+                        barHorizPad,
+                        { paddingBottom: Math.max(viewport.Insets.bottom, 14) },
+                    ]}
+                >
                     <Pressable style={styles.askBtn} onPress={() => router.push('/new-conversation')}>
                         <View style={styles.askAv}><Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} /></View>
                         <Text style={styles.askText}>Ask Agent about these results</Text>

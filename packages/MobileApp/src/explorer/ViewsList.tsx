@@ -30,6 +30,11 @@ import {
     type MobileViewTypeKind,
 } from '@/data/services/views';
 import { useMJ } from '@/providers/mj-provider';
+import {
+    ComputeHorizontalSafePadding,
+    LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -82,6 +87,10 @@ export function ViewsListBody({
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const searchHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+    const listHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 12);
+    const bottomPad = Math.max(viewport.Insets.bottom + 16, 32);
 
     const list = Views ?? [];
 
@@ -133,7 +142,12 @@ export function ViewsListBody({
     return (
         <View style={styles.body} testID="views-list-surface">
             {/* Search box */}
-            <View style={styles.search}>
+            <View
+                style={[
+                    styles.search,
+                    { marginLeft: searchHorizPad.paddingLeft, marginRight: searchHorizPad.paddingRight },
+                ]}
+            >
                 <Icons.Search size={16} color={Colors.ink3} />
                 <TextInput
                     testID="views-search-input"
@@ -156,7 +170,7 @@ export function ViewsListBody({
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={styles.chipStrip}
-                contentContainerStyle={styles.chipRow}
+                contentContainerStyle={[styles.chipRow, searchHorizPad]}
             >
                 {(
                     [
@@ -187,7 +201,7 @@ export function ViewsListBody({
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     style={styles.chipStrip}
-                    contentContainerStyle={styles.chipRow}
+                    contentContainerStyle={[styles.chipRow, searchHorizPad]}
                 >
                     <Pressable
                         testID="views-entity-all"
@@ -227,7 +241,7 @@ export function ViewsListBody({
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     style={styles.chipStrip}
-                    contentContainerStyle={styles.chipRow}
+                    contentContainerStyle={[styles.chipRow, searchHorizPad]}
                 >
                     <Pressable
                         testID="views-project-all"
@@ -266,11 +280,12 @@ export function ViewsListBody({
 
             {/* Saved Views list */}
             <ScrollView
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[styles.list, listHorizPad, { paddingBottom: bottomPad }]}
                 refreshControl={
                     <RefreshControl refreshing={Loading} onRefresh={OnRefresh} tintColor={Colors.brand} />
                 }
             >
+                <View style={viewport.IsLandscape ? styles.landscapeColumn : styles.listInner}>
                 {Loading && Views === null ? (
                     <View style={styles.centerBox}>
                         <ActivityIndicator color={Colors.brand} />
@@ -358,6 +373,7 @@ export function ViewsListBody({
                         );
                     })
                 )}
+                </View>
             </ScrollView>
         </View>
     );
@@ -475,7 +491,9 @@ const createStyles = (Colors: MobileColorPalette) =>
         entityChipText: { fontSize: 12, fontWeight: Type.medium, color: Colors.ink2 },
         entityChipTextActive: { color: Colors.brand, fontWeight: Type.semibold },
 
-        list: { paddingHorizontal: 12, paddingTop: 4, paddingBottom: 32, gap: 8, flexGrow: 1 },
+        list: { paddingTop: 4, paddingBottom: 32, flexGrow: 1 },
+        listInner: { gap: 8 },
+        landscapeColumn: { width: '100%', maxWidth: LANDSCAPE_MAX_CONTENT_WIDTH_PX, alignSelf: 'center', gap: 8 },
         centerBox: { paddingVertical: 40, paddingHorizontal: 24, alignItems: 'center', gap: 8 },
         emptyTitle: { fontSize: 15.5, fontWeight: Type.semibold, color: Colors.ink },
         muted: { fontSize: 13, color: Colors.ink3, textAlign: 'center', lineHeight: 19 },

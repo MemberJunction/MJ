@@ -15,6 +15,7 @@ import {
     type CalendarEventModel,
 } from '@memberjunction/calendar-core';
 import { Icons } from '@/components/Icon';
+import { ComputeHorizontalSafePadding, UseMobileViewport } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -43,6 +44,8 @@ export function MobileInboxTodayStrip({
 }: MobileInboxTodayStripProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
 
     const [clockNow, setClockNow] = useState<Date>(() => FixedNow ?? new Date());
     useEffect(() => {
@@ -72,7 +75,13 @@ export function MobileInboxTodayStrip({
           : `TODAY · ${summary.TotalTodayCount} MEETINGS`;
 
     return (
-        <View style={styles.strip} testID="inbox-today-calendar-strip">
+        <View
+            style={[
+                styles.strip,
+                { marginLeft: horizPad.paddingLeft, marginRight: horizPad.paddingRight },
+            ]}
+            testID="inbox-today-calendar-strip"
+        >
             <Pressable
                 style={styles.leftCol}
                 accessibilityRole="button"

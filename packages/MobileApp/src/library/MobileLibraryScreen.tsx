@@ -43,6 +43,12 @@ import {
     type MobileLibrarySnapshot,
 } from '@/data/services/library';
 import { useMJ } from '@/providers/mj-provider';
+import {
+    COMPACT_HEADER_HEIGHT_PX,
+    ComputeHorizontalSafePadding,
+    UseHideBottomTabBar,
+    UseMobileViewport,
+} from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -172,6 +178,12 @@ export function MobileLibraryBody({
 }: MobileLibraryBodyProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const viewport = UseMobileViewport();
+    const horizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.lg);
+    const horizMargin = { marginLeft: horizPad.paddingLeft, marginRight: horizPad.paddingRight };
+    const breadcrumbHorizPad = ComputeHorizontalSafePadding(viewport.Insets, Spacing.md);
+    const listBottomPad = Math.max(viewport.Insets.bottom + 16, 36);
+    UseHideBottomTabBar(Boolean(SelectedProject || SelectedCollection), 'library-detail');
 
     const projects = Snapshot?.Projects ?? [];
     const artifacts = Snapshot?.Artifacts ?? [];
@@ -820,7 +832,13 @@ export function MobileLibraryBody({
 
         return (
             <View style={styles.root} testID="library-project-detail">
-                <View style={styles.breadcrumbBar}>
+                <View
+                    style={[
+                        styles.breadcrumbBar,
+                        viewport.IsLandscape && styles.breadcrumbBarLandscape,
+                        breadcrumbHorizPad,
+                    ]}
+                >
                     <Pressable
                         testID="library-project-back"
                         accessibilityRole="button"
@@ -839,7 +857,7 @@ export function MobileLibraryBody({
                     keyExtractor={(item) => item.Key}
                     renderItem={renderProjectDetailItem}
                     ListHeaderComponent={projectHeader}
-                    contentContainerStyle={styles.list}
+                    contentContainerStyle={[styles.list, horizPad, { paddingBottom: listBottomPad }]}
                     showsVerticalScrollIndicator={false}
                 />
             </View>
@@ -910,7 +928,13 @@ export function MobileLibraryBody({
 
         return (
             <View style={styles.root} testID="library-collection-detail">
-                <View style={styles.breadcrumbBar}>
+                <View
+                    style={[
+                        styles.breadcrumbBar,
+                        viewport.IsLandscape && styles.breadcrumbBarLandscape,
+                        breadcrumbHorizPad,
+                    ]}
+                >
                     <Pressable
                         testID="library-collection-back"
                         accessibilityRole="button"
@@ -934,7 +958,7 @@ export function MobileLibraryBody({
                     renderItem={renderCollectionArtifactItem}
                     ListHeaderComponent={collectionHeader}
                     ListEmptyComponent={collectionEmpty}
-                    contentContainerStyle={styles.list}
+                    contentContainerStyle={[styles.list, horizPad, { paddingBottom: listBottomPad }]}
                     showsVerticalScrollIndicator={false}
                 />
             </View>
@@ -947,67 +971,87 @@ export function MobileLibraryBody({
         return collections.length + files.length;
     };
 
+    const segmentedNode = (
+        <View
+            style={[
+                styles.segmentedWrap,
+                viewport.IsLandscape ? styles.segmentedWrapLandscape : horizMargin,
+            ]}
+            accessibilityRole="tablist"
+        >
+            {LIBRARY_TABS.map((tab) => {
+                const active = ActiveTab === tab.Key;
+                const count = tabCount(tab.Key);
+                return (
+                    <Pressable
+                        key={tab.Key}
+                        testID={`library-tab-${tab.Key}`}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => OnSelectTab(tab.Key)}
+                        style={[styles.segmentedBtn, active && styles.segmentedBtnActive]}
+                    >
+                        <Text style={[styles.segmentedLabel, active && styles.segmentedLabelActive]} numberOfLines={1}>
+                            {tab.Label}
+                        </Text>
+                        {count > 0 ? (
+                            <View style={[styles.segmentedBadge, active && styles.segmentedBadgeActive]}>
+                                <Text style={[styles.segmentedBadgeText, active && styles.segmentedBadgeTextActive]}>
+                                    {count}
+                                </Text>
+                            </View>
+                        ) : null}
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+
+    const searchNode = (
+        <View style={[styles.searchBox, viewport.IsLandscape ? styles.searchBoxLandscape : horizMargin]}>
+            <Icons.Search size={15} color={Colors.ink3} />
+            <TextInput
+                testID="library-search-input"
+                value={SearchQuery}
+                onChangeText={OnSearchChange}
+                placeholder={
+                    ActiveTab === 'projects'
+                        ? 'Search projects…'
+                        : ActiveTab === 'artifacts'
+                          ? 'Search docs, charts & artifacts…'
+                          : 'Search collections & files…'
+                }
+                placeholderTextColor={Colors.ink3}
+                style={styles.searchInput}
+                autoCapitalize="none"
+            />
+            {SearchQuery.length > 0 ? (
+                <Pressable
+                    testID="library-search-clear"
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear search"
+                    onPress={() => OnSearchChange('')}
+                >
+                    <Icons.X size={14} color={Colors.ink3} />
+                </Pressable>
+            ) : null}
+        </View>
+    );
+
     return (
         <View style={styles.root} testID="mobile-library-screen">
-            {/* Full-width 3-segment switcher so all tabs fit cleanly inside 375-390px viewports */}
-            <View style={styles.segmentedWrap} accessibilityRole="tablist">
-                {LIBRARY_TABS.map((tab) => {
-                    const active = ActiveTab === tab.Key;
-                    const count = tabCount(tab.Key);
-                    return (
-                        <Pressable
-                            key={tab.Key}
-                            testID={`library-tab-${tab.Key}`}
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: active }}
-                            onPress={() => OnSelectTab(tab.Key)}
-                            style={[styles.segmentedBtn, active && styles.segmentedBtnActive]}
-                        >
-                            <Text style={[styles.segmentedLabel, active && styles.segmentedLabelActive]} numberOfLines={1}>
-                                {tab.Label}
-                            </Text>
-                            {count > 0 ? (
-                                <View style={[styles.segmentedBadge, active && styles.segmentedBadgeActive]}>
-                                    <Text style={[styles.segmentedBadgeText, active && styles.segmentedBadgeTextActive]}>
-                                        {count}
-                                    </Text>
-                                </View>
-                            ) : null}
-                        </Pressable>
-                    );
-                })}
-            </View>
-
-            {/* Search bar */}
-            <View style={styles.searchBox}>
-                <Icons.Search size={15} color={Colors.ink3} />
-                <TextInput
-                    testID="library-search-input"
-                    value={SearchQuery}
-                    onChangeText={OnSearchChange}
-                    placeholder={
-                        ActiveTab === 'projects'
-                            ? 'Search projects…'
-                            : ActiveTab === 'artifacts'
-                              ? 'Search docs, charts & artifacts…'
-                              : 'Search collections & files…'
-                    }
-                    placeholderTextColor={Colors.ink3}
-                    style={styles.searchInput}
-                    autoCapitalize="none"
-                />
-                {SearchQuery.length > 0 ? (
-                    <Pressable
-                        testID="library-search-clear"
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear search"
-                        onPress={() => OnSearchChange('')}
-                    >
-                        <Icons.X size={14} color={Colors.ink3} />
-                    </Pressable>
-                ) : null}
-            </View>
+            {viewport.IsLandscape ? (
+                <View style={[styles.landscapeControlsRow, horizPad]} testID="library-landscape-controls">
+                    {segmentedNode}
+                    {searchNode}
+                </View>
+            ) : (
+                <>
+                    {segmentedNode}
+                    {searchNode}
+                </>
+            )}
 
             {/* Artifact type filter rail on Docs & Artifacts tab */}
             {ActiveTab === 'artifacts' && artifactTypes.length > 1 ? (
@@ -1015,7 +1059,7 @@ export function MobileLibraryBody({
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     style={styles.typeRail}
-                    contentContainerStyle={styles.typeContent}
+                    contentContainerStyle={[styles.typeContent, horizPad]}
                 >
                     <Pressable
                         testID="library-artifact-type-all"
@@ -1062,7 +1106,7 @@ export function MobileLibraryBody({
                 data={mainListRows}
                 keyExtractor={(item) => item.Key}
                 renderItem={renderMainItem}
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[styles.list, horizPad, { paddingBottom: listBottomPad }]}
                 showsVerticalScrollIndicator={false}
                 refreshControl={
                     <RefreshControl refreshing={Loading} onRefresh={OnRefresh} tintColor={Colors.brand} />
@@ -1318,9 +1362,15 @@ export function MobileLibraryScreen({ InitialTab = 'projects' }: MobileLibrarySc
 const createStyles = (Colors: MobileColorPalette) =>
     StyleSheet.create({
         root: { flex: 1, backgroundColor: Colors.bg },
+        landscapeControlsRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: Spacing.sm,
+            paddingTop: Spacing.xs,
+            paddingBottom: Spacing.xs,
+        },
         segmentedWrap: {
             flexDirection: 'row',
-            marginHorizontal: Spacing.lg,
             marginTop: Spacing.xs,
             marginBottom: Spacing.xs,
             padding: 3,
@@ -1329,6 +1379,11 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
             gap: 4,
+        },
+        segmentedWrapLandscape: {
+            flex: 1,
+            marginTop: 0,
+            marginBottom: 0,
         },
         segmentedBtn: {
             flex: 1,
@@ -1360,7 +1415,6 @@ const createStyles = (Colors: MobileColorPalette) =>
         segmentedBadgeTextActive: { color: Colors.brand },
 
         searchBox: {
-            marginHorizontal: Spacing.lg,
             marginTop: Spacing.xs,
             marginBottom: Spacing.xs,
             backgroundColor: Colors.surface,
@@ -1372,6 +1426,12 @@ const createStyles = (Colors: MobileColorPalette) =>
             alignItems: 'center',
             gap: 9,
             paddingHorizontal: 12,
+        },
+        searchBoxLandscape: {
+            flex: 1,
+            marginTop: 0,
+            marginBottom: 0,
+            height: 38,
         },
         searchInput: { flex: 1, fontSize: 13.5, color: Colors.ink, padding: 0 },
 
@@ -1498,11 +1558,15 @@ const createStyles = (Colors: MobileColorPalette) =>
         pinnedPillText: { fontSize: 11, fontWeight: Type.semibold, color: Colors.warn },
 
         breadcrumbBar: {
-            paddingHorizontal: Spacing.md,
             paddingVertical: 8,
             borderBottomWidth: StyleSheet.hairlineWidth,
             borderBottomColor: Colors.line2,
             backgroundColor: Colors.bg,
+        },
+        breadcrumbBarLandscape: {
+            height: COMPACT_HEADER_HEIGHT_PX,
+            paddingVertical: 0,
+            justifyContent: 'center',
         },
         backBtn: {
             flexDirection: 'row',
