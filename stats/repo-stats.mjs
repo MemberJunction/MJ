@@ -12,14 +12,17 @@
  *   node stats/repo-stats.mjs              # snapshot the current HEAD/working tree
  *   node stats/repo-stats.mjs <commit>     # snapshot a historical commit (via cloc --git)
  *   node stats/repo-stats.mjs <c1> <c2> …  # backfill several commits in one run
+ *   node stats/repo-stats.mjs --recount    # recount every commit in data.csv, keeping its date
  *   node stats/repo-stats.mjs --render     # regenerate README from data.csv (no recount)
  *
  * Requires cloc (brew install cloc).
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const statsDir = join(repoRoot, 'stats');
@@ -41,24 +44,36 @@ const LANGUAGE_GROUPS = {
 const SOURCE_GROUPS = ['TypeScript', 'JavaScript', 'HTML', 'CSS', 'Markdown'];
 const ALL_GROUPS = [...Object.keys(LANGUAGE_GROUPS), 'Other'];
 
+// Files matching any of these patterns are left out of every count, hand-written AND generated.
+// Keep in sync with stats/CLAUDE.md.
+const EXCLUDED_PATTERNS = [
+    /(^|\/)CHANGELOG\.(md|json)$/i, // release history written by changesets on every publish
+];
+
 // Files matching any of these repo-relative path patterns are classified as GENERATED —
 // deterministic output of a tool, not hand-written. Keep in sync with stats/CLAUDE.md.
 const GENERATED_PATTERNS = [
     /(^|\/)generated\//i, // CodeGen output dirs (see packages/CodeGenLib/src/Config/config.ts)
     /(mj-class-registrations|class-registrations-manifest)\.(ts|mjs|js)$/i, // mj codegen manifest
-    /^migrations(-pg)?\/.*metadata_sync.*\.sql$/i, // mj-sync metadata exports
-    /^migrations(-pg)?\/.*codegen_run.*\.sql$/i, // CodeGen run SQL
+    /^migrations(-pg)?\/.*(metadata_?sync|sync_metadata).*\.sql$/i, // mj-sync metadata exports
+    /^migrations(-pg)?\/.*(codegen_?run|codegen_label_joins|regenerate_|force_regen).*\.sql$/i, // CodeGen run / regeneration SQL
     /^migrations(-pg)?\/v\d+\/B\d+__.*\.sql$/i, // baseline consolidation migrations
     /^migrations-pg\//i, // ALL PG migrations — converted from SQL Server by pg-migrate
     /^metadata\/integrations\//i, // connector metadata from generate-integration-actions
     /^packages\/DBAutoDoc\/test-run\//i, // committed DBAutoDoc tool-run outputs
-    /(^|\/)package-lock\.json$/i, // npm lockfile
+    /^packages\/DBAutoDoc\/research\/v\d+\/results\//i, // committed DBAutoDoc benchmark outputs
+    /^metadata\/actions\/integrations-auto-generated\//i, // connector actions from generate-integration-actions
+    /^SQL Scripts\/install\/MJ_BASE_(Structure|Dataset)\..*\.sql$/i, // v1/v2 full-database install scripts
+    /^packages\/ContentPipeline\/engine\/src\/evaluation\/gold-set\/wave[^/]*\.json$/i, // recorded model-run evaluation output
+    /(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/i, // npm / pnpm lockfiles
 ];
 
-function isGenerated(path) {
+const matchesAny = (patterns, path) => {
     const p = path.replace(/^\.\//, '');
-    return GENERATED_PATTERNS.some((re) => re.test(p));
-}
+    return patterns.some((re) => re.test(p));
+};
+const isExcluded = (path) => matchesAny(EXCLUDED_PATTERNS, path);
+const isGenerated = (path) => matchesAny(GENERATED_PATTERNS, path);
 
 const CSV_COLUMNS = [
     'date',
@@ -75,12 +90,13 @@ function git(...args) {
     return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim();
 }
 
-function runCloc(commitish) {
-    const args = commitish
-        ? ['--git', commitish, '--by-file', '--json', '--quiet']
-        : ['--vcs=git', '--by-file', '--json', '--quiet'];
-    const out = execFileSync('cloc', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-    return JSON.parse(out);
+const execFileAsync = promisify(execFile);
+
+async function runCloc(commitish) {
+    // --timeout 0: cloc's default per-file time limit silently drops some large files from the count.
+    const args = [...(commitish ? ['--git', commitish] : ['--vcs=git']), '--by-file', '--json', '--quiet', '--timeout', '0'];
+    const { stdout } = await execFileAsync('cloc', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    return JSON.parse(stdout);
 }
 
 const groupOfLanguage = (lang) =>
@@ -91,7 +107,7 @@ function groupCounts(clocJson) {
     const langs = new Map(); // language -> { files, blank, comment, code, gen }
     let files = 0;
     for (const [path, v] of Object.entries(clocJson)) {
-        if (path === 'header' || path === 'SUM') continue;
+        if (path === 'header' || path === 'SUM' || isExcluded(path)) continue;
         files++;
         const gen = isGenerated(path);
         const lang = langs.get(v.language) ?? { files: 0, blank: 0, comment: 0, code: 0, gen: 0 };
@@ -282,13 +298,15 @@ function renderReadme(rows) {
         '(`node_modules`, `dist`, and other ignored paths are excluded automatically). Every count is split into',
         '**hand-written** vs **generated** — deterministic tool output such as CodeGen entity classes/forms/resolvers,',
         '`mj codegen manifest` registrations, mj-sync metadata migrations, baseline consolidations, pg-migrate',
-        'conversions, connector metadata, and lockfiles. The exact patterns live in [repo-stats.mjs](repo-stats.mjs).',
+        'conversions, connector metadata, recorded evaluation output, and lockfiles. `CHANGELOG` files are left out of',
+        'every count. The exact patterns live in [repo-stats.mjs](repo-stats.mjs).',
         '',
         'To record a new snapshot (or use the `/update-stats` Claude command, which adds narrative analysis):',
         '',
         '```bash',
         'node stats/repo-stats.mjs              # current tree',
         'node stats/repo-stats.mjs <commit>     # backfill a historical commit',
+        'node stats/repo-stats.mjs --recount    # recount all history after a pattern change',
         'node stats/repo-stats.mjs --render     # re-render README from data.csv (no recount)',
         '```',
         '',
@@ -326,7 +344,8 @@ function renderReadme(rows) {
         ...rows.map(historyRow),
         '',
         'Full per-language breakdowns and snapshot-over-snapshot deltas are in [reports/](reports/);',
-        'narrative analyses in [analysis/](analysis/). Raw time series: [data.csv](data.csv).',
+        'narrative analyses in [analysis/](analysis/). The history was recounted in January 2027 when the exclusion and',
+        'generated patterns changed, so analyses dated before 2027 quote the older, higher figures. Raw time series: [data.csv](data.csv).',
         '',
     ];
     writeFileSync(join(statsDir, 'README.md'), lines.join('\n'));
@@ -346,15 +365,46 @@ function buildRow(date, sha, counts) {
     return row;
 }
 
-function snapshot(commitish, rows) {
-    const sha = commitish ? git('rev-parse', commitish) : git('rev-parse', 'HEAD');
-    const date = commitish ? git('log', '-1', '--format=%cs', sha) : new Date().toISOString().slice(0, 10);
-    console.log(`Counting ${commitish ? sha.slice(0, 10) : 'working tree'} (${date})...`);
-    const counts = groupCounts(runCloc(commitish ? sha : null));
+function record(date, sha, counts, rows) {
     const row = buildRow(date, sha, counts);
     const prev = rows.filter((r) => r.date < date).sort((a, b) => a.date.localeCompare(b.date)).pop() ?? null;
     writeReport(date, sha, counts, row, prev);
-    return row;
+    upsertRow(rows, row);
+}
+
+async function snapshot(commitish, rows) {
+    const sha = commitish ? git('rev-parse', commitish) : git('rev-parse', 'HEAD');
+    const date = commitish ? git('log', '-1', '--format=%cs', sha) : new Date().toISOString().slice(0, 10);
+    console.log(`Counting ${commitish ? sha.slice(0, 10) : 'working tree'} (${date})...`);
+    record(date, sha, groupCounts(await runCloc(commitish ? sha : null)), rows);
+}
+
+// Recount every commit already in data.csv, keeping its recorded date. Use after changing
+// LANGUAGE_GROUPS, EXCLUDED_PATTERNS or GENERATED_PATTERNS so all rows stay comparable.
+async function recountAll(rows) {
+    const missing = rows.filter((r) => {
+        try {
+            execFileSync('git', ['cat-file', '-e', `${r.commit}^{commit}`], { cwd: repoRoot, stdio: 'ignore' });
+            return false;
+        } catch {
+            return true;
+        }
+    });
+    if (missing.length > 0) {
+        throw new Error(`Commits not in this clone. Run: git fetch origin ${missing.map((r) => r.commit).join(' ')}`);
+    }
+    // Workers share one queue; results are recorded afterwards in date order so deltas use recounted rows.
+    const jobs = [...rows].sort((a, b) => a.date.localeCompare(b.date));
+    const counts = new Map();
+    const queue = [...jobs].reverse();
+    const worker = async () => {
+        for (let job = queue.shift(); job; job = queue.shift()) {
+            console.log(`Counting ${job.commit.slice(0, 10)} (${job.date})...`);
+            counts.set(job.date, groupCounts(await runCloc(job.commit)));
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, availableParallelism()) }, worker));
+    for (const { date, commit } of jobs) record(date, commit, counts.get(date), rows);
 }
 
 mkdirSync(reportsDir, { recursive: true });
@@ -363,11 +413,14 @@ const targets = process.argv.slice(2);
 const rows = loadCsv();
 if (targets[0] === '--render') {
     // no recount — just regenerate README (picks up new analysis files)
+} else if (targets[0] === '--recount') {
+    await recountAll(rows);
+    saveCsv(rows);
 } else if (targets.length === 0) {
-    upsertRow(rows, snapshot(null, rows));
+    await snapshot(null, rows);
     saveCsv(rows);
 } else {
-    for (const t of targets) upsertRow(rows, snapshot(t, rows));
+    for (const t of targets) await snapshot(t, rows);
     saveCsv(rows);
 }
 rows.sort((a, b) => a.date.localeCompare(b.date));
