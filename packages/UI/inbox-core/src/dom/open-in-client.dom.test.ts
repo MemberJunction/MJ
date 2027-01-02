@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MJInboxThreadDetailController } from '../thread-detail.controller.js';
-import type { InboxChannelTypeModel, InboxThreadModel } from '../../types/inbox-models.js';
+import { MJInboxThreadDetailController } from './thread-detail.controller.js';
+import type { InboxChannelTypeModel, InboxThreadModel } from '../types/inbox-models.js';
 
 const TEAMS_CHANNEL_TYPE: InboxChannelTypeModel = {
   ID: '89522004-0FD8-4189-AF52-1467BB84DC69',
