@@ -189,6 +189,28 @@ export class BeforeSortChangeEventArgs extends MJCancellableEventArgs<string> {
   }
 }
 
+export class AfterSortChangeEventArgs extends MJEventArgs<string> {
+  public readonly FieldName: string | null;
+  public readonly Direction: 'asc' | 'desc' | null;
+  public readonly Sort: readonly SortState[];
+  constructor(source: string, fieldName: string | null, direction: 'asc' | 'desc' | null, sort: readonly SortState[]) {
+    super(source);
+    this.FieldName = fieldName;
+    this.Direction = direction;
+    this.Sort = sort;
+  }
+}
+
+export class PageChangeEventArgs extends MJEventArgs<string> {
+  public readonly Page: number;
+  public readonly PageSize: number;
+  constructor(source: string, page: number, pageSize: number) {
+    super(source);
+    this.Page = page;
+    this.PageSize = pageSize;
+  }
+}
+
 export class BeforeQuickAddEventArgs extends MJCancellableEventArgs<string> {
   public readonly Payload: Record<string, DisplayFieldValue>;
   constructor(source: string, payload: Record<string, DisplayFieldValue>) {

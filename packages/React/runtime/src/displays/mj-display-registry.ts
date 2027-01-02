@@ -18,6 +18,7 @@ import {
   type DisplayRecord,
   type IDatasetSchema,
   type IDisplayConfiguration,
+  type SortState,
 } from '@memberjunction/display-core';
 import { AnnounceLive } from '@memberjunction/ui-primitives-core/core';
 import type {
@@ -36,6 +37,17 @@ import {
   type IMJDatasetSchema,
 } from '@memberjunction/viewing-core';
 import { UUIDsEqual } from '@memberjunction/global';
+import {
+  BuildQueryOrderByClauses,
+  BuildViewOrderByClause,
+  DEFAULT_VIEWER_MAX_CACHED_ROWS,
+  DEFAULT_VIEWER_PAGE_SIZE,
+  FormatPartialResultsNotice,
+  StableSerializeViewerValue,
+  ToGridSortState,
+  UseAdaptivePagedDataset,
+  UseCompatibleRef,
+} from './viewer-paging-controller.js';
 
 /** Authoritative list of the 17 host UI primitives exposed on `props.primitives`. */
 export const UI_PRIMITIVE_COMPONENT_NAMES = [
@@ -104,6 +116,7 @@ export interface DisplayReactRuntime {
   useEffect: (effect: () => void | (() => void), deps?: readonly unknown[]) => void;
   useMemo: <T>(factory: () => T, deps: readonly unknown[]) => T;
   useCallback: <T extends Function>(callback: T, deps: readonly unknown[]) => T;
+  useRef?: <T>(initial: T) => { current: T };
 }
 
 export type DisplayReactChild = object | string | number | boolean | null | undefined;
@@ -170,6 +183,24 @@ export interface MJDataViewerProps {
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
   EmptyLabel?: string;
+  /** Controlled 1-based page index forwarded to `<DataGrid>`. */
+  Page?: number;
+  /** Controlled rows per page forwarded to `<DataGrid>`. */
+  PageSize?: number;
+  /** Total matching row count across all pages forwarded to `<DataGrid>`. */
+  TotalRowCount?: number;
+  /** When true, `Data` is already sliced to the active page (forwarded to `<DataGrid>`). */
+  ExternalPagination?: boolean;
+  /** When true, `Data` is already sorted externally (forwarded to `<DataGrid>`). */
+  ExternalSort?: boolean;
+  /** Controlled sort state forwarded to `<DataGrid>`. */
+  Sort?: readonly SortState[];
+  /** Invoked when the user navigates pages or changes page size in `<DataGrid>`. */
+  OnPageChange?: (args: { Page: number; PageSize: number }) => void;
+  /** Invoked after a column sort change in `<DataGrid>`. */
+  OnSortChange?: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null; Sort: readonly SortState[] }) => void;
+  /** Cancelable event invoked before a column sort change in `<DataGrid>`. */
+  OnBeforeSortChange?: (args: MJCancellableEventArgs<string> & { FieldName: string; NextSort: readonly SortState[] }) => void;
   Utilities?: ComponentUtilities;
   Callbacks?: ComponentCallbacks;
   OnBeforeViewTypeChange?: (args: BeforeViewTypeChangeEventArgs) => void;
@@ -200,6 +231,8 @@ export interface MJUserViewViewerProps {
   ExtraFilter?: string;
   PageSize?: number;
   MaxRows?: number;
+  /** Row threshold at or below which all view rows are cached in memory (default 1,000). */
+  MaxCachedRows?: number;
   ReadOnly?: boolean;
   AriaLabel?: string;
   AriaLabelledBy?: string;
@@ -233,7 +266,10 @@ export interface MJQueryViewerProps {
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
   ShowParameterInputs?: boolean;
+  PageSize?: number;
   MaxRows?: number;
+  /** Row threshold at or below which all query rows are cached in memory (default 1,000). */
+  MaxCachedRows?: number;
   AriaLabel?: string;
   AriaLabelledBy?: string;
   Summary?: string;
@@ -392,6 +428,80 @@ function scrubRowsByDeniedSet(
   });
 }
 
+const TIEBREAK_SAMPLE_ROW_COUNT = 5; // Small head sample for inferring key tiebreak columns when schema metadata is absent
+
+function resolveEntityPrimaryKeyNames(
+  entityName: string | undefined,
+  utilities: ComponentUtilities | undefined,
+  sampleRows: readonly DisplayRecord[],
+): string[] {
+  if (entityName && utilities?.md?.Entities) {
+    const entity = utilities.md.Entities.find((e) => e.Name === entityName);
+    if (entity) {
+      const fromPrimaryKeys = Array.isArray(entity.PrimaryKeys)
+        ? entity.PrimaryKeys.map((pk) => pk.Name).filter((n): n is string => Boolean(n && n.trim()))
+        : [];
+      if (fromPrimaryKeys.length > 0) {
+        return fromPrimaryKeys;
+      }
+      const fromFields = Array.isArray(entity.Fields)
+        ? entity.Fields.filter((f) => f.IsPrimaryKey).map((f) => f.Name)
+        : [];
+      if (fromFields.length > 0) {
+        return fromFields;
+      }
+    }
+  }
+  if (sampleRows.length > 0) {
+    const inferred = InferDatasetSchema(sampleRows.slice(0, TIEBREAK_SAMPLE_ROW_COUNT), entityName ?? 'View');
+    if (inferred.KeyFields && inferred.KeyFields.length > 0) {
+      return [...inferred.KeyFields];
+    }
+  }
+  return [];
+}
+
+function resolveQueryTiebreakKeyNames(
+  schema: SimpleDatasetSchemaSummary | null | undefined,
+  sampleRows: readonly DisplayRecord[],
+  queryName?: string,
+): string[] {
+  if (schema) {
+    const denied = new Set(
+      (schema.Fields ?? [])
+        .filter((f) => f.MJ?.IsDeniedByFLS)
+        .map((f) => f.Name.toLowerCase()),
+    );
+    if (Array.isArray(schema.KeyFields) && schema.KeyFields.length > 0) {
+      const allowed = schema.KeyFields.filter((k) => k && !denied.has(k.toLowerCase()));
+      if (allowed.length > 0) return allowed;
+    }
+    const flaggedKeys = (schema.Fields ?? [])
+      .filter((f) => f.IsKey && !f.MJ?.IsDeniedByFLS)
+      .map((f) => f.Name);
+    if (flaggedKeys.length > 0) return flaggedKeys;
+    const inferredFromSchemaNames = InferDatasetSchema(
+      sampleRows.slice(0, TIEBREAK_SAMPLE_ROW_COUNT),
+      schema.Name || queryName || 'Query',
+    );
+    if (inferredFromSchemaNames.KeyFields && inferredFromSchemaNames.KeyFields.length > 0) {
+      const schemaFieldMap = new Map((schema.Fields ?? []).map((f) => [f.Name.toLowerCase(), f]));
+      const valid = inferredFromSchemaNames.KeyFields
+        .map((k) => schemaFieldMap.get(k.toLowerCase()))
+        .filter((f): f is NonNullable<typeof f> => Boolean(f && !f.MJ?.IsDeniedByFLS))
+        .map((f) => f.Name);
+      if (valid.length > 0) return valid;
+    }
+  }
+  if (sampleRows.length > 0) {
+    const inferred = InferDatasetSchema(sampleRows.slice(0, TIEBREAK_SAMPLE_ROW_COUNT), queryName ?? 'Query');
+    if (inferred.KeyFields && inferred.KeyFields.length > 0) {
+      return [...inferred.KeyFields];
+    }
+  }
+  return [];
+}
+
 function resolveEffectiveSchema(
   data: readonly DisplayRecord[],
   schemaProp: MJDataViewerProps['Schema'],
@@ -458,6 +568,15 @@ function createDataViewerComponent(
       Style,
       TestId = 'mj-data-viewer',
       EmptyLabel,
+      Page,
+      PageSize,
+      TotalRowCount,
+      ExternalPagination,
+      ExternalSort,
+      Sort,
+      OnPageChange,
+      OnSortChange,
+      OnBeforeSortChange,
       Utilities,
       OnBeforeViewTypeChange,
       OnAfterViewTypeChange,
@@ -610,6 +729,21 @@ function createDataViewerComponent(
         )
       : null;
 
+    const gridControlProps =
+      targetKey === 'DataGrid'
+        ? {
+            ...(Page !== undefined ? { Page } : {}),
+            ...(PageSize !== undefined ? { PageSize } : {}),
+            ...(TotalRowCount !== undefined ? { TotalRowCount } : {}),
+            ...(ExternalPagination !== undefined ? { ExternalPagination } : {}),
+            ...(ExternalSort !== undefined ? { ExternalSort } : {}),
+            ...(Sort !== undefined ? { Sort } : {}),
+            ...(OnPageChange ? { OnPageChange } : {}),
+            ...(OnSortChange ? { OnSortChange } : {}),
+            ...(OnBeforeSortChange ? { OnBeforeSortChange } : {}),
+          }
+        : {};
+
     const widgetElement = h(TargetWidget, {
       Data: safeData,
       Schema: resolvedSchema,
@@ -622,6 +756,7 @@ function createDataViewerComponent(
       Summary,
       HideTableToggle: HideTableToggle ?? availableTypes.includes('Grid'),
       EmptyLabel,
+      ...gridControlProps,
       OnBeforeRowSelect,
       OnAfterRowSelect,
       OnBeforeRowActivate,
@@ -654,6 +789,8 @@ function createDataViewerComponent(
   };
 }
 
+const EMPTY_SELECTED_KEYS: readonly string[] = [];
+
 function createUserViewViewerComponent(
   reactLib: DisplayReactRuntime,
   dataViewer: DisplayComponentFn<MJDataViewerProps>,
@@ -673,7 +810,9 @@ function createUserViewViewerComponent(
       ShowFilterPills = true,
       ShowOpenInExplorer = true,
       ExtraFilter,
+      PageSize,
       MaxRows,
+      MaxCachedRows,
       ReadOnly = false,
       ClassName,
       Style,
@@ -705,13 +844,14 @@ function createUserViewViewerComponent(
     const [selectedViewId, setSelectedViewId] = reactLib.useState<string | undefined>(ViewID);
     const [activeView, setActiveView] = reactLib.useState<SimpleUserViewInfo | null>(null);
     const [availableViews, setAvailableViews] = reactLib.useState<SimpleUserViewInfo[]>([]);
-    const [rows, setRows] = reactLib.useState<DisplayRecord[]>([]);
     const [activeFilter, setActiveFilter] = reactLib.useState<SimpleUserViewInfo['FilterState']>(null);
     const [draftStateByView, setDraftStateByView] = reactLib.useState<
       Record<string, { filter: SimpleUserViewInfo['FilterState']; edited: boolean; revision: number }>
     >({});
-    const [loading, setLoading] = reactLib.useState<boolean>(false);
-    const [errorMessage, setErrorMessage] = reactLib.useState<string | null>(null);
+    const [selectedDisplayMode, setSelectedDisplayMode] = reactLib.useState<BuiltInViewTypeName | null>(null);
+    const viewSampleRowsRef = UseCompatibleRef<readonly DisplayRecord[]>(reactLib, []);
+    const activeViewRef = UseCompatibleRef<SimpleUserViewInfo | null>(reactLib, null);
+    activeViewRef.current = activeView;
 
     const currentViewKey = reactLib.useMemo(() => {
       if (selectedViewId && selectedViewId.trim().length > 0) {
@@ -735,75 +875,138 @@ function createUserViewViewerComponent(
       setSelectedViewId(ViewID);
     }, [ViewID]);
 
+    // Reset manual display-tab override when switching views or when explicit ViewType prop changes
+    reactLib.useEffect(() => {
+      setSelectedDisplayMode(null);
+    }, [currentViewKey, ViewType]);
+
     reactLib.useEffect(() => {
       if (!activeDraftEdited) {
         setActiveFilter(activeView?.ID && currentViewKey === `id:${activeView.ID.trim().toLowerCase()}` ? (activeView.FilterState ?? null) : null);
       }
     }, [currentViewKey]);
 
+    const configPageSize =
+      Config && typeof Config['pageSize'] === 'number' && Config['pageSize'] > 0
+        ? Math.floor(Config['pageSize'])
+        : undefined;
+    const initialPageSize =
+      configPageSize ??
+      (typeof PageSize === 'number' && PageSize > 0 ? Math.floor(PageSize) : DEFAULT_VIEWER_PAGE_SIZE);
+    const effectiveCacheLimit =
+      typeof MaxCachedRows === 'number' && MaxCachedRows > 0
+        ? Math.floor(MaxCachedRows)
+        : typeof MaxRows === 'number' && MaxRows > 0
+          ? Math.floor(MaxRows)
+          : DEFAULT_VIEWER_MAX_CACHED_ROWS;
+    const explicitMaxNonGridRows = typeof MaxRows === 'number' && MaxRows > 0 ? Math.floor(MaxRows) : undefined;
+
+    const resetKey = reactLib.useMemo(
+      () =>
+        [
+          selectedViewId ?? '',
+          selectedViewId ? '' : (ViewName ?? ''),
+          EntityName ?? '',
+          ExtraFilter ?? '',
+          activeDraftEdited ? String(activeDraftRevision) : '0',
+          activeDraftEdited ? StableSerializeViewerValue(activeDraftFilter) : '',
+        ].join('|'),
+      [selectedViewId, ViewName, EntityName, ExtraFilter, activeDraftEdited, activeDraftRevision, activeDraftFilter],
+    );
+
+    const [resetSelectionKeys, setResetSelectionKeys] = reactLib.useState<readonly string[] | undefined>(undefined);
+    const lastSelectionResetKeyRef = UseCompatibleRef<string>(reactLib, resetKey);
+    reactLib.useEffect(() => {
+      if (lastSelectionResetKeyRef.current !== resetKey) {
+        lastSelectionResetKeyRef.current = resetKey;
+        setResetSelectionKeys(EMPTY_SELECTED_KEYS);
+      }
+    }, [resetKey]);
+    reactLib.useEffect(() => {
+      if (resetSelectionKeys !== undefined) {
+        setResetSelectionKeys(undefined);
+      }
+    }, [resetSelectionKeys]);
+
+    const adaptive = UseAdaptivePagedDataset<{ View: SimpleUserViewInfo | null }>(reactLib, {
+      Enabled: Boolean(Utilities?.views && (selectedViewId || ViewName || EntityName)),
+      ResetKey: resetKey,
+      InitialPageSize: initialPageSize,
+      MaxCachedRows: effectiveCacheLimit,
+      MaxNonGridRows: explicitMaxNonGridRows,
+      FetchPage: async (req) => {
+        const isDraftEmpty =
+          !activeDraftFilter ||
+          !Array.isArray(activeDraftFilter.filters) ||
+          activeDraftFilter.filters.length === 0;
+        const pkFields = req.Sort
+          ? resolveEntityPrimaryKeyNames(activeViewRef.current?.Entity ?? EntityName, Utilities, viewSampleRowsRef.current)
+          : undefined;
+        const result = await Utilities!.views!.ExecuteView({
+          viewId: selectedViewId,
+          viewName: selectedViewId ? undefined : ViewName,
+          entityName: EntityName,
+          extraFilter: ExtraFilter ?? null,
+          draftFilter: activeDraftEdited ? activeDraftFilter : null,
+          replaceViewWhereClause: activeDraftEdited && isDraftEmpty ? true : undefined,
+          orderBy: BuildViewOrderByClause(req.Sort, pkFields) ?? null,
+          startRow: req.StartRow,
+          maxRows: req.MaxRows,
+        });
+        const rv = result.RunViewResult;
+        const rows = (rv.Results ?? []) as DisplayRecord[];
+        if (rows.length > 0 && req.IsInitialLoad) {
+          viewSampleRowsRef.current = rows;
+        }
+        const total =
+          typeof result.TotalRowCount === 'number'
+            ? result.TotalRowCount
+            : typeof rv.TotalRowCount === 'number'
+              ? rv.TotalRowCount
+              : null;
+        return {
+          Success: Boolean(rv.Success),
+          Rows: rows,
+          TotalRowCount: total,
+          ErrorMessage: rv.ErrorMessage || undefined,
+          Metadata: { View: result.View ?? null },
+        };
+      },
+      OnMetadataLoaded: (meta, isInitialLoad) => {
+        if (meta.View) {
+          setActiveView(meta.View);
+          setActiveFilter(activeDraftEdited ? activeDraftFilter : (meta.View.FilterState ?? null));
+          if (isInitialLoad) {
+            OnViewChanged?.(meta.View);
+          }
+        } else {
+          setActiveView(null);
+          setActiveFilter(activeDraftEdited ? activeDraftFilter : null);
+        }
+      },
+    });
+
+    const listEntity = EntityName || activeView?.Entity;
     reactLib.useEffect(() => {
       let active = true;
-      const load = async () => {
-        if (!Utilities?.views) {
+      const loadViews = async () => {
+        if (!ShowViewSwitcher || !listEntity || !Utilities?.views?.ListViewsForEntity) {
           return;
         }
-        setLoading(true);
-        setErrorMessage(null);
         try {
-          let resolvedEntityName = EntityName;
-          if (selectedViewId || ViewName || EntityName) {
-            const isDraftEmpty =
-              !activeDraftFilter ||
-              !Array.isArray(activeDraftFilter.filters) ||
-              activeDraftFilter.filters.length === 0;
-            const result = await Utilities.views.ExecuteView({
-              viewId: selectedViewId,
-              viewName: selectedViewId ? undefined : ViewName,
-              entityName: EntityName,
-              extraFilter: ExtraFilter ?? null,
-              draftFilter: activeDraftEdited ? activeDraftFilter : null,
-              replaceViewWhereClause: activeDraftEdited && isDraftEmpty ? true : undefined,
-              maxRows: MaxRows,
-            });
-            if (!active) return;
-            if (!result.RunViewResult.Success) {
-              setErrorMessage(result.RunViewResult.ErrorMessage || 'Failed to execute view.');
-              setRows([]);
-            } else {
-              setRows((result.RunViewResult.Results ?? []) as DisplayRecord[]);
-              if (result.View) {
-                resolvedEntityName = result.View.Entity || resolvedEntityName;
-                setActiveView(result.View);
-                setActiveFilter(activeDraftEdited ? activeDraftFilter : (result.View.FilterState ?? null));
-                OnViewChanged?.(result.View);
-              } else {
-                setActiveView(null);
-                setActiveFilter(activeDraftEdited ? activeDraftFilter : null);
-              }
-            }
-          }
-          const listEntity = EntityName || resolvedEntityName || activeView?.Entity;
-          if (ShowViewSwitcher && listEntity) {
-            const list = await Utilities.views.ListViewsForEntity(listEntity);
-            if (active) {
-              setAvailableViews(list);
-            }
-          }
-        } catch (err) {
+          const list = await Utilities.views.ListViewsForEntity(listEntity);
           if (active) {
-            setErrorMessage(err instanceof Error ? err.message : String(err));
+            setAvailableViews(list);
           }
-        } finally {
-          if (active) {
-            setLoading(false);
-          }
+        } catch {
+          // Non-fatal: view switcher remains hidden/unchanged
         }
       };
-      void load();
+      void loadViews();
       return () => {
         active = false;
       };
-    }, [selectedViewId, ViewName, EntityName, ExtraFilter, MaxRows, ShowViewSwitcher, Utilities, activeDraftRevision]);
+    }, [ShowViewSwitcher, listEntity, Utilities]);
 
     const handleSwitchSavedView = (nextViewId: string | undefined) => {
       const nextKey = nextViewId && nextViewId.trim().length > 0 ? `id:${nextViewId.trim().toLowerCase()}` : '';
@@ -955,9 +1158,46 @@ function createUserViewViewerComponent(
         )
       : null;
 
-    const statusNode = errorMessage
-      ? h('div', { role: 'alert', style: { color: 'var(--mj-status-error)', fontSize: '13px' } }, errorMessage)
-      : loading
+    const statusNode = adaptive.ErrorMessage
+      ? h(
+          'div',
+          {
+            role: 'alert',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '8px 12px',
+              borderRadius: 'var(--mj-display-radius, 6px)',
+              border: '1px solid var(--mj-status-error)',
+              color: 'var(--mj-status-error)',
+              fontSize: '13px',
+            },
+          },
+          h('span', null, adaptive.ErrorMessage),
+          adaptive.HasFailedPage
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'data-testid': 'mj-viewer-retry-btn',
+                  onClick: () => adaptive.RetryLastFailed(),
+                  style: {
+                    padding: '3px 10px',
+                    fontSize: '12px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--mj-status-error)',
+                    background: 'transparent',
+                    color: 'var(--mj-status-error)',
+                    cursor: 'pointer',
+                  },
+                },
+                'Retry',
+              )
+            : null,
+        )
+      : adaptive.Loading
         ? h('div', { role: 'status', style: { color: 'var(--mj-display-text-muted)', fontSize: '13px' } }, 'Loading view...')
         : null;
 
@@ -968,6 +1208,45 @@ function createUserViewViewerComponent(
       activeView?.ViewTypeID ??
       (effectiveViewDisplayConfig as SimpleDisplayConfiguration | null | undefined)?.defaultMode ??
       undefined;
+    const resolvedDisplayType = selectedDisplayMode ?? ResolveDisplayTypeName(effectiveViewType) ?? 'Grid';
+    const isGridMode = resolvedDisplayType === 'Grid';
+    const isPartialMode = adaptive.CacheMode === 'partial';
+    const showPartialNotice =
+      adaptive.CacheMode !== 'loading' &&
+      adaptive.TotalRowCount > 0 &&
+      (isPartialMode || (!isGridMode && adaptive.AllRowsForNonGrid.length < adaptive.TotalRowCount));
+
+    const partialNoticeNode =
+      showPartialNotice
+        ? h(
+            'div',
+            {
+              role: 'status',
+              'data-testid': 'mj-viewer-partial-notice',
+              style: {
+                padding: '6px 10px',
+                fontSize: '12px',
+                borderRadius: 'var(--mj-display-radius, 6px)',
+                border: '1px solid var(--mj-status-info-border, var(--mj-display-border, var(--mj-border-default)))',
+                background: 'var(--mj-display-bg-subtle, var(--mj-bg-surface-card))',
+                color: 'var(--mj-display-text-muted, var(--mj-text-secondary))',
+              },
+            },
+            FormatPartialResultsNotice({
+              CurrentPage: adaptive.CurrentPage,
+              PageSize: adaptive.PageSize,
+              TotalRowCount: adaptive.TotalRowCount,
+              PageRowCount: adaptive.PageRows.length,
+              NonGridRowCount: adaptive.AllRowsForNonGrid.length,
+              IsGridView: isGridMode,
+            }),
+          )
+        : null;
+
+    const effectiveConfigWithPageSize = reactLib.useMemo(
+      () => ({ showPager: true, ...(Config ?? {}), pageSize: adaptive.PageSize }),
+      [Config, adaptive.PageSize],
+    );
 
     return h(
       'div',
@@ -975,24 +1254,39 @@ function createUserViewViewerComponent(
         className: ClassName,
         style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', ...Style },
         'data-testid': TestId,
+        'data-cache-mode': adaptive.CacheMode,
       },
       header,
       pillBar,
+      partialNoticeNode,
       statusNode,
       h(dataViewer, {
-        Data: rows,
+        Data: isGridMode
+          ? (isPartialMode ? adaptive.PageRows : adaptive.AllCachedRows)
+          : adaptive.AllRowsForNonGrid,
         EntityName: activeView?.Entity ?? EntityName,
-        ViewType: effectiveViewType,
+        ViewType: resolvedDisplayType,
         DisplayConfiguration: effectiveViewDisplayConfig,
-        Config,
+        Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
         ReadOnly,
+        ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
+        Page: adaptive.CurrentPage,
+        PageSize: adaptive.PageSize,
+        TotalRowCount: isPartialMode ? adaptive.TotalRowCount : undefined,
+        ExternalPagination: isPartialMode,
+        ExternalSort: isPartialMode,
+        Sort: ToGridSortState(adaptive.ActiveSort),
+        OnPageChange: (args: { Page: number; PageSize: number }) => adaptive.HandlePageChange(args.Page, args.PageSize),
+        OnSortChange: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null }) =>
+          adaptive.HandleSortChange(args.FieldName, args.Direction),
         AriaLabel,
         AriaLabelledBy,
         Summary,
         Utilities,
         Callbacks,
         OnAfterViewTypeChange: (args: AfterViewTypeChangeEventArgs) => {
+          setSelectedDisplayMode(args.ViewType);
           OnViewTypeChanged?.(args.ViewType);
           OnSaveUserSettings?.({ ...(SavedUserSettings ?? {}), viewType: args.ViewType });
         },
@@ -1024,7 +1318,9 @@ function createQueryViewerComponent(
       Config,
       ShowQuerySwitcher = false,
       ShowViewTypeSwitcher = true,
+      PageSize,
       MaxRows,
+      MaxCachedRows,
       ClassName,
       Style,
       AriaLabel,
@@ -1053,68 +1349,143 @@ function createQueryViewerComponent(
     const [selectedQueryId, setSelectedQueryId] = reactLib.useState<string | undefined>(QueryID);
     const [activeQuery, setActiveQuery] = reactLib.useState<SimpleQueryInfo | null>(null);
     const [availableQueries, setAvailableQueries] = reactLib.useState<SimpleQueryInfo[]>([]);
-    const [rows, setRows] = reactLib.useState<DisplayRecord[]>([]);
     const [schema, setSchema] = reactLib.useState<SimpleDatasetSchemaSummary | null>(null);
     const [displayConfig, setDisplayConfig] = reactLib.useState<SimpleDisplayConfiguration | null>(null);
-    const [loading, setLoading] = reactLib.useState<boolean>(false);
-    const [errorMessage, setErrorMessage] = reactLib.useState<string | null>(null);
+    const [selectedDisplayMode, setSelectedDisplayMode] = reactLib.useState<BuiltInViewTypeName | null>(null);
+    const querySchemaRef = UseCompatibleRef<SimpleDatasetSchemaSummary | null>(reactLib, null);
+    querySchemaRef.current = schema;
+    const querySampleRowsRef = UseCompatibleRef<readonly DisplayRecord[]>(reactLib, []);
 
     reactLib.useEffect(() => {
       setSelectedQueryId(QueryID);
     }, [QueryID]);
 
+    // Reset manual display-tab override when switching saved queries or when explicit ViewType changes
+    reactLib.useEffect(() => {
+      setSelectedDisplayMode(null);
+    }, [selectedQueryId, QueryName, CategoryPath, ViewType]);
+
+    const configPageSize =
+      Config && typeof Config['pageSize'] === 'number' && Config['pageSize'] > 0
+        ? Math.floor(Config['pageSize'])
+        : undefined;
+    const initialPageSize =
+      configPageSize ??
+      (typeof PageSize === 'number' && PageSize > 0 ? Math.floor(PageSize) : DEFAULT_VIEWER_PAGE_SIZE);
+    const effectiveCacheLimit =
+      typeof MaxCachedRows === 'number' && MaxCachedRows > 0
+        ? Math.floor(MaxCachedRows)
+        : typeof MaxRows === 'number' && MaxRows > 0
+          ? Math.floor(MaxRows)
+          : DEFAULT_VIEWER_MAX_CACHED_ROWS;
+    const explicitMaxNonGridRows = typeof MaxRows === 'number' && MaxRows > 0 ? Math.floor(MaxRows) : undefined;
+
+    const serializedParameters = reactLib.useMemo(() => StableSerializeViewerValue(Parameters), [Parameters]);
+    const resetKey = reactLib.useMemo(
+      () =>
+        [
+          selectedQueryId ?? '',
+          selectedQueryId ? '' : (QueryName ?? ''),
+          CategoryPath ?? '',
+          serializedParameters,
+        ].join('|'),
+      [selectedQueryId, QueryName, CategoryPath, serializedParameters],
+    );
+
+    const [resetSelectionKeys, setResetSelectionKeys] = reactLib.useState<readonly string[] | undefined>(undefined);
+    const lastSelectionResetKeyRef = UseCompatibleRef<string>(reactLib, resetKey);
+    reactLib.useEffect(() => {
+      if (lastSelectionResetKeyRef.current !== resetKey) {
+        lastSelectionResetKeyRef.current = resetKey;
+        setResetSelectionKeys(EMPTY_SELECTED_KEYS);
+      }
+    }, [resetKey]);
+    reactLib.useEffect(() => {
+      if (resetSelectionKeys !== undefined) {
+        setResetSelectionKeys(undefined);
+      }
+    }, [resetSelectionKeys]);
+
+    const adaptive = UseAdaptivePagedDataset<{
+      Query: SimpleQueryInfo | null;
+      Schema: SimpleDatasetSchemaSummary | null;
+      DisplayConfiguration: SimpleDisplayConfiguration | null;
+    }>(reactLib, {
+      Enabled: Boolean(Utilities?.queries && (selectedQueryId || QueryName)),
+      ResetKey: resetKey,
+      InitialPageSize: initialPageSize,
+      MaxCachedRows: effectiveCacheLimit,
+      MaxNonGridRows: explicitMaxNonGridRows,
+      RecoverOnOrderByRefusal: true,
+      FetchPage: async (req) => {
+        const tiebreakKeys = req.Sort
+          ? resolveQueryTiebreakKeyNames(querySchemaRef.current, querySampleRowsRef.current, QueryName)
+          : undefined;
+        const orderBy = BuildQueryOrderByClauses(req.Sort, tiebreakKeys);
+        const result = await Utilities!.queries!.ExecuteQuery({
+          queryId: selectedQueryId,
+          queryName: selectedQueryId ? undefined : QueryName,
+          categoryPath: CategoryPath,
+          parameters: Parameters,
+          startRow: req.StartRow,
+          maxRows: req.MaxRows,
+          ...(orderBy ? { orderBy } : {}),
+        });
+        const rq = result.RunQueryResult;
+        const rows = (rq.Results ?? []) as DisplayRecord[];
+        if (rows.length > 0 && req.IsInitialLoad) {
+          querySampleRowsRef.current = rows;
+        }
+        const total =
+          typeof result.TotalRowCount === 'number'
+            ? result.TotalRowCount
+            : typeof rq.TotalRowCount === 'number'
+              ? rq.TotalRowCount
+              : null;
+        return {
+          Success: Boolean(rq.Success),
+          Rows: rows,
+          TotalRowCount: total,
+          ErrorMessage: rq.ErrorMessage || undefined,
+          Metadata: {
+            Query: result.Query ?? null,
+            Schema: result.Schema ?? null,
+            DisplayConfiguration: result.DisplayConfiguration ?? null,
+          },
+        };
+      },
+      OnMetadataLoaded: (meta, isInitialLoad) => {
+        setSchema(meta.Schema);
+        setDisplayConfig(meta.DisplayConfiguration);
+        if (meta.Query) {
+          setActiveQuery(meta.Query);
+          if (isInitialLoad) {
+            OnQueryChanged?.(meta.Query);
+          }
+        }
+      },
+    });
+
     reactLib.useEffect(() => {
       let active = true;
-      const load = async () => {
-        if (!Utilities?.queries) {
+      const loadQueries = async () => {
+        if (!ShowQuerySwitcher || !Utilities?.queries?.ListQueries) {
           return;
         }
-        setLoading(true);
-        setErrorMessage(null);
         try {
-          if (selectedQueryId || QueryName) {
-            const result = await Utilities.queries.ExecuteQuery({
-              queryId: selectedQueryId,
-              queryName: selectedQueryId ? undefined : QueryName,
-              categoryPath: CategoryPath,
-              parameters: Parameters,
-              maxRows: MaxRows,
-            });
-            if (!active) return;
-            if (!result.RunQueryResult.Success) {
-              setErrorMessage(result.RunQueryResult.ErrorMessage || 'Failed to execute query.');
-              setRows([]);
-            } else {
-              setRows((result.RunQueryResult.Results ?? []) as DisplayRecord[]);
-              setSchema(result.Schema);
-              setDisplayConfig(result.DisplayConfiguration);
-              if (result.Query) {
-                setActiveQuery(result.Query);
-                OnQueryChanged?.(result.Query);
-              }
-            }
-          }
-          if (ShowQuerySwitcher) {
-            const list = await Utilities.queries.ListQueries();
-            if (active) {
-              setAvailableQueries(list);
-            }
-          }
-        } catch (err) {
+          const list = await Utilities.queries.ListQueries();
           if (active) {
-            setErrorMessage(err instanceof Error ? err.message : String(err));
+            setAvailableQueries(list);
           }
-        } finally {
-          if (active) {
-            setLoading(false);
-          }
+        } catch {
+          // Non-fatal: query switcher remains hidden/unchanged
         }
       };
-      void load();
+      void loadQueries();
       return () => {
         active = false;
       };
-    }, [selectedQueryId, QueryName, CategoryPath, Parameters, MaxRows, ShowQuerySwitcher, Utilities]);
+    }, [ShowQuerySwitcher, Utilities]);
 
     const header = h(
       'div',
@@ -1155,11 +1526,67 @@ function createQueryViewerComponent(
         : null,
     );
 
-    const statusNode = errorMessage
-      ? h('div', { role: 'alert', style: { color: 'var(--mj-status-error)', fontSize: '13px' } }, errorMessage)
-      : loading
+    const statusNode = adaptive.ErrorMessage
+      ? h(
+          'div',
+          {
+            role: 'alert',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '8px 12px',
+              borderRadius: 'var(--mj-display-radius, 6px)',
+              border: '1px solid var(--mj-status-error)',
+              color: 'var(--mj-status-error)',
+              fontSize: '13px',
+            },
+          },
+          h('span', null, adaptive.ErrorMessage),
+          adaptive.HasFailedPage
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'data-testid': 'mj-viewer-retry-btn',
+                  onClick: () => adaptive.RetryLastFailed(),
+                  style: {
+                    padding: '3px 10px',
+                    fontSize: '12px',
+                    borderRadius: '4px',
+                    border: '1px solid var(--mj-status-error)',
+                    background: 'transparent',
+                    color: 'var(--mj-status-error)',
+                    cursor: 'pointer',
+                  },
+                },
+                'Retry',
+              )
+            : null,
+        )
+      : adaptive.Loading
         ? h('div', { role: 'status', style: { color: 'var(--mj-display-text-muted)', fontSize: '13px' } }, 'Loading query...')
         : null;
+
+    const noticeNode = adaptive.NoticeMessage
+      ? h(
+          'div',
+          {
+            role: 'status',
+            'data-testid': 'mj-viewer-notice',
+            style: {
+              padding: '6px 10px',
+              fontSize: '12px',
+              borderRadius: 'var(--mj-display-radius, 6px)',
+              border: '1px solid var(--mj-status-warning-border, var(--mj-display-border, var(--mj-border-default)))',
+              background: 'var(--mj-display-bg-subtle, var(--mj-bg-surface-card))',
+              color: 'var(--mj-display-text, var(--mj-text-primary))',
+            },
+          },
+          adaptive.NoticeMessage,
+        )
+      : null;
 
     const effectiveQueryDisplayConfig = DisplayConfiguration ?? displayConfig ?? activeQuery?.DisplayState ?? null;
     const effectiveQueryViewType =
@@ -1168,6 +1595,45 @@ function createQueryViewerComponent(
       activeQuery?.ViewTypeID ??
       (effectiveQueryDisplayConfig as SimpleDisplayConfiguration | null | undefined)?.defaultMode ??
       undefined;
+    const resolvedDisplayType = selectedDisplayMode ?? ResolveDisplayTypeName(effectiveQueryViewType) ?? 'Grid';
+    const isGridMode = resolvedDisplayType === 'Grid';
+    const isPartialMode = adaptive.CacheMode === 'partial';
+    const showPartialNotice =
+      adaptive.CacheMode !== 'loading' &&
+      adaptive.TotalRowCount > 0 &&
+      (isPartialMode || (!isGridMode && adaptive.AllRowsForNonGrid.length < adaptive.TotalRowCount));
+
+    const partialNoticeNode =
+      showPartialNotice
+        ? h(
+            'div',
+            {
+              role: 'status',
+              'data-testid': 'mj-viewer-partial-notice',
+              style: {
+                padding: '6px 10px',
+                fontSize: '12px',
+                borderRadius: 'var(--mj-display-radius, 6px)',
+                border: '1px solid var(--mj-status-info-border, var(--mj-display-border, var(--mj-border-default)))',
+                background: 'var(--mj-display-bg-subtle, var(--mj-bg-surface-card))',
+                color: 'var(--mj-display-text-muted, var(--mj-text-secondary))',
+              },
+            },
+            FormatPartialResultsNotice({
+              CurrentPage: adaptive.CurrentPage,
+              PageSize: adaptive.PageSize,
+              TotalRowCount: adaptive.TotalRowCount,
+              PageRowCount: adaptive.PageRows.length,
+              NonGridRowCount: adaptive.AllRowsForNonGrid.length,
+              IsGridView: isGridMode,
+            }),
+          )
+        : null;
+
+    const effectiveConfigWithPageSize = reactLib.useMemo(
+      () => ({ showPager: true, ...(Config ?? {}), pageSize: adaptive.PageSize }),
+      [Config, adaptive.PageSize],
+    );
 
     return h(
       'div',
@@ -1175,23 +1641,39 @@ function createQueryViewerComponent(
         className: ClassName,
         style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', ...Style },
         'data-testid': TestId,
+        'data-cache-mode': adaptive.CacheMode,
       },
       header,
+      partialNoticeNode,
+      noticeNode,
       statusNode,
       h(dataViewer, {
-        Data: rows,
+        Data: isGridMode
+          ? (isPartialMode ? adaptive.PageRows : adaptive.AllCachedRows)
+          : adaptive.AllRowsForNonGrid,
         Schema: schema,
-        ViewType: effectiveQueryViewType,
+        ViewType: resolvedDisplayType,
         DisplayConfiguration: effectiveQueryDisplayConfig,
-        Config,
+        Config: effectiveConfigWithPageSize,
         ShowViewTypeSwitcher,
         ReadOnly: true,
+        ...(resetSelectionKeys !== undefined ? { SelectedKeys: resetSelectionKeys } : {}),
+        Page: adaptive.CurrentPage,
+        PageSize: adaptive.PageSize,
+        TotalRowCount: isPartialMode ? adaptive.TotalRowCount : undefined,
+        ExternalPagination: isPartialMode,
+        ExternalSort: isPartialMode,
+        Sort: ToGridSortState(adaptive.ActiveSort),
+        OnPageChange: (args: { Page: number; PageSize: number }) => adaptive.HandlePageChange(args.Page, args.PageSize),
+        OnSortChange: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null }) =>
+          adaptive.HandleSortChange(args.FieldName, args.Direction),
         AriaLabel,
         AriaLabelledBy,
         Summary,
         Utilities,
         Callbacks,
         OnAfterViewTypeChange: (args: AfterViewTypeChangeEventArgs) => {
+          setSelectedDisplayMode(args.ViewType);
           OnViewTypeChanged?.(args.ViewType);
           OnSaveUserSettings?.({ ...(SavedUserSettings ?? {}), viewType: args.ViewType });
         },

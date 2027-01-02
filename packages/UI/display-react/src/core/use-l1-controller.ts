@@ -83,6 +83,8 @@ export interface UseL1ControllerOptions<
   KeyboardNavigation?: boolean;
   EmptyMessage?: string;
   SelectedKeys?: readonly string[];
+  /** Optional dependency key that re-runs {@link SyncController} when widget-specific controlled props change. */
+  SyncKey?: string;
   SyncController?: (controller: TController) => void;
   BindEvents?: (controller: TController) => () => void;
   CommonProps: CommonDisplayWidgetProps;
@@ -407,6 +409,7 @@ export function UseL1Controller<
     options.KeyboardNavigation,
     options.EmptyMessage,
     options.SelectedKeys,
+    options.SyncKey,
   ]);
 
   useImperativeHandle(

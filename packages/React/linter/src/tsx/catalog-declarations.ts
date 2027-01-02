@@ -409,6 +409,13 @@ interface MJDisplayDataGridProps extends MJDisplayWidgetProps {
   RenderCell?: (context: { RowKey: string; Record: MJDisplayRecord; Field: MJDatasetFieldSummary; Value: MJRunViewCellValue; FormattedValue: string; FormatEvaluation?: { Matched: boolean; Style?: string; Tone?: string; Ratio?: number; SparklinePoints?: number[] } }) => MJReactNode;
   RenderToolbarActions?: () => MJReactNode;
   Sort?: readonly MJSortState[];
+  Page?: number;
+  PageSize?: number;
+  TotalRowCount?: number;
+  ExternalPagination?: boolean;
+  ExternalSort?: boolean;
+  OnPageChange?: (args: { Page: number; PageSize: number }) => void;
+  OnSortChange?: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null; Sort: readonly MJSortState[] }) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord; Selected?: boolean }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord; Selected?: boolean }) => void;
   OnBeforeRowActivate?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
@@ -580,6 +587,15 @@ interface MJDisplayDataViewerProps extends MJDisplayWidgetProps {
   ViewType?: MJBuiltInDisplayType | string;
   DisplayConfiguration?: MJDisplayConfiguration | null;
   ShowViewTypeSwitcher?: boolean;
+  Page?: number;
+  PageSize?: number;
+  TotalRowCount?: number;
+  ExternalPagination?: boolean;
+  ExternalSort?: boolean;
+  Sort?: readonly MJSortState[];
+  OnPageChange?: (args: { Page: number; PageSize: number }) => void;
+  OnSortChange?: (args: { FieldName: string | null; Direction: 'asc' | 'desc' | null; Sort: readonly MJSortState[] }) => void;
+  OnBeforeSortChange?: (args: MJCancellableDisplayEvent & { FieldName: string; NextSort: readonly MJSortState[] }) => void;
   Utilities?: MJComponentUtilities;
   Callbacks?: MJComponentCallbacks;
   OnBeforeViewTypeChange?: (args: MJCancellableDisplayEvent & { CurrentViewType: MJBuiltInDisplayType; NextViewType: MJBuiltInDisplayType }) => void;
@@ -608,6 +624,7 @@ interface MJDisplayUserViewViewerProps {
   ExtraFilter?: string;
   PageSize?: number;
   MaxRows?: number;
+  MaxCachedRows?: number;
   ReadOnly?: boolean;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
@@ -637,7 +654,9 @@ interface MJDisplayQueryViewerProps {
   ShowQuerySwitcher?: boolean;
   ShowViewTypeSwitcher?: boolean;
   ShowParameterInputs?: boolean;
+  PageSize?: number;
   MaxRows?: number;
+  MaxCachedRows?: number;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
   TestId?: string;
