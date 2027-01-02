@@ -1500,6 +1500,53 @@ export class InboxGetParticipantAvatarServerOperation extends BaseRemotableOpera
   }
 }
 
+export interface InboxGetPersonProfileInput {
+  Email?: string | null;
+  DisplayName?: string | null;
+  ExternalUserID?: string | null;
+  AccountID?: string | null;
+  ProviderType?: string | null;
+  BypassCache?: boolean;
+}
+
+export interface InboxGetPersonProfileOutput {
+  Success: boolean;
+  ProfileJSON?: string;
+  Cached?: boolean;
+  Cacheable?: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetPersonProfile')
+export class InboxGetPersonProfileServerOperation extends BaseRemotableOperation<
+  InboxGetPersonProfileInput,
+  InboxGetPersonProfileOutput
+> {
+  public readonly OperationKey = 'Inbox.GetPersonProfile';
+
+  protected override async InternalExecute(
+    input: InboxGetPersonProfileInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetPersonProfileOutput> {
+    const res = await getSharedInboxService().GetPersonProfile(provider, user, {
+      Email: input.Email,
+      DisplayName: input.DisplayName,
+      ExternalUserID: input.ExternalUserID,
+      AccountID: input.AccountID,
+      ProviderType: input.ProviderType,
+      BypassCache: Boolean(input.BypassCache),
+    });
+    return {
+      Success: res.Success,
+      ProfileJSON: JSON.stringify(res.Profile),
+      Cached: res.Cached,
+      Cacheable: res.Cacheable,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
 export interface InboxSimulateTriagePlanOpInput {
   ProposedRulesJSON?: string;
   ReplaceUserRules?: boolean;

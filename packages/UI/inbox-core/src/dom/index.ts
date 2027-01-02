@@ -24,6 +24,7 @@ export * from './message-action-popover.controller.js';
 export * from './reaction-bar.js';
 export * from './emoji-picker.controller.js';
 export * from './reaction-hovercard.controller.js';
+export * from './person-hovercard.controller.js';
 export * from './meeting-invite-card.js';
 export * from './rules.controller.js';
 export * from './views-advanced-modal.controller.js';
