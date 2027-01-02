@@ -189,6 +189,7 @@ export function MobileInboxScreen({
     const [calendarFocusEventID, setCalendarFocusEventID] = useState<string | null>(null);
     const [sheetThreadKey, setSheetThreadKey] = useState<string | null>(null);
     const [sheetInitialRecordID, setSheetInitialRecordID] = useState<string | null>(null);
+    const [sheetInitialEntityName, setSheetInitialEntityName] = useState<string | null>(null);
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     // Keep deep-linked selection synchronized and refresh/resolve absent warm deep-linked threads.
@@ -411,7 +412,7 @@ export function MobileInboxScreen({
                 setFixtureState((prev) =>
                     UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'confirm'),
                 );
-            } else if (link.LinkID) {
+            } else if (link.LinkID || (link.LinkIDs && link.LinkIDs.length > 0)) {
                 void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'confirm');
             }
         },
@@ -424,7 +425,7 @@ export function MobileInboxScreen({
                 setFixtureState((prev) =>
                     UpdateInboxEntityLinkStatus(prev, threadKey, link.EntityName, link.RecordID, 'dismiss'),
                 );
-            } else if (link.LinkID) {
+            } else if (link.LinkID || (link.LinkIDs && link.LinkIDs.length > 0)) {
                 void MobileInboxStore.Instance.SubmitEntityLinkFeedback(threadKey, link, 'dismiss');
             }
         },
@@ -904,6 +905,7 @@ export function MobileInboxScreen({
                                 OnOpenConnectedSheet={(t, link) => {
                                     setSheetThreadKey(t.ThreadKey);
                                     setSheetInitialRecordID(link?.RecordID ?? t.LinkedEntities[0]?.RecordID ?? null);
+                                    setSheetInitialEntityName(link?.EntityName ?? t.LinkedEntities[0]?.EntityName ?? null);
                                 }}
                                 OnOpenEntityRecord={handleOpenEntity}
                             />
@@ -933,9 +935,13 @@ export function MobileInboxScreen({
                 Visible={Boolean(activeSheetThread)}
                 Links={activeSheetThread?.LinkedEntities ?? []}
                 InitialSelectedRecordID={sheetInitialRecordID}
+                InitialSelectedEntityName={sheetInitialEntityName}
                 OnClose={() => setSheetThreadKey(null)}
                 OnConfirmLink={
-                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                    isFixtureMode ||
+                    activeSheetThread?.LinkedEntities.some((l) =>
+                        Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)),
+                    )
                         ? (link) => {
                               if (activeSheetThread) {
                                   handleConfirmLinkedEntity(activeSheetThread.ThreadKey, link);
@@ -944,7 +950,10 @@ export function MobileInboxScreen({
                         : undefined
                 }
                 OnDismissLink={
-                    isFixtureMode || activeSheetThread?.LinkedEntities.some((l) => Boolean(l.LinkID))
+                    isFixtureMode ||
+                    activeSheetThread?.LinkedEntities.some((l) =>
+                        Boolean(l.LinkID || (l.LinkIDs && l.LinkIDs.length > 0)),
+                    )
                         ? (link) => {
                               if (activeSheetThread) {
                                   handleDismissLinkedEntity(activeSheetThread.ThreadKey, link);

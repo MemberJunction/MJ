@@ -64,6 +64,7 @@ import {
   InboxDomListenerBag,
   InboxIdsEqual,
   ResolveAvatarToneIndex,
+  ResolveSafeThreadIconUrl,
   ResolveThreadSenderAvatarLookupId,
   ResolveVendorIconKind,
 } from './dom-helpers.js';
@@ -2315,26 +2316,56 @@ export class MJInboxThreadListController {
 
   private buildChannelAvatarWithHashBadge(doc: Document, thread: InboxThreadModel): HTMLElement {
     const avatarWrap = CreateEl(doc, 'span', 'mj-inbox-avatar-badge-wrap mj-inbox-channel-avatar-wrap');
-    const authorLabel = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
-    const avatar = CreateEl(
-      doc,
-      'span',
-      'mj-inbox-avatar mj-inbox-channel-author-avatar',
-      ExtractInitials(authorLabel || '#'),
-    );
-    avatar.dataset['tone'] = String(
-      ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
-    );
-    avatar.dataset['size'] = 'list';
-    avatar.setAttribute('aria-hidden', 'true');
-    const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
-    AttachLazyAvatarPhoto(
-      avatar,
-      thread.AccountID,
-      senderLookupId,
-      this.options.OnResolveParticipantAvatar,
-      authorLabel,
-    );
+    const customIconUrl = ResolveSafeThreadIconUrl(thread);
+    const buildAuthorFallbackAvatar = (): HTMLElement => {
+      const authorLabel = ResolveThreadDisplaySenderName(thread.SenderName, thread.SenderAddress, '');
+      const fallback = CreateEl(
+        doc,
+        'span',
+        'mj-inbox-avatar mj-inbox-channel-author-avatar',
+        ExtractInitials(authorLabel || '#'),
+      );
+      fallback.dataset['tone'] = String(
+        ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderExternalUserID || authorLabel),
+      );
+      fallback.dataset['size'] = 'list';
+      fallback.setAttribute('aria-hidden', 'true');
+      const senderLookupId = ResolveThreadSenderAvatarLookupId(thread, authorLabel);
+      AttachLazyAvatarPhoto(
+        fallback,
+        thread.AccountID,
+        senderLookupId,
+        this.options.OnResolveParticipantAvatar,
+        authorLabel,
+      );
+      return fallback;
+    };
+
+    let avatar: HTMLElement;
+    if (customIconUrl) {
+      avatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
+      avatar.dataset['hasPhoto'] = 'true';
+      avatar.dataset['size'] = 'list';
+      avatar.dataset['testid'] = 'inbox-thread-channel-icon-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      const img = doc.createElement('img');
+      img.className = 'mj-inbox-avatar-img';
+      img.src = customIconUrl;
+      img.alt = thread.ContainerName || thread.Subject || 'Channel';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener(
+        'error',
+        () => {
+          if (!avatar.isConnected) return;
+          avatar.replaceWith(buildAuthorFallbackAvatar());
+        },
+        { once: true },
+      );
+      avatar.appendChild(img);
+    } else {
+      avatar = buildAuthorFallbackAvatar();
+    }
 
     const hashBadge = CreateEl(doc, 'span', 'mj-inbox-channel-hash-badge', '#');
     hashBadge.dataset['testid'] = 'inbox-channel-hash-badge';

@@ -1506,9 +1506,65 @@ export function ResolveThreadSenderAvatarLookupId(
   return !nameMatchAmbiguous ? matchedByNameId : null;
 }
 
+const SAFE_THREAD_ICON_DATA_RE = /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i;
+
+/**
+ * Validate and resolve a thread's custom channel/chat icon URL (`ChannelIconUrl` or `ThreadAvatarUrl`).
+ * Inspects each candidate independently so an empty or unsafe `ChannelIconUrl` still falls back
+ * cleanly to a valid `ThreadAvatarUrl`. Permits only `https://` URLs and safe raster base64 data URLs.
+ */
+export function ResolveSafeThreadIconUrl(
+  thread: Pick<InboxThreadModel, 'ChannelIconUrl' | 'ThreadAvatarUrl'>,
+): string | null {
+  for (const candidate of [thread.ChannelIconUrl, thread.ThreadAvatarUrl]) {
+    const trimmed = (candidate ?? '').trim();
+    if (!trimmed) continue;
+    if (/^https:\/\//i.test(trimmed) || SAFE_THREAD_ICON_DATA_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Render a crisp Teams-style rounded-square channel/team logo thumbnail with automatic
+ * `onerror` fallback to a caller-supplied fallback node (e.g. vendor icon).
+ */
+export function CreateChannelIconThumbnail(
+  doc: Document,
+  iconUrl: string,
+  altText: string,
+  sizePx: number,
+  fallbackFactory: () => Element,
+  testId = 'inbox-channel-eyebrow-icon',
+): HTMLElement {
+  const wrap = CreateEl(doc, 'span', 'mj-inbox-channel-eyebrow-icon');
+  wrap.dataset['testid'] = testId;
+  wrap.dataset['hasPhoto'] = 'true';
+  wrap.setAttribute('aria-hidden', 'true');
+  wrap.style.width = `${sizePx}px`;
+  wrap.style.height = `${sizePx}px`;
+  const img = doc.createElement('img');
+  img.className = 'mj-inbox-avatar-img';
+  img.src = iconUrl;
+  img.alt = altText;
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.addEventListener(
+    'error',
+    () => {
+      if (!wrap.isConnected) return;
+      wrap.replaceWith(fallbackFactory());
+    },
+    { once: true },
+  );
+  wrap.appendChild(img);
+  return wrap;
+}
+
 /**
  * Build a rich thread avatar element for the thread list and chat header:
- * - Explicit `ChannelIconUrl` when provided by the channel
+ * - Explicit `ChannelIconUrl` / `ThreadAvatarUrl` when provided by the channel (Teams rounded-square framing + fallback)
  * - 1:1 chat DMs: the other participant's actual avatar photo (with crisp initials fallback)
  * - Multi-person chat groups (2, 3, or 4+ non-self peers): Teams-style 2-, 3-, or 4-quadrant composite avatar
  * - Standard email threads: sender's avatar photo (with initials fallback)
@@ -1562,11 +1618,8 @@ export function BuildThreadAvatarElement(
     notifAvatar.appendChild(iconEl);
     return notifAvatar;
   }
-  const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
-  if (
-    rawIconUrl &&
-    (/^https:\/\//i.test(rawIconUrl) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIconUrl))
-  ) {
+  const rawIconUrl = ResolveSafeThreadIconUrl(thread);
+  if (rawIconUrl) {
     const iconAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
     iconAvatar.dataset['hasPhoto'] = 'true';
     iconAvatar.dataset['size'] = size;
@@ -1578,6 +1631,20 @@ export function BuildThreadAvatarElement(
     img.alt = thread.Subject || thread.SenderName;
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
+    img.addEventListener(
+      'error',
+      () => {
+        if (!iconAvatar.isConnected) return;
+        const fallback = BuildThreadAvatarElement(
+          doc,
+          { ...thread, ChannelIconUrl: null, ThreadAvatarUrl: null },
+          resolver,
+          options,
+        );
+        iconAvatar.replaceWith(fallback);
+      },
+      { once: true },
+    );
     iconAvatar.appendChild(img);
     return iconAvatar;
   }
