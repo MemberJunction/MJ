@@ -7,6 +7,7 @@ import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
     LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -46,7 +47,14 @@ export default function RecordDetailScreen() {
                     headerHorizPad,
                 ]}
             >
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                <Pressable
+                    testID="record-detail-back-btn"
+                    hitSlop={8}
+                    style={styles.iconBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Back"
+                    onPress={() => NavigateBackOrFallback()}
+                >
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <View style={[styles.headerCenter, viewport.IsLandscape && styles.headerCenterLandscape]}>

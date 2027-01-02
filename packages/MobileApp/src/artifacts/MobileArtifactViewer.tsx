@@ -82,6 +82,7 @@ export function MobileArtifactViewerBody({
     const viewport = UseMobileViewport();
     const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
     const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
+    const [measuredContentWidth, setMeasuredContentWidth] = useState<number | null>(null);
     const [copied, setCopied] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -104,6 +105,24 @@ export function MobileArtifactViewerBody({
 
     const versions = activeArtifact?.Versions ?? [];
     const hasMultipleVersions = versions.length > 1;
+    const isWidthCapped = viewport.IsLandscape && activeArtifact?.kind !== 'user-view';
+    const bodyPadLeft = typeof bodyHorizPad.paddingLeft === 'number' ? bodyHorizPad.paddingLeft : 16;
+    const bodyPadRight = typeof bodyHorizPad.paddingRight === 'number' ? bodyHorizPad.paddingRight : 16;
+    const availableBodyWidth = Math.max(0, Math.floor(viewport.Width - bodyPadLeft - bodyPadRight));
+    const cappedBodyWidth = isWidthCapped
+        ? Math.min(availableBodyWidth, LANDSCAPE_MAX_CONTENT_WIDTH_PX)
+        : availableBodyWidth;
+    const containerWidthForArtifact =
+        measuredContentWidth !== null && measuredContentWidth > 0
+            ? Math.min(measuredContentWidth, cappedBodyWidth > 0 ? cappedBodyWidth : measuredContentWidth)
+            : cappedBodyWidth > 0
+              ? cappedBodyWidth
+              : undefined;
+
+    useEffect(() => {
+        setMeasuredContentWidth(null);
+    }, [viewport.Width, viewport.Height, isWidthCapped]);
+
     const canCopyRaw =
         activeArtifact !== null &&
         activeArtifact.content.trim().length > 0 &&
@@ -258,17 +277,21 @@ export function MobileArtifactViewerBody({
                     ]}
                 >
                     <View
-                        style={
-                            viewport.IsLandscape && activeArtifact.kind !== 'user-view'
-                                ? styles.landscapeContent
-                                : undefined
-                        }
+                        testID="artifact-viewer-content-column"
+                        style={isWidthCapped ? styles.landscapeContent : undefined}
+                        onLayout={(event) => {
+                            const width = Math.floor(event.nativeEvent.layout.width);
+                            if (width > 0) {
+                                setMeasuredContentWidth((prev) => (prev === width ? prev : width));
+                            }
+                        }}
                     >
                         {activeArtifact.description ? (
                             <Text style={styles.description}>{activeArtifact.description}</Text>
                         ) : null}
                         <ArtifactContentView
                             artifact={activeArtifact}
+                            ContainerWidth={containerWidthForArtifact}
                             OnBeforeNavigate={OnBeforeNavigate ?? (CloseStyle === 'close' ? OnClose : undefined)}
                         />
                     </View>

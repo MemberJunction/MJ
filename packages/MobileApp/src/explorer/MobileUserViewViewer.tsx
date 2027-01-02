@@ -103,7 +103,18 @@ export function MobileUserViewViewerBody({
     const viewport = UseMobileViewport();
     const isLandscape = viewport.IsLandscape;
     const isStandaloneLandscape = isLandscape && Boolean(OnBack);
+    const isStandalonePortrait = !isLandscape && Boolean(OnBack);
+    const [chartCalloutVisible, setChartCalloutVisible] = useState(false);
+    const resultViewKey = Result?.Status === 'ok' ? `${Result.ViewID ?? ''}:${Result.EntityName}` : '';
+
+    useEffect(() => {
+        if (ActiveMode !== 'chart') {
+            setChartCalloutVisible(false);
+        }
+    }, [ActiveMode, resultViewKey]);
+
     const horizPad = ComputeHorizontalSafePadding(viewport.Insets, isStandaloneLandscape ? 12 : 0);
+    const portraitHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
     const chartWidth = ComputeChartCanvasWidth({
         ViewportWidth: viewport.Width,
         LeftInset: viewport.Insets.left,
@@ -264,6 +275,7 @@ export function MobileUserViewViewerBody({
               HasNoticeBanner: hasNoticeBanner,
               HasDrilldownBanner: Boolean(DrilldownLabel && OnClearDrilldown),
               HasExplorerCta: Boolean(ShowOpenInExplorer && OnOpenInExplorer),
+              HasCallout: chartCalloutVisible,
           })
         : undefined;
 
@@ -364,6 +376,7 @@ export function MobileUserViewViewerBody({
                         PrimaryAxisLabel={Result.PrimaryValueLabel}
                         SecondaryAxisLabel={Result.SecondaryValueLabel}
                         OnDrillDownCategory={OnDrillDownCategory}
+                        OnCalloutVisibilityChange={setChartCalloutVisible}
                     />
                 ) : (
                     <Text style={styles.statusMuted}>Loading chart…</Text>
@@ -467,9 +480,12 @@ export function MobileUserViewViewerBody({
         ) : null;
 
     // Full-screen landscape mode on ExplorerViewDetailScreen: single 44px top toolbar +
-    // full-bleed non-scrolling Chart canvas (100% remaining height) or scrollable Cards/Table.
+    // full-bleed Chart canvas (100% remaining height; enables safe vertical scroll when a
+    // category inspection callout or truncation notice is visible so nothing clips on 393pt viewports)
+    // or scrollable Cards/Table.
     if (isStandaloneLandscape) {
         const bottomClearance = Math.max(viewport.Insets.bottom, 6);
+        const allowChartScroll = chartCalloutVisible || hasNoticeBanner;
         return (
             <View style={styles.landscapeRoot} testID="mobile-user-view-viewer">
                 {renderStandaloneLandscapeBar(landscapeCountLabel)}
@@ -482,8 +498,16 @@ export function MobileUserViewViewerBody({
                             { paddingBottom: bottomClearance },
                         ]}
                     >
-                        {bannersAndActions}
-                        {activeViewBody}
+                        <ScrollView
+                            testID="view-landscape-chart-scroll"
+                            style={styles.landscapeScroll}
+                            contentContainerStyle={styles.landscapeChartScrollContent}
+                            scrollEnabled={allowChartScroll}
+                            showsVerticalScrollIndicator={false}
+                        >
+                            {bannersAndActions}
+                            {activeViewBody}
+                        </ScrollView>
                     </View>
                 ) : (
                     <ScrollView
@@ -503,7 +527,7 @@ export function MobileUserViewViewerBody({
         );
     }
 
-    return (
+    const portraitOrInlineContent = (
         <View style={styles.root} testID="mobile-user-view-viewer">
             {isLandscape ? (
                 <View testID="view-landscape-toolbar" style={styles.landscapeInlineToolbar}>
@@ -550,6 +574,23 @@ export function MobileUserViewViewerBody({
             {paginationFooter}
         </View>
     );
+
+    if (isStandalonePortrait) {
+        return (
+            <ScrollView
+                style={styles.portraitScroll}
+                contentContainerStyle={[
+                    styles.portraitScrollContent,
+                    portraitHorizPad,
+                    { paddingBottom: Math.max(viewport.Insets.bottom + 24, 48) },
+                ]}
+            >
+                {portraitOrInlineContent}
+            </ScrollView>
+        );
+    }
+
+    return portraitOrInlineContent;
 }
 
 /**
@@ -830,9 +871,19 @@ const createStyles = (Colors: MobileColorPalette) =>
         landscapeScroll: {
             flex: 1,
         },
+        landscapeChartScrollContent: {
+            flexGrow: 1,
+            gap: 6,
+        },
         landscapeScrollContent: {
             paddingTop: 10,
             gap: 10,
+        },
+        portraitScroll: {
+            flex: 1,
+        },
+        portraitScrollContent: {
+            paddingTop: 16,
         },
         centerBox: { paddingVertical: 36, alignItems: 'center', gap: 10 },
         statusMuted: { fontSize: 13.5, color: Colors.ink3, textAlign: 'center' },

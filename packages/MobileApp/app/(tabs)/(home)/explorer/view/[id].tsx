@@ -1,11 +1,12 @@
-import { useCallback, useState } from 'react';
-import { router, useLocalSearchParams } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { MobileUserViewViewer } from '@/explorer/MobileUserViewViewer';
 import {
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -18,9 +19,9 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
  * or `Table`) using L0 narrow-field `Fields` projection (`MJ#8653`) and `ChartSeriesEngine`,
  * with a `Chart | Cards | Table` mode switcher, Refresh, and tap-to-open record detail.
  *
- * In Landscape, collapses Back + Title + `Chart | Cards | Table` + Refresh into ONE single
- * 44px top toolbar, hides the bottom tab bar, applies horizontal safe-area insets, and renders
- * the Chart canvas full-bleed across 100% of remaining viewport height (zero vertical scroll).
+ * Mounts a single {@link MobileUserViewViewer} instance across both portrait and landscape
+ * orientations so rotating the device preserves the active Chart/Cards/Table mode, drill-down
+ * filters, and paginated rows without unmounting or refetching.
  */
 export default function ExplorerViewDetailScreen() {
     const { Colors } = UseTheme();
@@ -40,65 +41,56 @@ export default function ExplorerViewDetailScreen() {
         setHeaderMeta(meta);
     }, []);
 
-    if (viewport.IsLandscape) {
-        return (
-            <SafeAreaView style={styles.safeLandscape} edges={['top']}>
-                <MobileUserViewViewer
-                    Target={{
-                        ViewID: id,
-                        EntityName: entity,
-                        ViewTypeOverride: viewType,
-                    }}
-                    HeaderTitle={headerMeta.Title}
-                    OnBack={() => router.back()}
-                    OnHeaderMetaChange={handleHeaderMeta}
-                />
-            </SafeAreaView>
-        );
-    }
+    const handleBack = useCallback(() => {
+        NavigateBackOrFallback();
+    }, []);
+
+    const target = useMemo(
+        () => ({
+            ViewID: id,
+            EntityName: entity,
+            ViewTypeOverride: viewType,
+        }),
+        [id, entity, viewType],
+    );
 
     const headerHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 14);
-    const bodyHorizPad = ComputeHorizontalSafePadding(viewport.Insets, 16);
 
     return (
-        <SafeAreaView style={styles.safe} edges={['top']}>
-            <View style={[styles.header, headerHorizPad]}>
-                <Pressable
-                    hitSlop={8}
-                    style={styles.iconBtn}
-                    accessibilityRole="button"
-                    accessibilityLabel="Back"
-                    onPress={() => router.back()}
-                >
-                    <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
-                </Pressable>
-                <View style={styles.headerCenter}>
-                    <Text numberOfLines={1} style={styles.headerTitle}>
-                        {headerMeta.Title}
-                    </Text>
-                    <Text numberOfLines={1} style={styles.headerSub}>
-                        {headerMeta.Subtitle}
-                    </Text>
+        <SafeAreaView
+            style={viewport.IsLandscape ? styles.safeLandscape : styles.safe}
+            edges={['top']}
+        >
+            {!viewport.IsLandscape ? (
+                <View style={[styles.header, headerHorizPad]}>
+                    <Pressable
+                        testID="view-detail-back-btn"
+                        hitSlop={8}
+                        style={styles.iconBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel="Back"
+                        onPress={handleBack}
+                    >
+                        <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
+                    </Pressable>
+                    <View style={styles.headerCenter}>
+                        <Text numberOfLines={1} style={styles.headerTitle}>
+                            {headerMeta.Title}
+                        </Text>
+                        <Text numberOfLines={1} style={styles.headerSub}>
+                            {headerMeta.Subtitle}
+                        </Text>
+                    </View>
+                    <View style={styles.iconBtn} />
                 </View>
-                <View style={styles.iconBtn} />
-            </View>
+            ) : null}
 
-            <ScrollView
-                contentContainerStyle={[
-                    styles.body,
-                    bodyHorizPad,
-                    { paddingBottom: Math.max(viewport.Insets.bottom + 24, 48) },
-                ]}
-            >
-                <MobileUserViewViewer
-                    Target={{
-                        ViewID: id,
-                        EntityName: entity,
-                        ViewTypeOverride: viewType,
-                    }}
-                    OnHeaderMetaChange={handleHeaderMeta}
-                />
-            </ScrollView>
+            <MobileUserViewViewer
+                Target={target}
+                HeaderTitle={headerMeta.Title}
+                OnBack={handleBack}
+                OnHeaderMetaChange={handleHeaderMeta}
+            />
         </SafeAreaView>
     );
 }

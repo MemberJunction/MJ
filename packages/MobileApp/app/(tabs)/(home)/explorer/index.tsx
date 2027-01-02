@@ -7,6 +7,7 @@ import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
     LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -43,7 +44,7 @@ export default function ExplorerHomeScreen() {
                     headerHorizPad,
                 ]}
             >
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 {viewport.IsLandscape ? (

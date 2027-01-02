@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
@@ -6,6 +6,7 @@ import { DashboardView } from '@/components/dashboard/DashboardView';
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -41,7 +42,7 @@ export default function DashboardViewScreen() {
                             headerHorizPad,
                         ]}
                     >
-                        <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                        <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                             <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                         </Pressable>
                         <View style={styles.headerCenter}>

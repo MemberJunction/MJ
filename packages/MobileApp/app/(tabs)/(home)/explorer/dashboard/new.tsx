@@ -14,6 +14,7 @@ import { useMJ } from '@/providers/mj-provider';
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -170,7 +171,7 @@ export default function NewDashboardScreen() {
                         headerHorizPad,
                     ]}
                 >
-                    <Pressable hitSlop={8} style={styles.iconBtn} accessibilityLabel="Back" onPress={() => router.back()}>
+                    <Pressable hitSlop={8} style={styles.iconBtn} accessibilityLabel="Back" onPress={() => NavigateBackOrFallback()}>
                         <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                     </Pressable>
                     <Text style={styles.headerTitle}>New dashboard</Text>

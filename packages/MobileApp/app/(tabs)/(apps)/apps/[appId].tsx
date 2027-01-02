@@ -16,6 +16,7 @@ import { ResolveMobileResource, type MobileNavItem } from '@/host/BaseMobileReso
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { useMJ } from '@/providers/mj-provider';
@@ -104,7 +105,7 @@ export default function AppShellScreen() {
             <SafeAreaView style={styles.screen} edges={['top']}>
                 <View style={[styles.header, viewport.IsLandscape && styles.headerLandscape, headerHorizPad]}>
                     <Pressable
-                        onPress={() => router.back()}
+                        onPress={() => NavigateBackOrFallback('/(tabs)/(home)', router)}
                         accessibilityRole="button"
                         accessibilityLabel="Back"
                         style={styles.backBtn}
@@ -137,7 +138,7 @@ export default function AppShellScreen() {
                 ]}
             >
                 <Pressable
-                    onPress={() => router.back()}
+                    onPress={() => NavigateBackOrFallback('/(tabs)/(home)', router)}
                     accessibilityRole="button"
                     accessibilityLabel="Back"
                     style={styles.backBtn}

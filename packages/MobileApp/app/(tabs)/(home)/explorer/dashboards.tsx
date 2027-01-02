@@ -6,6 +6,7 @@ import { DashboardList } from '@/explorer/ExplorerLists';
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -35,7 +36,7 @@ export default function DashboardsScreen() {
                     headerHorizPad,
                 ]}
             >
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <Text style={styles.title}>Dashboards</Text>

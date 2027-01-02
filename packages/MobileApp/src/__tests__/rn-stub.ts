@@ -90,7 +90,10 @@ export const Share = {
 };
 export const ActivityIndicator = 'ActivityIndicator';
 export const KeyboardAvoidingView = 'KeyboardAvoidingView';
-export const Keyboard = { addListener: vi.fn(() => ({ remove: vi.fn() })) };
+export const Keyboard = {
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+    dismiss: vi.fn(),
+};
 export const StyleSheet = {
     create: <T>(styles: T): T => styles,
     flatten: <T>(style: T): T => style,

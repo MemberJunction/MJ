@@ -12,6 +12,7 @@ import { ColorForAgent, Radius, Shadow, Type, type MobileColorPalette } from '@/
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 
@@ -68,7 +69,7 @@ export default function ArtifactsDockScreen() {
                     <Text style={styles.title}>Artifacts in this conversation</Text>
                     <Text style={styles.subtitle}>{artifacts ? `${list.length} items` : 'Loading…'}</Text>
                 </View>
-                <Pressable hitSlop={8} style={styles.close} onPress={() => router.back()}>
+                <Pressable hitSlop={8} style={styles.close} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronDown size={14} color={Colors.ink2} strokeWidth={2.5} />
                 </Pressable>
             </View>

@@ -18,6 +18,7 @@ import {
     type MJConversationEntity,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
+import { GetDefaultAgentId, GetDefaultAgentName } from '@/data/preferences';
 
 /** Default Environment ID — matches the EnvironmentID column default on MJ: Conversations. */
 const DEFAULT_ENVIRONMENT_ID = 'F51358F3-9447-4176-B313-BF8025FD8D09';
@@ -49,6 +50,43 @@ export async function LoadAgents(contextUser?: UserInfo): Promise<AgentOption[]>
         name: a.Name ?? '(unnamed agent)',
         description: a.Description,
     }));
+}
+
+/**
+ * Synchronously resolves the default/preferred target agent from the already-loaded
+ * `MentionAutocomplete` roster or cached preference (`GetDefaultAgentId` / `GetDefaultAgentName`)
+ * without performing network I/O. Matches the exact recipient `SendMessage` routes unmentioned
+ * messages to when `preferredAgentId` (or `GetDefaultAgentId()`) is set.
+ */
+export function GetCachedTargetAgent(preferredAgentId?: string): AgentOption | null {
+    const targetId = preferredAgentId?.trim() || GetDefaultAgentId()?.trim() || undefined;
+    try {
+        const availableAgents = MentionAutocomplete.Instance.getAvailableAgents();
+        if (targetId && availableAgents.length > 0) {
+            const matched = availableAgents.find((a) => UUIDsEqual(a.ID, targetId));
+            if (matched) {
+                return {
+                    id: matched.ID,
+                    name: matched.Name ?? '(unnamed agent)',
+                    description: matched.Description,
+                };
+            }
+        }
+    } catch {
+        // MentionAutocomplete may not be initialized yet
+    }
+
+    const cachedDefaultId = GetDefaultAgentId()?.trim();
+    const cachedDefaultName = GetDefaultAgentName()?.trim();
+    if (targetId && cachedDefaultId && UUIDsEqual(targetId, cachedDefaultId) && cachedDefaultName) {
+        return {
+            id: cachedDefaultId,
+            name: cachedDefaultName,
+            description: null,
+        };
+    }
+
+    return null;
 }
 
 /**

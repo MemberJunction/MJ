@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import type { MentionSuggestion } from '@memberjunction/conversations-runtime';
 import { Icons } from '@/components/Icon';
@@ -47,6 +47,34 @@ export const COMPOSER_PILL_HEIGHT_PX = 44; // Sleek single-row 44px pill when id
 const COMPOSER_INPUT_MAX_HEIGHT_PX = 120; // Smooth multiline auto-grow ceiling before internal scrolling
 const COMPOSER_BASE_HORIZONTAL_PADDING_PX = 10; // Base horizontal padding around pill in portrait
 const COMPOSER_BOTTOM_SAFE_FLOOR_PX = 8; // Minimum bottom clearance below pill
+const TRAY_MAX_HEIGHT_PORTRAIT_PX = 280; // Caps expanded action/templates tray in portrait so thread stays visible
+const TRAY_MAX_HEIGHT_LANDSCAPE_PX = 148; // Keeps expanded tray compact inside 393pt landscape viewports
+const TRAY_MIN_HEIGHT_PX = 88; // Ensures action pills remain comfortably scrollable on very short viewports
+const TRAY_LANDSCAPE_RESERVED_CHROME_PX = 128; // Reserves 44px header + 44px pill + safe padding in landscape
+
+/**
+ * Computes the maximum height (px) of the expandable `+` action/templates tray so
+ * it scrolls internally instead of pushing the composer pill or Send button offscreen.
+ */
+export function ComputeComposerTrayMaxHeight(viewportHeight: number, isLandscape: boolean): number {
+    if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) {
+        return isLandscape ? TRAY_MAX_HEIGHT_LANDSCAPE_PX : TRAY_MAX_HEIGHT_PORTRAIT_PX;
+    }
+    if (isLandscape) {
+        return Math.max(
+            TRAY_MIN_HEIGHT_PX,
+            Math.min(
+                TRAY_MAX_HEIGHT_LANDSCAPE_PX,
+                Math.floor(viewportHeight * 0.36),
+                Math.max(TRAY_MIN_HEIGHT_PX, viewportHeight - TRAY_LANDSCAPE_RESERVED_CHROME_PX),
+            ),
+        );
+    }
+    return Math.min(
+        TRAY_MAX_HEIGHT_PORTRAIT_PX,
+        Math.max(TRAY_MIN_HEIGHT_PX, Math.floor(viewportHeight * 0.36)),
+    );
+}
 
 /** Quick prompt template offered inside the `+` → `Templates` composer action tray. */
 export interface ComposerQuickTemplate {
@@ -258,6 +286,7 @@ export function MJComposer({
     };
 
     const showActionTray = actionTrayOpen && !trigger && hasTrayActions;
+    const trayMaxHeight = ComputeComposerTrayMaxHeight(viewport.Height, viewport.IsLandscape);
 
     return (
         <View
@@ -280,98 +309,113 @@ export function MJComposer({
                 ) : null}
 
                 {showActionTray ? (
-                    <View style={styles.actionTray} testID="composer-action-tray">
-                        <View style={styles.actionTrayGrid}>
-                            {EnableSkillCommands ? (
-                                <ComposerTrayButton
-                                    TestID="composer-action-skills"
-                                    Label="Skills"
-                                    AccessibilityLabel="Skills"
-                                    Icon={<Icons.Sparkle size={16} color={Colors.brand} strokeWidth={2} />}
-                                    IconBg={Colors.brandSoft}
-                                    Disabled={Disabled}
-                                    OnPress={() => insertTrigger('/')}
-                                />
-                            ) : null}
-                            {EnableMentions ? (
-                                <ComposerTrayButton
-                                    TestID="composer-action-mention"
-                                    Label="Mention"
-                                    AccessibilityLabel="Mention an agent"
-                                    Icon={<Icons.AtSign size={16} color={Colors.brand} strokeWidth={2} />}
-                                    IconBg={Colors.brandSoft}
-                                    Disabled={Disabled}
-                                    OnPress={() => insertTrigger('@')}
-                                />
-                            ) : null}
-                            {EnableAttachments ? (
-                                <ComposerTrayButton
-                                    TestID="composer-action-attach"
-                                    Label="Attach"
-                                    AccessibilityLabel="Attach a file"
-                                    Icon={<Icons.Paperclip size={16} color={Colors.positive} strokeWidth={2} />}
-                                    IconBg={Colors.positiveSoft}
-                                    Disabled={Disabled}
-                                    OnPress={() => {
-                                        collapseTrays();
-                                        setPickerVisible(true);
-                                    }}
-                                />
-                            ) : null}
-                            {EnableTemplates ? (
-                                <ComposerTrayButton
-                                    TestID="composer-action-templates"
-                                    Label="Templates"
-                                    AccessibilityLabel="Prompt templates"
-                                    Icon={<Icons.FileText size={16} color={Colors.warn} strokeWidth={2} />}
-                                    IconBg={Colors.warnSoft}
-                                    Active={templatesOpen}
-                                    Disabled={Disabled}
-                                    OnPress={() => setTemplatesOpen((prev) => !prev)}
-                                />
-                            ) : null}
-                            {EnableNotetaker ? (
-                                <ComposerTrayButton
-                                    TestID="composer-action-notetaker"
-                                    Label="Notetaker"
-                                    AccessibilityLabel="Open Notetaker"
-                                    Icon={<Icons.Bookmark size={16} color={Colors.ink2} strokeWidth={2} />}
-                                    IconBg={Colors.surface2}
-                                    Disabled={Disabled}
-                                    OnPress={() => {
-                                        collapseTrays();
-                                        router.push({
-                                            pathname: '/notetaker',
-                                            params: ConversationID ? { conversationId: ConversationID } : {},
-                                        });
-                                    }}
-                                />
-                            ) : null}
-                        </View>
-
-                        {templatesOpen ? (
-                            <View style={styles.templatesList} testID="composer-templates-popover">
-                                {COMPOSER_QUICK_TEMPLATES.map((tpl, idx) => (
-                                    <Pressable
-                                        key={tpl.ID}
-                                        testID={`composer-template-${tpl.ID}`}
-                                        accessibilityRole="button"
-                                        accessibilityLabel={tpl.Label}
-                                        style={({ pressed }) => [
-                                            styles.templateRow,
-                                            idx > 0 && styles.templateRowDivider,
-                                            pressed && styles.actionBtnPressed,
-                                        ]}
-                                        onPress={() => applyQuickTemplate(tpl.Prompt)}
-                                    >
-                                        <Text style={styles.templateTitle}>{tpl.Label}</Text>
-                                        <Text style={styles.templatePrompt} numberOfLines={1}>
-                                            {tpl.Prompt}
-                                        </Text>
-                                    </Pressable>
-                                ))}
+                    <View
+                        style={[styles.actionTray, { maxHeight: trayMaxHeight }]}
+                        testID="composer-action-tray"
+                    >
+                        <ScrollView
+                            testID="composer-action-tray-scroll"
+                            nestedScrollEnabled
+                            keyboardShouldPersistTaps="handled"
+                            showsVerticalScrollIndicator={false}
+                            contentContainerStyle={styles.actionTrayScrollContent}
+                        >
+                            <View style={styles.actionTrayGrid}>
+                                {EnableSkillCommands ? (
+                                    <ComposerTrayButton
+                                        TestID="composer-action-skills"
+                                        Label="Skills"
+                                        AccessibilityLabel="Skills"
+                                        Icon={<Icons.Sparkle size={16} color={Colors.brand} strokeWidth={2} />}
+                                        IconBg={Colors.brandSoft}
+                                        Disabled={Disabled}
+                                        OnPress={() => insertTrigger('/')}
+                                    />
+                                ) : null}
+                                {EnableMentions ? (
+                                    <ComposerTrayButton
+                                        TestID="composer-action-mention"
+                                        Label="Mention"
+                                        AccessibilityLabel="Mention an agent"
+                                        Icon={<Icons.AtSign size={16} color={Colors.brand} strokeWidth={2} />}
+                                        IconBg={Colors.brandSoft}
+                                        Disabled={Disabled}
+                                        OnPress={() => insertTrigger('@')}
+                                    />
+                                ) : null}
+                                {EnableAttachments ? (
+                                    <ComposerTrayButton
+                                        TestID="composer-action-attach"
+                                        Label="Attach"
+                                        AccessibilityLabel="Attach a file"
+                                        Icon={<Icons.Paperclip size={16} color={Colors.positive} strokeWidth={2} />}
+                                        IconBg={Colors.positiveSoft}
+                                        Disabled={Disabled}
+                                        OnPress={() => {
+                                            collapseTrays();
+                                            setPickerVisible(true);
+                                        }}
+                                    />
+                                ) : null}
+                                {EnableTemplates ? (
+                                    <ComposerTrayButton
+                                        TestID="composer-action-templates"
+                                        Label="Templates"
+                                        AccessibilityLabel="Prompt templates"
+                                        Icon={<Icons.FileText size={16} color={Colors.warn} strokeWidth={2} />}
+                                        IconBg={Colors.warnSoft}
+                                        Active={templatesOpen}
+                                        Disabled={Disabled}
+                                        OnPress={() => {
+                                            const next = !templatesOpen;
+                                            if (next) Keyboard.dismiss();
+                                            setTemplatesOpen(next);
+                                        }}
+                                    />
+                                ) : null}
+                                {EnableNotetaker ? (
+                                    <ComposerTrayButton
+                                        TestID="composer-action-notetaker"
+                                        Label="Notetaker"
+                                        AccessibilityLabel="Open Notetaker"
+                                        Icon={<Icons.Bookmark size={16} color={Colors.ink2} strokeWidth={2} />}
+                                        IconBg={Colors.surface2}
+                                        Disabled={Disabled}
+                                        OnPress={() => {
+                                            collapseTrays();
+                                            router.push({
+                                                pathname: '/notetaker',
+                                                params: ConversationID ? { conversationId: ConversationID } : {},
+                                            });
+                                        }}
+                                    />
+                                ) : null}
                             </View>
-                        ) : null}
+
+                            {templatesOpen ? (
+                                <View style={styles.templatesList} testID="composer-templates-popover">
+                                    {COMPOSER_QUICK_TEMPLATES.map((tpl, idx) => (
+                                        <Pressable
+                                            key={tpl.ID}
+                                            testID={`composer-template-${tpl.ID}`}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={tpl.Label}
+                                            style={({ pressed }) => [
+                                                styles.templateRow,
+                                                idx > 0 && styles.templateRowDivider,
+                                                pressed && styles.actionBtnPressed,
+                                            ]}
+                                            onPress={() => applyQuickTemplate(tpl.Prompt)}
+                                        >
+                                            <Text style={styles.templateTitle}>{tpl.Label}</Text>
+                                            <Text style={styles.templatePrompt} numberOfLines={1}>
+                                                {tpl.Prompt}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </View>
+                            ) : null}
+                        </ScrollView>
                     </View>
                 ) : null}
 
@@ -396,11 +440,13 @@ export function MJComposer({
                                     pressed && styles.actionBtnPressed,
                                 ]}
                                 onPress={() => {
-                                    setActionTrayOpen((prev) => {
-                                        const next = !prev;
-                                        if (!next) setTemplatesOpen(false);
-                                        return next;
-                                    });
+                                    const next = !actionTrayOpen;
+                                    if (next) {
+                                        Keyboard.dismiss();
+                                    } else {
+                                        setTemplatesOpen(false);
+                                    }
+                                    setActionTrayOpen(next);
                                 }}
                                 disabled={Disabled}
                                 accessibilityRole="button"
@@ -422,7 +468,12 @@ export function MJComposer({
                             style={styles.composerInput}
                             multiline
                             value={Platform.OS === 'web' ? text : undefined}
-                            onFocus={() => setFocused(true)}
+                            onFocus={() => {
+                                setFocused(true);
+                                if (viewport.IsLandscape) {
+                                    collapseTrays();
+                                }
+                            }}
                             onBlur={() => setFocused(false)}
                             onChangeText={(t) => {
                                 const appended = t.length > text.length && t.startsWith(text);
@@ -563,9 +614,12 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
             borderRadius: Radius.lg,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
+            overflow: 'hidden',
+            ...Shadow.cardLarge,
+        },
+        actionTrayScrollContent: {
             padding: 8,
             gap: 8,
-            ...Shadow.cardLarge,
         },
         actionTrayGrid: {
             flexDirection: 'row',

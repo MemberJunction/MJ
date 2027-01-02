@@ -6,6 +6,7 @@ import { useQueryRun } from '@/hooks/useExplorer';
 import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -45,7 +46,7 @@ export default function QueryRunScreen() {
                     headerHorizPad,
                 ]}
             >
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <View style={styles.headerCenter}>

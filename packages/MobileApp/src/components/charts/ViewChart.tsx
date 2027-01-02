@@ -11,7 +11,7 @@
  * - Interactive tap-to-inspect callout showing exact category + series values
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import type { ChartDataSeries, ChartProjection, ChartSeriesConfig } from '@memberjunction/viewing-core';
@@ -19,7 +19,9 @@ import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import {
     DEFAULT_PORTRAIT_CHART_HEIGHT_PX,
+    LANDSCAPE_CHART_CALLOUT_PX,
     MIN_CHART_CANVAS_HEIGHT_PX,
+    MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX,
 } from '@/navigation/chrome-layout';
 import { ChartColorAt } from './chart-spec';
 
@@ -39,6 +41,8 @@ export interface ViewChartProps {
     readonly SecondaryAxisLabel?: string | null;
     /** Optional drill-down callback invoked when the user taps "View records" on an inspected category. */
     readonly OnDrillDownCategory?: (category: string, isOverflow?: boolean) => void;
+    /** Notified when the tap-to-inspect category callout opens or closes so landscape hosts can reserve height. */
+    readonly OnCalloutVisibilityChange?: (visible: boolean) => void;
 }
 
 const CHART_HEIGHT = DEFAULT_PORTRAIT_CHART_HEIGHT_PX; // Default portrait height for dual Y-axes, angled X labels, and bar annotations
@@ -56,6 +60,7 @@ const COMPACT_LABEL_SLOT_THRESHOLD_PX = 28; // Thin out bar data labels when slo
 const PIE_DIAMETER = 152; // Outer donut diameter on mobile portrait
 const MAX_LANDSCAPE_PIE_DIAMETER = 220; // Upper cap for landscape donut diameter so legend stays balanced
 const MIN_LANDSCAPE_PIE_DIAMETER = 132; // Minimum donut diameter on short landscape screens
+const MIN_LANDSCAPE_PIE_DIAMETER_WITH_CALLOUT = 104; // Reduced minimum donut diameter when inspection callout is open
 const PIE_INNER_RATIO = 0.56; // Donut hole ratio for donut charts
 
 /** Compact numeric formatter for axes and bar data labels. */
@@ -149,14 +154,30 @@ export function ViewChart({
     PrimaryAxisLabel,
     SecondaryAxisLabel,
     OnDrillDownCategory,
+    OnCalloutVisibilityChange,
 }: ViewChartProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-    const svgHeight =
+    const hasActiveCallout =
+        selectedIdx !== null && selectedIdx >= 0 && selectedIdx < Projection.Categories.length;
+
+    useEffect(() => {
+        OnCalloutVisibilityChange?.(hasActiveCallout);
+    }, [hasActiveCallout, OnCalloutVisibilityChange]);
+
+    const minCanvasHeight =
+        CompactLandscape && hasActiveCallout
+            ? MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX
+            : MIN_CHART_CANVAS_HEIGHT_PX;
+    const rawSvgHeight =
         Height !== undefined && Number.isFinite(Height)
-            ? Math.max(MIN_CHART_CANVAS_HEIGHT_PX, Math.round(Height))
+            ? Height -
+              (CompactLandscape && hasActiveCallout && !OnCalloutVisibilityChange
+                  ? LANDSCAPE_CHART_CALLOUT_PX
+                  : 0)
             : CHART_HEIGHT;
+    const svgHeight = Math.max(minCanvasHeight, Math.round(rawSvgHeight));
     const padTop = CompactLandscape ? PAD_TOP_LANDSCAPE : PAD_TOP;
     const padBottom = CompactLandscape ? PAD_BOTTOM_LANDSCAPE : PAD_BOTTOM;
 
@@ -194,8 +215,11 @@ export function ViewChart({
     }
 
     if (Config.ChartType === 'pie' || Config.ChartType === 'donut') {
+        const minPieDiameter = hasActiveCallout
+            ? MIN_LANDSCAPE_PIE_DIAMETER_WITH_CALLOUT
+            : MIN_LANDSCAPE_PIE_DIAMETER;
         const pieDiameter = CompactLandscape
-            ? Math.min(MAX_LANDSCAPE_PIE_DIAMETER, Math.max(MIN_LANDSCAPE_PIE_DIAMETER, svgHeight - 24))
+            ? Math.min(MAX_LANDSCAPE_PIE_DIAMETER, Math.max(minPieDiameter, svgHeight - 24))
             : PIE_DIAMETER;
         return (
             <PieOrDonutChartView

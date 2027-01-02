@@ -10,6 +10,7 @@ import {
     COMPACT_HEADER_HEIGHT_PX,
     ComputeHorizontalSafePadding,
     LANDSCAPE_MAX_CONTENT_WIDTH_PX,
+    NavigateBackOrFallback,
     UseMobileViewport,
 } from '@/navigation/chrome-layout';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -45,7 +46,7 @@ export default function RecordEditScreen() {
         setSaveError(null);
         const result = await save();
         if (result.success) {
-            router.back();
+            NavigateBackOrFallback();
         } else if (result.Error) {
             setSaveError(result.Error);
         }
@@ -63,7 +64,7 @@ export default function RecordEditScreen() {
                     headerHorizPad,
                 ]}
             >
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
+                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => NavigateBackOrFallback()}>
                     <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
                 </Pressable>
                 <View style={styles.headerCenter}>
@@ -104,7 +105,7 @@ export default function RecordEditScreen() {
                     <Pressable style={[styles.saveBtn, !canSave && styles.btnDisabled]} onPress={onSave} disabled={!canSave}>
                         {saving ? <ActivityIndicator color={Colors.inverse} /> : <Text style={styles.saveText}>Save</Text>}
                     </Pressable>
-                    <Pressable style={styles.cancelBtn} onPress={() => router.back()} disabled={saving}>
+                    <Pressable style={styles.cancelBtn} onPress={() => NavigateBackOrFallback()} disabled={saving}>
                         <Text style={styles.cancelText}>Cancel</Text>
                     </Pressable>
                 </View>

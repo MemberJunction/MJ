@@ -13,13 +13,19 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useMMKVBoolean } from 'react-native-mmkv';
+import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import * as Clipboard from 'expo-clipboard';
 import { AgentAvatarStack } from '@/components/AgentAvatarStack';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
-import { SendMessage, type SendProgress } from '@/data/services/agents';
+import {
+    GetCachedTargetAgent,
+    ResolveTargetAgent,
+    SendMessage,
+    type AgentOption,
+    type SendProgress,
+} from '@/data/services/agents';
 import {
     AttachCapturedFile,
     type AttachmentUploadProgress,
@@ -33,6 +39,7 @@ import { UseMJ } from '@/providers/mj-provider';
 import { ConsumePendingChatHandoff } from '@/data/pending-chat-handoff';
 import {
     GetDefaultAgentId,
+    GetDefaultAgentName,
     GetShowChatThreadSwitcher,
     PrefKeys,
     PrefsStorage,
@@ -95,7 +102,31 @@ export default function ChatThreadScreen() {
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
     const [showThreadSwitcherRaw] = useMMKVBoolean(PrefKeys.showChatThreadSwitcher, PrefsStorage);
     const showThreadSwitcherPref = showThreadSwitcherRaw ?? GetShowChatThreadSwitcher();
+    const [defaultAgentIdRaw] = useMMKVString(PrefKeys.defaultAgentId, PrefsStorage);
+    const [defaultAgentNameRaw] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
+    const activeDefaultAgentId = defaultAgentIdRaw ?? GetDefaultAgentId();
+    const activeDefaultAgentName = defaultAgentNameRaw ?? GetDefaultAgentName();
+    const [resolvedTargetAgent, setResolvedTargetAgent] = useState<AgentOption | null>(() =>
+        GetCachedTargetAgent(activeDefaultAgentId),
+    );
     const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+    useEffect(() => {
+        let cancelled = false;
+        setResolvedTargetAgent(GetCachedTargetAgent(activeDefaultAgentId));
+        void ResolveTargetAgent('', activeDefaultAgentId)
+            .then((resolved) => {
+                if (!cancelled) {
+                    setResolvedTargetAgent(resolved);
+                }
+            })
+            .catch(() => {
+                // Non-fatal: keep cached target agent or generic 'Reply…' placeholder
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeDefaultAgentId, activeDefaultAgentName]);
 
     useEffect(() => {
         const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -283,6 +314,9 @@ export default function ChatThreadScreen() {
     }, [allConversations, id, Colors]);
 
     const primaryAgent = view?.participants[0] ?? null;
+    const composerRecipientName =
+        resolvedTargetAgent?.name ??
+        (activeDefaultAgentId ? activeDefaultAgentName?.trim() || null : null);
     const showRecentsStrip = ShouldShowChatQuickThreadSwitcher({
         PreferenceEnabled: showThreadSwitcherPref,
         IsLandscape: viewport.IsLandscape,
@@ -496,7 +530,7 @@ export default function ChatThreadScreen() {
                     OnSend={handleSend}
                     Disabled={sending}
                     ConversationID={view.id}
-                    AgentName={primaryAgent?.name}
+                    AgentName={composerRecipientName}
                     IncludeBottomSafeArea={!keyboardVisible}
                 />
             </KeyboardAvoidingView>

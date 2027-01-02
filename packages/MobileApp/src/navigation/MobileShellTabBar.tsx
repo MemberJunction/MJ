@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, usePathname, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import {
@@ -223,6 +223,74 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
         paddingRight: layout.PaddingRight,
     };
 
+    const tabItems = Plan.OrderedTabs.map((item) => {
+        const focused = activeSlug !== null && activeSlug === item.Slug;
+        const tint = focused ? Colors.brand : Colors.ink3;
+        const IconComponent = Icons[item.Icon] ?? Icons.Grid;
+        const badgeHook = item.PluginContribution?.UseBadgeCount;
+
+        return (
+            <Pressable
+                key={item.Slug}
+                testID={item.TestID}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: focused }}
+                accessibilityLabel={item.Label}
+                onPress={() => handlePressTab(item)}
+                style={[styles.item, layout.CompactLandscape && styles.itemLandscape]}
+            >
+                {layout.CompactLandscape ? (
+                    <View style={[styles.landscapePill, focused && styles.landscapePillActive]}>
+                        <IconComponent
+                            size={layout.IconSize}
+                            color={tint}
+                            strokeWidth={focused ? 2.3 : 1.9}
+                        />
+                        <Text
+                            numberOfLines={1}
+                            style={[
+                                styles.labelLandscape,
+                                focused && styles.labelActive,
+                                { color: tint },
+                            ]}
+                        >
+                            {item.Label}
+                        </Text>
+                        {badgeHook ? (
+                            <PluginTabBadge
+                                UseBadgeCount={badgeHook}
+                                TestID={`${item.TestID}-badge`}
+                                CompactLandscape
+                            />
+                        ) : null}
+                    </View>
+                ) : (
+                    <>
+                        <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
+                            <IconComponent
+                                size={layout.IconSize}
+                                color={tint}
+                                strokeWidth={focused ? 2.3 : 1.9}
+                            />
+                            {badgeHook ? (
+                                <PluginTabBadge
+                                    UseBadgeCount={badgeHook}
+                                    TestID={`${item.TestID}-badge`}
+                                />
+                            ) : null}
+                        </View>
+                        <Text
+                            numberOfLines={1}
+                            style={[styles.label, focused && styles.labelActive, { color: tint }]}
+                        >
+                            {item.Label}
+                        </Text>
+                    </>
+                )}
+            </Pressable>
+        );
+    });
+
     return (
         <View
             testID="mobile-shell-tab-bar"
@@ -230,73 +298,20 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
             accessibilityHint={layout.CompactLandscape ? 'landscape-compact' : 'portrait'}
             style={[styles.bar, layout.CompactLandscape && styles.barLandscape, barDynamicStyle]}
         >
-            {Plan.OrderedTabs.map((item) => {
-                const focused = activeSlug !== null && activeSlug === item.Slug;
-                const tint = focused ? Colors.brand : Colors.ink3;
-                const IconComponent = Icons[item.Icon] ?? Icons.Grid;
-                const badgeHook = item.PluginContribution?.UseBadgeCount;
-
-                return (
-                    <Pressable
-                        key={item.Slug}
-                        testID={item.TestID}
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: focused }}
-                        accessibilityLabel={item.Label}
-                        onPress={() => handlePressTab(item)}
-                        style={[styles.item, layout.CompactLandscape && styles.itemLandscape]}
-                    >
-                        {layout.CompactLandscape ? (
-                            <View style={[styles.landscapePill, focused && styles.landscapePillActive]}>
-                                <IconComponent
-                                    size={layout.IconSize}
-                                    color={tint}
-                                    strokeWidth={focused ? 2.3 : 1.9}
-                                />
-                                <Text
-                                    numberOfLines={1}
-                                    style={[
-                                        styles.labelLandscape,
-                                        focused && styles.labelActive,
-                                        { color: tint },
-                                    ]}
-                                >
-                                    {item.Label}
-                                </Text>
-                                {badgeHook ? (
-                                    <PluginTabBadge
-                                        UseBadgeCount={badgeHook}
-                                        TestID={`${item.TestID}-badge`}
-                                        CompactLandscape
-                                    />
-                                ) : null}
-                            </View>
-                        ) : (
-                            <>
-                                <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
-                                    <IconComponent
-                                        size={layout.IconSize}
-                                        color={tint}
-                                        strokeWidth={focused ? 2.3 : 1.9}
-                                    />
-                                    {badgeHook ? (
-                                        <PluginTabBadge
-                                            UseBadgeCount={badgeHook}
-                                            TestID={`${item.TestID}-badge`}
-                                        />
-                                    ) : null}
-                                </View>
-                                <Text
-                                    numberOfLines={1}
-                                    style={[styles.label, focused && styles.labelActive, { color: tint }]}
-                                >
-                                    {item.Label}
-                                </Text>
-                            </>
-                        )}
-                    </Pressable>
-                );
-            })}
+            {layout.CompactLandscape ? (
+                <ScrollView
+                    testID="mobile-shell-tab-bar-scroll"
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    bounces={false}
+                    style={styles.landscapeScroll}
+                    contentContainerStyle={styles.landscapeScrollContent}
+                >
+                    {tabItems}
+                </ScrollView>
+            ) : (
+                tabItems
+            )}
         </View>
     );
 }
@@ -312,6 +327,16 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderTopColor: Colors.line2,
         },
         barLandscape: {
+            justifyContent: 'center',
+        },
+        landscapeScroll: {
+            flexGrow: 0,
+            width: '100%',
+        },
+        landscapeScrollContent: {
+            flexGrow: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
             justifyContent: 'center',
             gap: 8,
         },

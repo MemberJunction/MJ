@@ -10,6 +10,8 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { Platform, useWindowDimensions, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
+import * as ExpoRouter from 'expo-router';
+import type { Href } from 'expo-router';
 import { BaseSingleton } from '@memberjunction/global';
 import type { ResolvedShellTabItem } from '@/navigation/tab-resolver';
 
@@ -35,8 +37,14 @@ export const LANDSCAPE_CHART_TOOLBAR_HEIGHT_PX = 44; // Single 44px toolbar comb
 export const DEFAULT_PORTRAIT_CHART_HEIGHT_PX = 230; // Tall enough for dual Y-axes, angled X labels, and bar annotations
 /** Minimum SVG chart height so Y-axes, bars, and category labels remain legible on short viewports. */
 export const MIN_CHART_CANVAS_HEIGHT_PX = 180; // Floor preventing axis/label collision on compact landscape screens
+/** Reduced SVG chart height floor when a tapped category inspection callout shares the landscape canvas. */
+export const MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX = 136; // Preserves legible plot + callout inside 393pt landscape viewports
+/** Reserved vertical height for a tapped chart category inspection callout in landscape. */
+export const LANDSCAPE_CHART_CALLOUT_PX = 78; // Covers callout header, drilldown button, metric row, and padding
 /** Minimum horizontal chart canvas width so both Y-axes remain readable. */
 export const MIN_CHART_CANVAS_WIDTH_PX = 240; // Floor preserving left & right Y-axis legibility
+/** Default root tab fallback when a detail screen has no back history (e.g. cold-start deep link). */
+export const DEFAULT_FALLBACK_HOME_ROUTE = '/(tabs)/(home)' as const;
 
 const LANDSCAPE_SAFE_EDGE_BREATHING_PX = 12; // Extra horizontal gutter beyond Dynamic Island / notch safe-area inset
 const LANDSCAPE_CHART_CHROME_PADDING_PX = 26; // Combined container + chart card vertical padding in landscape
@@ -114,6 +122,7 @@ export interface LandscapeChartHeightParams {
     readonly HasNoticeBanner?: boolean;
     readonly HasDrilldownBanner?: boolean;
     readonly HasExplorerCta?: boolean;
+    readonly HasCallout?: boolean;
     readonly ExtraVerticalPadding?: number;
 }
 
@@ -123,6 +132,18 @@ export interface ChartCanvasWidthParams {
     readonly LeftInset?: number;
     readonly RightInset?: number;
     readonly HorizontalPadding?: number;
+    /** Optional container max-width cap (e.g. 760pt tablet content column) so charts never clip. */
+    readonly MaxWidth?: number;
+}
+
+/** Minimal router contract accepted by {@link NavigateBackOrFallback}. */
+export interface BackNavigationRouter {
+    // case-violation-ok-legacy-back-compat: Expo Router imperative API method name
+    readonly canGoBack?: () => boolean;
+    // case-violation-ok-legacy-back-compat: Expo Router imperative API method name
+    readonly back: () => void;
+    // case-violation-ok-legacy-back-compat: Expo Router imperative API method name
+    readonly replace: (href: Href) => void;
 }
 
 /**
@@ -209,25 +230,56 @@ export function ComputeLandscapeChartHeight(params: LandscapeChartHeightParams):
         (params.HasNoticeBanner ? LANDSCAPE_CHART_BANNER_PX : 0) +
         (params.HasDrilldownBanner ? LANDSCAPE_CHART_DRILLDOWN_PX : 0) +
         (params.HasExplorerCta ? LANDSCAPE_CHART_CTA_PX : 0);
+    const calloutPx = params.HasCallout ? LANDSCAPE_CHART_CALLOUT_PX : 0;
+    const minHeight = params.HasCallout
+        ? MIN_CHART_CANVAS_HEIGHT_WITH_CALLOUT_PX
+        : MIN_CHART_CANVAS_HEIGHT_PX;
 
     const available =
-        viewportHeight - topInset - bottomInset - toolbarHeight - extraPad - axisHeaderPx - legendPx - bannerPx;
-    return Math.max(MIN_CHART_CANVAS_HEIGHT_PX, Math.floor(available));
+        viewportHeight -
+        topInset -
+        bottomInset -
+        toolbarHeight -
+        extraPad -
+        axisHeaderPx -
+        legendPx -
+        bannerPx -
+        calloutPx;
+    return Math.max(minHeight, Math.floor(available));
 }
 
 /**
  * Computes available chart canvas width after subtracting both left & right safe-area insets
- * (Dynamic Island / notch) and horizontal card padding.
+ * (Dynamic Island / notch) and horizontal card padding, optionally bounded by a container `MaxWidth`.
  */
 export function ComputeChartCanvasWidth(params: ChartCanvasWidthParams): number {
     const viewportWidth = Number.isFinite(params.ViewportWidth) ? params.ViewportWidth : 0;
     const leftInset = Math.max(0, params.LeftInset ?? 0);
     const rightInset = Math.max(0, params.RightInset ?? 0);
     const horizontalPadding = Math.max(0, params.HorizontalPadding ?? 0);
-    return Math.max(
-        MIN_CHART_CANVAS_WIDTH_PX,
-        Math.floor(viewportWidth - leftInset - rightInset - horizontalPadding),
-    );
+    const rawAvailable = Math.floor(viewportWidth - leftInset - rightInset - horizontalPadding);
+    const cappedAvailable =
+        params.MaxWidth !== undefined && Number.isFinite(params.MaxWidth) && params.MaxWidth > 0
+            ? Math.min(rawAvailable, Math.floor(params.MaxWidth))
+            : rawAvailable;
+    return Math.max(MIN_CHART_CANVAS_WIDTH_PX, cappedAvailable);
+}
+
+/**
+ * Navigates back when the stack has history (`router.canGoBack() === true`), or replaces
+ * with `fallbackRoute` (default `'/(tabs)/(home)'`) when entered directly via a cold-start
+ * deep link (e.g. `memberjunction://approval/<id>`) so users are never trapped on a detail
+ * screen with the bottom tab bar hidden.
+ */
+export function NavigateBackOrFallback(
+    fallbackRoute: Href = DEFAULT_FALLBACK_HOME_ROUTE as Href,
+    navRouter: BackNavigationRouter = ExpoRouter.router,
+): void {
+    if (typeof navRouter.canGoBack === 'function' && navRouter.canGoBack()) {
+        navRouter.back();
+        return;
+    }
+    navRouter.replace(fallbackRoute);
 }
 
 const ROOT_BUILT_IN_PATHS = new Set<string>([
@@ -409,21 +461,73 @@ export class MobileTabBarVisibilityStore extends BaseSingleton<MobileTabBarVisib
     }
 }
 
+interface ScreenFocusNavigation {
+    readonly isFocused?: () => boolean;
+    readonly addListener?: (event: 'focus' | 'blur', listener: () => void) => () => void;
+}
+
 /**
- * Hides {@link MobileShellTabBar} while `active` is `true` for in-screen detail surfaces
- * (Inbox Thread Detail, Library Project/Collection Detail) and restores it cleanly on exit/unmount.
+ * Safely resolves the enclosing React Navigation screen object when mounted inside Expo Router,
+ * returning `null` in isolated unit tests or standalone previews rendered without a navigator.
+ */
+function useOptionalScreenNavigation(): ScreenFocusNavigation | null {
+    try {
+        if ('useNavigation' in ExpoRouter) {
+            const candidate = (
+                ExpoRouter as { readonly useNavigation?: () => ScreenFocusNavigation | null }
+            ).useNavigation;
+            if (typeof candidate === 'function') {
+                return candidate() ?? null;
+            }
+        }
+    } catch {
+        // Rendered outside a NavigationContainer (e.g. isolated unit tests).
+    }
+    return null;
+}
+
+/**
+ * Hides {@link MobileShellTabBar} while `active` is `true` AND the enclosing screen is focused,
+ * releasing the overlay immediately on `blur` or unmount so Android Back returning to Home
+ * while a tab screen remains mounted never leaves the bottom tab bar permanently hidden.
  */
 export function UseHideBottomTabBar(active: boolean, key: string): void {
+    const navigation = useOptionalScreenNavigation();
+
     useEffect(() => {
         if (!active) {
             MobileTabBarVisibilityStore.Instance.PopDetailOverlay(key);
             return undefined;
         }
+
+        if (
+            navigation &&
+            typeof navigation.isFocused === 'function' &&
+            typeof navigation.addListener === 'function'
+        ) {
+            const syncFocusState = (focused: boolean) => {
+                if (focused) {
+                    MobileTabBarVisibilityStore.Instance.PushDetailOverlay(key);
+                } else {
+                    MobileTabBarVisibilityStore.Instance.PopDetailOverlay(key);
+                }
+            };
+
+            syncFocusState(navigation.isFocused());
+            const unsubscribeFocus = navigation.addListener('focus', () => syncFocusState(true));
+            const unsubscribeBlur = navigation.addListener('blur', () => syncFocusState(false));
+            return () => {
+                unsubscribeFocus();
+                unsubscribeBlur();
+                MobileTabBarVisibilityStore.Instance.PopDetailOverlay(key);
+            };
+        }
+
         MobileTabBarVisibilityStore.Instance.PushDetailOverlay(key);
         return () => {
             MobileTabBarVisibilityStore.Instance.PopDetailOverlay(key);
         };
-    }, [active, key]);
+    }, [active, key, navigation]);
 }
 
 /** Subscribes to the live count of active in-screen detail overlays. */
