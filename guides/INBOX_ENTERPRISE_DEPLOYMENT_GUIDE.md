@@ -121,6 +121,48 @@ Every endpoint below is verified directly against `@memberjunction/inbox-server`
 
 ---
 
+## 3b. Google Workspace & Google Chat Setup (Opt-In)
+
+Unified Inbox supports **Gmail** (`GmailOAuth`) and **Google Chat** (`GoogleChat`) through the same **Google** Connected Account (`MJ: User Connected Account Types.Code = 'google'`). Because the Google Chat REST API v1 (`https://chat.googleapis.com/v1`) requires a **Google Workspace** domain with the Google Chat API enabled (personal `@gmail.com` accounts are not supported by Google), **Google Chat ships disabled by default at the organization level** (gated fail-closed on runtime `MJ: Application Settings` key `Inbox.GoogleChatEnabled` with `ApplicationID IS NULL`, so release metadata syncs never reset an organization's choice).
+
+### Step 1: Enable the Google Chat API in Google Cloud Console
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) in the project hosting your `OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET` OAuth client.
+2. Navigate to **APIs & Services → Library**, search for **Google Chat API** (`chat.googleapis.com`), and click **Enable**.
+3. Open **APIs & Services → Enabled APIs → Google Chat API → Configuration** and configure the Chat app metadata (App name, avatar URL, description, and visibility within your Google Workspace domain). Even when using user-delegated OAuth only (no incoming webhooks), Google requires the Chat API Configuration screen to be saved once per project.
+4. Confirm your **OAuth consent screen** is set to **Internal** (recommended for Google Workspace orgs) or verified for External Workspace domains, and add the Google Chat scopes below under **Data Access / Scopes**.
+
+### Step 2: Google Chat Delegated OAuth Scopes
+
+All Google Chat scopes are declared in `MJ: User Connected Account Types` (`Code = 'google'`) under `availableScopes` (and intentionally omitted from `defaultScopes` so personal `@gmail.com` users connecting Gmail are unaffected):
+
+| Scope | Required For | Graceful Degradation if Withheld |
+|---|---|---|
+| `https://www.googleapis.com/auth/chat.spaces.readonly` | Listing Google Chat Spaces, Group Chats, and 1:1 Direct Messages (`spaces.list`, `spaces.get`) | Connected Accounts & Channels displays a Missing Scopes callout with 1-click **Reconnect**; Gmail is unaffected. |
+| `https://www.googleapis.com/auth/chat.messages` *(or `chat.messages.readonly` for read-only)* | Reading messages & threaded replies (`spaces.messages.list`) and posting new messages/replies (`spaces.messages.create`) | Read-only mode when only `chat.messages.readonly` is granted; surfaces Reconnect guidance when missing. |
+| `https://www.googleapis.com/auth/chat.messages.create` | Sending new posts and threaded replies (`spaces.messages.create`) if using split read/write scopes | Outbound sends fail with clear missing-scope guidance. |
+| `https://www.googleapis.com/auth/chat.messages.reactions` | Adding and removing full Unicode emoji reactions (`spaces.messages.reactions.create`, `.list`, `.delete`) | Reaction toggles report missing reaction scope; reading & replying continue unaffected. |
+| `https://www.googleapis.com/auth/chat.memberships.readonly` | Resolving Space/Group Chat/DM member rosters, display names, and external audience classification (`spaces.members.list`) | Falls back gracefully to message sender display names and space-level fallback audience addresses. |
+
+### Step 3: Turn On Google Chat at the Organization Level
+
+1. Sign in to MJ Explorer as an organization **Owner** (or a user holding the `"Connected Accounts: Manage Organization Connectors"` authorization).
+2. Open **My Connected Accounts → Organization Connectors**.
+3. Ensure the **Google** connector is **Enabled** (`IsEnabledForOrg = 1`) and configured (`OAUTH_GOOGLE_CLIENT_ID` / `OAUTH_GOOGLE_CLIENT_SECRET`, or an encrypted `OAuth - Google` `MJ: Credentials` record).
+4. Inside the **Google** connector card under **Unified Inbox Channels**, switch **Google Chat** to **Enabled** (persists runtime-only `MJ: Application Settings` row `Name = 'Inbox.GoogleChatEnabled'`, `ApplicationID IS NULL`, `Value = 'true'` via `POST /oauth/connected-accounts/google/inbox-channels/:channelTypeId/org-enabled` so subsequent metadata syncs never reset the organization setting).
+5. Users connecting or reconnecting their Google Workspace account will now automatically see **Google Chat** alongside **Gmail** in the Connect Account wizard (with Google Chat OAuth scopes pre-selected when connecting from Unified Inbox) and in Unified Inbox's **Connected Accounts & Channels** dialog (starting in explicit opt-in space selection mode with `channel-threaded` Space rendering).
+
+> [!NOTE]
+> **Sync, Governance & Org-Disable Semantics:**
+> - **Poll & Deletion:** Google Chat REST API v1's `spaces.messages.list` filters incrementally by `createTime` (`DeletionSemantics: 'ProbeConfirmed'`, `EditableMessages: false`).
+> - **External Audience & DLP:** Spaces with `externalUserAllowed: true`, cross-domain `domainId` members, consumer `@gmail.com` guests (missing `domainId`), or unverified/failed rosters fail closed — triggering Tier-0 prompt-injection sanitization on inbound messages and `RequireExternalSendConfirm` guardrails on outbound replies.
+> - **Settings Access & Disabling:** The Connected Accounts UI toggle enforces Owner / `"Connected Accounts: Manage Organization Connectors"` authorization (`POST /oauth/connected-accounts/google/inbox-channels/:channelTypeId/org-enabled`). Note that `MJ: Application Settings` itself also grants write access to `Developer` and `Integration` roles in baseline MJ entity permissions. Turning `Inbox.GoogleChatEnabled` off immediately stops discovery, syncing, and outbound dispatch while preserving already-synced historical threads read-only until normal retention cleanup.
+
+> [!NOTE]
+> **Personal `@gmail.com` Accounts:** If a user attempts to use Google Chat on a personal `@gmail.com` or `@googlemail.com` account, `GoogleChatInboxProvider` detects the limitation cleanly and surfaces an actionable notice explaining that Google Chat requires a Google Workspace domain account while keeping their Gmail inbox completely unaffected.
+
+---
+
 ## 4. Environment Variables & Azure Key Vault Mapping
 
 All secrets should be stored in **Azure Key Vault** (or AWS Secrets Manager / Kubernetes Sealed Secrets) and injected as environment variables into MJAPI. **Never** bake secrets into Docker images or commit them to Git.

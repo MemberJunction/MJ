@@ -1,6 +1,7 @@
 import { RegisterClass } from '@memberjunction/global';
 import { BaseMobileResource } from './BaseMobileResource';
 import { DashboardList, EntityList, QueryList } from '@/explorer/ExplorerLists';
+import { ViewsList } from '@/explorer/ViewsList';
 
 /**
  * @fileoverview Data Explorer's mobile surfaces, registered by driver class.
@@ -45,6 +46,20 @@ export class DataExplorerMobileResource extends BaseMobileResource {
     }
 }
 
+/** The `Views` nav item — browse and open saved `MJ: User Views` (Chart, Cards, Table). */
+@RegisterClass(BaseMobileResource, 'UserViewsLibraryResource')
+export class UserViewsLibraryMobileResource extends BaseMobileResource {
+    /** @inheritdoc */
+    public get Component() {
+        return ViewsList;
+    }
+
+    /** @inheritdoc */
+    public override get Title(): string | null {
+        return 'Views';
+    }
+}
+
 /** The `Queries` nav item — run a saved query. */
 @RegisterClass(BaseMobileResource, 'QueryBrowserResource')
 export class QueryBrowserMobileResource extends BaseMobileResource {
@@ -81,5 +96,8 @@ export class DashboardBrowserMobileResource extends BaseMobileResource {
  * to "opens on desktop", working in development and failing in a production build.
  */
 export function LoadDataExplorerMobileResources(): void {
-    /* intentionally empty — see the doc comment */
+    void DataExplorerMobileResource;
+    void UserViewsLibraryMobileResource;
+    void QueryBrowserMobileResource;
+    void DashboardBrowserMobileResource;
 }

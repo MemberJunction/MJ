@@ -17,7 +17,8 @@ import {
   ResolveThreadCapabilities,
 } from './channel-capabilities.engine.js';
 
-const PROVIDER_SUFFIX_TRIM_RE = /\s+(?:channels?|spaces?|messages?|chat)$/i;
+const PROVIDER_SUFFIX_TRIM_RE = /\s+(?:channels?|chat|spaces?|messages?)$/i;
+const SPACE_CHANNEL_SUFFIX_TRIM_RE = /\s+(?:channels?|spaces?|messages?)$/i;
 /** Strict single-token `#channel-slug` (starts with a Unicode letter, no whitespace — rejects `#1234` and prose). */
 const SINGLE_SLUG_CHANNEL_RE = /^#[\p{L}][\p{L}\p{N}._-]*$/u;
 /** Channel name inside an explicit `(Team / #Channel)` suffix (starts with a letter, no sentence punctuation). */
@@ -83,6 +84,10 @@ export function NormalizeChannelSubContainerName(raw: unknown): string | null {
 export function FormatProviderShortLabel(channelDisplayName: string | null | undefined): string {
   const raw = cleanText(channelDisplayName);
   if (!raw) return 'Source';
+  const withoutContainerSuffix = raw.replace(SPACE_CHANNEL_SUFFIX_TRIM_RE, '').trim();
+  if (withoutContainerSuffix.toLowerCase() === 'google chat') {
+    return 'Google Chat';
+  }
   const trimmed = raw.replace(PROVIDER_SUFFIX_TRIM_RE, '').trim();
   return trimmed.length > 0 ? trimmed : raw;
 }

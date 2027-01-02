@@ -63,11 +63,12 @@ import {
 import { SplitHtmlQuotedHistory } from '../engines/email-quote.engine.js';
 import {
   ApplyOptimisticReactionToggle,
-  ResolveEffectiveReactionCapabilities,
+  NormalizeReactionEmoji,
 } from '../engines/reactions.engine.js';
 import {
   ApplyOptimisticMeetingRsvp,
   MapRsvpActionToResponseStatus,
+  ShouldCheckMeetingInviteConflicts,
 } from '../engines/meeting-invite.engine.js';
 import { RenderChannelThreadView } from './channel-thread-renderer.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
@@ -153,6 +154,7 @@ import {
   IsDocumentDarkTheme,
   IsEditableDomTarget,
   ResolveAvatarToneIndex,
+  ResolveSafeThreadIconUrl,
   ResolveVendorIconKind,
   SanitizeEmailHtml,
   SplitPlainTextBodySegments,
@@ -176,6 +178,7 @@ import {
   AppendProviderQuickReactionButtons,
   BuildMessageReactionsBar,
 } from './reaction-bar.js';
+import { MJInboxEmojiPickerController } from './emoji-picker.controller.js';
 import { MJInboxReactionHovercardController } from './reaction-hovercard.controller.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
 import type { CalendarConflictCheckResult, CalendarSuggestedTimeSlot } from '@memberjunction/calendar-core';
@@ -289,6 +292,10 @@ export interface InboxThreadDetailControllerOptions {
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
   /** Toggle an emoji reaction on a message (optimistic UI + server persistence). */
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  /** Recently used reaction emojis persisted per user (MRU order, hydrated via `UserInfoEngine`). */
+  RecentReactionEmojis?: ReadonlyArray<string>;
+  /** Persists a newly reacted emoji into the user's recently-used strip via `UserInfoEngine`. */
+  OnRecordRecentEmoji?: (emoji: string) => void;
   /** Submit a meeting invite RSVP (Accept / Tentative / Decline) with optimistic UI + rollback. */
   OnRespondToMeetingInvite?: (
     request: InboxRespondToMeetingInviteRequest,
@@ -353,6 +360,9 @@ export class MJInboxThreadDetailController {
   private actionPopoverHost: HTMLElement | null = null;
   private reactionHovercardCtrl: MJInboxReactionHovercardController | null = null;
   private reactionHovercardHost: HTMLElement | null = null;
+  private emojiPickerCtrl: MJInboxEmojiPickerController | null = null;
+  private emojiPickerHost: HTMLElement | null = null;
+  private openEmojiPickerAnchorTestId: string | null = null;
   private openMessageActionsMenuId: string | null = null;
   private openOverflowMenuMsgId: string | null = null;
   private headerAttachmentsPopoverOpen = false;
@@ -531,6 +541,7 @@ export class MJInboxThreadDetailController {
   private pendingInitialChatBottomSnap = false;
   private pendingChatPrependScrollAdjust: { PrevScrollTop: number; PrevScrollHeight: number } | null = null;
   private pendingFocusRestoreTestId: string | null = null;
+  private pendingFocusRestoreFallbackTestId: string | null = null;
   private isAutoLoadingEarlier = false;
   private railDiscrepanciesExpanded = false;
   private isExpandingInspectorFromPill = false;
@@ -624,6 +635,14 @@ export class MJInboxThreadDetailController {
     });
     this.reactionHovercardCtrl.Mount(this.reactionHovercardHost);
 
+    this.emojiPickerHost = CreateEl(doc, 'div', 'mj-inbox-emoji-picker-host');
+    this.emojiPickerHost.style.display = 'contents';
+    container.appendChild(this.emojiPickerHost);
+    this.emojiPickerCtrl = new MJInboxEmojiPickerController({
+      RecentEmojis: this.options.RecentReactionEmojis ?? [],
+    });
+    this.emojiPickerCtrl.Mount(this.emojiPickerHost);
+
     this.attachThemeObserver(doc);
     this.Render();
   }
@@ -638,6 +657,9 @@ export class MJInboxThreadDetailController {
       HoverDelayMs: this.options.ReactionHoverDelayMs,
       CloseDelayMs: this.options.ReactionCloseDelayMs,
     });
+    if (next.RecentReactionEmojis !== undefined) {
+      this.emojiPickerCtrl?.Update({ RecentEmojis: next.RecentReactionEmojis });
+    }
     if (sameThread && next.Thread && this.feedbackOverlay.size) {
       const active = CollectInboxRecordLinks(next.Thread);
       for (const [key, change] of this.feedbackOverlay) {
@@ -682,6 +704,7 @@ export class MJInboxThreadDetailController {
       this.expandedQuoteMessageIds.clear();
       this.pendingChatPrependScrollAdjust = null;
       this.pendingFocusRestoreTestId = null;
+      this.pendingFocusRestoreFallbackTestId = null;
       this.railDiscrepanciesExpanded = false;
       this.clearPendingDiscrepancyFocus();
       this.clearPerMessageOffersCache();
@@ -689,6 +712,8 @@ export class MJInboxThreadDetailController {
       this.optimisticReactionsByMsgId.clear();
       this.reactionErrorByMsgId.clear();
       this.openMoreReactionsMsgId = null;
+      this.openEmojiPickerAnchorTestId = null;
+      this.emojiPickerCtrl?.Close(false);
       this.optimisticMeetingInviteByMsgId.clear();
       this.pendingMeetingRsvpByMsgId.clear();
       this.meetingRsvpErrorByMsgId.clear();
@@ -1321,12 +1346,20 @@ export class MJInboxThreadDetailController {
       prevScrollTop,
       wasNearBottom,
     );
-    if (this.pendingFocusRestoreTestId) {
+    // Reconcile floating emoji picker AFTER scroll restoration so anchor coordinates never jump a frame.
+    this.reconcileOpenEmojiPicker();
+    if (this.pendingFocusRestoreTestId || this.pendingFocusRestoreFallbackTestId) {
       const targetId = this.pendingFocusRestoreTestId;
+      const fallbackId = this.pendingFocusRestoreFallbackTestId;
       this.pendingFocusRestoreTestId = null;
-      const focusTarget = this.contentHostEl.querySelector<HTMLElement>(
-        `[data-testid="${targetId}"]`,
-      );
+      this.pendingFocusRestoreFallbackTestId = null;
+      const focusTarget =
+        (targetId
+          ? this.contentHostEl.querySelector<HTMLElement>(`[data-testid="${targetId}"]`)
+          : null) ??
+        (fallbackId
+          ? this.contentHostEl.querySelector<HTMLElement>(`[data-testid="${fallbackId}"]`)
+          : null);
       // Prevent scrolling to top when restoring focus on "Load earlier", which would jump reading position
       // and immediately fire the top scroll-up auto-loader for a second page.
       focusTarget?.focus({ preventScroll: true });
@@ -1431,6 +1464,11 @@ export class MJInboxThreadDetailController {
     this.reactionHovercardCtrl = null;
     this.reactionHovercardHost?.remove();
     this.reactionHovercardHost = null;
+    this.emojiPickerCtrl?.Destroy();
+    this.emojiPickerCtrl = null;
+    this.emojiPickerHost?.remove();
+    this.emojiPickerHost = null;
+    this.openEmojiPickerAnchorTestId = null;
     this.openMessageActionsMenuId = null;
     this.openMoreReactionsMsgId = null;
     this.reactionErrorByMsgId.clear();
@@ -2082,6 +2120,7 @@ export class MJInboxThreadDetailController {
     breadcrumb.dataset['testid'] = 'inbox-channel-breadcrumb';
     breadcrumb.dataset['vendor'] = vendorKind;
 
+    const customChannelIconUrl = ResolveSafeThreadIconUrl(thread);
     breadcrumb.appendChild(CreateVendorChannelIcon(doc, vendorKind, 14));
 
     if (channelCtx.ContainerName) {
@@ -2140,9 +2179,19 @@ export class MJInboxThreadDetailController {
     topBar.append(breadcrumb, actions);
     header.appendChild(topBar);
 
-    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + inline status/tag chips
+    // Line 2: Clean post title (no trailing `(Team / #Channel)` clutter!) + custom channel logo + inline status/tag chips
     const titleRow = CreateEl(doc, 'div', 'mj-inbox-channel-header-title-row');
     const titleGroup = CreateEl(doc, 'div', 'mj-inbox-reader-header-title-group');
+    if (customChannelIconUrl) {
+      const headerChannelAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+        CurrentUserAddresses: [this.options.CurrentUserAddress, this.options.AccountAddress].filter(
+          (a): a is string => Boolean(a && a.trim()),
+        ),
+        ChannelTypes: this.options.ChannelTypes,
+        Size: 'header',
+      });
+      titleGroup.appendChild(headerChannelAvatar);
+    }
     const cleanTitleText =
       channelCtx.CleanSubject ||
       channelCtx.ChannelHashtagLabel ||
@@ -4014,6 +4063,9 @@ export class MJInboxThreadDetailController {
           : messageID;
         this.Render();
       },
+      OnOpenEmojiPicker: (message: InboxMessageModel, anchorEl: HTMLElement) => {
+        this.openEmojiPickerForMessage(message, anchorEl);
+      },
       OnDismissReactionError: (messageID: string) => {
         if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
           this.Render();
@@ -4260,6 +4312,9 @@ export class MJInboxThreadDetailController {
     const card = CreateEl(doc, 'article', cardClass);
     card.dataset['messageId'] = message.ID;
     card.dataset['testid'] = `inbox-msg-${message.ID}`;
+    if (InboxIdsEqual(this.openMoreReactionsMsgId, message.ID)) {
+      card.dataset['actionsOpen'] = 'true';
+    }
     if (message.OutboxState && message.OutboxState !== 'None') {
       card.dataset['outboxState'] = message.OutboxState;
     }
@@ -4718,6 +4773,9 @@ export class MJInboxThreadDetailController {
           this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID) ? null : messageID;
           this.Render();
         },
+        OnOpenEmojiPicker: (msg, anchorEl) => {
+          this.openEmojiPickerForMessage(msg, anchorEl);
+        },
       });
       card.appendChild(hoverPill);
     }
@@ -4759,12 +4817,18 @@ export class MJInboxThreadDetailController {
     const calVer = this.options.CalendarDataVersion ?? 0;
     const conflictCacheKey = `${msgKey}|${calVer}|${invite.StartISO ?? ''}|${invite.EndISO ?? ''}`;
     const activeThreadIdAtStart = this.options.Thread?.ID ?? null;
-    const cachedConflict = this.inviteConflictByMsgId.get(conflictCacheKey);
+    const msgCtx = {
+      Subject: message.Subject,
+      SenderName: message.SenderName,
+      SenderAddress: message.SenderAddress,
+    };
+    const canCheckConflicts = ShouldCheckMeetingInviteConflicts(invite, msgCtx);
+    const cachedConflict = canCheckConflicts ? this.inviteConflictByMsgId.get(conflictCacheKey) : undefined;
     if (
+      canCheckConflicts &&
       !cachedConflict &&
       this.options.OnCheckInviteConflicts &&
-      !this.inFlightInviteConflictChecks.has(conflictCacheKey) &&
-      invite.MeetingMessageType !== 'Cancellation'
+      !this.inFlightInviteConflictChecks.has(conflictCacheKey)
     ) {
       this.inFlightInviteConflictChecks.add(conflictCacheKey);
       void Promise.resolve(this.options.OnCheckInviteConflicts(message.ID))
@@ -4790,11 +4854,12 @@ export class MJInboxThreadDetailController {
       PendingRsvpAction: this.pendingMeetingRsvpByMsgId.get(msgKey) ?? null,
       InlineErrorMessage: this.meetingRsvpErrorByMsgId.get(msgKey) ?? null,
       StatusAnnouncement: this.meetingRsvpAnnouncementByMsgId.get(msgKey) ?? null,
-      ConflictCheck: cachedConflict?.Result ?? null,
-      CheckedSourceCount: cachedConflict?.CheckedSourceCount ?? 0,
-      OnProposeNewTime: this.options.OnProposeNewTime
-        ? (slots) => this.options.OnProposeNewTime?.(message, slots)
-        : undefined,
+      ConflictCheck: canCheckConflicts ? (cachedConflict?.Result ?? null) : null,
+      CheckedSourceCount: canCheckConflicts ? (cachedConflict?.CheckedSourceCount ?? 0) : 0,
+      OnProposeNewTime:
+        canCheckConflicts && this.options.OnProposeNewTime
+          ? (slots) => this.options.OnProposeNewTime?.(message, slots)
+          : undefined,
       OnRespond: this.options.OnRespondToMeetingInvite
         ? (msg, action) => {
             void this.handleMeetingRsvp(msg, action);
@@ -4823,7 +4888,15 @@ export class MJInboxThreadDetailController {
     const msgKey = message.ID.toLowerCase();
     if (this.pendingMeetingRsvpByMsgId.has(msgKey)) return;
     const prevInvite = this.getEffectiveMeetingInvite(message);
-    if (!prevInvite || !prevInvite.CanRespond || prevInvite.MeetingMessageType === 'Cancellation') {
+    if (
+      !prevInvite ||
+      !prevInvite.CanRespond ||
+      !ShouldCheckMeetingInviteConflicts(prevInvite, {
+        Subject: message.Subject,
+        SenderName: message.SenderName,
+        SenderAddress: message.SenderAddress,
+      })
+    ) {
       return;
     }
 
@@ -4918,6 +4991,9 @@ export class MJInboxThreadDetailController {
         this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID) ? null : messageID;
         this.Render();
       },
+      OnOpenEmojiPicker: (msg, anchorEl) => {
+        this.openEmojiPickerForMessage(msg, anchorEl);
+      },
       OnDismissError: (messageID) => {
         if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
           this.Render();
@@ -4947,19 +5023,156 @@ export class MJInboxThreadDetailController {
     });
   }
 
+  private resolveEmojiPickerAnchorEl(messageID: string): HTMLElement | null {
+    if (!this.contentHostEl) return null;
+    if (this.openEmojiPickerAnchorTestId) {
+      const exact = this.contentHostEl.querySelector<HTMLElement>(
+        `[data-testid="${this.openEmojiPickerAnchorTestId}"]`,
+      );
+      if (exact) return exact;
+    }
+    return (
+      this.contentHostEl.querySelector<HTMLElement>(
+        `[data-testid="inbox-reaction-add-btn-${messageID}"]`,
+      ) ??
+      this.contentHostEl.querySelector<HTMLElement>(
+        `[data-testid="inbox-reaction-more-btn-${messageID}"]`,
+      )
+    );
+  }
+
+  private reconcileOpenEmojiPicker(): void {
+    if (!this.emojiPickerCtrl || !this.emojiPickerCtrl.IsOpen()) return;
+    const activeMsgId = this.emojiPickerCtrl.GetActiveMessageID();
+    if (!activeMsgId) return;
+    const liveMsg = this.options.Thread?.Messages.find((m) => InboxIdsEqual(m.ID, activeMsgId));
+    if (!liveMsg || liveMsg.IsDraft) {
+      this.emojiPickerCtrl.Close(false);
+      return;
+    }
+    const caps = ResolveThreadCapabilities(
+      this.options.Thread,
+      this.options.ChannelTypes,
+    ).ReactionCapabilities;
+    this.emojiPickerCtrl.Reconcile({
+      Capabilities: caps,
+      CurrentReactions: this.getEffectiveReactions(liveMsg),
+      RecentEmojis: this.options.RecentReactionEmojis ?? [],
+      IsBusy: this.pendingReactionKeys.has(liveMsg.ID.toLowerCase()),
+    });
+  }
+
+  private syncMessageRowPinState(messageID: string, pinned: boolean): void {
+    if (!this.contentHostEl) return;
+    const row = this.contentHostEl.querySelector<HTMLElement>(`[data-testid="inbox-msg-${messageID}"]`);
+    if (row) {
+      if (pinned) {
+        row.dataset['actionsOpen'] = 'true';
+      } else if (
+        !InboxIdsEqual(this.openMessageActionsMenuId, messageID) &&
+        !InboxIdsEqual(this.openOverflowMenuMsgId, messageID)
+      ) {
+        delete row.dataset['actionsOpen'];
+      }
+    }
+    const addBtn = this.contentHostEl.querySelector<HTMLElement>(
+      `[data-testid="inbox-reaction-add-btn-${messageID}"]`,
+    );
+    const moreBtn = this.contentHostEl.querySelector<HTMLElement>(
+      `[data-testid="inbox-reaction-more-btn-${messageID}"]`,
+    );
+    if (addBtn) addBtn.setAttribute('aria-expanded', String(pinned));
+    if (moreBtn) moreBtn.setAttribute('aria-expanded', String(pinned));
+    if (this.lastDetailRenderFingerprint !== null) {
+      this.lastDetailRenderFingerprint = this.computeDetailRenderFingerprint();
+    }
+  }
+
+  private openEmojiPickerForMessage(message: InboxMessageModel, anchorEl: HTMLElement): void {
+    if (!this.emojiPickerCtrl) return;
+    if (
+      this.emojiPickerCtrl.IsOpen() &&
+      InboxIdsEqual(this.emojiPickerCtrl.GetActiveMessageID(), message.ID)
+    ) {
+      this.emojiPickerCtrl.Close(true);
+      return;
+    }
+
+    const caps = ResolveThreadCapabilities(
+      this.options.Thread,
+      this.options.ChannelTypes,
+    ).ReactionCapabilities;
+    if (!caps.Supported || message.IsDraft) {
+      return;
+    }
+
+    // Close any previously open picker on another message FIRST so its OnClose clears prior pins cleanly.
+    if (this.emojiPickerCtrl.IsOpen()) {
+      this.emojiPickerCtrl.Close(false);
+    }
+
+    this.reactionHovercardCtrl?.Close(false);
+    const anchorTestId = anchorEl.dataset['testid'] ?? `inbox-reaction-more-btn-${message.ID}`;
+    const fallbackAnchorTestId = `inbox-reaction-more-btn-${message.ID}`;
+    this.openMoreReactionsMsgId = message.ID;
+    this.openEmojiPickerAnchorTestId = anchorTestId;
+    // Pin in place without tearing down the message list DOM (preserves pointerdown->click delivery on siblings).
+    this.syncMessageRowPinState(message.ID, true);
+
+    const liveAnchor = this.resolveEmojiPickerAnchorEl(message.ID) ?? anchorEl;
+    if (!liveAnchor.isConnected) {
+      this.openMoreReactionsMsgId = null;
+      this.openEmojiPickerAnchorTestId = null;
+      this.syncMessageRowPinState(message.ID, false);
+      return;
+    }
+
+    this.emojiPickerCtrl.Open({
+      AnchorEl: liveAnchor,
+      GetAnchorEl: () => this.resolveEmojiPickerAnchorEl(message.ID),
+      MessageID: message.ID,
+      Capabilities: caps,
+      CurrentReactions: this.getEffectiveReactions(message),
+      RecentEmojis: this.options.RecentReactionEmojis ?? [],
+      IsBusy: this.pendingReactionKeys.has(message.ID.toLowerCase()),
+      OnSelectEmoji: (emoji, reactionType, action) => {
+        const liveMsg =
+          this.options.Thread?.Messages.find((m) => InboxIdsEqual(m.ID, message.ID)) ?? message;
+        this.pendingFocusRestoreTestId = anchorTestId;
+        this.pendingFocusRestoreFallbackTestId = fallbackAnchorTestId;
+        void this.handleToggleReaction(liveMsg, reactionType, emoji, action);
+      },
+      OnClose: () => {
+        if (InboxIdsEqual(this.openMoreReactionsMsgId, message.ID)) {
+          this.openMoreReactionsMsgId = null;
+          this.openEmojiPickerAnchorTestId = null;
+          // Unpin the live message row in place (never full-redraw on pointerdown dismiss, which would swallow clicks).
+          this.syncMessageRowPinState(message.ID, false);
+        }
+      },
+    });
+  }
+
   private async handleToggleReaction(
     message: InboxMessageModel,
     reactionType: string,
     emoji: string,
     action: 'add' | 'remove',
   ): Promise<void> {
-    const caps = ResolveEffectiveReactionCapabilities(this.options.Thread);
+    const caps = ResolveThreadCapabilities(
+      this.options.Thread,
+      this.options.ChannelTypes,
+    ).ReactionCapabilities;
     if (!caps.Supported || (action === 'remove' && caps.SupportsRemove === false)) {
       return;
     }
     const msgKey = message.ID.toLowerCase();
     // Serialize per message (not per emoji) so rapid consecutive clicks cannot corrupt rollback snapshots (M2).
     if (this.pendingReactionKeys.has(msgKey)) return;
+
+    if (this.options.Thread) {
+      this.options.OnDetailInteraction?.(this.options.Thread.ID);
+    }
 
     const prev = this.getEffectiveReactions(message);
     const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
@@ -4969,11 +5182,16 @@ export class MJInboxThreadDetailController {
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
     this.reactionErrorByMsgId.delete(msgKey);
     this.openMoreReactionsMsgId = null;
+    this.emojiPickerCtrl?.Close(false);
     this.pendingReactionKeys.add(msgKey);
     this.Render();
 
+    const canonicalEmoji = NormalizeReactionEmoji(emoji || reactionType) || emoji;
     if (!this.options.OnToggleMessageReaction) {
       this.pendingReactionKeys.delete(msgKey);
+      if (action === 'add' && canonicalEmoji) {
+        this.options.OnRecordRecentEmoji?.(canonicalEmoji);
+      }
       return;
     }
 
@@ -4988,6 +5206,9 @@ export class MJInboxThreadDetailController {
         this.reactionErrorByMsgId.delete(msgKey);
         if (Array.isArray(res.Reactions)) {
           this.optimisticReactionsByMsgId.set(msgKey, res.Reactions);
+        }
+        if (action === 'add' && canonicalEmoji) {
+          this.options.OnRecordRecentEmoji?.(canonicalEmoji);
         }
       } else {
         const errMessage = res.ErrorMessage || 'Unable to update reaction.';
@@ -5005,6 +5226,15 @@ export class MJInboxThreadDetailController {
     } finally {
       this.pendingReactionKeys.delete(msgKey);
       if (!this.isDestroyed && this.container) {
+        const activeEl = this.container.ownerDocument.activeElement as HTMLElement | null;
+        if (
+          !this.pendingFocusRestoreTestId &&
+          activeEl &&
+          this.contentHostEl?.contains(activeEl) &&
+          activeEl.dataset['testid']
+        ) {
+          this.pendingFocusRestoreTestId = activeEl.dataset['testid'];
+        }
         this.Render();
       }
     }

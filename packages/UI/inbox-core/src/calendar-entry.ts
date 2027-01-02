@@ -11,4 +11,10 @@ export {
   FormatMeetingJoinButtonLabel,
   NormalizeMeetingInvite,
   MapRsvpActionToResponseStatus,
+  ShouldCheckMeetingInviteConflicts,
+  ResolveEffectiveMeetingMessageType,
+  ResolveMeetingOrganizer,
+  ResolveMeetingResponder,
+  ResolveMeetingResponseVerb,
+  InferMeetingResponseVerbFromSubject,
 } from './engines/meeting-invite.engine.js';

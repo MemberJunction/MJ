@@ -6,6 +6,7 @@
 import {
   DetectMeetingJoinProvider,
   ExtractMeetingJoinUrlFromText,
+  InferMeetingResponseVerbFromSubject,
   ValidateSafeMeetingJoinUrl,
   type InboxMeetingAttendeeModel,
   type InboxMeetingAttendeeType,
@@ -13,6 +14,7 @@ import {
   type InboxMeetingMessageType,
   type InboxMeetingOrganizerModel,
   type InboxMeetingResponseStatus,
+  type InboxMeetingResponseVerb,
 } from '@memberjunction/inbox-core';
 import {
   ConvertLocalWallTimeToUtcIso,
@@ -62,6 +64,7 @@ interface GraphEventMessagePayload {
   subject?: unknown;
   meetingMessageType?: unknown;
   meetingRequestType?: unknown;
+  responseType?: unknown;
   startDateTime?: GraphDateTimeZone | null;
   endDateTime?: GraphDateTimeZone | null;
   isAllDay?: unknown;
@@ -86,6 +89,8 @@ export interface ParseOutlookGraphEventOptions {
   SelfEmail?: string | null;
   FallbackSubject?: string | null;
   FallbackBodyText?: string | null;
+  /** Optional message sender envelope fallback when Graph's `$select` omits `from`. */
+  FallbackFrom?: InboxMeetingOrganizerModel | null;
 }
 
 /**
@@ -190,6 +195,8 @@ function mapGraphMessageType(
   rawMeetingMessageType: unknown,
   rawRequestType: unknown,
   isCancelled: boolean,
+  rawOdataType?: unknown,
+  rawResponseType?: unknown,
 ): InboxMeetingMessageType {
   if (isCancelled) return 'Cancellation';
   const mmt = typeof rawMeetingMessageType === 'string' ? rawMeetingMessageType.trim().toLowerCase() : '';
@@ -197,8 +204,17 @@ function mapGraphMessageType(
   if (
     mmt === 'meetingaccepted' ||
     mmt === 'meetingtentativelyaccepted' ||
+    mmt === 'meetingtenativelyaccepted' ||
     mmt === 'meetingdeclined'
   ) {
+    return 'Response';
+  }
+  const odata = typeof rawOdataType === 'string' ? rawOdataType.trim().toLowerCase() : '';
+  if (odata === '#microsoft.graph.eventmessageresponse' || odata.endsWith('.eventmessageresponse')) {
+    return 'Response';
+  }
+  const rt = typeof rawResponseType === 'string' ? rawResponseType.trim().toLowerCase() : '';
+  if (rt === 'accepted' || rt === 'tentativelyaccepted' || rt === 'tentative' || rt === 'declined') {
     return 'Response';
   }
   const reqType = typeof rawRequestType === 'string' ? rawRequestType.trim().toLowerCase() : '';
@@ -210,6 +226,44 @@ function mapGraphMessageType(
     return 'Update';
   }
   return 'Request';
+}
+
+function mapGraphResponseVerb(
+  rawMeetingMessageType: unknown,
+  rawResponseType: unknown,
+  fallbackSubject: string | null | undefined,
+): InboxMeetingResponseVerb | undefined {
+  const mmt = typeof rawMeetingMessageType === 'string' ? rawMeetingMessageType.trim().toLowerCase() : '';
+  if (mmt === 'meetingaccepted') return 'Accepted';
+  if (mmt === 'meetingtentativelyaccepted' || mmt === 'meetingtenativelyaccepted') return 'Tentative';
+  if (mmt === 'meetingdeclined') return 'Declined';
+
+  const rt = typeof rawResponseType === 'string' ? rawResponseType.trim().toLowerCase() : '';
+  if (rt === 'accepted') return 'Accepted';
+  if (rt === 'tentativelyaccepted' || rt === 'tenativelyaccepted' || rt === 'tentative') return 'Tentative';
+  if (rt === 'declined') return 'Declined';
+
+  return InferMeetingResponseVerbFromSubject(fallbackSubject);
+}
+
+function normalizeFallbackPerson(
+  person: InboxMeetingOrganizerModel | null | undefined,
+): InboxMeetingOrganizerModel | undefined {
+  if (!person) return undefined;
+  const email = person.Email?.trim() ?? '';
+  const name = person.Name?.trim() ?? '';
+  if (!email && !name) return undefined;
+  return { ...(name ? { Name: name } : {}), Email: email || name };
+}
+
+function personsHaveSameEmail(
+  a: InboxMeetingOrganizerModel | undefined,
+  b: InboxMeetingOrganizerModel | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const emailA = a.Email.trim().toLowerCase();
+  const emailB = b.Email.trim().toLowerCase();
+  return Boolean(emailA && emailB && emailA === emailB);
 }
 
 /**
@@ -381,16 +435,36 @@ export function ParseOutlookGraphEventMessage(
   const joinUrl = resolveGraphJoinUrl(event, locationText, locationUri, options.FallbackBodyText);
   const joinProvider = joinUrl ? DetectMeetingJoinProvider(joinUrl) : undefined;
   const recurrenceSummary = FormatGraphRecurrenceSummary(event?.recurrence ?? msg.recurrence);
-  const organizer =
-    mapGraphEmailToOrganizer(event?.organizer?.emailAddress) ??
-    mapGraphEmailToOrganizer(msg.from?.emailAddress);
-  const attendees = mapGraphAttendees(event?.attendees);
   const isCancelled = event?.isCancelled === true;
   const meetingMessageType = mapGraphMessageType(
     msg.meetingMessageType,
     msg.meetingRequestType,
     isCancelled,
+    msg['@odata.type'],
+    msg.responseType,
   );
+  const eventOrganizer = mapGraphEmailToOrganizer(event?.organizer?.emailAddress);
+  const fromPerson =
+    mapGraphEmailToOrganizer(msg.from?.emailAddress) ?? normalizeFallbackPerson(options.FallbackFrom);
+  const responder = meetingMessageType === 'Response' ? fromPerson : undefined;
+  const responseVerb =
+    meetingMessageType === 'Response'
+      ? mapGraphResponseVerb(
+          msg.meetingMessageType,
+          msg.responseType,
+          typeof msg.subject === 'string' && msg.subject.trim()
+            ? msg.subject
+            : options.FallbackSubject,
+        )
+      : undefined;
+  // On Meeting Responses, `msg.from` is the responder — NEVER fall back to it as Organizer!
+  const organizer =
+    meetingMessageType === 'Response'
+      ? eventOrganizer && !personsHaveSameEmail(eventOrganizer, responder)
+        ? eventOrganizer
+        : undefined
+      : eventOrganizer ?? fromPerson;
+  const attendees = mapGraphAttendees(event?.attendees);
   const myResponseStatus = resolveGraphMyResponseStatus(
     event,
     organizer,
@@ -416,6 +490,8 @@ export function ParseOutlookGraphEventMessage(
     ...(joinUrl ? { JoinUrl: joinUrl } : {}),
     ...(joinProvider ? { JoinProvider: joinProvider } : {}),
     ...(organizer ? { Organizer: organizer } : {}),
+    ...(responder ? { Responder: responder } : {}),
+    ...(responseVerb ? { ResponseVerb: responseVerb } : {}),
     Attendees: attendees,
     MyResponseStatus: myResponseStatus,
     MeetingMessageType: meetingMessageType,

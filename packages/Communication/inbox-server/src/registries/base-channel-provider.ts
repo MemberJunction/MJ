@@ -89,6 +89,7 @@ import {
 import {
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
   DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
@@ -105,6 +106,7 @@ import {
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
   TEAMS_ALLOWED_EMOJIS,
+  TEAMS_QUICK_REACTIONS,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
@@ -874,7 +876,7 @@ export type InboxProviderConversationModel = 'email-threaded' | 'chat-stream' | 
 /** Supported reply modes declared by a channel provider. */
 export type InboxProviderReplyMode = 'reply' | 'reply-all' | 'forward';
 
-const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
+export const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
   'outlook',
   'teams',
   'microsoft teams',
@@ -915,7 +917,7 @@ const TRAILING_CHANNEL_LABEL_SUFFIXES: ReadonlyArray<string> = [
   'collaboration',
 ];
 
-function stripTrailingAccountDecorations(rawLabel: string): string {
+export function StripTrailingAccountDecorations(rawLabel: string): string {
   let cleaned = rawLabel.trim();
   // Strip trailing parenthetical email annotation, e.g. "Marco Bellini (marco@example.com)" in O(n).
   if (cleaned.endsWith(')')) {
@@ -965,7 +967,7 @@ export function ResolveOutboundSenderDisplayName(
 
   const rawLabel = (account?.DisplayLabel ?? '').trim();
   if (rawLabel) {
-    const cleaned = stripTrailingAccountDecorations(rawLabel);
+    const cleaned = StripTrailingAccountDecorations(rawLabel);
     if (cleaned && !GENERIC_ACCOUNT_LABELS.has(cleaned.toLowerCase())) {
       return cleaned;
     }
@@ -1302,11 +1304,13 @@ const EMOJI_TO_TEAMS_REACTION_TYPE: Readonly<Record<string, string>> = {
 /** Map a Microsoft Graph Teams `reactionType` token (or raw emoji) to a display emoji. */
 export function MapTeamsReactionTypeToEmoji(reactionType: string): string {
   const trimmed = reactionType.trim();
+  if (!trimmed) return '👍';
   const mapped = TEAMS_REACTION_TYPE_TO_EMOJI[trimmed.toLowerCase()];
-  return mapped ?? (trimmed || '👍');
+  if (mapped) return mapped;
+  return NormalizeReactionEmoji(trimmed) || trimmed;
 }
 
-/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` string. */
+/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` bucket key. */
 export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): string {
   const trimmed = reactionTypeOrEmoji.trim();
   if (!trimmed) return 'like';
@@ -1316,7 +1320,11 @@ export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): stri
   if (lower in TEAMS_REACTION_TYPE_TO_EMOJI) {
     return lower === 'celebrate' ? '🎉' : lower;
   }
-  return trimmed;
+  const normalizedEmoji = NormalizeReactionEmoji(trimmed);
+  if (normalizedEmoji && normalizedEmoji in EMOJI_TO_TEAMS_REACTION_TYPE) {
+    return EMOJI_TO_TEAMS_REACTION_TYPE[normalizedEmoji]!;
+  }
+  return normalizedEmoji || trimmed;
 }
 
 /**
@@ -1396,7 +1404,8 @@ export type InboxComposeTarget =
   | { Source: 'Email' }
   | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
   | { Source: 'Teams'; ChatID: string }
-  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string };
+  | { Source: 'TeamsChannel'; TeamID: string; ChannelID: string }
+  | { Source: 'GoogleChat'; SpaceID: string; ThreadID?: string | null };
 
 /** Explicit Calendar RSVP decision for Calendar event threads. */
 export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
@@ -1715,7 +1724,9 @@ export function ResolveSourceChannelKind(options: {
   ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
 }): MJInboxMessageEntity['SourceChannelKind'] {
   if (options.ComposeTarget) {
-    return options.ComposeTarget.Source === 'TeamsChannel' ? 'Teams' : options.ComposeTarget.Source;
+    if (options.ComposeTarget.Source === 'TeamsChannel') return 'Teams';
+    if (options.ComposeTarget.Source === 'GoogleChat') return 'Other';
+    return options.ComposeTarget.Source;
   }
   if (options.ThreadMessages && options.ThreadMessages.length > 0) {
     const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);
@@ -7595,6 +7606,44 @@ function isGraphEventMessageRequestSource(raw: unknown): boolean {
   return lower === '#microsoft.graph.eventmessagerequest' || lower.endsWith('.eventmessagerequest');
 }
 
+function isGraphEventMessageResponseSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawType = (raw as Record<string, unknown>)['@odata.type'];
+  if (typeof rawType === 'string') {
+    const lower = rawType.trim().toLowerCase();
+    if (lower === '#microsoft.graph.eventmessageresponse' || lower.endsWith('.eventmessageresponse')) {
+      return true;
+    }
+  }
+  const mmt = (raw as Record<string, unknown>)['meetingMessageType'];
+  if (typeof mmt === 'string') {
+    const lower = mmt.trim().toLowerCase();
+    return (
+      lower === 'meetingaccepted' ||
+      lower === 'meetingtentativelyaccepted' ||
+      lower === 'meetingtenativelyaccepted' ||
+      lower === 'meetingdeclined'
+    );
+  }
+  return false;
+}
+
+function extractFallbackFromRawEventMessage(
+  rawEventMessage: unknown,
+  rawFrom: string | null | undefined,
+): { Name?: string; Email: string } | undefined {
+  if (rawEventMessage && typeof rawEventMessage === 'object' && !Array.isArray(rawEventMessage)) {
+    const fromObj = (rawEventMessage as { from?: { emailAddress?: { name?: unknown; address?: unknown } | null } | null }).from;
+    const addr = typeof fromObj?.emailAddress?.address === 'string' ? fromObj.emailAddress.address.trim() : '';
+    const name = typeof fromObj?.emailAddress?.name === 'string' ? fromObj.emailAddress.name.trim() : '';
+    if (addr || name) {
+      return { ...(name ? { Name: name } : {}), Email: addr || name };
+    }
+  }
+  const fallbackAddr = (rawFrom ?? '').trim();
+  return fallbackAddr ? { Email: fallbackAddr } : undefined;
+}
+
 async function fetchGraphEventMessageWithFallback(
   endpoint: GraphRestEndpointInfo,
   providerMessageId: string,
@@ -7610,7 +7659,7 @@ async function fetchGraphEventMessageWithFallback(
   if (isGraphEventMessageRequestSource(rawEventMessage)) {
     const requestCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageRequest`;
     const requestExpandedUrl =
-      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
       `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
     const requestExpandedRes = await fetch(requestExpandedUrl, { method: 'GET', headers });
     if (requestExpandedRes.ok) {
@@ -7621,9 +7670,23 @@ async function fetchGraphEventMessageWithFallback(
     }
   }
 
+  if (isGraphEventMessageResponseSource(rawEventMessage)) {
+    const responseCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageResponse`;
+    const responseExpandedUrl =
+      `${responseCastBase}?$select=meetingMessageType,responseType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
+      `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+    const responseExpandedRes = await fetch(responseExpandedUrl, { method: 'GET', headers });
+    if (responseExpandedRes.ok) {
+      return (await responseExpandedRes.json()) as unknown;
+    }
+    if (responseExpandedRes.status !== 400 && responseExpandedRes.status !== 404) {
+      return null;
+    }
+  }
+
   const castBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessage`;
   const expandedUrl =
-    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence,from,subject` +
     `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
 
   const expandedRes = await fetch(expandedUrl, { method: 'GET', headers });
@@ -7631,7 +7694,7 @@ async function fetchGraphEventMessageWithFallback(
     return (await expandedRes.json()) as unknown;
   }
   if (expandedRes.status === 400 || expandedRes.status === 404) {
-    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location`;
+    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,from,subject`;
     const simpleRes = await fetch(simpleUrl, { method: 'GET', headers });
     if (simpleRes.ok) {
       return (await simpleRes.json()) as unknown;
@@ -7723,16 +7786,24 @@ async function fetchOutlookMeetingInvitesBatch(
           const fetchedEventMsg = endpoint
             ? await fetchGraphEventMessageWithFallback(endpoint, id, sourceMeta.RawEventMessage)
             : null;
+          const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta.RawEventMessage, raw.From);
           invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
             SelfEmail: mailbox,
             FallbackSubject: raw.Subject,
             FallbackBodyText: raw.Body,
+            FallbackFrom: fallbackFrom,
           });
         }
         if (!invite && icsAttachment) {
           const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
           if (icsText) {
-            invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
+            const fallbackFrom = extractFallbackFromRawEventMessage(sourceMeta?.RawEventMessage, raw.From);
+            invite = ParseIcsCalendarInvite(icsText, {
+              SelfEmail: mailbox,
+              SenderEmail: fallbackFrom?.Email,
+              SenderName: fallbackFrom?.Name,
+              FallbackSubject: raw.Subject,
+            });
           }
         }
         if (invite) {
@@ -8704,7 +8775,7 @@ export function ParseTeamsGraphReactions(
     const rawType = (r.reactionType ?? '').trim();
     if (!rawType) continue;
     const normalizedType = NormalizeReactionTypeForTeams(rawType);
-    const key = normalizedType.toLowerCase();
+    const key = normalizedType.replace(/\uFE0F/g, '').toLowerCase();
     const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
     let bucket = buckets.get(key);
     if (!bucket) {
@@ -9761,7 +9832,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsReactions: true,
     ReactionCapabilities: {
       Supported: true,
-      AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+      AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      RequireUnicodeEmoji: true,
+      QuickReactions: [...TEAMS_QUICK_REACTIONS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
@@ -9773,7 +9847,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }
@@ -12128,6 +12205,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (chatId.startsWith('teams-')) chatId = chatId.slice('teams-'.length);
     let teamsTeamId = '';
     let teamsChannelId = '';
+    let teamsRootMsgId = '';
     let teamsMsgId = input.ProviderMessageID.trim();
     const msgPrefix = `teams-${chatId}-`;
     if (chatId && teamsMsgId.startsWith(msgPrefix)) {
@@ -12139,11 +12217,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           teamsChatId?: string;
           teamsTeamId?: string;
           teamsChannelId?: string;
+          teamsRootMessageId?: string;
           teamsMessageId?: string;
         };
         if (meta.teamsChatId?.trim()) chatId = meta.teamsChatId.trim();
         if (meta.teamsTeamId?.trim()) teamsTeamId = meta.teamsTeamId.trim();
         if (meta.teamsChannelId?.trim()) teamsChannelId = meta.teamsChannelId.trim();
+        if (meta.teamsRootMessageId?.trim()) teamsRootMsgId = meta.teamsRootMessageId.trim();
         if (meta.teamsMessageId?.trim()) teamsMsgId = meta.teamsMessageId.trim();
       } catch {
         // use parsed IDs
@@ -12162,9 +12242,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     const endpoint = action === 'remove' ? 'unsetReaction' : 'setReaction';
     // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... or /teams/.../channels/... and requires a Unicode emoji reactionType.
     const reactionType = validation.CanonicalEmoji;
-    const url = isChannelMessage
-      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
-      : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const isChannelReply = isChannelMessage && Boolean(teamsRootMsgId) && teamsRootMsgId !== teamsMsgId;
+    const url = isChannelReply
+      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsRootMsgId)}/replies/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+      : isChannelMessage
+        ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+        : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -12311,6 +12394,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ReactionCapabilities: {
       Supported: true,
       AllowedEmojis: null,
+      SupportsFullUnicodeReactions: true,
+      QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
       SupportsRemove: true,
     },
     SupportsSourceTags: false,
@@ -12325,6 +12410,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
@@ -14678,13 +14765,18 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       return {
         Supported: true,
         AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        QuickReactions: [...DEFAULT_UNRESTRICTED_QUICK_EMOJIS],
         SupportsRemove: true,
       };
     }
     if (channelType === 'Teams') {
       return {
         Supported: true,
-        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        AllowedEmojis: null,
+        SupportsFullUnicodeReactions: true,
+        RequireUnicodeEmoji: true,
+        QuickReactions: [...TEAMS_QUICK_REACTIONS],
         SupportsRemove: true,
       };
     }

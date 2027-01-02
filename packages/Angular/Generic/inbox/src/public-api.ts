@@ -4,6 +4,10 @@
 
 export { MJInboxWorkspaceComponent } from './lib/mj-inbox-workspace.component';
 export {
+  MJInboxEmojiPickerComponent,
+  InboxEmojiSelectedEventArgs,
+} from './lib/mj-inbox-emoji-picker.component';
+export {
   MJInboxThreadListComponent,
   MJInboxThreadDetailComponent,
   MJInboxComposerComponent,

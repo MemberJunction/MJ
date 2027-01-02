@@ -10,8 +10,13 @@ import {
   FormatMeetingJoinButtonLabel,
   FormatMeetingScheduleLine,
   FormatMeetingStatusPill,
+  ResolveEffectiveMeetingMessageType,
+  ResolveMeetingOrganizer,
+  ResolveMeetingResponder,
+  ShouldCheckMeetingInviteConflicts,
   SummarizeMeetingAttendees,
   ValidateSafeMeetingJoinUrl,
+  type InboxMeetingMessageContext,
 } from '../engines/meeting-invite.engine.js';
 import type {
   InboxMeetingAttendeeModel,
@@ -142,13 +147,33 @@ function formatAttendeeStatusLabel(status: InboxMeetingResponseStatus): {
   }
 }
 
-function collectAttendeeRows(invite: InboxMeetingInviteModel): AttendeeDisplayRow[] {
+function buildMessageContext(message: InboxMessageModel): InboxMeetingMessageContext {
+  return {
+    Subject: message.Subject,
+    SenderName: message.SenderName,
+    SenderAddress: message.SenderAddress,
+  };
+}
+
+function formatPersonDisplay(person: { Name?: string; Email: string }): string {
+  const name = person.Name?.trim() || '';
+  const email = person.Email.trim();
+  if (name && email && name.toLowerCase() !== email.toLowerCase()) {
+    return `${name} (${email})`;
+  }
+  return name || email;
+}
+
+function collectAttendeeRows(
+  invite: InboxMeetingInviteModel,
+  resolvedOrganizer: InboxMeetingInviteModel['Organizer'],
+): AttendeeDisplayRow[] {
   const rows: AttendeeDisplayRow[] = [];
   const seen = new Set<string>();
 
-  if (invite.Organizer && (invite.Organizer.Email || invite.Organizer.Name)) {
-    const email = invite.Organizer.Email.trim();
-    const name = invite.Organizer.Name?.trim() || email;
+  if (resolvedOrganizer && (resolvedOrganizer.Email || resolvedOrganizer.Name)) {
+    const email = resolvedOrganizer.Email.trim();
+    const name = resolvedOrganizer.Name?.trim() || email;
     const key = (email || name).toLowerCase();
     seen.add(key);
     rows.push({
@@ -185,12 +210,27 @@ function mapAttendeeToRow(
   };
 }
 
+function resolveCalendarHeaderIconClass(
+  effectiveType: InboxMeetingInviteModel['MeetingMessageType'],
+  tone: string,
+): string {
+  if (effectiveType === 'Cancellation' || tone === 'declined') {
+    return 'fa-regular fa-calendar-xmark';
+  }
+  if (effectiveType === 'Response' && tone === 'tentative') {
+    return 'fa-regular fa-calendar';
+  }
+  return 'fa-regular fa-calendar-check';
+}
+
 function buildTopStrip(
   options: MeetingInviteCardOptions,
   safeJoinUrl: string | undefined,
 ): HTMLElement {
   const { Document: doc, Invite: invite, Message: message } = options;
-  const pillInfo = FormatMeetingStatusPill(invite);
+  const msgCtx = buildMessageContext(message);
+  const effectiveType = ResolveEffectiveMeetingMessageType(invite, msgCtx);
+  const pillInfo = FormatMeetingStatusPill(invite, msgCtx);
   const top = CreateEl(doc, 'div', 'mj-inbox-meeting-head');
 
   const left = CreateEl(doc, 'div', 'mj-inbox-meeting-head-main');
@@ -198,13 +238,7 @@ function buildTopStrip(
   calIconWrap.dataset['tone'] = pillInfo.Tone;
   calIconWrap.setAttribute('aria-hidden', 'true');
   calIconWrap.appendChild(
-    CreateEl(
-      doc,
-      'i',
-      invite.MeetingMessageType === 'Cancellation'
-        ? 'fa-regular fa-calendar-xmark'
-        : 'fa-regular fa-calendar-check',
-    ),
+    CreateEl(doc, 'i', resolveCalendarHeaderIconClass(effectiveType, pillInfo.Tone)),
   );
 
   const info = CreateEl(doc, 'div', 'mj-inbox-meeting-head-copy');
@@ -265,9 +299,12 @@ function buildWhereAndOrganizerRow(
   safeJoinUrl: string | undefined,
 ): HTMLElement | null {
   const { Document: doc, Invite: invite, Message: message } = options;
+  const msgCtx = buildMessageContext(message);
+  const effectiveType = ResolveEffectiveMeetingMessageType(invite, msgCtx);
   const locationText = formatLocationDisplay(invite.Location, safeJoinUrl);
-  const orgName = invite.Organizer?.Name?.trim() || invite.Organizer?.Email?.trim() || '';
-  if (!locationText && !orgName) return null;
+  const actualOrganizer = ResolveMeetingOrganizer(invite, msgCtx);
+  const responder = effectiveType === 'Response' ? ResolveMeetingResponder(invite, msgCtx) : undefined;
+  if (!locationText && !actualOrganizer && !responder) return null;
 
   const row = CreateEl(doc, 'div', 'mj-inbox-meeting-meta');
   if (locationText) {
@@ -278,26 +315,27 @@ function buildWhereAndOrganizerRow(
     locItem.append(locIcon, CreateEl(doc, 'span', undefined, locationText));
     row.appendChild(locItem);
   }
-  if (orgName) {
+  if (actualOrganizer) {
     const orgItem = CreateEl(doc, 'span', 'mj-inbox-meeting-meta-item');
     orgItem.dataset['testid'] = `inbox-meeting-organizer-${message.ID}`;
     const orgIcon = CreateEl(doc, 'i', 'fa-regular fa-user');
     orgIcon.setAttribute('aria-hidden', 'true');
-    const orgDisplay =
-      invite.Organizer?.Name?.trim() &&
-      invite.Organizer?.Email?.trim() &&
-      invite.Organizer.Name.trim().toLowerCase() !== invite.Organizer.Email.trim().toLowerCase()
-        ? `${invite.Organizer.Name.trim()} (${invite.Organizer.Email.trim()})`
-        : orgName;
-    orgItem.append(orgIcon, CreateEl(doc, 'span', undefined, `Organizer: ${orgDisplay}`));
+    orgItem.append(orgIcon, CreateEl(doc, 'span', undefined, `Organizer: ${formatPersonDisplay(actualOrganizer)}`));
     row.appendChild(orgItem);
+  } else if (responder) {
+    const respItem = CreateEl(doc, 'span', 'mj-inbox-meeting-meta-item');
+    respItem.dataset['testid'] = `inbox-meeting-responder-${message.ID}`;
+    const respIcon = CreateEl(doc, 'i', 'fa-regular fa-user');
+    respIcon.setAttribute('aria-hidden', 'true');
+    respItem.append(respIcon, CreateEl(doc, 'span', undefined, `Response from ${formatPersonDisplay(responder)}`));
+    row.appendChild(respItem);
   }
   return row;
 }
 
 function buildRsvpBar(options: MeetingInviteCardOptions): HTMLElement | null {
   const { Document: doc, Invite: invite, Message: message, Listeners: listeners } = options;
-  if (!invite.CanRespond || invite.MeetingMessageType === 'Cancellation') {
+  if (!invite.CanRespond || !ShouldCheckMeetingInviteConflicts(invite, buildMessageContext(message))) {
     return null;
   }
 
@@ -346,10 +384,13 @@ function buildRsvpBar(options: MeetingInviteCardOptions): HTMLElement | null {
 
 function buildAttendeesDisclosure(options: MeetingInviteCardOptions): HTMLElement | null {
   const { Document: doc, Invite: invite, Message: message, Listeners: listeners } = options;
-  const rows = collectAttendeeRows(invite);
+  const resolvedOrganizer = ResolveMeetingOrganizer(invite, buildMessageContext(message));
+  const sanitizedInvite: InboxMeetingInviteModel =
+    resolvedOrganizer === invite.Organizer ? invite : { ...invite, Organizer: resolvedOrganizer };
+  const rows = collectAttendeeRows(sanitizedInvite, resolvedOrganizer);
   if (rows.length === 0) return null;
 
-  const summaryInfo = SummarizeMeetingAttendees(invite);
+  const summaryInfo = SummarizeMeetingAttendees(sanitizedInvite);
   const details = doc.createElement('details');
   details.className = 'mj-inbox-meeting-attendees';
   details.dataset['testid'] = `inbox-meeting-attendees-${message.ID}`;
@@ -443,15 +484,24 @@ function buildErrorNotice(options: MeetingInviteCardOptions): HTMLElement | null
 }
 
 /**
- * Build the complete L1 Outlook-caliber Meeting Invite Scheduling Card element.
+ * Build the complete L1 Outlook-caliber Meeting Invite / Response Scheduling Card element.
  */
 export function BuildMeetingInviteCard(options: MeetingInviteCardOptions): HTMLElement {
   const { Document: doc, Invite: invite, Message: message } = options;
-  const pillInfo = FormatMeetingStatusPill(invite);
+  const msgCtx = buildMessageContext(message);
+  const effectiveType = ResolveEffectiveMeetingMessageType(invite, msgCtx);
+  const pillInfo = FormatMeetingStatusPill(invite, msgCtx);
   const safeJoinUrl = ValidateSafeMeetingJoinUrl(invite.JoinUrl);
+  const canCheckConflicts = ShouldCheckMeetingInviteConflicts(invite, msgCtx);
 
   const card = CreateEl(doc, 'section', 'mj-inbox-meeting-card');
-  card.setAttribute('aria-label', `Meeting invitation: ${invite.Title}`);
+  const ariaPrefix =
+    effectiveType === 'Response'
+      ? 'Meeting response'
+      : effectiveType === 'Cancellation'
+        ? 'Meeting cancellation'
+        : 'Meeting invitation';
+  card.setAttribute('aria-label', `${ariaPrefix}: ${invite.Title}`);
   card.dataset['testid'] = `inbox-meeting-card-${message.ID}`;
   card.dataset['tone'] = pillInfo.Tone;
 
@@ -462,7 +512,7 @@ export function BuildMeetingInviteCard(options: MeetingInviteCardOptions): HTMLE
     card.appendChild(metaRow);
   }
 
-  if (options.ConflictCheck) {
+  if (canCheckConflicts && options.ConflictCheck) {
     const summary = BuildInviteConflictSummaryLabel(options.ConflictCheck, options.CheckedSourceCount ?? 1);
     const strip = CreateEl(doc, 'div', 'mj-cal-invite-conflict');
     strip.dataset['tone'] = summary.Tone;

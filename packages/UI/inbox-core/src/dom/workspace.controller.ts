@@ -92,6 +92,7 @@ import {
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
+import { RecordRecentEmoji } from '../engines/emoji-catalog.engine.js';
 import {
   DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
   DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
@@ -1113,13 +1114,15 @@ export class MJInboxWorkspaceController {
       next.ThreadViewMode !== previous.ThreadViewMode ||
       next.InspectorCollapsed !== previous.InspectorCollapsed ||
       next.HtmlEmailCanvasMode !== previous.HtmlEmailCanvasMode ||
-      !areStringListsEqual(next.TrustedImageSenders, previous.TrustedImageSenders)
+      !areStringListsEqual(next.TrustedImageSenders, previous.TrustedImageSenders) ||
+      !areStringListsEqual(next.RecentReactionEmojis, previous.RecentReactionEmojis)
     ) {
       this.threadDetailCtrl?.Update({
         ThreadViewMode: next.ThreadViewMode,
         InspectorCollapsed: next.InspectorCollapsed,
         HtmlEmailCanvasMode: next.HtmlEmailCanvasMode ?? 'match-theme',
         TrustedImageSenders: next.TrustedImageSenders ?? [],
+        RecentReactionEmojis: next.RecentReactionEmojis ?? [],
       });
     }
     if (
@@ -2788,6 +2791,15 @@ export class MJInboxWorkspaceController {
         this.OpenAttachmentPreview(message, attachment);
       },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
+      RecentReactionEmojis: this.layoutPrefs.RecentReactionEmojis ?? [],
+      OnRecordRecentEmoji: (emoji) => {
+        const nextRecents = RecordRecentEmoji(
+          this.layoutPrefs.RecentReactionEmojis ?? [],
+          emoji,
+        );
+        this.persistStreamPrefs({ RecentReactionEmojis: nextRecents });
+        this.threadDetailCtrl?.Update({ RecentReactionEmojis: nextRecents });
+      },
       OnRespondToMeetingInvite: this.callbacks.OnRespondToMeetingInvite
         ? (request) => this.handleRespondToMeetingInvite(request)
         : undefined,
