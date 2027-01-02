@@ -76,10 +76,12 @@ const P_CLOSING_BLOCK_TAGS = new Set([
     'hr',
     'li',
     'main',
+    'menu',
     'nav',
     'ol',
     'p',
     'pre',
+    'search',
     'section',
     'table',
     'ul',
@@ -499,7 +501,10 @@ function isUrlPresentInText(text: string, comparableUrls: ReadonlySet<string>, u
     let idx = text.indexOf(url);
     while (idx >= 0) {
         const after = text[idx + url.length];
-        if (!after || /[\s<>)\],.;:!?'"]/.test(after)) {
+        const afterNext = text[idx + url.length + 1];
+        const isHardBoundary = !after || /[\s<>)\],'"!]/.test(after);
+        const isSentencePunctuation = Boolean(after && /[.;:?]/.test(after) && (!afterNext || /[\s<>)\],'"]/.test(afterNext)));
+        if (isHardBoundary || isSentencePunctuation) {
             return true;
         }
         idx = text.indexOf(url, idx + 1);

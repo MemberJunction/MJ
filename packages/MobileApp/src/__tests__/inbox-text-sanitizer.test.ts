@@ -304,4 +304,18 @@ describe('inbox-text-sanitizer', () => {
             ).toBe('Visible');
         });
     });
+
+    it('does not let a /verify.html footer URL suppress a distinct /verify HTML link', () => {
+        const result = SanitizeInboxMessageBody(
+            'Confirm\nDocs https://example.org/verify.html',
+            '<a href="https://example.org/verify">Confirm</a>',
+        );
+        expect(result).toContain('https://example.org/verify.html');
+        expect(result).toMatch(/https:\/\/example\.org\/verify(?!\.html)/);
+    });
+
+    it('implicitly closes a hidden paragraph before HTML5 <menu> and <search> elements', () => {
+        expect(SanitizeInboxMessageBody('', '<p style="display:none">Preview<menu>Menu item</menu>')).toBe('Menu item');
+        expect(SanitizeInboxMessageBody('', '<p style="display:none">Preview<search>Find</search>')).toBe('Find');
+    });
 });
