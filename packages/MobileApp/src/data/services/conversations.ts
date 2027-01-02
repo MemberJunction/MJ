@@ -20,13 +20,17 @@ import {
     type MJConversationDetailEntity,
     type MJConversationArtifactEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 import {
     ArtifactLinkQueries,
     BuildArtifactLinks,
     IsArtifactVisible,
     type ArtifactLinkRow,
 } from '@/data/services/artifact-scope';
+import {
+    LoadConversationDetailArtifactsMap,
+    type ConversationMessageArtifactRef,
+} from '@/data/services/artifacts';
 
 const ENTITY_CONVERSATION = 'MJ: Conversations';
 const ENTITY_CONVERSATION_DETAIL = 'MJ: Conversation Details';
@@ -200,6 +204,12 @@ export type ConversationDetailLoad = {
     Messages: ConversationMessage[];
     Artifacts: MJConversationArtifactEntity[];
     /**
+     * Modern v5+ artifacts linked to messages via `MJ: Conversation Detail Artifacts`
+     * (`Direction='Output'`) → `MJ: Artifact Versions` → `MJ: Artifacts`, keyed by
+     * `ConversationDetailID` (case-insensitive UUID map). Loaded in a batched pass (never N+1).
+     */
+    MessageArtifacts?: UUIDMap<ConversationMessageArtifactRef[]>;
+    /**
      * Realtime-session rows for any voice sessions this conversation contains, keyed by
      * normalized id. Empty when there were none — or when the lookup failed, which is deliberate:
      * a session card degrades to its generic label rather than the thread failing to load.
@@ -280,9 +290,21 @@ export async function LoadConversation(
 
     const artifacts = visibleArtifacts(artifactsResult, inScopeLinks, anyPathLinks);
 
-    const sessionMeta = await LoadRealtimeSessionMeta(details, currentUser);
+    const [sessionMeta, messageArtifacts] = await Promise.all([
+        LoadRealtimeSessionMeta(details, currentUser),
+        LoadConversationDetailArtifactsMap(
+            details.map((d) => d.ID),
+            currentUser,
+        ),
+    ]);
 
-    return { Conversation: conversation, Messages: messages, Artifacts: artifacts, SessionMeta: sessionMeta };
+    return {
+        Conversation: conversation,
+        Messages: messages,
+        Artifacts: artifacts,
+        MessageArtifacts: messageArtifacts,
+        SessionMeta: sessionMeta,
+    };
 }
 
 /**

@@ -37,18 +37,48 @@ const WEB_STREAMS_STUB = path.join(STUBS_DIR, 'web-streams-stub.cjs');
 const HERMES_BUILTIN_SHIM = path.join(STUBS_DIR, 'hermes-builtin-shim.cjs');
 
 /**
- * `@memberjunction/viewing-core` files the mobile Data Explorer actually executes.
- * `explorer.ts` imports `FieldFormatterCore` and `ViewerQueryPlanner`. The planner
- * pulls the filter-pill adapter and record-util. Everything else under `dist/` is
- * reached only because `dist/index.js` is `export *`, and is replaced with
- * {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
+ * `@memberjunction/viewing-core` files the mobile Data Explorer & Views surface actually executes:
+ * - `ViewerQueryPlanner` + `ResolveViewTypeRequiredFields` (`MJ#8653` narrow-field projection)
+ * - `ChartSeriesEngine` (bar, line, area, pie/donut, scatter, dual-axis combo chart aggregation)
+ * - `FindViewTypeConfigEntry` / `NormalizeBuiltInViewTypeName` (`view-config-schemas.js`)
+ * - `FieldFormatterCore`, `EntitySchemaAdapter`, `sql-type-mapping.util`, `smart-view-defaults`
+ * Everything else under `dist/` (Pivot, Kanban, Gantt, Calendar, Cluster, Spatial, Grid editing,
+ * Interoperability) is reached only via `dist/index.js` `export *` and collapses to
+ * {@link VIEWING_CORE_UNUSED_STUB}.
  */
 const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
   'index.js',
   'filters/filter-pill.adapter.js',
+  'projections/chart-series.engine.js',
+  'query/view-type-required-fields.util.js',
   'query/viewer-query-planner.js',
+  'schema/entity-schema.adapter.js',
+  'schema/sql-type-mapping.util.js',
+  'types/view-config-schemas.js',
   'utils/field-formatter.core.js',
   'utils/record.util.js',
+  'utils/smart-view-defaults.js',
+]);
+
+/**
+ * `@memberjunction/display-core` L0 files executed transitively by the kept `@memberjunction/viewing-core`
+ * modules (ChartSeriesEngine, ResolveViewTypeRequiredFields, FindViewTypeConfigEntry, FieldFormatterCore).
+ * Collapses desktop-only Gantt/Kanban/Pivot/Graph/Hierarchy/Cluster/Spatial/DOM-keyboard-map engines
+ * to {@link VIEWING_CORE_UNUSED_STUB} to protect the Hermes bundle budget (ADR-3).
+ */
+const DISPLAY_CORE_MOBILE_KEEP_FILES = new Set([
+  'index.js',
+  'engines/chart-series.engine.js',
+  'engines/master-detail.engine.js',
+  'events/index.js',
+  'types/dataset-schema.js',
+  'types/display-config.js',
+  'types/view-type-config-schemas.js',
+  'utils/date-utils.js',
+  'utils/field-formatter.engine.js',
+  'utils/field-name-tokens.util.js',
+  'utils/id-compare.util.js',
+  'utils/smart-display-defaults.js',
 ]);
 
 /**
@@ -108,6 +138,18 @@ function IsUnusedViewingCoreDistFile(normalized) {
     return false;
   }
   return !VIEWING_CORE_MOBILE_KEEP_FILES.has(match[1]);
+}
+
+/**
+ * @param {string} normalized Posix absolute path.
+ * @returns {boolean} True when the file is an unused display-core dist module.
+ */
+function IsUnusedDisplayCoreDistFile(normalized) {
+  const match = normalized.match(/\/packages\/UI\/display-core\/dist\/(.+\.js)$/);
+  if (!match) {
+    return false;
+  }
+  return !DISPLAY_CORE_MOBILE_KEEP_FILES.has(match[1]);
 }
 
 /**
@@ -320,7 +362,17 @@ const STUB_MANIFEST = Object.freeze([
     matchKind: 'custom',
     predicate: IsUnusedViewingCoreDistFile,
     rationale:
-      'Keeps only the 5 planner/formatter files mobile Data Explorer executes while collapsing unused `export *` barrel targets to empty ESM.',
+      'Keeps only the planner, narrow-field projection, ChartSeriesEngine, and formatter files mobile Data Explorer & Views execute while collapsing unused `export *` barrel targets to empty ESM.',
+  }),
+  createManifestEntry({
+    id: 'display-core-unused-exports',
+    stubFile: 'viewing-core-unused.mjs',
+    ownerPackage: '@memberjunction/display-core',
+    category: 'bundle-size-shim',
+    matchKind: 'custom',
+    predicate: IsUnusedDisplayCoreDistFile,
+    rationale:
+      'Keeps only the pure L0 display-core chart/config/date/formatter modules transitively imported by kept viewing-core files while collapsing unused desktop engines (Gantt, Kanban, Pivot, Graph, Hierarchy, Spatial, DOM) to empty ESM.',
   }),
   createManifestEntry({
     id: 'inbox-core-unused-desktop-exports',

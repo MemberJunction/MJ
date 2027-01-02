@@ -37,7 +37,7 @@ export default function ExplorerHomeScreen() {
             <ScrollView contentContainerStyle={styles.scroll}>
                 <View style={styles.hero}>
                     <Text style={styles.h1}>Data Explorer</Text>
-                    <Text style={styles.copy}>Browse entities, run queries, view dashboards.</Text>
+                    <Text style={styles.copy}>Browse entities, open saved views, run queries, view dashboards.</Text>
                 </View>
 
                 <View style={styles.tileGrid}>
@@ -52,6 +52,15 @@ export default function ExplorerHomeScreen() {
                     />
                     <Tile
                         wide={false}
+                        title="Views"
+                        sub="Charts, cards & tables"
+                        stat="Saved views"
+                        iconBg={Colors.brandSoft}
+                        icon={<Icons.Grid size={22} color={Colors.agentResearch} strokeWidth={2} />}
+                        onPress={() => router.push('/explorer/views')}
+                    />
+                    <Tile
+                        wide={false}
                         title="Queries"
                         sub="Run saved queries"
                         stat={counts ? `${counts.queries} available` : '…'}
@@ -60,9 +69,9 @@ export default function ExplorerHomeScreen() {
                         onPress={() => router.push('/explorer/queries')}
                     />
                     <Tile
-                        wide
+                        wide={false}
                         title="Dashboards"
-                        sub="Dashboards you composed from saved queries and artifacts."
+                        sub="Composed panels"
                         stat={counts ? `${counts.dashboards} available` : '…'}
                         iconBg={Colors.warnSoft}
                         icon={<Icons.Sparkle size={22} color={Colors.warn} strokeWidth={2} />}
