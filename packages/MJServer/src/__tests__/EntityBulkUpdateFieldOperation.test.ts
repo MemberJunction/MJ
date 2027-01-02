@@ -87,7 +87,7 @@ function makeEntityInfo(opts: { deniedUpdate?: string[]; canUpdate?: boolean } =
 function makeUser(overrides: Partial<UserInfo> = {}): UserInfo {
     return {
         ID: 'user-001',
-        Name: 'Amith',
+        Name: 'Alex',
         IsActive: true,
         IsMagicLinkAnonymous: false,
         UserRoles: [{ RoleID: 'role-ui' }],

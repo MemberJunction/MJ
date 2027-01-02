@@ -448,8 +448,8 @@ const LIBRARY_WORKSPACE_STUB_DECLARATIONS = [
 
 const TEST_USER = {
   ID: '11111111-1111-4111-8111-111111111111',
-  Name: 'Amith',
-  Email: 'amith@example.com',
+  Name: 'Alex',
+  Email: 'alex@example.com',
 } as UserInfo;
 
 async function flushAsync(): Promise<void> {

@@ -130,7 +130,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
         DriverClass: 'OutlookGraph',
         Category: 'FirstParty',
         DisplayLabel: 'Work Outlook',
-        AddressOrHandle: 'alex@bluecypress.io',
+        AddressOrHandle: 'alex.morgan@northstar.example',
         AccountScope: 'Personal',
         HealthStatus: 'Healthy',
         IsActive: true,
@@ -163,7 +163,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
         SenderAddress: 'elena@meridian-assoc.org',
         Participants: [
           { Name: 'Elena Vance', Address: 'elena@meridian-assoc.org', Role: 'To', IsExternal: true },
-          { Name: 'Jordan Patel', Address: 'jordan@bluecypress.io', Role: 'CC', IsExternal: false },
+          { Name: 'Jordan Patel', Address: 'jordan.patel@northstar.example', Role: 'CC', IsExternal: false },
         ],
         LastActivityAt: '2026-12-25T11:30:00.000Z',
         Status: 'Open',
@@ -197,7 +197,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
             MessageKind: 'Original',
             Direction: 'Outbound',
             SenderName: 'Alex',
-            SenderAddress: 'alex@bluecypress.io',
+            SenderAddress: 'alex.morgan@northstar.example',
             Recipients: [{ Name: 'Elena Vance', Address: 'elena@meridian-assoc.org', Role: 'To', IsExternal: true }],
             Subject: 'Q1 Association Membership Renewal & Invoice',
             BodyPlainText: 'Hi Elena, could you confirm the renewal amount before I send the Q1 invoice?',
@@ -211,7 +211,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
             Direction: 'Inbound',
             SenderName: 'Elena Vance',
             SenderAddress: 'elena@meridian-assoc.org',
-            Recipients: [{ Name: 'Alex', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }],
+            Recipients: [{ Name: 'Alex', Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: false }],
             Subject: 'Q1 Association Membership Renewal & Invoice',
             BodyPlainText:
               'Hi Alex,\n\nConfirming our $12,500.00 renewal for Meridian Association. Note: our temporary onboarding form included SSN 123-45-6789 which should be redacted before any team snapshot.\n\nBest,\nElena',
@@ -265,7 +265,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
             Direction: 'Inbound',
             SenderName: 'Marcus Reid',
             SenderAddress: 'mreid@summit-speakers.org',
-            Recipients: [{ Name: 'Alex', Address: 'alex@bluecypress.io', Role: 'To', IsExternal: false }],
+            Recipients: [{ Name: 'Alex', Address: 'alex.morgan@northstar.example', Role: 'To', IsExternal: false }],
             Subject: 'Speaker Slide Upload Question — Annual Summit',
             BodyPlainText:
               'Hi team, where should keynote speakers upload their final slide decks before Friday afternoon?',
@@ -291,7 +291,7 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
     Governance: {
       EffectivePolicy: {
         ...CreateFailClosedGovernancePolicy(),
-        InternalDomains: ['bluecypress.io'],
+        InternalDomains: ['northstar.example'],
       },
       LockedByTier: {
         AllowExternalAutoSend: 'Organization',
@@ -337,8 +337,8 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
       {
         ID: 'rc-2',
         Name: 'Jordan Patel',
-        Address: 'jordan@bluecypress.io',
-        Organization: 'Blue Cypress',
+        Address: 'jordan.patel@northstar.example',
+        Organization: 'Northstar Industrial',
         IsExternal: false,
       },
     ],
@@ -534,7 +534,7 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
           LayoutPrefs={layout}
           OnLayoutChange={setLayout}
           Callbacks={callbacks}
-          CurrentUserAddress="alex@bluecypress.io"
+          CurrentUserAddress="alex.morgan@northstar.example"
         />
       </div>
       <dialog

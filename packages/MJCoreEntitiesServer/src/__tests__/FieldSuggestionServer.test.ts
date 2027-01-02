@@ -129,7 +129,7 @@ function makeTargetEntityInfo(opts?: {
 
 describe('FieldSuggestionCommentDriver, Server Subclasses & Security Hooks', () => {
     const driver = new FieldSuggestionCommentDriver();
-    const user = { ID: USER_ID, Name: 'Amith', Email: 'amith@example.com' } as unknown as UserInfo;
+    const user = { ID: USER_ID, Name: 'Alex', Email: 'alex@example.com' } as unknown as UserInfo;
 
     beforeEach(() => {
         vi.restoreAllMocks();

@@ -84,7 +84,7 @@ environment.
 
 ## 4. What the review changed
 
-| # | Review point (rkihm-BC, #4709 comment / #6275) | Decision | Where |
+| # | Review point (mj-maintainer, #4709 comment / #6275) | Decision | Where |
 |---|---|---|---|
 | 1 | `ExecuteQueuedRun` refuses retries (`Status !== 'Queued'`), restarts from entity map 0, and its 10-minute run lease races the delivery lease | **Option B.** New `RunSyncOwned`; the boundary check reads the delivery `Signal`; the resume-point filter is extracted from `resumeOneOrphanedRun` and runs on every attempt; `Claim`/`Renew`/`Release` are not called on the queue path | Tasks 2, 3 |
 | 2 | Cancel only stamps `CancelRequestedAt`; the delivery stays on the Exclusive key | `CancelSync` in `WorkQueue` mode calls the transport operator's `Discard` (pending and in flight). The handler never calls the cancel API; it marks its own run `Cancelled` when `Signal.reason === 'Cancelled'` | Task 5 |

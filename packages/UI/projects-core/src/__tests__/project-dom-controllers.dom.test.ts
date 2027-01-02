@@ -17,7 +17,7 @@ const sampleProject: ProjectSummaryModel = {
   EffectivePermission: 'Owner',
   MemberCount: 4,
   Members: [
-    { ID: 'm1', PrincipalType: 'User', PrincipalID: 'U1', DisplayName: 'Amith', Initials: 'AN', PermissionLevel: 'Owner', Status: 'Approved', IsOwner: true },
+    { ID: 'm1', PrincipalType: 'User', PrincipalID: 'U1', DisplayName: 'Alex', Initials: 'AM', PermissionLevel: 'Owner', Status: 'Approved', IsOwner: true },
     { ID: 'm2', PrincipalType: 'User', PrincipalID: 'U2', DisplayName: 'Elena', Initials: 'ER', PermissionLevel: 'Edit', Status: 'Approved' },
   ],
   ChildCount: 2,

@@ -1,7 +1,7 @@
 /**
  * §5.12 — supersession: subtraction, deliberately OUTSIDE the boundary.
  *
- * The requirement is Amith's Example 3: skill A grants {A,B}; activating A+B grants C and **removes**
+ * The requirement is Example 3: skill A grants {A,B}; activating A+B grants C and **removes**
  * B. The decision recorded in the proposal is that this is *not* an entitlement requirement — every
  * concrete case is relevance or precedence (contradictory corpora, a specific source superseding a
  * general one, a specialist narrowing away the general), never "this principal may not see that."
@@ -56,7 +56,7 @@ const EXAMPLE_3: ScopeSearchContextConfig = {
     ],
 };
 
-describe('Amith\'s Example 3, as ordered data rather than a rule engine', () => {
+describe('Alex\'s Example 3, as ordered data rather than a rule engine', () => {
     it('publishes NO key for skill A alone — nothing is superseded', async () => {
         const r = await resolve(scopeWith(EXAMPLE_3), { SecondaryScopes: { ActiveSkillIDs: [SKILL_A] } });
         expect(r.Context?.SecondaryScopes?.SupersededByKey).toBeUndefined();

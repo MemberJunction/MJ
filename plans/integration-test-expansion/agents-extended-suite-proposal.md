@@ -1,6 +1,6 @@
 # Extended Agents Integration Test Sub-Suite — Proposal v2 (real models, structural determinism)
 
-**Status:** DRAFT v2 for Amith's review (2026-07-21). **Supersedes v1** (the scripted `ItTestLLM` stand-in-driver design — preserved in this file's git history) per direction change: **no new/fake/custom driver — test agents are configured purely via metadata to use REAL drivers and REAL models (Gemini, OpenAI, Cerebras, etc.), API keys assumed present in the test system's `.env`.**
+**Status:** DRAFT v2 for Alex's review (2026-07-21). **Supersedes v1** (the scripted `ItTestLLM` stand-in-driver design — preserved in this file's git history) per direction change: **no new/fake/custom driver — test agents are configured purely via metadata to use REAL drivers and REAL models (Gemini, OpenAI, Cerebras, etc.), API keys assumed present in the test system's `.env`.**
 **Parent plan:** [README.md](README.md) · Catalog: [test-catalog.md](../../packages/TestingFramework/integration-test-suite/docs/test-catalog.md) Domain 4 · Shipped-suite docs: [integration-test-suite/docs/](../../packages/TestingFramework/integration-test-suite/docs/README.md) (this proposal moves there as `agents-suite.md` when the build lands)
 **Scope:** a new family of agent-framework integration bundles covering the advanced behaviors — long-conversation compaction, tool-result carry-forward, artifact interrogation, payload guards, skills/plan-mode, memory guards, RAG/search — via **purpose-built test agents seeded in `metadata-optional/`** (never polluting the base system) plus **structural checks over the shipped agents** (Query Builder, Sage, Research Agent). Determinism = **process-level/structural assertions over framework observables**, never model prose. Explicitly **NOT** in scope: LLM-as-judge / output-quality evals (§11).
 
@@ -10,7 +10,7 @@
 
 The agent framework's most valuable machinery — loop step lineage, cross-turn compaction, tool-result carry-forward, sub-agent payload scoping, skill activation, plan-mode gating, memory-write guards, artifact interrogation, agent-facing search — has no end-to-end integration coverage: unit tests mock the loop; `conversation-compaction` CC1–CC12 exercises only the *assembly* layer with hand-fabricated runs; `agent-runner` AR1 is a single live smoke.
 
-**Ground rules (Amith):** real drivers, real models, metadata-only configuration, no credential gymnastics — and still **deterministic-correctness** testing. The resolution: the *model* is nondeterministic but the *framework* is not. Every check asserts state the framework produces deterministically — `AIAgentRunStep` types/ordering/`Skills` provenance, `AIAgentRun.Status`/`PlanMode`, `MJ: AI Agent Requests` rows, payload-violation records in step `OutputData`, **`AIPromptRun.Messages`** (the byte-exact prompt each turn actually received), artifact-tool extractions (pure code over checked-in assets), and arithmetic identities over real token counts. Model prose is **never** asserted.
+**Ground rules (Alex):** real drivers, real models, metadata-only configuration, no credential gymnastics — and still **deterministic-correctness** testing. The resolution: the *model* is nondeterministic but the *framework* is not. Every check asserts state the framework produces deterministically — `AIAgentRunStep` types/ordering/`Skills` provenance, `AIAgentRun.Status`/`PlanMode`, `MJ: AI Agent Requests` rows, payload-violation records in step `OutputData`, **`AIPromptRun.Messages`** (the byte-exact prompt each turn actually received), artifact-tool extractions (pure code over checked-in assets), and arithmetic identities over real token counts. Model prose is **never** asserted.
 
 This is already an in-repo precedent: the **agent-memory rig** (`packages/TestingFramework/integration-test-suite/rigs/agent-memory-tests.ts`) runs live Sage and asserts only deterministic transitions — its own header: *"The SPECIFIC memories are nondeterministic (LLM), so every assertion is at the PROCESS level"* — with marker-string isolation and self-cleaning `finally`. This proposal generalizes that pattern into registered bundles and adds two disciplines: a **two-phase compliance/assertion protocol with bounded retries** (§3.3) so residual model flake is surfaced honestly (never skip-as-pass, never vacuous), and **fabricate-then-observe** (§3.4) — hand-create prior persisted state, then spend exactly ONE live turn observing the framework's reaction.
 
@@ -208,7 +208,7 @@ Machinery (verified): `PayloadManager` (`packages/AI/Agents/src/PayloadManager.t
 | PG6 | `PayloadScope` naming a missing path → hard fail with the "Critical: Failed to extract payload scope" message — pinned fail-closed contract | softening of the one fail-closed guard |
 | PG7 | Default (null paths) agent writes anywhere (pin fail-open contract); IT: Self-Write Restricted: `config.b` blocked + recorded, `notes.a` lands | default flipping closed (breaks all agents) / restriction not enforcing |
 | PG8 | Child run forced to fail (deactivated action) → NO upstream merge at all | merging partial state from failed sub-agents |
-| PG9 | BREAK ATTEMPT — malformed `PayloadDownstreamPaths` JSON currently fails **open** to `["*"]`; check pins whichever behavior Amith rules (Q4) | silent drift on a security-adjacent default |
+| PG9 | BREAK ATTEMPT — malformed `PayloadDownstreamPaths` JSON currently fails **open** to `["*"]`; check pins whichever behavior Alex rules (Q4) | silent drift on a security-adjacent default |
 
 *Flag (verified product asymmetry, not a check):* the related-agent mapping path (~`base-agent.ts:10435`) builds its summary **without** attaching `upstreamMergeViolations` — related-agent violations surface only as generic warnings → Q4c.
 
@@ -297,7 +297,7 @@ Verified: agents consume search via the `__Scoped_Search` action (`packages/Acti
 
 ## 11. Explicitly deferred (with reasons)
 
-1. **LLM-as-judge / output-quality evals** (Amith's exclusion): plan quality, summary faithfulness, retrieval relevance beyond exact-match, shipped-agent answer quality — a future eval track.
+1. **LLM-as-judge / output-quality evals** (Alex's exclusion): plan quality, summary faithfulness, retrieval relevance beyond exact-match, shipped-agent answer quality — a future eval track.
 2. **Real-model-impossible checks** (each redirected, not badly redesigned): forced-malformed-JSON Strict-retry ladder → fault-injection unit test in `packages/AI/Prompts`; exact token equality → AL4 rollup identity; mid-run live-message-collapse deep shapes → unit level.
 3. **Semantic/vector RAG + the near-dup memory stage** — embedding infrastructure (§10, §9.4).
 4. **Product gaps discovered, not tested around:** XMLToolLibrary (XPath), image metadata/OCR, scanned-PDF OCR — build-or-decline (Q6), checks follow.
@@ -314,7 +314,7 @@ Verified: agents consume search via the `__Scoped_Search` action (`packages/Acti
 
 Each phase lands **both siblings** per the parity rule (bundle in `integration-test-suite/src/checks/` + an `.IT3x-*.json` record joined to the right suite — live bundles to **"Integration Tests — Live Model"**; the DET checks to the deterministic suite, client-members-last ordering respected), new fixture interfaces in `check.ts`, README table updates. **~65 checks across 10 bundles** (≈48 live + ≈17 DET/fabricated-leaning), **< $1 per full run** at §3.5 pricing — a large step toward the parent plan's 300-check target, concentrated on its least-covered domain.
 
-## 13. Open questions for Amith
+## 13. Open questions for Alex
 
 1. **Q1 — Compliance-failure semantics:** confirm §3.3 — bounded (≤2) scenario retries on model-noncompliance, then a loud FAIL (never skip-as-pass). Or a distinct `Skipped`/`Inconclusive` status once the parent plan's A1 lands?
 2. **Q2 — Model ladder:** confirm Gemini Flash-Lite primary / GPT-nano secondary / Cerebras-or-Groq tertiary (all existing metadata rows + shipped drivers), or name your preferred trio. Any vendor NOT to burn test tokens on?

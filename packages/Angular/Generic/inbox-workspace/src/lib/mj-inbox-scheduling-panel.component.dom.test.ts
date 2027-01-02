@@ -27,7 +27,7 @@ function createMockEventType(overrides: Partial<MJSchedulingEventTypeEntity> = {
     HostPoolID: '22222222-2222-2222-2222-222222222222',
     DefaultScheduleID: null,
     PublicEndpointID: null,
-    ProfileSlug: 'amith',
+    ProfileSlug: 'alex-morgan',
     EventSlug: 'intro-call',
     Name: '30-Min Intro Call',
     Description: 'Quick architecture sync',
@@ -190,8 +190,8 @@ function createMockSchedulingProvider(options: {
     EntityByName: () => undefined,
     CurrentUser: options.CurrentUserOverride ?? {
       ID: '11111111-1111-1111-1111-111111111111',
-      Name: 'Amith Nagarajan',
-      Email: 'amith@bluecypress.io',
+      Name: 'Alex Morgan',
+      Email: 'alex.morgan@northstar.example',
     },
     RunView: runViewSpy,
     RunViews: vi.fn(async (list: Array<{ EntityName: string }>) =>
@@ -262,9 +262,9 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
           {
             ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
             ProviderKey: 'MSGraph',
-            AccountIdentifier: 'amith@bluecypress.io',
+            AccountIdentifier: 'alex.morgan@northstar.example',
             CalendarID: 'primary',
-            DisplayName: 'Blue Cypress M365',
+            DisplayName: 'Northstar M365',
             IncludeInFreeBusy: true,
             AvailabilityScope: 'Both',
             ConflictCheckOnly: false,
@@ -300,8 +300,8 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     fixture.detectChanges();
 
     expect(el.querySelector('[data-testid="sched-availability-skeleton"]')).toBeNull();
-    expect(el.textContent).toContain('Blue Cypress M365');
-    expect(el.textContent).toContain('amith@bluecypress.io');
+    expect(el.textContent).toContain('Northstar M365');
+    expect(el.textContent).toContain('alex.morgan@northstar.example');
     expect(el.textContent).toContain('Live Availability · 1 connected calendar');
     expect(el.querySelector('[data-testid="sched-sim-expired-btn"]')).toBeNull();
     expect(el.textContent).not.toContain('Claire Donovan');
@@ -317,7 +317,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
       'Inbox.SaveCalendarAvailabilityAccount',
       expect.objectContaining({
         ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        AccountIdentifier: 'amith@bluecypress.io',
+        AccountIdentifier: 'alex.morgan@northstar.example',
         IncludeInFreeBusy: false,
       }),
       expect.objectContaining({ provider: mock.Provider }),
@@ -413,7 +413,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     expect(durationSelect.value).toBe('30');
     expect(durationSelect.options[durationSelect.selectedIndex]?.textContent?.trim()).toBe('30 minutes');
 
-    expect(fixture.componentInstance.NewLinkDraft.ProfileSlug).toBe('amith-nagarajan');
+    expect(fixture.componentInstance.NewLinkDraft.ProfileSlug).toBe('alex-morgan');
     expect(fixture.componentInstance.NewLinkDraft.EventSlug).toBe('product-strategy-sync');
 
     // Submit creation -> creates Host Pool + Host Pool Member + Scheduling Event Type
@@ -430,7 +430,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
       'MJ: Scheduling Event Types',
     ]);
     expect(el.querySelector('[data-testid="sched-booking-links-list"]')).toBeTruthy();
-    expect(el.textContent).toContain('https://app.memberjunction.org/book/amith-nagarajan/product-strategy-sync');
+    expect(el.textContent).toContain('https://app.memberjunction.org/book/alex-morgan/product-strategy-sync');
 
     // Live BookingWidgetController preview mounted with real link & real slots (no showcase toolbar!)
     const bookingHost = el.querySelector('[data-scheduling-host="booking"]') as HTMLElement;
@@ -444,7 +444,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     await flushMicrotasks();
     expect(notifySpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        Message: expect.stringContaining('https://app.memberjunction.org/book/amith-nagarajan/product-strategy-sync'),
+        Message: expect.stringContaining('https://app.memberjunction.org/book/alex-morgan/product-strategy-sync'),
       }),
     );
 
@@ -488,8 +488,8 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
             {
               ID: 'ia-1',
               ChannelTypeID: 'ct-1',
-              DisplayLabel: 'Amith Work Mail',
-              AccountIdentifier: 'amith@bluecypress.io',
+              DisplayLabel: 'Alex Work Mail',
+              AccountIdentifier: 'alex.morgan@northstar.example',
               IsActive: true,
             },
           ]),
@@ -508,7 +508,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     const el = fixture.nativeElement as HTMLElement;
     const discover = el.querySelector('[data-testid="sched-discoverable-accounts"]') as HTMLElement;
     expect(discover).toBeTruthy();
-    expect(discover.textContent).toContain('amith@bluecypress.io');
+    expect(discover.textContent).toContain('alex.morgan@northstar.example');
 
     const enableBtn = discover.querySelector('button') as HTMLButtonElement;
     enableBtn.click();
@@ -518,7 +518,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
       'Inbox.SaveCalendarAvailabilityAccount',
       expect.objectContaining({
         ProviderKey: 'MSGraph',
-        AccountIdentifier: 'amith@bluecypress.io',
+        AccountIdentifier: 'alex.morgan@northstar.example',
         IncludeInFreeBusy: true,
       }),
       expect.objectContaining({ provider: mock.Provider }),
@@ -530,7 +530,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
   it('searches real MJ colleagues via RunView and shows consent banner if CONSENT_REQUIRED', async () => {
     const mock = createMockSchedulingProvider({
       Users: [
-        { ID: '33333333-3333-3333-3333-333333333333', Name: 'Sarah Chen', Email: 'sarah@bluecypress.io' },
+        { ID: '33333333-3333-3333-3333-333333333333', Name: 'Sarah Chen', Email: 'sarah@northstar.example' },
       ],
       AvailabilityHandler: async (input) => {
         const ids = (input?.['ParticipantUserIDs'] as string[] | undefined) ?? [];
@@ -562,9 +562,9 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
               {
                 ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
                 ProviderKey: 'MSGraph',
-                AccountIdentifier: 'amith@bluecypress.io',
+                AccountIdentifier: 'alex.morgan@northstar.example',
                 CalendarID: 'primary',
-                DisplayName: 'Blue Cypress M365',
+                DisplayName: 'Northstar M365',
                 IncludeInFreeBusy: true,
                 AvailabilityScope: 'Both',
                 ConflictCheckOnly: false,
@@ -590,7 +590,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
     fixture.componentInstance.AddColleague({
       ID: '33333333-3333-3333-3333-333333333333',
       Name: 'Sarah Chen',
-      Email: 'sarah@bluecypress.io',
+      Email: 'sarah@northstar.example',
     });
     await flushMicrotasks();
     await flushMicrotasks();
@@ -598,7 +598,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="sched-consent-warning"]')).toBeTruthy();
-    expect(el.textContent).toContain('Blue Cypress M365');
+    expect(el.textContent).toContain('Northstar M365');
     expect(el.textContent).not.toContain('Claire Donovan');
 
     fixture.destroy();
@@ -671,7 +671,7 @@ describe('MJInboxSchedulingPanelComponent (100% Real Live Data)', () => {
 
   it('DeriveDefaultProfileSlug prefers user Name over email local-part and falls back cleanly', () => {
     expect(DeriveDefaultProfileSlug('Claire Dubois', 'qa-owner@example.com')).toBe('claire-dubois');
-    expect(DeriveDefaultProfileSlug('Amith Nagarajan', 'amith@bluecypress.io')).toBe('amith-nagarajan');
+    expect(DeriveDefaultProfileSlug('Alex Morgan', 'alex.morgan@northstar.example')).toBe('alex-morgan');
     expect(DeriveDefaultProfileSlug('', 'qa-owner@example.com')).toBe('qa-owner');
     expect(DeriveDefaultProfileSlug('   !!!  ', 'qa-owner@example.com')).toBe('qa-owner');
     expect(DeriveDefaultProfileSlug(null, null)).toBe('me');

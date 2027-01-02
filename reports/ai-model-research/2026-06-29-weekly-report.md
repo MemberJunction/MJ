@@ -280,7 +280,7 @@ These would be worth a follow-up cycle to confirm and then mark `IsActive: false
 
 ## Addendum — 2026-07-01 (post-review)
 
-Per review request from CaelebB-BC, added **Gemma 4 31B on Cerebras** as an inference-provider vendor association (+ cost row) on the existing *Gemma 4 31B Instruct* model. Not a new model row — extends provider coverage for a model already in inventory.
+Per review request from mj-maintainer, added **Gemma 4 31B on Cerebras** as an inference-provider vendor association (+ cost row) on the existing *Gemma 4 31B Instruct* model. Not a new model row — extends provider coverage for a model already in inventory.
 
 - **API model id**: `gemma-4-31b` · **DriverClass**: `CerebrasLLM`
 - **Context / output** (paid tier): 131K in / 40K out · multimodal (image input) · streaming

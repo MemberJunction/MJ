@@ -1,6 +1,6 @@
-# P6 — ViewType Plug-in Architecture — Amith's detailed design (raw, verbatim)
+# P6 — ViewType Plug-in Architecture — Alex's detailed design (raw, verbatim)
 
-> Captured 2026-06-07. This is Amith's design direction for the P6 ViewType plug-in work,
+> Captured 2026-06-07. This is Alex's design direction for the P6 ViewType plug-in work,
 > to be tackled AFTER the current taxonomy-hierarchy + IA-split + PR work is finished.
 > Do NOT lose this. Review → update the plan doc to reflect this design → ask questions →
 > investigate + propose on the ONE specific item flagged → then finalize before implementing.

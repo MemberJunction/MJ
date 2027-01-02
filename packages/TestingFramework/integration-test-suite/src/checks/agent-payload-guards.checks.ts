@@ -550,7 +550,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             // the end-to-end evidence that the computed paths really do govern what the child receives.
             Assert(receivedByChild.includes(secretVal),
                 `PG9: malformed downstream JSON did NOT fail open to ["*"] — the child run did NOT receive ` +
-                `the \`secret\` sentinel; behavior changed. Reconcile with Amith Q4a and update this pin. ` +
+                `the \`secret\` sentinel; behavior changed. Reconcile with Q4a and update this pin. ` +
                 `Child-run PayloadAtStart: ${receivedByChild.slice(0, 400) || '(empty)'}`);
 
             // Corroborating only, and deliberately NOT fatal on its own: if the child received the

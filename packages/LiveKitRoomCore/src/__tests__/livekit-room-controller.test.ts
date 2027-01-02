@@ -271,11 +271,11 @@ describe('LiveKitRoomController', () => {
       const connected = vi.fn();
       controller.Events.On('connected', connected);
 
-      await controller.Connect('wss://x', 'token', { DisplayName: 'Amith' });
+      await controller.Connect('wss://x', 'token', { DisplayName: 'Alex' });
 
       expect(controller.Status).toBe('connected');
       expect(controller.State.RoomName).toBe('test-room');
-      expect(controller.State.Local?.DisplayName).toBe('Amith');
+      expect(controller.State.Local?.DisplayName).toBe('Alex');
       expect(controller.State.LocalMedia.MicrophoneEnabled).toBe(true);
       expect(connected).toHaveBeenCalledOnce();
     });
