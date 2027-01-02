@@ -885,7 +885,8 @@ async function main() {
     const chatOnlyCoverage = await discoverAliceCoverage();
     assert.equal(chatOnlyCoverage.has('teamschat'), false, 'TeamsChat must keep polling while Inbox BG Sync covers only Teams chats');
 
-    // Connecting the Microsoft account already created Alice's Teams channels account; subscribe it to every channel.
+    // The briefing action in Criterion 6 discovers Alice's connected accounts, which created her Teams channels
+    // account. Subscribe it to every channel.
     const channelsAccountRes = await rv.RunView(
       {
         EntityName: 'MJ: Inbox Accounts',
@@ -896,6 +897,7 @@ async function main() {
       },
       alice,
     );
+    assert.equal(channelsAccountRes.Success, true, `Alice Teams channels account query failed: ${channelsAccountRes.ErrorMessage}`);
     assert.equal(channelsAccountRes.Results.length, 1, 'Alice must have one Teams channels account');
     const aliceTeamsChannels = await provider.GetEntityObject('MJ: Inbox Accounts', alice);
     assert.equal(await aliceTeamsChannels.Load(channelsAccountRes.Results[0].ID), true, 'Alice Teams channels account must load');

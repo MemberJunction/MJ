@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { CreateFailClosedGovernancePolicy, type InboxWorkspaceData } from '@memberjunction/inbox-core';
 import { MJInboxWorkspaceComponent } from './mj-inbox-workspace.component';
@@ -711,6 +711,9 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
     // Pin the clock to a Wednesday morning. The week grid only shows Monday to Friday and the My Day
     // rail hides finished meetings, so a "today" event is on screen nowhere on a weekend after 11:00.
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 6, 9, 0, 0, 0) });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const now = new Date();
     const eventStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0).toISOString();
     const eventEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 0, 0, 0).toISOString();
@@ -805,7 +808,6 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       expect(root.textContent).not.toContain('User A Confidential');
     } finally {
       fixture.destroy();
-      vi.useRealTimers();
     }
   });
 
